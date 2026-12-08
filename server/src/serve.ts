@@ -16,6 +16,21 @@ const sqlite = new Database(dbPath);
 sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
 const db = drizzle(sqlite, { schema });
 migrate(db, { migrationsFolder: "drizzle" });
+sqlite.exec(`CREATE TABLE IF NOT EXISTS android_snapshot (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  revision INTEGER NOT NULL,
+  payload TEXT NOT NULL
+)`);
+const readAndroidSnapshot = sqlite.query<{ revision: number; payload: string }, []>(
+  "SELECT revision, payload FROM android_snapshot WHERE id = 1",
+);
+const writeAndroidSnapshot = sqlite.query(
+  "INSERT OR REPLACE INTO android_snapshot (id, revision, payload) VALUES (1, ?, ?)",
+);
+const snapshotUpdate = z.object({
+  revision: z.number().int().nonnegative(),
+  payload: z.object({ version: z.literal(1), tables: z.record(z.string(), z.array(z.array(z.unknown()))), paperSince: z.string().nullable() }),
+});
 
 const dist = "client/dist/";
 const user = process.env.APP_USERNAME || "admin";
@@ -58,6 +73,27 @@ const server = Bun.serve({
         status: 401,
         headers: { "WWW-Authenticate": 'Basic realm="Global Market Lab", charset="UTF-8"' },
       });
+    }
+
+    if (pathname === "/sync/android") {
+      if (!credentials) return error("Configure APP_PASSWORD to enable Android sync", 403);
+      if (req.method === "GET") {
+        const row = readAndroidSnapshot.get();
+        return Response.json(
+          { revision: row?.revision ?? 0, payload: row ? JSON.parse(row.payload) : null },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      if (req.method !== "PUT") return error("Method not allowed", 405);
+      if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
+        return error("Expected application/json", 415);
+      }
+      const update = snapshotUpdate.safeParse(await req.json().catch(() => null));
+      if (!update.success) return error("Invalid Android snapshot", 400);
+      const revision = readAndroidSnapshot.get()?.revision ?? 0;
+      if (revision !== update.data.revision) return error("Android snapshot changed", 409);
+      writeAndroidSnapshot.run(revision + 1, JSON.stringify(update.data.payload));
+      return Response.json({ revision: revision + 1 });
     }
 
     if (pathname === "/actions") {
