@@ -13,8 +13,10 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -67,36 +69,7 @@ object MarketSync {
         } catch (error: Exception) {
             errors.add("加權指數未更新。")
         }
-        try {
-            val raw = JSONArray(readPublicJson(QUOTES_URL))
-            val quotes = (0 until raw.length()).mapNotNull { index ->
-                val row = raw.getJSONObject(index)
-                val code = row.optString("Code").trim()
-                val close = number(row.optString("ClosingPrice"))
-                val date = marketDate(row.optString("Date"))
-                if (code.isBlank() || close == null || close <= 0 || date == null || date > today) null
-                else Quote(code, row.optString("Name"), date, close, number(row.optString("Change")))
-            }
-            require(quotes.isNotEmpty())
-            store.putQuotes(quotes)
-        } catch (error: Exception) {
-            errors.add("上市收盤行情未更新。")
-        }
-        try {
-            val quotes = arrayRows(OTC_URL) { row ->
-                val code = row.optString("SecuritiesCompanyCode").trim()
-                val name = row.optString("CompanyName").trim()
-                val close = number(row.optString("Close"))
-                val date = marketDate(row.optString("Date"))
-                if (code.isBlank() || name.isBlank() || name.contains('購') || name.contains('售') ||
-                    close == null || close <= 0 || date == null || date > today) null
-                else Quote(code, name, date, close, number(row.optString("Change")), StockMarket.OTC)
-            }
-            require(quotes.isNotEmpty())
-            store.putQuotes(quotes)
-        } catch (error: Exception) {
-            errors.add("上櫃收盤行情未更新。")
-        }
+        errors.addAll(refreshClosingQuotes(context))
         try {
             val sectors = arrayRows(SECTOR_URL) { row ->
                 val title = row.optString("指數").trim()
@@ -136,6 +109,91 @@ object MarketSync {
         }
         errors.addAll(OverviewFeeds.refresh(store, today))
         return errors
+    }
+
+    @Synchronized
+    fun refreshClosingQuotes(context: Context): List<String> {
+        val store = MarketStore.get(context)
+        val target = lastPossibleClose(taipeiNow())
+        return StockMarket.entries.mapNotNull { market ->
+            val latest = runCatching { closingSnapshot(market, target) }.getOrDefault(emptyList())
+            val daily = if (latest.none { it.date == target }) {
+                runCatching { dailyClosingTable(market, target) }.getOrDefault(emptyList())
+            } else emptyList()
+            val quotes = daily.ifEmpty { latest }
+            if (quotes.isNotEmpty()) store.putQuotes(quotes)
+            val label = market.label
+            when {
+                quotes.isEmpty() -> "${label}收盤行情未更新。"
+                quotes.none { it.date == target } && store.bars().lastOrNull()?.date == target &&
+                    store.latestQuotes(market).none { it.date == target } ->
+                    "${label}最新收盤資料尚未取得。"
+                else -> null
+            }
+        }
+    }
+
+    private fun closingSnapshot(market: StockMarket, target: LocalDate): List<Quote> {
+        val listed = market == StockMarket.LISTED
+        val codeKey = if (listed) "Code" else "SecuritiesCompanyCode"
+        val nameKey = if (listed) "Name" else "CompanyName"
+        val closeKey = if (listed) "ClosingPrice" else "Close"
+        return arrayRows(if (listed) QUOTES_URL else OTC_URL) { row ->
+            val date = marketDate(row.optString("Date"))?.takeIf { it <= target } ?: return@arrayRows null
+            val close = number(row.optString(closeKey))?.takeIf { it > 0 } ?: return@arrayRows null
+            val code = row.optString(codeKey).trim()
+            val name = row.optString(nameKey).trim()
+            if (!usableStock(code, name, market)) null
+            else Quote(code, name, date, close, number(row.optString("Change")), market)
+        }
+    }
+
+    private fun dailyClosingTable(market: StockMarket, date: LocalDate): List<Quote> {
+        val url = if (market == StockMarket.LISTED) {
+            "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${date.format(DateTimeFormatter.BASIC_ISO_DATE)}&type=ALLBUT0999&response=json"
+        } else {
+            "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?date=${date.toString().replace('-', '/')}&response=json"
+        }
+        val payload = JSONObject(readPublicJson(url))
+        if (!payload.optString("stat").equals("ok", ignoreCase = true) ||
+            marketDate(payload.optString("date")) != date) return emptyList()
+        val tables = payload.getJSONArray("tables")
+        val listed = market == StockMarket.LISTED
+        val codeLabel = if (listed) "證券代號" else "代號"
+        val tags = Regex("<[^>]*>")
+        return (0 until tables.length()).flatMap { index ->
+            val table = tables.getJSONObject(index)
+            val fields = table.optJSONArray("fields") ?: return@flatMap emptyList()
+            val columns = (0 until fields.length()).associateBy(fields::getString)
+            val codeColumn = columns[codeLabel] ?: return@flatMap emptyList()
+            val nameColumn = columns[if (listed) "證券名稱" else "名稱"] ?: return@flatMap emptyList()
+            val closeColumn = columns[if (listed) "收盤價" else "收盤"] ?: return@flatMap emptyList()
+            val changeColumn = columns[if (listed) "漲跌價差" else "漲跌"] ?: return@flatMap emptyList()
+            val signColumn = columns["漲跌(+/-)"]
+            val rows = table.optJSONArray("data") ?: return@flatMap emptyList()
+            (0 until rows.length()).mapNotNull { offset ->
+                val row = rows.getJSONArray(offset)
+                val code = row.optString(codeColumn).trim()
+                val name = row.optString(nameColumn).trim()
+                if (!usableStock(code, name, market)) return@mapNotNull null
+                val close = number(row.optString(closeColumn))?.takeIf { it > 0 } ?: return@mapNotNull null
+                val change = number(row.optString(changeColumn).replace('−', '-'))
+                val sign = signColumn?.let { row.optString(it).replace(tags, "").trim() }
+                val signedChange = if (sign == "-" || sign == "−") change?.let { -kotlin.math.abs(it) } else change
+                Quote(code, name, date, close, signedChange, market)
+            }
+        }
+    }
+
+    private fun usableStock(code: String, name: String, market: StockMarket): Boolean =
+        code.isNotBlank() && name.isNotBlank() &&
+            (market == StockMarket.LISTED || (!name.contains('購') && !name.contains('售')))
+
+    internal fun lastPossibleClose(now: LocalDateTime): LocalDate {
+        var date = now.toLocalDate()
+        if (now.toLocalTime() < LiveQuotes.close) date = date.minusDays(1)
+        while (date.dayOfWeek.value > 5) date = date.minusDays(1)
+        return date
     }
 
     private fun loadCalendar(market: StockMarket, today: LocalDate): List<CalendarEvent> {

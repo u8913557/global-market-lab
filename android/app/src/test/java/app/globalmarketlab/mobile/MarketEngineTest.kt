@@ -1,11 +1,21 @@
 package app.globalmarketlab.mobile
 
 import java.time.LocalDate
+import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MarketEngineTest {
+    @Test
+    fun closingQuotesUseASessionThatCouldHaveFinished() {
+        val friday = LocalDate.of(2026, 12, 4)
+        val monday = friday.plusDays(3)
+        assertEquals(friday, MarketSync.lastPossibleClose(LocalDateTime.of(2026, 12, 6, 20, 0)))
+        assertEquals(friday, MarketSync.lastPossibleClose(monday.atTime(13, 29)))
+        assertEquals(monday, MarketSync.lastPossibleClose(monday.atTime(13, 30)))
+    }
+
     @Test
     fun quotePercentUsesPreviousCloseAndKeepsMissingChangesUnknown() {
         val day = LocalDate.of(2026, 12, 7)

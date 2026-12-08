@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.text.Editable
 import android.text.TextWatcher
@@ -43,6 +44,8 @@ class MainActivity : Activity() {
     private var liveQuotes = emptyMap<String, LiveIndex>()
     private var polling = false
     private var liveRequest = false
+    private var closingQuoteRequest = false
+    private var lastClosingQuoteCheck: Long? = null
     private val livePoll = object : Runnable {
         override fun run() {
             if (!polling) return
@@ -158,6 +161,7 @@ class MainActivity : Activity() {
         super.onStart()
         polling = true
         if (page == Page.TODAY) refreshLive()
+        if (page == Page.HOLDINGS) refreshHoldingQuotes()
         liveHandler.postDelayed(livePoll, 60_000)
     }
 
@@ -219,6 +223,7 @@ class MainActivity : Activity() {
         contentScroll.scrollTo(0, 0)
         render()
         if (section == Page.TODAY && polling) refreshLive()
+        if (section == Page.HOLDINGS && polling) refreshHoldingQuotes()
     }
 
     private fun showMenu(anchor: View) {
@@ -408,6 +413,7 @@ class MainActivity : Activity() {
 
     private fun holdings() {
         heading("我的持有總覽")
+        action("更新收盤行情") { refreshHoldingQuotes(force = true) }
         action("記錄買進／賣出") { recordStockTrade() }
         val actions = LinearLayout(this)
         actions.addView(control("新增持股", true) { editHolding(null) },
@@ -434,6 +440,12 @@ class MainActivity : Activity() {
                     metric("未實現損益", if (priced.isNotEmpty()) signed(gain) else null, null, trendColor(gain)))
                 val totalCost = holdings.sumOf { it.totalCost }
                 addView(label("總成本（含買進手續費） ${fmt(totalCost)}", 16, primaryText, true))
+                val dates = priced.mapNotNull { it.second?.date }.distinct().sorted()
+                if (dates.isNotEmpty()) {
+                    val caption = if (dates.size == 1) "收盤日期 ${dates.first()}"
+                        else "跨日估值 ${dates.first()} 至 ${dates.last()}"
+                    addView(label(caption, 14, muted))
+                }
                 rows.forEach { (holding, quote) ->
                     val position = "${fmt(holding.shares)} 股 · 均價 ${fmt(holding.averageCost)}"
                     val detail = if (quote == null) position else {
@@ -1260,6 +1272,31 @@ class MainActivity : Activity() {
         runTask("正在更新公開行情…") {
             val errors = MarketSync.refresh(applicationContext)
             if (errors.isEmpty()) "行情已更新。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
+        }
+    }
+
+    private fun refreshHoldingQuotes(force: Boolean = false) {
+        if (closingQuoteRequest) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force) {
+            if (lastClosingQuoteCheck?.let { now - it < 5 * 60_000L } == true) return
+            val target = MarketSync.lastPossibleClose(taipeiNow())
+            if (store.holdings().none { store.quote(it.code)?.date?.let { date -> date >= target } != true }) return
+        }
+        lastClosingQuoteCheck = now
+        closingQuoteRequest = true
+        if (force) showStatus("正在更新收盤行情…")
+        worker.execute {
+            val result = runCatching { MarketSync.refreshClosingQuotes(applicationContext) }
+            runOnUiThread {
+                closingQuoteRequest = false
+                if (!isDestroyed && page == Page.HOLDINGS) {
+                    val errors = result.getOrElse { listOf("收盤行情未更新。") }
+                    if (errors.isNotEmpty()) showStatus(errors.joinToString(" ") + " 保留已下載的行情。")
+                    else if (force) showStatus("已檢查收盤行情。")
+                    render()
+                }
+            }
         }
     }
 
