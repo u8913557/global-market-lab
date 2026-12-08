@@ -1514,10 +1514,6 @@ export function App() {
           <ScoresPage
             ledger={ledger.data}
             preview={preview.data}
-            onGoReport={() => {
-              setPage("report");
-              window.scrollTo({ top: 0 });
-            }}
           />
         )}
         {page === "report" && (

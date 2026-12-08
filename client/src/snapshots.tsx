@@ -8,22 +8,13 @@
 // backfilled.
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, type ApiResponse } from "./api";
+import { api, type ApiRequest, type ApiResponse } from "./api";
 import { fmtInt } from "./shared";
 
 type Snapshots = ApiResponse<typeof api, "getPredictionSnapshots">;
 type SnapshotRow = Snapshots["snapshots"][number];
-type MethodFilter =
-  | "gp"
-  | "mantra"
-  | "tech"
-  | "arima"
-  | "lstm"
-  | "hht"
-  | "weekly"
-  | null;
-
-const METHOD_LABELS: Record<string, string> = {
+export type ScoreMethod = NonNullable<ApiRequest<typeof api, "getPredictionSnapshots">["method"]>;
+export const SCORE_METHOD_LABELS: Record<ScoreMethod, string> = {
   gp: "方法一・大盤預測模型",
   mantra: "方法二・口訣預測",
   tech: "方法三・技術指標投票",
@@ -53,6 +44,10 @@ function kindText(row: SnapshotRow): string {
   }
   if (row.method === "mantra") return "每日紀錄";
   return row.kind === "preliminary" ? "初估" : "定案";
+}
+
+function scoreMethodLabel(method: string): string {
+  return SCORE_METHOD_LABELS[method as ScoreMethod] ?? method;
 }
 
 function resultText(row: SnapshotRow): string {
@@ -321,12 +316,12 @@ function SnapshotRowView({ row }: { row: SnapshotRow }) {
         className="xhead"
         type="button"
         aria-expanded={open}
-        aria-label={`${METHOD_LABELS[row.method] ?? row.method} ${row.targetDate} 快照`}
+        aria-label={`${scoreMethodLabel(row.method)} ${row.targetDate} 快照`}
         onClick={() => setOpen((o) => !o)}
       >
         <span style={{ display: "grid", gap: 2, textAlign: "left" }}>
           <span>
-            <b>{METHOD_LABELS[row.method] ?? row.method}</b>
+            <b>{scoreMethodLabel(row.method)}</b>
             {"・"}
             {row.method === "weekly"
               ? `目標週五 ${row.targetDate}`
@@ -355,14 +350,10 @@ function SnapshotRowView({ row }: { row: SnapshotRow }) {
 }
 
 export function SnapshotsSection({
-  methodFilter = null,
+  methodFilter: method,
 }: {
-  methodFilter?: MethodFilter;
+  methodFilter: ScoreMethod;
 }) {
-  // Page-level filter: the 成績 page's method dropdown drives this
-  // section too — a single method selected there shows only that
-  // method's snapshots; 全部方法 (null) shows every method.
-  const method = methodFilter;
   const q = useQuery({
     queryKey: ["prediction-snapshots", method],
     queryFn: () =>
@@ -374,31 +365,15 @@ export function SnapshotsSection({
     <section className="card" id="snapshots" aria-label="鎖定輸入快照">
       <h2>鎖定輸入快照</h2>
       <p className="sub" style={{ marginTop: 2 }}>
-        每次鎖定預測時，當時用來計算的完整輸入會連同結果一起存檔——方法五的
-        30 日指標序列、法人買賣超、融資增減、夜盤與美股／日韓收盤，方法七的
-        IMF 分量，其餘方法各自的訊號、票數、階數與序列——供日後誠實回放、自動優化與長期
-        AI 預測使用。展開任一筆即可查看當時存下的全部輸入。
+        展開任一筆即可查看此方法鎖定當時的輸入與結果。
       </p>
-      {method ? (
-        <p className="sub" role="status" style={{ margin: "10px 0" }}>
-          目前依上方「方法」選單只顯示
-          <b>{METHOD_LABELS[method] ?? method}</b>
-          的快照；在上方選「全部方法」即可查看全部方法的快照。
-        </p>
-      ) : (
-        <p className="sub" style={{ margin: "10px 0" }}>
-          目前顯示全部方法的快照；在上方「方法」選單選定單一方法時，這裡也會只顯示該方法的快照。
-        </p>
-      )}
       {q.isPending ? (
         <p className="sub">快照清單載入中…</p>
       ) : q.isError ? (
         <p className="sub">快照清單讀取失敗，請稍後再試。</p>
       ) : rows.length === 0 ? (
         <p className="sub">
-          {method
-            ? "這個方法尚無快照，將於下一次鎖定時自動存下第一筆。"
-            : "尚無快照。快照自本功能上線後、於每次鎖定預測時自動累積；先前鎖定的紀錄只有摘要，未保存完整輸入，不會補造。"}
+          這個方法尚無輸入快照。
         </p>
       ) : (
         <div>
