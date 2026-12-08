@@ -437,7 +437,7 @@ class MainActivity : Activity() {
             val coverage = "已取得行情 ${priced.size}/${holdings.size} 檔"
             card("$account · ${holdings.size} 檔") {
                 metricRow(this, metric("總市值", if (priced.isNotEmpty()) fmt(marketValue) else null, coverage),
-                    metric("未實現損益", if (priced.isNotEmpty()) signed(gain) else null, null, trendColor(gain)))
+                    metric("未實現損益", if (priced.isNotEmpty()) signedWhole(gain) else null, null, trendColor(gain)))
                 val totalCost = holdings.sumOf { it.totalCost }
                 addView(label("總成本（含買進手續費） ${fmt(totalCost)}", 16, primaryText, true))
                 val dates = priced.mapNotNull { it.second?.date }.distinct().sorted()
@@ -450,7 +450,7 @@ class MainActivity : Activity() {
                     val position = "${fmt(holding.shares)} 股 · 均價 ${fmt(holding.averageCost)}"
                     val detail = if (quote == null) position else {
                         val stockGain = holding.shares * quote.close - holding.totalCost
-                        "$position\n${quote.date} · 損益 ${signed(stockGain)}"
+                        "$position\n${quote.date} · 損益 ${signedWhole(stockGain)}"
                     }
                     stockRow(this, WatchSymbol(holding.code, holding.name), quote?.let { fmt(it.close) } ?: "—",
                         quote?.changePct?.let(::pct), trendColor(quote?.changePct),
@@ -1418,6 +1418,14 @@ class MainActivity : Activity() {
         maximumFractionDigits = 6
     }.format(value)
     private fun signed(value: Double) = if (value > 0) "+${fmt(value)}" else fmt(value)
+    private fun signedWhole(value: Double): String {
+        val sign = when {
+            value > 0 -> "+"
+            value < 0 -> "−"
+            else -> ""
+        }
+        return sign + fmt(Math.round(kotlin.math.abs(value)))
+    }
     private fun trendColor(value: Double?) = when {
         value == null || value == 0.0 -> primaryText
         value > 0 -> upColor
