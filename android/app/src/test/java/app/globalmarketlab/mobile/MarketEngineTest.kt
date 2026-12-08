@@ -1,0 +1,32 @@
+package app.globalmarketlab.mobile
+
+import java.time.LocalDate
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class MarketEngineTest {
+    private val day = LocalDate.of(2025, 1, 1)
+
+    @Test
+    fun crossoverTradesAtTheFollowingOpen() {
+        val bars = List(52) { index ->
+            Bar(day.plusDays(index.toLong()), if (index == 51) 105.0 else 100.0,
+                if (index == 50) 110.0 else 100.0)
+        }
+        val calls = MarketEngine.signals(bars)
+        assertNull(calls[50])
+        assertEquals("buy", calls[51])
+        val result = MarketEngine.backtest(bars, bars[51].date, bars[51].date, 1050.0, false)
+        assertEquals(1, result.filledOrders)
+        assertEquals(1000.0, result.endingValue, 0.0001)
+    }
+
+    @Test
+    fun buyHoldMarksEquityAtEachClose() {
+        val bars = listOf(Bar(day, 100.0, 110.0), Bar(day.plusDays(1), 110.0, 99.0))
+        val result = MarketEngine.backtest(bars, bars.first().date, bars.last().date, 1000.0, true)
+        assertEquals(listOf(1100.0, 990.0), result.equity)
+        assertEquals(-10.0, result.drawdownPct, 0.0001)
+    }
+}

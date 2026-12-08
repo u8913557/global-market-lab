@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Global Market Lab</string>
+    <style name="MarketTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#F5BB46</item>
+        <item name="android:windowBackground">#0D1826</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
