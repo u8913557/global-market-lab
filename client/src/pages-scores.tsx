@@ -18,7 +18,7 @@ fmtPrice,
 fmtSigned
 } from "./shared";
 import { MANTRAS, MANTRA_NOTES } from "./data";
-import { SCORE_METHOD_LABELS, SnapshotsSection, type ScoreMethod } from "./snapshots";
+import { SnapshotsSection, type ScoreMethod } from "./snapshots";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Preview = ApiResponse<typeof api, "getPredictionPreview">;
@@ -2429,43 +2429,58 @@ export function ScoresPage({
   ledger: Ledger | undefined;
   preview: Preview | undefined;
 }) {
-  const [method, setMethod] = useState<ScoreMethod>("gp");
-  const [view, setView] = useState<HubView>("lock");
   const methods = useQuery({
     queryKey: ["method-forecasts"],
     queryFn: () => api.getMethodForecasts({}),
-    enabled: method === "tech" || method === "arima" || method === "lstm" || method === "hht",
     staleTime: 5 * 60 * 1000,
   });
   const weekly = useQuery({
     queryKey: ["weekly-expectation"],
     queryFn: () => api.getWeeklyExpectation({}),
-    enabled: method === "weekly",
     staleTime: 5 * 60 * 1000,
   });
-  const forecastProps = {
-    methods: methods.data,
-    view,
-    indexQuote: ledger?.indexQuote ?? null,
+  const [view, setView] = useState<HubView>("lock");
+  // Method filter （方法下拉選單）: "all" shows every method's
+  // sections; picking one method shows only that method's 成績／
+  // 試算／回測／鎖定紀錄. Defaults to 方法一 so the page opens
+  // with a single method instead of all seven expanded.
+  const [methodSel, setMethodSel] = useState<string>("method-1");
+  const showAll = methodSel === "all";
+  const goMethod = (id: string) => {
+    window.setTimeout(() => {
+      document
+        .getElementById(id)
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 60);
   };
 
   return (
     <div className="wrap">
       <div className="subnav">
-        <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13.5, fontWeight: 700 }}>
+        <label
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            fontSize: 13.5,
+            fontWeight: 700,
+          }}
+        >
           方法
           <select
             className="strat-select"
             aria-label="選擇預測方法"
-            value={method}
-            onChange={(event) => {
-              setMethod(event.currentTarget.value as ScoreMethod);
-              setView("lock");
-            }}
+            value={methodSel}
+            onChange={(e) => setMethodSel(e.target.value)}
           >
-            {Object.entries(SCORE_METHOD_LABELS).map(([key, label]) => (
-              <option value={key} key={key}>{label}</option>
-            ))}
+            <option value="all">全部方法</option>
+            <option value="method-1">方法一・大盤預測模型</option>
+            <option value="method-2">方法二・口訣預測</option>
+            <option value="method-3">方法三・技術指標投票</option>
+            <option value="method-4">方法四・ARIMAX 統計基準</option>
+            <option value="method-5">方法五・LSTM 深度學習</option>
+            <option value="method-6">方法六・週期望值預測</option>
+            <option value="method-7">方法七・HHT 週期預測</option>
           </select>
         </label>
         <div className="seg" role="group" aria-label="預測中樞視圖">
@@ -2486,15 +2501,84 @@ export function ScoresPage({
             回測
           </button>
         </div>
+        {showAll &&
+          (
+            [
+              ["method-1", "方法一"],
+              ["method-2", "方法二"],
+              ["method-3", "方法三"],
+              ["method-4", "方法四"],
+              ["method-5", "方法五"],
+              ["method-6", "方法六"],
+              ["method-7", "方法七"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className="anchor-chip"
+              onClick={() => goMethod(id)}
+            >
+              {label}
+            </button>
+          ))}
       </div>
-      {method === "gp" && <ModelScores ledger={ledger} preview={preview} view={view} />}
-      {method === "mantra" && <MantraScores ledger={ledger} view={view} />}
-      {method === "tech" && <TechScores {...forecastProps} />}
-      {method === "arima" && <ArimaScores {...forecastProps} />}
-      {method === "lstm" && <LstmScores {...forecastProps} />}
-      {method === "weekly" && <WeeklyScores weekly={weekly.data} view={view} />}
-      {method === "hht" && <HhtScores {...forecastProps} />}
-      <SnapshotsSection key={method} methodFilter={method} />
+      {(showAll || methodSel === "method-1") && (
+        <ModelScores ledger={ledger} preview={preview} view={view} />
+      )}
+      {(showAll || methodSel === "method-2") && (
+        <MantraScores ledger={ledger} view={view} />
+      )}
+      {(showAll || methodSel === "method-3") && (
+        <TechScores
+          methods={methods.data}
+          view={view}
+          indexQuote={ledger?.indexQuote ?? null}
+        />
+      )}
+      {(showAll || methodSel === "method-4") && (
+        <ArimaScores
+          methods={methods.data}
+          view={view}
+          indexQuote={ledger?.indexQuote ?? null}
+        />
+      )}
+      {(showAll || methodSel === "method-5") && (
+        <LstmScores
+          methods={methods.data}
+          view={view}
+          indexQuote={ledger?.indexQuote ?? null}
+        />
+      )}
+      {(showAll || methodSel === "method-6") && (
+        <WeeklyScores weekly={weekly.data} view={view} />
+      )}
+      {(showAll || methodSel === "method-7") && (
+        <HhtScores
+          methods={methods.data}
+          view={view}
+          indexQuote={ledger?.indexQuote ?? null}
+        />
+      )}
+      <SnapshotsSection
+        methodFilter={
+          methodSel === "method-1"
+            ? "gp"
+            : methodSel === "method-2"
+              ? "mantra"
+              : methodSel === "method-3"
+                ? "tech"
+                : methodSel === "method-4"
+                  ? "arima"
+                  : methodSel === "method-5"
+                    ? "lstm"
+                    : methodSel === "method-6"
+                      ? "weekly"
+                      : methodSel === "method-7"
+                        ? "hht"
+                        : null
+        }
+      />
     </div>
   );
 }
