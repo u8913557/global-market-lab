@@ -30,10 +30,6 @@ type Holding = z.infer<typeof holding>;
 type Trade = { id: number; account: string; symbol: string; name: string; side: string; shares: number; price: number; feeCents: number };
 type StoredHolding = Holding & { through: number; buyFeeCents: number };
 
-export function brokerageFeeCents(amount: number): number {
-  return Math.min(Math.round(amount * 100), Math.max(2000, Math.round(amount * 0.1425)));
-}
-
 export function personalSync(db: Database) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS synced_holdings (

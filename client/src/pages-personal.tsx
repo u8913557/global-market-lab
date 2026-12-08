@@ -165,97 +165,30 @@ function QuoteBar({
   );
 }
 
-// ---------------------------------------------------------------------------
-// 持股 page — the user's real brokerage holdings （帳號一 + 帳號二）
-// ---------------------------------------------------------------------------
+const accountSelect = (
+  value: string,
+  onChange: (v: string) => void,
+  label: string,
+) => (
+  <label className="mf-field">
+    <span>{label}</span>
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      aria-label={label}
+    >
+      <option value="帳號一">帳號一</option>
+      <option value="帳號二">帳號二</option>
+    </select>
+  </label>
+);
 
-// ---------------------------------------------------------------------------
-// 手動輸入 — the user's own quick-entry forms (added 2026-12-08):
-// (a) a dividend receipt quick form (symbol / per-unit / units /
-// ex-date / pay-date, with the gross and net amounts computed live
-// from optional deduction lines) written through addDividendRecord,
-// and (b) a real buy/sell trade form written through addRealTrade,
-// whose records adjust the holdings overview above and are listed
-// here with delete. The full notice-faithful dividend form stays in
-// the 股息入帳紀錄 card below.
-// ---------------------------------------------------------------------------
-
-function ManualInputCard({ trades }: { trades: RealTrade[] }) {
+function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   const queryClient = useQueryClient();
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Taipei",
   }).format(new Date());
-  const round2 = (v: number) => Math.round(v * 100) / 100;
-
-  // (a) Dividend quick form.
-  const [dSymbol, setDSymbol] = useState("");
-  const [dAccount, setDAccount] = useState("帳號一");
-  const [dPerUnit, setDPerUnit] = useState("");
-  const [dUnits, setDUnits] = useState("");
-  const [dExDate, setDExDate] = useState("");
-  const [dPayDate, setDPayDate] = useState("");
-  const [dTax, setDTax] = useState("0");
-  const [dNhi, setDNhi] = useState("0");
-  const [dFee, setDFee] = useState("0");
-  const [dError, setDError] = useState("");
-  const [dMsg, setDMsg] = useState("");
-  const dGross = (Number(dUnits) || 0) * (Number(dPerUnit) || 0);
-  const dNet =
-    dGross - (Number(dTax) || 0) - (Number(dNhi) || 0) - (Number(dFee) || 0);
-  const divMut = useMutation({
-    mutationFn: async () =>
-      await api.addDividendRecord({
-        symbol: dSymbol.trim(),
-        account: dAccount,
-        name: "",
-        currency: "台幣",
-        exDate: dExDate,
-        payDate: dPayDate,
-        units: Number(dUnits),
-        perUnit: Number(dPerUnit),
-        grossAmount: round2(dGross),
-        taxWithheld: Number(dTax) || 0,
-        nhiPremium: Number(dNhi) || 0,
-        unclaimed: 0,
-        fee: Number(dFee) || 0,
-        netAmount: round2(dNet),
-        paymentMethod: "",
-        bankAccount: "",
-        breakdown: [],
-        source: "持股頁手動輸入（快速）",
-        note: null,
-      }),
-    onSuccess: (r) => {
-      queryClient.invalidateQueries({ queryKey: ["dividend-records"] });
-      setDMsg(r.message);
-      setDError("");
-      setDSymbol("");
-      setDPerUnit("");
-      setDUnits("");
-      setDExDate("");
-      setDPayDate("");
-      setDTax("0");
-      setDNhi("0");
-      setDFee("0");
-    },
-    onError: () => setDError("新增失敗，請檢查各欄位內容後再試一次。"),
-  });
-  function submitDividend() {
-    if (!dSymbol.trim()) return setDError("請填代號（例如 00878）。");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dExDate)) return setDError("請選擇除息日。");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dPayDate))
-      return setDError("請選擇發放日。");
-    if (!(Number(dUnits) > 0)) return setDError("「股數」需大於 0。");
-    if (!(Number(dPerUnit) >= 0) || dPerUnit.trim() === "")
-      return setDError("「每單位配息」請填 0 以上的數字。");
-    if (dNet < 0)
-      return setDError("扣項（稅／保費／匯費）合計超過分配總額，實收為負，請檢查。");
-    setDError("");
-    setDMsg("");
-    divMut.mutate();
-  }
-
-  // (b) Buy/sell trade form.
+  const round2 = (value: number) => Math.round(value * 100) / 100;
   const [tAccount, setTAccount] = useState("帳號一");
   const [tSymbol, setTSymbol] = useState("");
   const [tName, setTName] = useState("");
@@ -269,8 +202,8 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
   const [tMsg, setTMsg] = useState("");
   const [confirmDelId, setConfirmDelId] = useState<number | null>(null);
   const gross = Math.max(0, round2((Number(tShares) || 0) * (Number(tPrice) || 0)));
-  const estimatedFee = Math.min(Math.round(gross * 100), Math.max(2000, Math.round(gross * 0.1425))) / 100;
-  const fee = tFee === "" ? estimatedFee : Number(tFee);
+  const fee = Number(tFee);
+  const displayedGross = Math.round(gross);
   const tradeMut = useMutation({
     mutationFn: async () =>
       await api.addRealTrade({
@@ -318,227 +251,105 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
     tradeMut.mutate();
   }
 
-  const accountSelect = (
-    value: string,
-    onChange: (v: string) => void,
-    label: string,
-  ) => (
-    <label className="mf-field">
-      <span>{label}</span>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        aria-label={label}
-      >
-        <option value="帳號一">帳號一</option>
-        <option value="帳號二">帳號二</option>
-      </select>
-    </label>
-  );
-
   return (
-    <section className="card" aria-label="手動輸入">
-      <h2>
-        手動輸入{" "}
-        <span className="mode-badge real">持有・自行記錄</span>
-        <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
-      </h2>
-      <div className="manual-grid">
-        <div>
-          <h3>股息入帳・快速新增</h3>
-          <div className="mf-grid">
-            <label className="mf-field">
-              <span>代號</span>
-              <input
-                {...FIELDS.addDividendRecord.symbol}
-                value={dSymbol}
-                onChange={(e) => setDSymbol(e.target.value)}
-                placeholder="00878"
-              />
-            </label>
-            {accountSelect(dAccount, setDAccount, "帳戶（股息）")}
-            <label className="mf-field">
-              <span>每單位配息（元）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.perUnit}
-                value={dPerUnit}
-                onChange={(e) => setDPerUnit(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>股數（持有單位）</span>
-              <input
-                inputMode="numeric"
-                {...FIELDS.addDividendRecord.units}
-                value={dUnits}
-                onChange={(e) => setDUnits(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>除息日</span>
-              <input
-                {...FIELDS.addDividendRecord.exDate}
-                type="date"
-                value={dExDate}
-                onChange={(e) => setDExDate(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>發放日</span>
-              <input
-                {...FIELDS.addDividendRecord.payDate}
-                type="date"
-                value={dPayDate}
-                onChange={(e) => setDPayDate(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>扣繳稅額（可 0）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.taxWithheld}
-                value={dTax}
-                onChange={(e) => setDTax(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>二代健保補充保費（可 0）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.nhiPremium}
-                value={dNhi}
-                onChange={(e) => setDNhi(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>匯費（可 0）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.fee}
-                value={dFee}
-                onChange={(e) => setDFee(e.target.value)}
-              />
-            </label>
-          </div>
-          <p className="mf-computed">
-            分配總額 NT${fmtInt(round2(dGross))}・實收 NT$
-            {fmtInt(round2(dNet))}
-          </p>
-          {dError && (
-            <p className="sub" style={{ color: "var(--down)" }}>
-              {dError}
-            </p>
-          )}
-          {dMsg && <p className="sub">{dMsg}</p>}
-          <button
-            type="button"
-            className="refresh-btn"
-            onClick={submitDividend}
-            disabled={divMut.isPending}
-          >
-            {divMut.isPending ? "新增中…" : "新增股息入帳"}
-          </button>
-        </div>
-        <div>
-          <h3>買進／賣出交易</h3>
-          <div className="seg segwrap compact" role="group" aria-label="買賣別">
-            <button
-              type="button"
-              className={tSide === "buy" ? "on" : ""}
-              aria-pressed={tSide === "buy"}
-              onClick={() => setTSide("buy")}
-            >
-              買進
-            </button>
-            <button
-              type="button"
-              className={tSide === "sell" ? "on" : ""}
-              aria-pressed={tSide === "sell"}
-              onClick={() => setTSide("sell")}
-            >
-              賣出
-            </button>
-          </div>
-          <div className="mf-grid" style={{ marginTop: 10 }}>
-            {accountSelect(tAccount, setTAccount, "帳戶（交易）")}
-            <label className="mf-field">
-              <span>代號</span>
-              <input
-                {...FIELDS.addRealTrade.symbol}
-                value={tSymbol}
-                onChange={(e) => setTSymbol(e.target.value)}
-                placeholder="0050"
-              />
-            </label>
-            <label className="mf-field">
-              <span>名稱（可空）</span>
-              <input
-                {...FIELDS.addRealTrade.name}
-                value={tName}
-                onChange={(e) => setTName(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>股數</span>
-              <input
-                inputMode="numeric"
-                {...FIELDS.addRealTrade.shares}
-                value={tShares}
-                onChange={(e) => setTShares(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>價格（元）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addRealTrade.price}
-                value={tPrice}
-                onChange={(e) => setTPrice(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>日期</span>
-              <input
-                {...FIELDS.addRealTrade.date}
-                type="date"
-                value={tDate}
-                onChange={(e) => setTDate(e.target.value)}
-              />
-            </label>
-            <label className="mf-field">
-              <span>備註（可空）</span>
-              <input
-                {...FIELDS.addRealTrade.note}
-                value={tNote}
-                onChange={(e) => setTNote(e.target.value)}
-              />
-            </label>
-          </div>
-          <label>手續費（元，可依交割單調整）
-            <input type="number" min="0" step="0.01" placeholder={estimatedFee.toFixed(2)}
-              value={tFee} onChange={event => setTFee(event.target.value)} />
-          </label>
-          <p className="mf-computed">
-            成交 NT${fmtPrice(gross)}・手續費 NT${fmtPrice(fee)}・
-            {tSide === "buy" ? "應付" : "淨收入"} NT${fmtPrice(tSide === "buy" ? gross + fee : gross - fee)}
-          </p>
-          {tError && (
-            <p className="sub" style={{ color: "var(--down)" }}>
-              {tError}
-            </p>
-          )}
-          {tMsg && <p className="sub">{tMsg}</p>}
-          <button
-            type="button"
-            className="refresh-btn"
-            onClick={submitTrade}
-            disabled={tradeMut.isPending || !Number.isFinite(fee) || fee < 0}
-          >
-            {tradeMut.isPending ? "記錄中…" : "記錄這筆交易"}
-          </button>
-        </div>
+    <section className="card" aria-label="股票交易">
+      <h2>股票交易</h2>
+      <h3>記錄買進／賣出</h3>
+      <div className="seg segwrap compact" role="group" aria-label="買賣別">
+        <button
+          type="button"
+          className={tSide === "buy" ? "on" : ""}
+          aria-pressed={tSide === "buy"}
+          onClick={() => setTSide("buy")}
+        >
+          買進
+        </button>
+        <button
+          type="button"
+          className={tSide === "sell" ? "on" : ""}
+          aria-pressed={tSide === "sell"}
+          onClick={() => setTSide("sell")}
+        >
+          賣出
+        </button>
       </div>
+      <div className="mf-grid" style={{ marginTop: 10 }}>
+        {accountSelect(tAccount, setTAccount, "帳戶（交易）")}
+        <label className="mf-field">
+          <span>代號</span>
+          <input
+            {...FIELDS.addRealTrade.symbol}
+            value={tSymbol}
+            onChange={(e) => setTSymbol(e.target.value)}
+            placeholder="0050"
+          />
+        </label>
+        <label className="mf-field">
+          <span>名稱（可空）</span>
+          <input
+            {...FIELDS.addRealTrade.name}
+            value={tName}
+            onChange={(e) => setTName(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>股數</span>
+          <input
+            inputMode="numeric"
+            {...FIELDS.addRealTrade.shares}
+            value={tShares}
+            onChange={(e) => setTShares(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>價格（元）</span>
+          <input
+            inputMode="decimal"
+            {...FIELDS.addRealTrade.price}
+            value={tPrice}
+            onChange={(e) => setTPrice(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>日期</span>
+          <input
+            {...FIELDS.addRealTrade.date}
+            type="date"
+            value={tDate}
+            onChange={(e) => setTDate(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>備註（可空）</span>
+          <input
+            {...FIELDS.addRealTrade.note}
+            value={tNote}
+            onChange={(e) => setTNote(e.target.value)}
+          />
+        </label>
+      </div>
+      <label className="mf-field">手續費（元，留白為 0）
+        <input type="number" min="0" step="0.01" placeholder="0"
+          value={tFee} onChange={event => setTFee(event.target.value)} />
+      </label>
+      <p className="mf-computed">
+        成交 NT${fmtInt(displayedGross)}・手續費 NT${fmtPrice(fee)}・
+        {tSide === "buy" ? "應付" : "淨收入"} NT${fmtPrice(displayedGross + (tSide === "buy" ? fee : -fee))}
+      </p>
+      {tError && (
+        <p className="sub" style={{ color: "var(--down)" }}>
+          {tError}
+        </p>
+      )}
+      {tMsg && <p className="sub">{tMsg}</p>}
+      <button
+        type="button"
+        className="refresh-btn"
+        onClick={submitTrade}
+        disabled={tradeMut.isPending || !Number.isFinite(fee) || fee < 0}
+      >
+        {tradeMut.isPending ? "記錄中…" : "記錄這筆交易"}
+      </button>
       <h3 style={{ marginTop: 20 }}>我的交易紀錄</h3>
       {trades.length === 0 ? (
         <p className="sub">
@@ -579,7 +390,7 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
                 <td className="num">{fmtPrice(t.price)}</td>
                 <td className="num">{fmtInt(t.amount)}</td>
                 <td className="num">{fmtPrice(t.feeCents / 100)}</td>
-                <td className="num">{fmtPrice(t.amount + (t.side === "buy" ? 1 : -1) * t.feeCents / 100)}</td>
+                <td className="num">{fmtPrice(Math.round(t.amount) + (t.side === "buy" ? 1 : -1) * t.feeCents / 100)}</td>
                 <td className="num">{t.realizedPnl == null ? "—" : fmtPrice(t.realizedPnl)}</td>
                 <td>
                   {confirmDelId === t.id ? (
@@ -643,7 +454,7 @@ export function HoldingsPage({
     return map;
   }, [ledger]);
 
-  // The user's manually entered real trades （手動輸入 card below):
+  // The user's manually entered real trades (股票交易 card below):
   // applied on top of the screenshot positions, per account.
   const tradesQ = useQuery({
     queryKey: ["real-trades"],
@@ -1198,7 +1009,7 @@ export function HoldingsPage({
 
       {/* Manual entry — the user's own quick forms (dividend
           quick-add + real buy/sell trades) and the trade list. */}
-      <ManualInputCard trades={realTrades} />
+      <StockTradesCard trades={realTrades} />
 
       {/* Real dividend receipts — the user's own distribution
           notices, recorded verbatim (see dividends.tsx). Lives on

@@ -26,7 +26,6 @@
 // long-only, no day trading (server-enforced).
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./runtime";
-import { brokerageFeeCents } from "./personal-sync";
 import { gt } from "drizzle-orm";
 import {
 and,
@@ -20952,7 +20951,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const account = brokerAccountLabel(args.account);
       const amount = round2(args.shares * args.price);
-      const feeCents = args.feeCents ?? brokerageFeeCents(amount);
+      const feeCents = args.feeCents ?? 0;
       const error = db.transaction((tx) => {
         const later = tx.select().from(schema.realTrades)
           .where(and(eq(schema.realTrades.symbol, args.symbol), gt(schema.realTrades.date, args.date)))

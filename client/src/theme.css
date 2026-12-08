@@ -776,16 +776,9 @@ table.hold.mkt td:first-child { min-width: 150px; }
 .params-log li { margin-bottom: 9px; }
 .params-log .log-note { display: block; color: var(--dim); font-size: 12.5px; }
 
-/* ---------- Manual input card （持股・手動輸入） ---------- */
-.manual-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 22px;
-  margin-top: 10px;
-}
-@media (max-width: 720px) {
-  .manual-grid { grid-template-columns: 1fr; }
-}
+/* ---------- Stock trade and dividend forms ---------- */
+.dividend-notice-details { margin-top: 12px; }
+.dividend-notice-details > summary { cursor: pointer; width: fit-content; }
 .mf-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
