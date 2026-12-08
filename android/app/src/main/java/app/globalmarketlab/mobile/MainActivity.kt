@@ -228,26 +228,45 @@ class MainActivity : Activity() {
     }
 
     private fun holdings() {
-        action("新增持股") { editHolding(null) }
-        action("股息入帳紀錄") { open(Page.DIVIDENDS) }
-        val holdings = store.holdings()
-        if (holdings.isEmpty()) card("尚無持股") { addView(label("新增持股後，已下載的收盤行情可離線查看。", 15, muted)) }
-        for (holding in holdings) {
-            val quote = store.quote(holding.code)
-            card("${holding.code}  ${holding.name}") {
-                addView(label(holding.account, 14, muted))
-                addView(label("${fmt(holding.shares)} 股 · 均價 ${fmt(holding.averageCost)}", 16))
-                if (quote != null) {
-                    val value = quote.close * holding.shares
-                    addView(label("收盤 ${fmt(quote.close)} · 市值 ${fmt(value)}", 15))
-                    addView(label("${quote.date} · 未實現損益 ${fmt(value - holding.averageCost * holding.shares)}", 14, muted))
+        heading("我的持有總覽")
+        val actions = LinearLayout(this)
+        actions.addView(control("新增持股", true) { editHolding(null) },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(control("股息入帳紀錄") { open(Page.DIVIDENDS) },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        body.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        val positions = store.holdings()
+        if (positions.isEmpty()) card("尚無持股") {
+            addView(label("新增持股後，已下載的收盤行情可離線查看。", 15, muted))
+        }
+        for (account in accounts) {
+            val holdings = positions.filter { it.account == account }
+            if (holdings.isEmpty()) continue
+            val rows = holdings.map { it to store.quote(it.code) }
+            val priced = rows.filter { it.second != null }
+            val marketValue = priced.sumOf { (holding, quote) -> holding.shares * requireNotNull(quote).close }
+            val gain = priced.sumOf { (holding, quote) ->
+                holding.shares * (requireNotNull(quote).close - holding.averageCost)
+            }
+            val coverage = "已取得行情 ${priced.size}/${holdings.size} 檔"
+            card("$account · ${holdings.size} 檔") {
+                metricRow(this, metric("總市值", if (priced.isNotEmpty()) fmt(marketValue) else null, coverage),
+                    metric("未實現損益", if (priced.isNotEmpty()) signed(gain) else null, null, trendColor(gain)))
+                rows.forEach { (holding, quote) ->
+                    val position = "${fmt(holding.shares)} 股 · 均價 ${fmt(holding.averageCost)}"
+                    val detail = if (quote == null) position else {
+                        val stockGain = holding.shares * (quote.close - holding.averageCost)
+                        "$position\n${quote.date} · 損益 ${signed(stockGain)}"
+                    }
+                    stockRow(this, WatchSymbol(holding.code, holding.name), quote?.let { fmt(it.close) } ?: "—",
+                        quote?.changePct?.let(::pct), trendColor(quote?.changePct),
+                        detail,
+                        trailing = control("編輯") { editHolding(holding) },
+                    )
                 }
-                addView(Button(this@MainActivity).apply { text = "編輯"; setOnClickListener { editHolding(holding) } })
             }
         }
     }
-
-
 
     private fun watchlist() {
         heading("觀察名單")
