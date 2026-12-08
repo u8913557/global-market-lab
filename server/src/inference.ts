@@ -9,6 +9,7 @@ const messagesResponse = z.object({
 const codexResponse = z.object({ text: z.string().min(1) });
 const providers = z.enum(["off", "openai", "claude", "local", "codex"]);
 const openAiBase = "https://api.openai.com/v1";
+const cloudModels = { openai: "gpt-6.2-sol", claude: "claude-haiku-5-5" };
 
 function endpoint(base: string, path: string, allowHttp = false): URL {
   const url = new URL(base);
@@ -22,16 +23,17 @@ function endpoint(base: string, path: string, allowHttp = false): URL {
 
 export const inference: Ctx["inference"] = {
   async complete(prompt, { schema, timeout_secs = 90 }) {
-    const model = process.env.AI_MODEL?.trim();
+    const configuredModel = process.env.AI_MODEL?.trim();
     const explicit = process.env.AI_PROVIDER?.trim();
     const customBase = process.env.AI_BASE_URL?.trim();
     const legacy = explicit ? "" : process.env.AI_API_KEY?.trim();
-    const implicit = !model ? "off" : customBase && customBase.replace(/\/+$/, "") !== openAiBase ? "local" : "openai";
+    const implicit = !configuredModel ? "off" : customBase && customBase.replace(/\/+$/, "") !== openAiBase ? "local" : "openai";
     const provider = providers.safeParse(explicit || implicit);
     if (!provider.success) throw new Error("AI_PROVIDER must be off, openai, claude, local, or codex.");
     const selected = provider.data;
     if (selected === "off") throw new Error("AI inference is disabled. Set AI_PROVIDER to enable it.");
-    if (!model && selected !== "codex") throw new Error("AI_MODEL is required for this provider.");
+    const model = configuredModel || (selected === "openai" || selected === "claude" ? cloudModels[selected] : undefined);
+    if (!model && selected === "local") throw new Error("AI_MODEL is required for a local model.");
 
     const seconds = Number(process.env.AI_TIMEOUT_SECONDS?.trim() || timeout_secs);
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > 240) {

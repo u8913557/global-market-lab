@@ -63,8 +63,8 @@ docker compose ps
 
 | `AI_PROVIDER` | 設定 |
 | --- | --- |
-| `openai` | 設定 `OPENAI_API_KEY` 與支援 Chat Completions JSON 模式的 `AI_MODEL`。使用 OpenAI API 帳戶。 |
-| `claude` | 設定 `ANTHROPIC_API_KEY` 與 Claude Console 提供的 `AI_MODEL`。使用 Claude Messages API。 |
+| `openai` | 設定 `OPENAI_API_KEY`。`AI_MODEL` 留空時使用 `gpt-6.2-sol`，也可指定支援 Chat Completions JSON 模式的模型。 |
+| `claude` | 設定 `ANTHROPIC_API_KEY`。`AI_MODEL` 留空時使用 `claude-haiku-5-5`，也可指定其他 Claude API 模型。 |
 | `local` | 設定 `AI_BASE_URL` 與本機模型伺服器提供的 `AI_MODEL`。有設定伺服器驗證時填入 `LOCAL_LLM_API_KEY`。 |
 | `codex` | 透過下方的 Codex CLI 橋接服務使用 ChatGPT 登入。`AI_MODEL` 可留空以沿用 CLI 預設模型。 |
 | `off` | 停用推論。 |
