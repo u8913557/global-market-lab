@@ -58,7 +58,7 @@ class MainActivity : Activity() {
 
     private enum class Page(val title: String) {
         TODAY("今日"), HOLDINGS("持股"), WATCH("觀察名單"), FOCUS("專注"), RANK("排行"),
-        SECTORS("板塊"), CALENDAR("行事曆"),
+        SECTORS("板塊"), CALENDAR("行事曆"), SCORES("成績"),
         REPORT("日報"), BACKTEST("回測"), PAPER("模擬交易"), DIVIDENDS("股息"),
         SYNC("同步"), BACKUP("備份"), SETTINGS("設定"),
     }
@@ -154,6 +154,7 @@ class MainActivity : Activity() {
             Page.RANK -> ranking()
             Page.SECTORS -> sectors()
             Page.CALENDAR -> calendar()
+            Page.SCORES -> scores()
             Page.DIVIDENDS -> dividends()
             Page.REPORT -> reports()
             Page.BACKTEST -> backtests()
@@ -405,6 +406,33 @@ class MainActivity : Activity() {
             }
         }
         if (calendarLimit < ordered.size) action("顯示更多日期") { calendarLimit += 30; render() }
+    }
+
+    private fun scores() {
+        val summary = WeeklyExpectation.summarize(store.bars())
+        heading("成績", summary?.let { "基準收盤 ${it.asOf} · 目標週 ${it.targetFriday}" })
+        action("下載成績所需日線") {
+            runTask("正在下載 14 個月的加權指數日線…") {
+                val month = YearMonth.from(taipeiToday())
+                MarketSync.loadIndex(store, month.minusMonths(13), month)
+                "加權指數日線已更新。"
+            }
+        }
+        card("方法六・週期望值預測") {
+            addView(label("本機試算與歷史回測 · 持平帶 ±0.3%", 14, muted))
+            if (summary == null) addView(label("至少需要 130 個交易日的本機日線。", 15, primaryText))
+        }
+        summary?.scores?.forEach { score ->
+            val expected = score.expectedPct
+            card("${score.sessions} 個交易日") {
+                metricRow(this, metric("預期週漲跌", expected?.let(::pct),
+                    expected?.let { WeeklyExpectation.call(it).label }, trendColor(expected)),
+                    metric("三向命中率", score.correctRate?.let { "${fmt(it)}%" }, "${score.weeksTested} 週回測"))
+                if (score.observations > 0) addView(label("期望值取最近 ${score.observations} 筆週變動", 13, muted))
+                fun rate(value: Double?) = value?.let { "${fmt(it)}%" } ?: "—"
+                addView(label("方向命中 ${rate(score.directionRate)} · 固定看漲 ${rate(score.alwaysUpRate)} · 沿用前週 ${rate(score.previousWeekRate)}", 13, muted))
+            }
+        }
     }
 
     private fun toggle(first: String, second: String, isFirst: Boolean, select: (Boolean) -> Unit) {
