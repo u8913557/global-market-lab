@@ -39,6 +39,7 @@ async function invoke(name: keyof typeof Actions, args: unknown) {
   const ctx: Ctx = {
     db: <T extends Record<string, unknown>>() => db as unknown as BunSQLiteDatabase<T>,
     inference,
+    personal: sync,
     invalidateQueries: () => { invalidate = true; },
   };
   // The selected handler and schema come from the same registry entry.

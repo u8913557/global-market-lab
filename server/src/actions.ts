@@ -26,6 +26,8 @@
 // long-only, no day trading (server-enforced).
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./runtime";
+import { brokerageFeeCents } from "./personal-sync";
+import { gt } from "drizzle-orm";
 import {
 and,
 asc,
@@ -20883,6 +20885,10 @@ export const Actions = {
     request: z.object({}),
     response: z.object({
       ok: z.boolean(),
+      positions: z.array(z.object({
+        account: z.string(), code: z.string(), name: z.string(), shares: z.number(),
+        averageCost: z.number(), buyFeeCents: z.number(), revision: z.string(), checkpoint: z.boolean(),
+      })),
       trades: z.array(
         z.object({
           id: z.number(),
@@ -20894,6 +20900,8 @@ export const Actions = {
           shares: z.number(),
           price: z.number(),
           amount: z.number(),
+          feeCents: z.number(),
+          realizedPnl: z.number().nullable(),
           note: z.string().nullable(),
         }),
       ),
@@ -20906,6 +20914,7 @@ export const Actions = {
         .orderBy(desc(schema.realTrades.date), desc(schema.realTrades.id));
       return {
         ok: true,
+        positions: ctx.personal.positionSnapshot(),
         trades: rows.map((r) => ({
           id: r.id,
           date: r.date,
@@ -20916,6 +20925,8 @@ export const Actions = {
           shares: r.shares,
           price: r.price,
           amount: r.amount,
+          feeCents: r.feeCents,
+          realizedPnl: r.realizedPnl,
           note: r.note,
         })),
       };
@@ -20927,28 +20938,49 @@ export const Actions = {
       "Records one real buy/sell trade the user enters on the 持股 page (account, symbol, side, shares, price, date). The holdings overview applies it on top of the opening portfolio position for that account: buys add shares and re-weight the average cost, sells remove shares at the running average. This is the user's real money record — separate from the mantra paper ledger and the sim accounts.",
     request: z.object({
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      account: z.string().trim().min(1).max(20),
-      symbol: z.string().trim().min(1).max(10),
+      account: z.string().trim().refine(value => ["帳號一", "帳號二", "主要帳戶", "第二帳戶"].includes(value)),
+      symbol: z.string().trim().toUpperCase().regex(/^[0-9][0-9A-Z]{3,9}$/),
       name: z.string().trim().max(40),
       side: z.enum(["buy", "sell"]),
       shares: z.number().int().positive().max(100000000),
       price: z.number().positive().max(1000000),
+      feeCents: z.number().int().nonnegative().max(1e12).optional(),
       note: z.string().trim().max(300).nullable(),
     }),
     response: dividendWriteResponse,
     async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
       const db = ctx.db<typeof schema>();
-      await db.insert(schema.realTrades).values({
+      const account = brokerAccountLabel(args.account);
+      const amount = round2(args.shares * args.price);
+      const feeCents = args.feeCents ?? brokerageFeeCents(amount);
+      const error = db.transaction((tx) => {
+        const later = tx.select().from(schema.realTrades)
+          .where(and(eq(schema.realTrades.symbol, args.symbol), gt(schema.realTrades.date, args.date)))
+          .all().some(row => brokerAccountLabel(row.account) === account);
+        if (later) return "這檔持股已有較晚的交易，請依成交日期順序記錄。";
+        const holding = ctx.personal.positionSnapshot()
+          .find(row => row.account === account && row.code === args.symbol);
+        if (args.side === "sell" && (!holding || args.shares > holding.shares)) return "賣出股數超過目前持有股數。";
+        if (args.side === "sell" && feeCents > Math.round(amount * 100)) return "賣出手續費超過成交金額。";
+        const released = holding && args.side === "sell"
+          ? holding.buyFeeCents - Math.round(holding.buyFeeCents * ((holding.shares - args.shares) / holding.shares)) : 0;
+        tx.insert(schema.realTrades).values({
         date: args.date,
-        account: brokerAccountLabel(args.account),
+        account,
         symbol: args.symbol,
         name: args.name || (NAME_BY_SYMBOL.get(args.symbol) ?? ""),
         side: args.side,
         shares: args.shares,
         price: args.price,
-        amount: Math.round(args.shares * args.price * 100) / 100,
+        amount,
+        feeCents,
+        realizedPnl: args.side === "sell" && holding
+          ? round2(amount - feeCents / 100 - args.shares * holding.averageCost - released / 100) : null,
         note: args.note && args.note.length > 0 ? args.note : null,
-      });
+        }).run();
+        return null;
+      }, { behavior: "immediate" });
+      if (error) return { ok: false, message: error };
       ctx.invalidateQueries();
       return {
         ok: true,
@@ -20969,8 +21001,16 @@ export const Actions = {
         .from(schema.realTrades)
         .where(eq(schema.realTrades.id, args.id))
         .limit(1);
-      if (existing.length === 0) {
+      const trade = existing[0];
+      if (!trade) {
         return { ok: false, message: "找不到這筆交易紀錄，未刪除。" };
+      }
+      const account = brokerAccountLabel(trade.account);
+      const later = db.select().from(schema.realTrades)
+        .where(and(eq(schema.realTrades.symbol, trade.symbol), gt(schema.realTrades.id, trade.id)))
+        .all().some(row => brokerAccountLabel(row.account) === account);
+      if (trade.id <= ctx.personal.checkpointThrough(account, trade.symbol) || later) {
+        return { ok: false, message: "這筆交易已計入持股結存，或已有後續交易。請先移除後續交易。" };
       }
       await db
         .delete(schema.realTrades)

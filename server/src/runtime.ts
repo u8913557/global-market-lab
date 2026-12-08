@@ -1,11 +1,13 @@
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
+import type { personalSync } from "./personal-sync";
 
 export { z };
 
 export interface Ctx {
   db<T extends Record<string, unknown>>(): BunSQLiteDatabase<T>;
   invalidateQueries(): void;
+  personal: Pick<ReturnType<typeof personalSync>, "positionSnapshot" | "checkpointThrough">;
   inference: {
     complete<S extends z.ZodType>(
       prompt: string,

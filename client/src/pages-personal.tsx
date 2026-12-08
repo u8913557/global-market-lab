@@ -48,7 +48,7 @@ type Quote = Ledger["quotes"][number];
 type RealTrade = ApiResponse<typeof api, "getRealTrades">["trades"][number];
 type SyncedHolding = {
   account: string; code: string; name: string; shares: number; averageCost: number;
-  revision: string; checkpoint: boolean;
+  revision: string; checkpoint: boolean; buyFeeCents: number;
 };
 
 async function readSyncedHoldings(): Promise<SyncedHolding[]> {
@@ -262,11 +262,15 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
   const [tSide, setTSide] = useState<"buy" | "sell">("buy");
   const [tShares, setTShares] = useState("");
   const [tPrice, setTPrice] = useState("");
+  const [tFee, setTFee] = useState("");
   const [tDate, setTDate] = useState(today);
   const [tNote, setTNote] = useState("");
   const [tError, setTError] = useState("");
   const [tMsg, setTMsg] = useState("");
   const [confirmDelId, setConfirmDelId] = useState<number | null>(null);
+  const gross = Math.max(0, round2((Number(tShares) || 0) * (Number(tPrice) || 0)));
+  const estimatedFee = Math.min(Math.round(gross * 100), Math.max(2000, Math.round(gross * 0.1425))) / 100;
+  const fee = tFee === "" ? estimatedFee : Number(tFee);
   const tradeMut = useMutation({
     mutationFn: async () =>
       await api.addRealTrade({
@@ -277,9 +281,11 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
         side: tSide,
         shares: Number(tShares),
         price: Number(tPrice),
+        feeCents: tFee === "" ? undefined : Math.round(fee * 100),
         note: tNote.trim() ? tNote.trim() : null,
       }),
     onSuccess: (r) => {
+      if (!r.ok) { setTError(r.message); return; }
       queryClient.invalidateQueries({ queryKey: ["real-trades"] });
       setTMsg(r.message);
       setTError("");
@@ -287,13 +293,15 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
       setTName("");
       setTShares("");
       setTPrice("");
+      setTFee("");
       setTNote("");
     },
     onError: () => setTError("新增失敗，請檢查各欄位內容後再試一次。"),
   });
   const delMut = useMutation({
     mutationFn: async (id: number) => await api.deleteRealTrade({ id }),
-    onSuccess: () => {
+    onSuccess: (r) => {
+      if (!r.ok) setTError(r.message);
       queryClient.invalidateQueries({ queryKey: ["real-trades"] });
       setConfirmDelId(null);
     },
@@ -507,10 +515,13 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
               />
             </label>
           </div>
+          <label>手續費（元，可依交割單調整）
+            <input type="number" min="0" step="0.01" placeholder={estimatedFee.toFixed(2)}
+              value={tFee} onChange={event => setTFee(event.target.value)} />
+          </label>
           <p className="mf-computed">
-            交易金額 NT$
-            {fmtInt(round2((Number(tShares) || 0) * (Number(tPrice) || 0)))}
-            （手續費未計）
+            成交 NT${fmtPrice(gross)}・手續費 NT${fmtPrice(fee)}・
+            {tSide === "buy" ? "應付" : "淨收入"} NT${fmtPrice(tSide === "buy" ? gross + fee : gross - fee)}
           </p>
           {tError && (
             <p className="sub" style={{ color: "var(--down)" }}>
@@ -522,7 +533,7 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
             type="button"
             className="refresh-btn"
             onClick={submitTrade}
-            disabled={tradeMut.isPending}
+            disabled={tradeMut.isPending || !Number.isFinite(fee) || fee < 0}
           >
             {tradeMut.isPending ? "記錄中…" : "記錄這筆交易"}
           </button>
@@ -543,7 +554,10 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
               <th>買賣</th>
               <th>股數</th>
               <th>價格</th>
-              <th>金額</th>
+              <th>成交金額</th>
+              <th>手續費</th>
+              <th>應付／淨收入</th>
+              <th>已實現損益</th>
               <th></th>
             </tr>
           </thead>
@@ -564,6 +578,9 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
                 <td className="num">{fmtInt(t.shares)}</td>
                 <td className="num">{fmtPrice(t.price)}</td>
                 <td className="num">{fmtInt(t.amount)}</td>
+                <td className="num">{fmtPrice(t.feeCents / 100)}</td>
+                <td className="num">{fmtPrice(t.amount + (t.side === "buy" ? 1 : -1) * t.feeCents / 100)}</td>
+                <td className="num">{t.realizedPnl == null ? "—" : fmtPrice(t.realizedPnl)}</td>
                 <td>
                   {confirmDelId === t.id ? (
                     <>
@@ -632,21 +649,17 @@ export function HoldingsPage({
     queryKey: ["real-trades"],
     queryFn: () => api.getRealTrades({}),
     staleTime: 60 * 1000,
-  });
-  const realTrades = tradesQ.data?.trades ?? [];
-  const syncedQ = useQuery({
-    queryKey: ["synced-holdings"],
-    queryFn: readSyncedHoldings,
     refetchInterval: 30_000,
   });
-  const syncedHoldings = syncedQ.data ?? [];
+  const realTrades = tradesQ.data?.trades ?? [];
+  const syncedHoldings = tradesQ.data?.positions ?? [];
   const syncedFor = (account: string, code: string) =>
-    syncedHoldings.find(row => row.account === account && row.code === code && row.checkpoint);
+    syncedHoldings.find(row => row.account === account && row.code === code);
   const positionFor = (account: string, code: string, shares: number, cost: number) => {
     const synced = syncedFor(account, code);
     return synced
-      ? { shares: synced.shares, avgCost: synced.averageCost }
-      : adjustPosition(shares, cost, tradesFor(account, code));
+      ? { shares: synced.shares, avgCost: synced.averageCost, fees: synced.buyFeeCents / 100 }
+      : { ...adjustPosition(shares, cost, tradesFor(account, code)), fees: 0 };
   };
   const tradesFor = (account: string, symbol: string) =>
     realTrades.filter((t) => t.account === account && t.symbol === symbol);
@@ -672,7 +685,7 @@ export function HoldingsPage({
     );
     const shares = adj.shares;
     const avgCost = adj.avgCost;
-    const cost = shares * avgCost;
+    const cost = shares * avgCost + adj.fees;
     const mv = q?.latest != null ? shares * q.latest : null;
     const pnl = mv != null ? mv - cost : null;
     const pnlPct = pnl != null && cost > 0 ? (pnl / cost) * 100 : null;
@@ -707,7 +720,7 @@ export function HoldingsPage({
   const extraTwRows = extraTwSymbols.map((sym) => {
     const q = quotesBySymbol.get(sym);
     const adj = positionFor("帳號一", sym, 0, 0);
-    const cost = adj.shares * adj.avgCost;
+    const cost = adj.shares * adj.avgCost + adj.fees;
     const mv = q?.latest != null ? adj.shares * q.latest : null;
     const pnl = mv != null ? mv - cost : null;
     return {
@@ -780,7 +793,7 @@ export function HoldingsPage({
         real.shares,
         real.avgCost,
       );
-      const cost = adj.shares * adj.avgCost;
+      const cost = adj.shares * adj.avgCost + adj.fees;
       const mv = q?.latest != null ? adj.shares * q.latest : null;
       const pnl = mv != null ? mv - cost : null;
       const pnlPct = pnl != null && cost > 0 ? (pnl / cost) * 100 : null;
@@ -814,7 +827,7 @@ export function HoldingsPage({
       const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === sym);
       const q = quotesBySymbol.get(sym);
       const adj = positionFor("帳號二", sym, 0, 0);
-      const cost = adj.shares * adj.avgCost;
+    const cost = adj.shares * adj.avgCost + adj.fees;
       const mv = q?.latest != null ? adj.shares * q.latest : null;
       const pnl = mv != null ? mv - cost : null;
       return {
@@ -887,7 +900,7 @@ export function HoldingsPage({
       body: JSON.stringify({ holdings: changes, dividends: [], deletedDividends: [] }),
     });
     if (!response.ok) throw new Error("同步失敗，請確認已設定 APP_PASSWORD，並重新整理後再試。");
-    await syncedQ.refetch();
+    await tradesQ.refetch();
   }
   const publishPositions = useMutation({ mutationFn: publishOpeningPositions });
 
@@ -990,10 +1003,13 @@ export function HoldingsPage({
               </div>
               <div className="note">
                 {allQuoted
-                  ? `總市值 − 總成本 NT$${fmtInt(twFullCost)}・${fmtPct(totalPnlPct)}`
+                  ? `總市值 − 含手續費總成本 NT$${fmtInt(twFullCost)}・${fmtPct(totalPnlPct)}`
                   : totalPnl != null
-                    ? `已取得 ${quotedCount} 檔市值 − 其成本 NT$${fmtInt(quotedCost)}・${fmtPct(totalPnlPct)}（缺 ${missingCount} 檔未計入）`
-                    : `總市值 − 總成本 NT$${fmtInt(twFullCost)}・${fmtPct(totalPnlPct)}`}
+                    ? `已報價部位損益率 ${fmtPct(totalPnlPct)}（缺 ${missingCount} 檔未計入）`
+                    : `含手續費總成本 NT$${fmtInt(twFullCost)}`}
+                {!allQuoted && totalPnl != null && (
+                  <div>{`含手續費總成本 NT$${fmtInt(twFullCost)}`}</div>
+                )}
               </div>
             </div>
             <div>
@@ -1121,10 +1137,10 @@ export function HoldingsPage({
               </div>
             </div>
             <div className="pf-box">
-              <div className="lab">帳號二總成本（元）</div>
+              <div className="lab">帳號二總成本（含買進手續費）</div>
               <div className="val num">{fmtInt(account2FullCost)}</div>
               <div className="note">
-                {account2Holdings.length} 檔合計 {fmtInt(account2TotalShares)} 股・股數 × 各自平均成本
+                {account2Holdings.length} 檔合計 {fmtInt(account2TotalShares)} 股
               </div>
             </div>
           </div>

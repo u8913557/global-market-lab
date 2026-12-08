@@ -756,9 +756,10 @@ export const realTrades = sqliteTable("real_trades", {
   side: text("side", { enum: ["buy", "sell"] }).notNull(),
   shares: integer("shares").notNull(),
   price: real("price").notNull(),
-  // shares x price, as entered (fees are the user's own concern and
-  // are not modelled here).
+  // Gross transaction amount before fees.
   amount: real("amount").notNull(),
+  feeCents: integer("fee_cents").notNull().default(0),
+  realizedPnl: real("realized_pnl"),
   note: text("note"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
