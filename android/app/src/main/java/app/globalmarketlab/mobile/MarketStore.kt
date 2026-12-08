@@ -10,13 +10,15 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 4) {
+    SQLiteOpenHelper(context, name, null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL)")
-        db.execSQL("CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, change REAL)")
+        db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
+            close REAL NOT NULL, change REAL, market TEXT NOT NULL DEFAULT 'LISTED')""")
         createPersonalTables(db)
         createPaperSettings(db)
         createMarketTables(db)
+        createReferenceTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
     }
@@ -30,6 +32,14 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     private fun createMarketTables(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE watchlist (code TEXT PRIMARY KEY, name TEXT NOT NULL)")
         db.execSQL("CREATE TABLE market_turnover (day TEXT PRIMARY KEY, value REAL NOT NULL)")
+    }
+
+    private fun createReferenceTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE sector_closes (name TEXT NOT NULL, day TEXT NOT NULL,
+            close REAL NOT NULL, change_pct REAL NOT NULL, PRIMARY KEY(name,day))""")
+        db.execSQL("""CREATE TABLE calendar_events (market TEXT NOT NULL, day TEXT NOT NULL,
+            code TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, cash REAL,
+            PRIMARY KEY(market,day,code,kind))""")
     }
 
     private fun createPersonalTables(db: SQLiteDatabase) {
@@ -52,6 +62,10 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE quotes ADD COLUMN change REAL")
             createMarketTables(db)
+        }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE quotes ADD COLUMN market TEXT NOT NULL DEFAULT 'LISTED'")
+            createReferenceTables(db)
         }
     }
 
@@ -79,9 +93,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     fun putQuotes(quotes: List<Quote>) = transaction { db ->
         quotes.forEach { quote ->
             db.execSQL(
-                """INSERT OR REPLACE INTO quotes(code,name,day,close,change)
-                    SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM quotes WHERE code=? AND day>?)""",
-                arrayOf<Any?>(quote.code, quote.name, quote.date.toString(), quote.close, quote.change,
+                """INSERT OR REPLACE INTO quotes(code,name,day,close,change,market)
+                    SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM quotes WHERE code=? AND day>?)""",
+                arrayOf<Any?>(quote.code, quote.name, quote.date.toString(), quote.close, quote.change, quote.market.name,
                     quote.code, quote.date.toString()),
             )
         }
@@ -89,7 +103,10 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
 
     fun quote(code: String): Quote? = quotes("WHERE code=?", arrayOf(code)).firstOrNull()
 
-    fun latestQuotes(): List<Quote> = quotes("WHERE day=(SELECT max(day) FROM quotes)", null)
+    fun latestQuotes(market: StockMarket = StockMarket.LISTED): List<Quote> = quotes(
+        "WHERE market=? AND day=(SELECT max(day) FROM quotes WHERE market=?)",
+        arrayOf(market.name, market.name),
+    )
 
     fun searchQuotes(query: String): List<Quote> {
         val escaped = query.replace("!", "!!").replace("_", "!_").replace("%", "!%")
@@ -100,18 +117,19 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     }
 
     private fun quotes(suffix: String, args: Array<String>?) = readableDatabase.rawQuery(
-        "SELECT code,name,day,close,change FROM quotes $suffix", args,
+        "SELECT code,name,day,close,change,market FROM quotes $suffix", args,
     ).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(Quote(cursor.getString(0), cursor.getString(1),
                 LocalDate.parse(cursor.getString(2)), cursor.getDouble(3),
-                if (cursor.isNull(4)) null else cursor.getDouble(4)))
+                if (cursor.isNull(4)) null else cursor.getDouble(4), StockMarket.valueOf(cursor.getString(5))))
         }
     }
 
     fun breadth(): MarketBreadth? = readableDatabase.rawQuery(
         """SELECT day, sum(change>0), sum(change<0), sum(change=0) FROM quotes
-            WHERE day=(SELECT max(day) FROM quotes) AND change IS NOT NULL GROUP BY day""", null,
+            WHERE market='LISTED' AND day=(SELECT max(day) FROM quotes WHERE market='LISTED')
+            AND change IS NOT NULL GROUP BY day""", null,
     ).use { cursor ->
         if (cursor.moveToFirst()) MarketBreadth(LocalDate.parse(cursor.getString(0)),
             cursor.getInt(1), cursor.getInt(2), cursor.getInt(3)) else null
@@ -126,6 +144,37 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     fun latestTurnover(): Pair<LocalDate, Double>? = readableDatabase.rawQuery(
         "SELECT day,value FROM market_turnover ORDER BY day DESC LIMIT 1", null,
     ).use { if (it.moveToFirst()) LocalDate.parse(it.getString(0)) to it.getDouble(1) else null }
+
+    fun putSectors(values: List<SectorClose>) = transaction { db ->
+        for (row in values) db.execSQL("INSERT OR REPLACE INTO sector_closes VALUES (?,?,?,?)",
+            arrayOf<Any>(row.name, row.date.toString(), row.close, row.changePct))
+    }
+
+    fun latestSectors(): List<SectorClose> = readableDatabase.rawQuery(
+        """SELECT name,day,close,change_pct FROM sector_closes
+            WHERE day=(SELECT max(day) FROM sector_closes) ORDER BY change_pct DESC,name""", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(SectorClose(cursor.getString(0), LocalDate.parse(cursor.getString(1)),
+                cursor.getDouble(2), cursor.getDouble(3)))
+        }
+    }
+
+    fun replaceCalendar(market: StockMarket, events: List<CalendarEvent>) = transaction { db ->
+        db.delete("calendar_events", "market=?", arrayOf(market.name))
+        for (event in events) db.execSQL("INSERT OR REPLACE INTO calendar_events VALUES (?,?,?,?,?,?)",
+            arrayOf<Any?>(market.name, event.date.toString(), event.code, event.name, event.kind, event.cash))
+    }
+
+    fun calendarEvents(): List<CalendarEvent> = readableDatabase.rawQuery(
+        "SELECT market,day,code,name,kind,cash FROM calendar_events ORDER BY day,code", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(CalendarEvent(StockMarket.valueOf(cursor.getString(0)),
+                LocalDate.parse(cursor.getString(1)), cursor.getString(2), cursor.getString(3),
+                cursor.getString(4), if (cursor.isNull(5)) null else cursor.getDouble(5)))
+        }
+    }
 
     fun watchlist(): List<WatchSymbol> = readableDatabase.rawQuery(
         "SELECT code,name FROM watchlist ORDER BY code", null,

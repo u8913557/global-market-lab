@@ -27,6 +27,10 @@ object MarketSync {
     private const val INDEX_URL = "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST"
     private const val QUOTES_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
     private const val TURNOVER_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK"
+    private const val OTC_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
+    private const val SECTOR_URL = "https://openapi.twse.com.tw/v1/indicesReport/MI_INDEX"
+    private const val LISTED_CALENDAR_URL = "https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL"
+    private const val OTC_CALENDAR_URL = "https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost"
 
     fun preferences(context: Context) = context.getSharedPreferences("market_settings", Context.MODE_PRIVATE)
 
@@ -75,6 +79,43 @@ object MarketSync {
             errors.add("上市收盤行情未更新。")
         }
         try {
+            val quotes = arrayRows(OTC_URL) { row ->
+                val code = row.optString("SecuritiesCompanyCode").trim()
+                val name = row.optString("CompanyName").trim()
+                val close = number(row.optString("Close"))
+                val date = marketDate(row.optString("Date"))
+                if (code.isBlank() || name.isBlank() || name.contains('購') || name.contains('售') ||
+                    close == null || close <= 0 || date == null || date > today) null
+                else Quote(code, name, date, close, number(row.optString("Change")), StockMarket.OTC)
+            }
+            require(quotes.isNotEmpty())
+            store.putQuotes(quotes)
+        } catch (error: Exception) {
+            errors.add("上櫃收盤行情未更新。")
+        }
+        try {
+            val sectors = arrayRows(SECTOR_URL) { row ->
+                val title = row.optString("指數").trim()
+                val date = marketDate(row.optString("日期"))
+                val close = number(row.optString("收盤指數"))
+                val change = number(row.optString("漲跌百分比"))
+                if (!title.endsWith("類指數") || date == null || date > today ||
+                    close == null || close <= 0 || change == null) null
+                else SectorClose(title.removeSuffix("類指數"), date, close, change)
+            }
+            require(sectors.isNotEmpty())
+            store.putSectors(sectors)
+        } catch (error: Exception) {
+            errors.add("類股收盤未更新。")
+        }
+        for (market in StockMarket.entries) {
+            try {
+                store.replaceCalendar(market, loadCalendar(market, today))
+            } catch (error: Exception) {
+                errors.add("${market.label}除權息未更新。")
+            }
+        }
+        try {
             val monthStart = month.atDay(1).toString().replace("-", "")
             val rows = JSONObject(readPublicJson("$TURNOVER_URL?date=$monthStart&response=json"))
                 .getJSONArray("data")
@@ -90,6 +131,32 @@ object MarketSync {
             errors.add("上市成交值未更新。")
         }
         return errors
+    }
+
+    private fun loadCalendar(market: StockMarket, today: LocalDate): List<CalendarEvent> {
+        val listed = market == StockMarket.LISTED
+        val url = if (listed) LISTED_CALENDAR_URL else OTC_CALENDAR_URL
+        val from = today.minusDays(14)
+        val until = today.plusDays(120)
+        return arrayRows(url) { row ->
+            val date = marketDate(row.optString(if (listed) "Date" else "ExRrightsExDividendDate"))
+            val code = row.optString(if (listed) "Code" else "SecuritiesCompanyCode").trim()
+            val name = row.optString(if (listed) "Name" else "CompanyName").trim()
+            val rawKind = row.optString(if (listed) "Exdividend" else "ExRrightsExDividend").trim()
+            val kind = when (rawKind) {
+                "息", "除息" -> "除息"
+                "權", "除權" -> "除權"
+                else -> "除權息"
+            }
+            if (date == null || date !in from..until || code.isBlank() || name.isBlank() ||
+                name.contains('購') || name.contains('售')) null
+            else CalendarEvent(market, date, code, name, kind, number(row.optString("CashDividend")))
+        }
+    }
+
+    private fun <T : Any> arrayRows(url: String, parse: (JSONObject) -> T?): List<T> {
+        val raw = JSONArray(readPublicJson(url))
+        return (0 until raw.length()).mapNotNull { raw.optJSONObject(it)?.let(parse) }
     }
 
     @Synchronized
@@ -157,7 +224,7 @@ class MarketSyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         active = params
         task = worker.submit {
-            val retry = runCatching { MarketSync.refresh(applicationContext).size == 3 }.getOrDefault(true)
+            val retry = runCatching { MarketSync.refresh(applicationContext).size == 7 }.getOrDefault(true)
             Handler(Looper.getMainLooper()).post {
                 if (active === params) {
                     active = null

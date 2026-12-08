@@ -5,9 +5,12 @@ import kotlin.math.max
 import kotlin.math.min
 
 data class Bar(val date: LocalDate, val open: Double, val close: Double)
+enum class StockMarket(val label: String) { LISTED("上市"), OTC("上櫃") }
+
 data class Quote(
     val code: String, val name: String, val date: LocalDate, val close: Double,
     val change: Double? = null,
+    val market: StockMarket = StockMarket.LISTED,
 ) {
     val changePct: Double?
         get() = change?.let { pointChange ->
@@ -16,6 +19,11 @@ data class Quote(
 }
 data class WatchSymbol(val code: String, val name: String)
 data class MarketBreadth(val date: LocalDate, val rising: Int, val falling: Int, val unchanged: Int)
+data class SectorClose(val name: String, val date: LocalDate, val close: Double, val changePct: Double)
+data class CalendarEvent(
+    val market: StockMarket, val date: LocalDate, val code: String, val name: String,
+    val kind: String, val cash: Double?,
+)
 data class Holding(
     val code: String, val name: String, val shares: Long, val averageCost: Double,
     val account: String = "帳號一",

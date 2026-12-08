@@ -33,7 +33,7 @@ internal class LocalBackup(private val store: MarketStore) {
             }
             tables.put(table.name, rows)
         }
-        JSONObject().put("format", FORMAT).put("version", 2)
+        JSONObject().put("format", FORMAT).put("version", 3)
             .put("createdAt", Instant.now().toString()).put("tables", tables)
             .toString().toByteArray(Charsets.UTF_8).also {
                 require(it.size <= MAX_BYTES) { "目前資料超過 16 MB 備份上限。" }
@@ -51,18 +51,23 @@ internal class LocalBackup(private val store: MarketStore) {
         }
         val data = JSONObject(output.toString(Charsets.UTF_8.name()))
         val version = data.getInt("version")
-        require(data.getString("format") == FORMAT && version in 1..2) { "不支援這份備份的格式。" }
+        require(data.getString("format") == FORMAT && version in 1..3) { "不支援這份備份的格式。" }
         Instant.parse(data.getString("createdAt"))
         val tables = data.getJSONObject("tables")
-        val oldTables = setOf("watchlist", "market_turnover")
-        val expectedCount = if (version == 1) schema.size - oldTables.size else schema.size
-        require(tables.length() == expectedCount) { "備份缺少資料表或包含不支援的資料。" }
+        val unavailable = buildSet {
+            if (version == 1) addAll(listOf("watchlist", "market_turnover"))
+            if (version < 3) addAll(listOf("sector_closes", "calendar_events"))
+        }
+        require(tables.length() == schema.size - unavailable.size) { "備份缺少資料表或包含不支援的資料。" }
         return Prepared(schema.associate { table ->
-            val rows = if (version == 1 && table.name in oldTables) JSONArray() else tables.getJSONArray(table.name)
+            val rows = if (table.name in unavailable) JSONArray() else tables.getJSONArray(table.name)
             if (table.name == "sync_settings" || table.name == "paper_settings") require(rows.length() <= 1)
             table.name to List(rows.length()) { index ->
                 val row = rows.getJSONArray(index)
-                if (version == 1 && table.name == "quotes" && row.length() == 4) row.put(JSONObject.NULL)
+                if (table.name == "quotes") {
+                    if (version == 1 && row.length() == 4) row.put(JSONObject.NULL)
+                    if (version < 3 && row.length() == 5) row.put(StockMarket.LISTED.name)
+                }
                 require(row.length() == table.types.length)
                 Array(table.types.length) { column -> checked(row.get(column), table.types[column]) }
                     .also { checkPayload(table.name, it) }
@@ -99,7 +104,7 @@ internal class LocalBackup(private val store: MarketStore) {
     private fun checkPayload(table: String, row: Array<Any?>) {
         when (table) {
             "index_bars" -> require(row[1] as Double > 0 && row[2] as Double > 0)
-            "quotes" -> require(row[3] as Double > 0)
+            "quotes" -> require(row[3] as Double > 0 && row[5] in StockMarket.entries.map { it.name })
             "holdings" -> {
                 require(row[0] in setOf("帳號一", "帳號二"))
                 require(row[3] as Long >= 0 && row[4] as Double >= 0 && row[6] in listOf(0L, 1L))
@@ -139,6 +144,8 @@ internal class LocalBackup(private val store: MarketStore) {
             "paper" -> require(row[3] in listOf(null, "buy", "sell"))
             "paper_settings" -> require(row[0] == 1L)
             "market_turnover" -> require(row[1] as Double >= 0)
+            "sector_closes" -> require(row[2] as Double > 0)
+            "calendar_events" -> require(row[0] in StockMarket.entries.map { it.name })
         }
     }
 
@@ -149,7 +156,7 @@ internal class LocalBackup(private val store: MarketStore) {
         const val MAX_BYTES = 16 * 1024 * 1024
         val schema = listOf(
             Table("index_bars", "day,open,close", "DNN"),
-            Table("quotes", "code,name,day,close,change", "SSDNn"),
+            Table("quotes", "code,name,day,close,change,market", "SSDNnS"),
             Table("holdings", "account,code,name,shares,cost,revision,dirty", "SSSINsI"),
             Table("dividends", "key,data,pending", "SSI"),
             Table("backtests", "id,result", "IS"),
@@ -158,6 +165,8 @@ internal class LocalBackup(private val store: MarketStore) {
             Table("paper_settings", "id,start_day", "ID"),
             Table("watchlist", "code,name", "SS"),
             Table("market_turnover", "day,value", "DN"),
+            Table("sector_closes", "name,day,close,change_pct", "SDNN"),
+            Table("calendar_events", "market,day,code,name,kind,cash", "SDSSSn"),
         )
     }
 }
