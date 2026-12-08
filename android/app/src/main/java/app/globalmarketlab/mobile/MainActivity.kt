@@ -354,7 +354,7 @@ class MainActivity : Activity() {
         val saved = runCatching { savedSyncLogin.read() }.getOrNull()
         val address = field("https://你的伺服器", saved?.address ?: prefs.getString("sync_address", "").orEmpty(),
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-        val user = field("登入帳號", saved?.username ?: "admin")
+        val user = field("登入帳號", saved?.username.orEmpty())
         val password = field(if (saved == null) "APP_PASSWORD" else "已記住密碼，可留空", "",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO

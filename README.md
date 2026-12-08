@@ -4,7 +4,9 @@ Kotlin 原生台股 App，支援 Android 8.0（API 26）以上。手機使用自
 
 ## 安裝
 
-使用簽署的測試 APK 安裝，或在 Android Studio 開啟 [android](android/) 專案自行建置。
+在 [GitHub Releases](https://github.com/u8913557/global-market-lab/releases) 下載已簽署的通用 APK，或在 Android Studio 開啟 [android](android/) 專案自行建置。首次啟用同步時，請輸入你自己的 self-hosted HTTPS 網址及登入資料。
+
+如果已安裝以不同金鑰簽署的測試版，Android 會拒絕直接覆蓋。切換到正式發行版前，請先同步可同步的資料，並保留需要的本機紀錄。卸載時會清除該 App 的手機本機資料。
 
 ## 離線使用
 
