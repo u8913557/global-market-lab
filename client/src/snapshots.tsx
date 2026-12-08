@@ -352,7 +352,7 @@ function SnapshotRowView({ row }: { row: SnapshotRow }) {
 export function SnapshotsSection({
   methodFilter: method,
 }: {
-  methodFilter: ScoreMethod;
+  methodFilter: ScoreMethod | null;
 }) {
   const q = useQuery({
     queryKey: ["prediction-snapshots", method],
