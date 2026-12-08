@@ -67,6 +67,7 @@ class MainActivity : Activity() {
     private var rankMarket = StockMarket.LISTED
     private var calendarPersonal = false
     private var calendarLimit = 30
+    private var scoreMethod = 0
     private var busy = false
     private val accounts = listOf("帳號一", "帳號二")
 
@@ -90,6 +91,7 @@ class MainActivity : Activity() {
             ?: StockMarket.LISTED
         calendarPersonal = savedInstanceState?.getBoolean("calendarPersonal") ?: false
         calendarLimit = savedInstanceState?.getInt("calendarLimit") ?: 30
+        scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
         certificateAddress = savedInstanceState?.getString("certificateAddress")
         root = column().apply { setBackgroundColor(baseColor) }
         setContentView(root)
@@ -130,6 +132,7 @@ class MainActivity : Activity() {
         root.addView(contentScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         render()
         if (!MarketSync.schedule(this)) showStatus("Android 暫時無法登記背景更新。")
+        ForecastRuns.schedule(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -140,6 +143,7 @@ class MainActivity : Activity() {
         outState.putString("rankMarket", rankMarket.name)
         outState.putBoolean("calendarPersonal", calendarPersonal)
         outState.putInt("calendarLimit", calendarLimit)
+        outState.putInt("scoreMethod", scoreMethod)
         outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)
     }
@@ -271,7 +275,7 @@ class MainActivity : Activity() {
                 metric("週線表現", week?.let(::pct), if (week == null) null else "較上週最後收盤", trendColor(week)),
             )
         }
-        todayWeekly(bars)
+        todayForecast()
         todayInternational(references)
         todayCalendar()
         todaySectors()
@@ -283,18 +287,22 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun todayWeekly(bars: List<Bar>) {
-        val summary = WeeklyExpectation.summarize(bars)
-        val estimate = summary?.scores?.firstOrNull()?.expectedPct
-        card("大盤預測 · 週期望值") {
-            if (summary != null && estimate != null) {
-                addView(label("${WeeklyExpectation.call(estimate).label} · ${pct(estimate)}", 25, trendColor(estimate), true))
-                addView(label("方法六 · 60 交易日 · 目標週 ${summary.targetFriday}", 14, muted))
-                addView(label("基準收盤 ${summary.asOf}", 13, muted))
+    private fun todayForecast() {
+        val latest = store.forecasts().asSequence()
+            .filter { it.method == ForecastMethod.GP && it.target >= taipeiToday() }
+            .sortedWith(compareBy<ForecastLock> { it.target }.thenByDescending { it.stage.ordinal })
+            .firstOrNull()
+        card("大盤預測 · 下一個交易日") {
+            if (latest != null) {
+                val call = ForecastEngine.call(latest.probability)
+                addView(label("${call.label} · 上漲機率 ${fmt(latest.probability)}%", 24,
+                    trendColor(if (call == MarketCall.FLAT) 0.0 else latest.probability - 50), true))
+                addView(label("${latest.stage.title}鎖定 · 目標日 ${latest.target}", 14, muted))
+                addView(label("基準收盤 ${latest.asOf} · ${latest.recordedAt.toLocalTime().toString().take(5)} 寫入", 13, muted))
             } else {
-                addView(label("方法六需要 130 個交易日的本機日線。", 15, muted))
+                addView(label("方法一目前沒有已鎖定的次日預測。", 15, muted))
             }
-            addView(control("查看成績與回測") { open(Page.SCORES) })
+            addView(control("查看成績") { scoreMethod = 0; open(Page.SCORES) })
         }
     }
 
@@ -392,6 +400,7 @@ class MainActivity : Activity() {
                 setOnCheckedChangeListener { _, checked ->
                     prefs.edit().putBoolean("background", checked).apply()
                     if (!MarketSync.schedule(this@MainActivity)) showStatus("無法登記背景更新。")
+                    ForecastRuns.schedule(this@MainActivity)
                 }
             })
         }
@@ -565,8 +574,25 @@ class MainActivity : Activity() {
     }
 
     private fun scores() {
+        heading("成績")
+        val choices = ForecastMethod.entries.map { it.title } + "方法六・週期望值"
+        val selector = chooser(choices).apply { setSelection(scoreMethod) }
+        body.addView(selector, LinearLayout.LayoutParams(-1, dp(54)))
+        selector.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (!busy && position != scoreMethod) {
+                    scoreMethod = position
+                    render()
+                }
+            }
+        }
+        val selected = ForecastMethod.entries.getOrNull(scoreMethod)
+        if (selected != null) {
+            lockedScores(selected)
+            return
+        }
         val summary = WeeklyExpectation.summarize(store.bars())
-        heading("成績", summary?.let { "基準收盤 ${it.asOf} · 目標週 ${it.targetFriday}" })
         action("下載成績所需日線") {
             runTask("正在下載 14 個月的加權指數日線…") {
                 val month = YearMonth.from(taipeiToday())
@@ -577,6 +603,7 @@ class MainActivity : Activity() {
         card("方法六・週期望值預測") {
             addView(label("本機試算與歷史回測 · 持平帶 ±0.3%", 14, muted))
             if (summary == null) addView(label("至少需要 130 個交易日的本機日線。", 15, primaryText))
+            else addView(label("基準收盤 ${summary.asOf} · 目標週 ${summary.targetFriday}", 14, muted))
         }
         summary?.scores?.forEach { score ->
             val expected = score.expectedPct
@@ -587,6 +614,36 @@ class MainActivity : Activity() {
                 if (score.observations > 0) addView(label("期望值取最近 ${score.observations} 筆週變動", 13, muted))
                 fun rate(value: Double?) = value?.let { "${fmt(it)}%" } ?: "—"
                 addView(label("方向命中 ${rate(score.directionRate)} · 固定看漲 ${rate(score.alwaysUpRate)} · 沿用前週 ${rate(score.previousWeekRate)}", 13, muted))
+            }
+        }
+    }
+
+    private fun lockedScores(method: ForecastMethod) {
+        val records = store.forecasts().filter { it.method == method }
+        card(method.title) {
+            addView(label("台北時間 21:30 初估 · 07:30 定案", 15, muted))
+            addView(label("Android 排程可能延後。若超過鎖定時段，該次保持空白。", 13, muted))
+            val graded = records.filter { it.grade != null }
+            if (graded.isNotEmpty()) {
+                addView(label("已驗收 ${graded.size} 筆 · 方向對 ${graded.count { it.grade == "方向對" }} 筆",
+                    15, primaryText, true))
+            }
+        }
+        action("檢查本機鎖定") {
+            runTask("正在檢查交易日和公開訊號…") { ForecastRuns.run(applicationContext) }
+        }
+        records.take(20).forEach { record ->
+            card("${record.target} · ${record.stage.title}") {
+                val call = ForecastEngine.call(record.probability)
+                addView(label("${call.label} · 上漲機率 ${fmt(record.probability)}%", 19,
+                    trendColor(if (call == MarketCall.FLAT) 0.0 else record.probability - 50), true))
+                addView(label("基準日 ${record.asOf} · ${record.recordedAt.toLocalTime().toString().take(5)} 寫入", 13, muted))
+                if (record.actual != null) {
+                    addView(label("實際 ${pct(record.actual)} · ${record.grade}", 14, muted))
+                }
+                val details = label(record.details, 13, muted).apply { visibility = View.GONE }
+                addView(control("訊號明細") { details.visibility = if (details.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
+                addView(details)
             }
         }
     }

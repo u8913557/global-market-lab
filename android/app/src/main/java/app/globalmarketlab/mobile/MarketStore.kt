@@ -7,10 +7,11 @@ import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 6) {
+    SQLiteOpenHelper(context, name, null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -20,6 +21,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createMarketTables(db)
         createReferenceTables(db)
         createOverviewTables(db)
+        createForecastTable(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
     }
@@ -48,6 +50,12 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             close REAL NOT NULL, change_pct REAL NOT NULL)""")
         db.execSQL("""CREATE TABLE public_announcements (code TEXT NOT NULL, day TEXT NOT NULL,
             time TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(code,day,time,subject))""")
+    }
+
+    private fun createForecastTable(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE forecast_locks (method TEXT NOT NULL, target TEXT NOT NULL,
+            stage TEXT NOT NULL, as_of TEXT NOT NULL, locked_at TEXT NOT NULL, probability REAL NOT NULL,
+            details TEXT NOT NULL, actual REAL, grade TEXT, PRIMARY KEY(method,target,stage))""")
     }
 
     private fun createPersonalTables(db: SQLiteDatabase) {
@@ -80,6 +88,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             db.execSQL("ALTER TABLE index_bars ADD COLUMN low REAL")
             createOverviewTables(db)
         }
+        if (oldVersion < 7) createForecastTable(db)
     }
 
     fun putBars(bars: List<Bar>) = transaction { db ->
@@ -230,6 +239,42 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         "SELECT code,name FROM watchlist ORDER BY code", null,
     ).use { cursor ->
         buildList { while (cursor.moveToNext()) add(WatchSymbol(cursor.getString(0), cursor.getString(1))) }
+    }
+
+    internal fun saveForecasts(rows: List<ForecastLock>) = transaction { db ->
+        for (row in rows) db.execSQL(
+            """INSERT OR IGNORE INTO forecast_locks(method,target,stage,as_of,locked_at,probability,details)
+                VALUES (?,?,?,?,?,?,?)""",
+            arrayOf<Any>(row.method.name, row.target.toString(), row.stage.name, row.asOf.toString(),
+                row.recordedAt.toString(), row.probability, row.details),
+        )
+    }
+
+    internal fun forecasts(): List<ForecastLock> = readableDatabase.rawQuery(
+        """SELECT method,target,stage,as_of,locked_at,probability,details,actual,grade FROM forecast_locks
+            ORDER BY target DESC,locked_at DESC LIMIT 100""", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(ForecastLock(
+                ForecastMethod.valueOf(cursor.getString(0)), LocalDate.parse(cursor.getString(1)),
+                LockStage.valueOf(cursor.getString(2)), LocalDate.parse(cursor.getString(3)),
+                LocalDateTime.parse(cursor.getString(4)), cursor.getDouble(5), cursor.getString(6),
+                if (cursor.isNull(7)) null else cursor.getDouble(7), cursor.getString(8),
+            ))
+        }
+    }
+
+    internal fun gradeForecasts(bars: List<Bar>) = transaction { db ->
+        val changes = bars.zipWithNext { a, b -> b.date.toString() to (b.close / a.close - 1) * 100 }.toMap()
+        db.rawQuery("SELECT method,target,stage,probability FROM forecast_locks WHERE actual IS NULL", null)
+            .use { cursor ->
+                while (cursor.moveToNext()) {
+                    val change = changes[cursor.getString(1)] ?: continue
+                    db.execSQL("UPDATE forecast_locks SET actual=?,grade=? WHERE method=? AND target=? AND stage=?",
+                        arrayOf<Any>(change, ForecastEngine.grade(cursor.getDouble(3), change),
+                            cursor.getString(0), cursor.getString(1), cursor.getString(2)))
+                }
+            }
     }
 
     fun addWatch(symbol: WatchSymbol) {

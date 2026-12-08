@@ -60,6 +60,10 @@ object MarketSync {
             val oldest = lastPaper?.minusMonths(4)?.let(YearMonth::from) ?: month.minusMonths(4)
             loadIndex(store, oldest, month)
             if (paperStart != null) store.advancePaper(paperStart, store.bars())
+            val now = taipeiNow()
+            store.gradeForecasts(store.bars().filter {
+                it.date < now.toLocalDate() || it.date == now.toLocalDate() && now.toLocalTime() >= LiveQuotes.close
+            })
         } catch (error: Exception) {
             errors.add("加權指數未更新。")
         }

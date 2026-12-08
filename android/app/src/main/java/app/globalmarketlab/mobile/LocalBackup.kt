@@ -33,7 +33,7 @@ internal class LocalBackup(private val store: MarketStore) {
             }
             tables.put(table.name, rows)
         }
-        JSONObject().put("format", FORMAT).put("version", 4)
+        JSONObject().put("format", FORMAT).put("version", 5)
             .put("createdAt", Instant.now().toString()).put("tables", tables)
             .toString().toByteArray(Charsets.UTF_8).also {
                 require(it.size <= MAX_BYTES) { "目前資料超過 16 MB 備份上限。" }
@@ -51,13 +51,14 @@ internal class LocalBackup(private val store: MarketStore) {
         }
         val data = JSONObject(output.toString(Charsets.UTF_8.name()))
         val version = data.getInt("version")
-        require(data.getString("format") == FORMAT && version in 1..4) { "不支援這份備份的格式。" }
+        require(data.getString("format") == FORMAT && version in 1..5) { "不支援這份備份的格式。" }
         Instant.parse(data.getString("createdAt"))
         val tables = data.getJSONObject("tables")
         val unavailable = buildSet {
             if (version == 1) addAll(listOf("watchlist", "market_turnover"))
             if (version < 3) addAll(listOf("sector_closes", "calendar_events"))
             if (version < 4) addAll(listOf("index_reference", "public_announcements"))
+            if (version < 5) add("forecast_locks")
         }
         require(tables.length() == schema.size - unavailable.size) { "備份缺少資料表或包含不支援的資料。" }
         return Prepared(schema.associate { table ->
@@ -151,6 +152,11 @@ internal class LocalBackup(private val store: MarketStore) {
             "sector_closes" -> require(row[2] as Double > 0)
             "calendar_events" -> require(row[0] in StockMarket.entries.map { it.name })
             "index_reference" -> require(row[2] as Double > 0)
+            "forecast_locks" -> {
+                require(row[0] in ForecastMethod.entries.map { it.name } && row[2] in LockStage.entries.map { it.name })
+                java.time.LocalDateTime.parse(row[4] as String)
+                require((row[5] as Double) in 0.0..100.0)
+            }
         }
     }
 
@@ -174,6 +180,7 @@ internal class LocalBackup(private val store: MarketStore) {
             Table("calendar_events", "market,day,code,name,kind,cash", "SDSSSn"),
             Table("index_reference", "id,day,close,change_pct", "SDNN"),
             Table("public_announcements", "code,day,time,subject", "SDSS"),
+            Table("forecast_locks", "method,target,stage,as_of,locked_at,probability,details,actual,grade", "SDSDSNSns"),
         )
     }
 }

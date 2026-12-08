@@ -65,7 +65,7 @@ internal object OverviewFeeds {
         }.maxByOrNull { it.date }
     }
 
-    private fun international(def: IndexDefinition): IndexReference? {
+    fun international(def: IndexDefinition, before: LocalDate? = null): IndexReference? {
         val url = "https://query1.finance.yahoo.com/v8/finance/chart/${def.ticker}?range=1mo&interval=1d"
         val payload = JSONObject(MarketSync.readPublicJson(url, "GlobalMarketLab-Android/0.2.6")).getJSONObject("chart")
             .getJSONArray("result").getJSONObject(0)
@@ -80,7 +80,7 @@ internal object OverviewFeeds {
             val close = closes.optDouble(index, Double.NaN)
             if (epoch <= 0 || !close.isFinite() || close <= 0) continue
             val date = Instant.ofEpochSecond(epoch).atZone(def.zone).toLocalDate()
-            if (date <= lastCompleted) daily[date] = close
+            if (date <= lastCompleted && (before == null || date < before)) daily[date] = close
         }
         val last = daily.entries.toList().takeLast(2)
         if (last.size < 2) return null
