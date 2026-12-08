@@ -7,6 +7,19 @@ COPY client ./client
 COPY server ./server
 RUN bun run build:client && bun run typecheck
 
+FROM node:22-bookworm-slim AS codex-install
+RUN npm install --prefix /opt/codex --no-audit --no-fund @openai/codex@0.174.0
+
+FROM oven/bun:1.3.10-slim AS codex-bridge
+ENV CODEX_HOME=/var/lib/codex
+ENV PATH=/opt/codex/node_modules/.bin:$PATH
+COPY --from=codex-install /usr/local/bin/node /usr/local/bin/node
+COPY --from=codex-install /opt/codex /opt/codex
+RUN install -d -m 700 -o bun -g bun /var/lib/codex
+COPY server/codex-bridge.ts /app/codex-bridge.ts
+USER bun
+CMD ["bun", "/app/codex-bridge.ts"]
+
 FROM oven/bun:1.3.10-slim
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 DATABASE_PATH=/app/data/app.db

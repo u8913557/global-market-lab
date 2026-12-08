@@ -52,7 +52,38 @@ docker compose ps
 | `APP_PORT` | 主機連接埠，預設 `3000`。 |
 | `APP_BIND` | 主機監聽位址，預設 `127.0.0.1`。同機 HTTPS 反向代理可維持此預設。 |
 | `APP_USERNAME`、`APP_PASSWORD` | 設定密碼後啟用 HTTP Basic Auth，預設帳號為 `admin`。帳本為單一共用資料庫，請先設定密碼並使用 HTTPS 反向代理，再開放遠端使用。 |
-| `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` | 選用 OpenAI 相容服務的 API 根網址、模型和金鑰。模型需支援 Chat Completions 的 JSON object 模式。未設定模型時，AI 日報照常保留行情及預測區塊，AI 摘要、新聞情緒及 AI 序列預測會標為不可用。 |
+| `AI_PROVIDER`、`AI_MODEL` | 選擇下方的 AI 供應商及模型。AI 預設停用。 |
 | `ENABLE_SCHEDULER` | 預設啟用台北時區排程，包括行情更新、預測鎖定、日報、模擬交易檢查及每週參數優化。設為 `0` 可停用。 |
 
 行情及歷史資料由容器直接向外部資料來源擷取。查看啟動或排程紀錄可執行 `docker compose logs -f app`。使用 `docker compose down` 停止服務。備份資料時先停止服務，再備份 `market-data` 磁碟區，確保 SQLite 資料檔與 WAL 檔一致。
+
+### AI 供應商
+
+在 `.env` 選擇一種接入方式。日報摘要、新聞情緒與 AI 序列預測共用同一個供應商。停用或推論失敗時，日報仍可保留市場及預測資料。啟用雲端供應商時，這些功能的推論輸入會送到所選服務。只想在自己的主機上處理推論時，請選擇受控的本機模型端點。
+
+| `AI_PROVIDER` | 設定 |
+| --- | --- |
+| `openai` | 設定 `OPENAI_API_KEY` 與支援 Chat Completions JSON 模式的 `AI_MODEL`。使用 OpenAI API 帳戶。 |
+| `claude` | 設定 `ANTHROPIC_API_KEY` 與 Claude Console 提供的 `AI_MODEL`。使用 Claude Messages API。 |
+| `local` | 設定 `AI_BASE_URL` 與本機模型伺服器提供的 `AI_MODEL`。有設定伺服器驗證時填入 `LOCAL_LLM_API_KEY`。 |
+| `codex` | 透過下方的 Codex CLI 橋接服務使用 ChatGPT 登入。`AI_MODEL` 可留空以沿用 CLI 預設模型。 |
+| `off` | 停用推論。 |
+
+本機 LLM 使用 OpenAI 相容的 `/v1/chat/completions`。模型跑在同一台 Docker 主機時，LM Studio 的 `AI_BASE_URL` 可填 `http://host.docker.internal:1234/v1`，Ollama 可填 `http://host.docker.internal:11434/v1`。模型伺服器須允許 Docker 容器連入。若本機伺服器不接受 `response_format`，設 `AI_LOCAL_JSON_MODE=0`，程式仍會驗證回傳 JSON。`AI_TIMEOUT_SECONDS` 可覆寫各功能原有的等待時間，接受 1–240 秒。
+
+原有未指定 `AI_PROVIDER` 的設定仍可使用。相容模式會讀取舊的 `AI_API_KEY`。使用新版設定時，請把金鑰填入對應供應商的變數。 [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Claude Messages](https://platform.claude.com/docs/en/api/messages/create) · [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) · [Ollama](https://docs.ollama.com/api/openai-compatibility) · [Docker Desktop 網路](https://docs.docker.com/desktop/features/networking/networking-how-tos/)
+
+#### Codex 訂閱登入
+
+在 `.env` 設 `AI_PROVIDER=codex`，並將 `CODEX_BRIDGE_TOKEN` 設為至少 32 字元的隨機秘密。這是容器間使用的密鑰，與 ChatGPT 登入分開。橋接服務只有 Docker 網路能存取，登入狀態由官方 CLI 存在獨立的 `codex-auth` 磁碟區。橋接容器沒有掛載帳本資料庫。
+
+```sh
+docker compose --profile codex build codex-bridge
+docker compose --profile codex run --rm codex-bridge codex -c 'cli_auth_credentials_store="file"' -c 'forced_login_method="chatgpt"' login --device-auth
+docker compose --profile codex up -d --build
+docker compose exec app bun server/src/ai-check.ts
+```
+
+依 CLI 顯示的網址與一次性代碼完成登入。若裝置登入被停用，在 ChatGPT 安全性設定或工作區權限啟用。Codex 使用量依所登入帳戶的方案及限額。 [Codex 裝置登入](https://developers.openai.com/codex/auth/#login-on-headless-devices) · [Codex 非互動執行](https://developers.openai.com/codex/noninteractive/)
+
+OpenAI、Claude 或 Local LLM 改好 `.env` 後，執行 `docker compose up -d --build` 即可切換。可用 `docker compose exec app bun server/src/ai-check.ts` 測試接入。測試只傳送一段固定的測試字串。

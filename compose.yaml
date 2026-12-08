@@ -9,10 +9,19 @@ services:
     environment:
       APP_USERNAME: ${APP_USERNAME:-admin}
       APP_PASSWORD: ${APP_PASSWORD:-}
-      AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
+      AI_PROVIDER: ${AI_PROVIDER:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LOCAL_LLM_API_KEY: ${LOCAL_LLM_API_KEY:-}
+      AI_LOCAL_JSON_MODE: ${AI_LOCAL_JSON_MODE:-1}
+      CODEX_BRIDGE_TOKEN: ${CODEX_BRIDGE_TOKEN:-}
       ENABLE_SCHEDULER: ${ENABLE_SCHEDULER:-1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - market-data:/app/data
     healthcheck:
@@ -22,5 +31,23 @@ services:
       retries: 3
       start_period: 15s
 
+  codex-bridge:
+    profiles: [codex]
+    build:
+      context: .
+      target: codex-bridge
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    environment:
+      CODEX_BRIDGE_TOKEN: ${CODEX_BRIDGE_TOKEN:-}
+    volumes:
+      - codex-auth:/var/lib/codex
+
 volumes:
   market-data:
+  codex-auth:
