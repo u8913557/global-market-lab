@@ -10,7 +10,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FIELDS } from "./fields.generated";
 import { api } from "./api";
-import { fmtInt, fmtPrice, InfoTip } from "./shared";
+import { fmtInt, fmtPrice, InfoTip, XRow } from "./shared";
 import { BROKER_ACCOUNTS, REAL_HOLDINGS_1, REAL_HOLDINGS_2 } from "./data";
 
 
@@ -541,188 +541,190 @@ export function DividendRecordsCard() {
             </p>
           )}
 
-          <table className="hold">
-            <thead className="band-real">
-              <tr>
-                <th>持股</th>
-                <th>除息日</th>
-                <th>發放日</th>
-                <th className="r hide-m">持有單位</th>
-                <th className="r hide-m">每單位（元）</th>
-                <th className="r hide-m">分配金額</th>
-                <th className="r">實收金額</th>
-                <th aria-label="操作" />
-              </tr>
-            </thead>
-            <tbody>
-              {records.map((r) => {
-                const isPending = r.payDate > today;
-                const expanded = expandedId === r.id;
-                const heldAccount1 = REAL_HOLDINGS_1[r.symbol];
-                const heldAccount2 = REAL_HOLDINGS_2[r.symbol];
-                const heldTotal =
-                  (heldAccount1?.shares ?? 0) + (heldAccount2?.shares ?? 0);
-                const unitsMismatch = heldTotal > 0 && heldTotal !== r.units;
-                const deduction =
-                  r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
-                return [
-                  <tr key={`row-${r.id}`}>
-                    <td>
-                      <span className="num">{r.symbol}</span>　{r.name}
-                      <span className="lead-note">
-                        {r.account ? `${r.account}・` : ""}
-                        每單位 {fmtPrice(r.perUnit)} 元・{fmtInt(r.units)} 單位
-                      </span>
-                    </td>
-                    <td className="num">{fmtDate(r.exDate)}</td>
-                    <td className="num">
-                      {fmtDate(r.payDate)}
-                      {isPending && (
-                        <span className="lead-note">待入帳</span>
-                      )}
-                    </td>
-                    <td className="r num hide-m">{fmtInt(r.units)}</td>
-                    <td className="r num hide-m">{fmtPrice(r.perUnit)}</td>
-                    <td className="r num hide-m">{fmtInt(r.grossAmount)}</td>
-                    <td className="r num">
-                      <b>{fmtInt(r.netAmount)}</b>
-                    </td>
-                    <td className="r">
-                      <button
-                        type="button"
-                        className="refresh-btn"
-                        aria-expanded={expanded}
-                        onClick={() => setExpandedId(expanded ? null : r.id)}
-                      >
-                        {expanded ? "收合" : "明細"}
-                      </button>
-                    </td>
-                  </tr>,
-                  expanded ? (
-                    <tr key={`detail-${r.id}`}>
-                      <td colSpan={8} style={{ background: "var(--soft)" }}>
-                        <p className="kv" style={{ margin: "2px 0 6px" }}>
-                          券商帳戶：
-                          {r.account || "未註明（通知書未載券商帳戶）"}・
-                          除息日 {fmtRocDate(r.exDate)}（{fmtDate(r.exDate)}）・
-                          發放日 {fmtRocDate(r.payDate)}（{fmtDate(r.payDate)}）
-                          {r.paymentMethod && <>・給付方式：{r.paymentMethod}</>}
-                          {r.bankAccount && <>・入帳：{r.bankAccount}</>}
-                        </p>
-                        <p className="kv" style={{ margin: "2px 0 6px" }}>
-                          分配金額 {fmtInt(r.grossAmount)} 元 − 扣補繳稅額{" "}
-                          {fmtInt(r.taxWithheld)} − 補充保費 {fmtInt(r.nhiPremium)}{" "}
-                          + 未領息 {fmtInt(r.unclaimed)} − 郵／匯費 {fmtInt(r.fee)}{" "}
-                          ＝ 實付 {fmtInt(r.netAmount)} 元
-                          {deduction === 0 && "（本筆無扣項）"}
-                        </p>
-                        {r.breakdown.length > 0 && (
-                          <>
-                            <p className="kv" style={{ margin: "6px 0 4px" }}>
-                              <b>所得類別明細</b>（{r.currency}）
-                            </p>
-                            <table className="mini" style={{ maxWidth: 460 }}>
-                              <thead>
-                                <tr>
-                                  <th>格式代號</th>
-                                  <th>所得類別</th>
-                                  <th className="r">給付總額</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {r.breakdown.map((b, i) => (
-                                  <tr key={i}>
-                                    <td className="num">{b.code}</td>
-                                    <td>{b.label}</td>
-                                    <td className="r num">{fmtInt(b.amount)}</td>
-                                  </tr>
-                                ))}
-                                <tr>
-                                  <td colSpan={2}>
-                                    <b>小計</b>
-                                  </td>
-                                  <td className="r num">
-                                    <b>
-                                      {fmtInt(
-                                        r.breakdown.reduce((s, b) => s + b.amount, 0),
-                                      )}
-                                    </b>
-                                  </td>
-                                </tr>
-                              </tbody>
-                            </table>
-                          </>
-                        )}
-                        {unitsMismatch && (
-                          <p className="kv" style={{ margin: "6px 0 2px" }}>
-                            注意：通知書上的持有單位為 {fmtInt(r.units)}{" "}
-                            單位，與兩帳戶持股合計 {fmtInt(heldTotal)} 股（
-                            {heldAccount1
-                              ? `帳號一 ${fmtInt(heldAccount1.shares)} 股`
-                              : ""}
-                            {heldAccount1 && heldAccount2 ? "＋" : ""}
-                            {heldAccount2
-                              ? `帳號二 ${fmtInt(heldAccount2.shares)} 股`
-                              : ""}
-                            ）不同；本紀錄以通知書數字為準，持股紀錄未更動。
-                          </p>
-                        )}
-                        {r.note && (
-                          <p className="kv" style={{ margin: "4px 0 2px" }}>
-                            備註：{r.note}
-                          </p>
-                        )}
-                        {r.source && (
-                          <p className="kv" style={{ margin: "4px 0 2px" }}>
-                            來源：{r.source}
-                          </p>
-                        )}
-                        <div style={{ marginTop: 8 }}>
-                          {confirmDeleteId === r.id ? (
-                            <>
-                              <span style={{ fontSize: 13, marginRight: 8 }}>
-                                確定刪除這筆紀錄？
-                              </span>
-                              <button
-                                type="button"
-                                className="refresh-btn"
-                                disabled={delMut.isPending}
-                                onClick={() => delMut.mutate(r.id)}
-                              >
-                                確認刪除
-                              </button>{" "}
-                              <button
-                                type="button"
-                                className="refresh-btn"
-                                onClick={() => setConfirmDeleteId(null)}
-                              >
-                                取消
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="refresh-btn"
-                              onClick={() => setConfirmDeleteId(r.id)}
-                            >
-                              刪除這筆紀錄
-                            </button>
-                          )}
-                        </div>
+          <XRow head={<>股息入帳清單（{records.length} 筆）</>} defaultOpen>
+            <table className="hold">
+              <thead className="band-real">
+                <tr>
+                  <th>持股</th>
+                  <th>除息日</th>
+                  <th>發放日</th>
+                  <th className="r hide-m">持有單位</th>
+                  <th className="r hide-m">每單位（元）</th>
+                  <th className="r hide-m">分配金額</th>
+                  <th className="r">實收金額</th>
+                  <th aria-label="操作" />
+                </tr>
+              </thead>
+              <tbody>
+                {records.map((r) => {
+                  const isPending = r.payDate > today;
+                  const expanded = expandedId === r.id;
+                  const heldAccount1 = REAL_HOLDINGS_1[r.symbol];
+                  const heldAccount2 = REAL_HOLDINGS_2[r.symbol];
+                  const heldTotal =
+                    (heldAccount1?.shares ?? 0) + (heldAccount2?.shares ?? 0);
+                  const unitsMismatch = heldTotal > 0 && heldTotal !== r.units;
+                  const deduction =
+                    r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
+                  return [
+                    <tr key={`row-${r.id}`}>
+                      <td>
+                        <span className="num">{r.symbol}</span>　{r.name}
+                        <span className="lead-note">
+                          {r.account ? `${r.account}・` : ""}
+                          每單位 {fmtPrice(r.perUnit)} 元・{fmtInt(r.units)} 單位
+                        </span>
                       </td>
-                    </tr>
-                  ) : null,
-                ];
-              })}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td colSpan={6}>已入帳合計・兩帳戶合併（{paid.length} 筆）</td>
-                <td className="r num">{fmtInt(paidNet)}</td>
-                <td />
-              </tr>
-            </tfoot>
-          </table>
+                      <td className="num">{fmtDate(r.exDate)}</td>
+                      <td className="num">
+                        {fmtDate(r.payDate)}
+                        {isPending && (
+                          <span className="lead-note">待入帳</span>
+                        )}
+                      </td>
+                      <td className="r num hide-m">{fmtInt(r.units)}</td>
+                      <td className="r num hide-m">{fmtPrice(r.perUnit)}</td>
+                      <td className="r num hide-m">{fmtInt(r.grossAmount)}</td>
+                      <td className="r num">
+                        <b>{fmtInt(r.netAmount)}</b>
+                      </td>
+                      <td className="r">
+                        <button
+                          type="button"
+                          className="refresh-btn"
+                          aria-expanded={expanded}
+                          onClick={() => setExpandedId(expanded ? null : r.id)}
+                        >
+                          {expanded ? "收合" : "明細"}
+                        </button>
+                      </td>
+                    </tr>,
+                    expanded ? (
+                      <tr key={`detail-${r.id}`}>
+                        <td colSpan={8} style={{ background: "var(--soft)" }}>
+                          <p className="kv" style={{ margin: "2px 0 6px" }}>
+                            券商帳戶：
+                            {r.account || "未註明（通知書未載券商帳戶）"}・
+                            除息日 {fmtRocDate(r.exDate)}（{fmtDate(r.exDate)}）・
+                            發放日 {fmtRocDate(r.payDate)}（{fmtDate(r.payDate)}）
+                            {r.paymentMethod && <>・給付方式：{r.paymentMethod}</>}
+                            {r.bankAccount && <>・入帳：{r.bankAccount}</>}
+                          </p>
+                          <p className="kv" style={{ margin: "2px 0 6px" }}>
+                            分配金額 {fmtInt(r.grossAmount)} 元 − 扣補繳稅額{" "}
+                            {fmtInt(r.taxWithheld)} − 補充保費 {fmtInt(r.nhiPremium)}{" "}
+                            + 未領息 {fmtInt(r.unclaimed)} − 郵／匯費 {fmtInt(r.fee)}{" "}
+                            ＝ 實付 {fmtInt(r.netAmount)} 元
+                            {deduction === 0 && "（本筆無扣項）"}
+                          </p>
+                          {r.breakdown.length > 0 && (
+                            <>
+                              <p className="kv" style={{ margin: "6px 0 4px" }}>
+                                <b>所得類別明細</b>（{r.currency}）
+                              </p>
+                              <table className="mini" style={{ maxWidth: 460 }}>
+                                <thead>
+                                  <tr>
+                                    <th>格式代號</th>
+                                    <th>所得類別</th>
+                                    <th className="r">給付總額</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {r.breakdown.map((b, i) => (
+                                    <tr key={i}>
+                                      <td className="num">{b.code}</td>
+                                      <td>{b.label}</td>
+                                      <td className="r num">{fmtInt(b.amount)}</td>
+                                    </tr>
+                                  ))}
+                                  <tr>
+                                    <td colSpan={2}>
+                                      <b>小計</b>
+                                    </td>
+                                    <td className="r num">
+                                      <b>
+                                        {fmtInt(
+                                          r.breakdown.reduce((s, b) => s + b.amount, 0),
+                                        )}
+                                      </b>
+                                    </td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                            </>
+                          )}
+                          {unitsMismatch && (
+                            <p className="kv" style={{ margin: "6px 0 2px" }}>
+                              注意：通知書上的持有單位為 {fmtInt(r.units)}{" "}
+                              單位，與兩帳戶持股合計 {fmtInt(heldTotal)} 股（
+                              {heldAccount1
+                                ? `帳號一 ${fmtInt(heldAccount1.shares)} 股`
+                                : ""}
+                              {heldAccount1 && heldAccount2 ? "＋" : ""}
+                              {heldAccount2
+                                ? `帳號二 ${fmtInt(heldAccount2.shares)} 股`
+                                : ""}
+                              ）不同；本紀錄以通知書數字為準，持股紀錄未更動。
+                            </p>
+                          )}
+                          {r.note && (
+                            <p className="kv" style={{ margin: "4px 0 2px" }}>
+                              備註：{r.note}
+                            </p>
+                          )}
+                          {r.source && (
+                            <p className="kv" style={{ margin: "4px 0 2px" }}>
+                              來源：{r.source}
+                            </p>
+                          )}
+                          <div style={{ marginTop: 8 }}>
+                            {confirmDeleteId === r.id ? (
+                              <>
+                                <span style={{ fontSize: 13, marginRight: 8 }}>
+                                  確定刪除這筆紀錄？
+                                </span>
+                                <button
+                                  type="button"
+                                  className="refresh-btn"
+                                  disabled={delMut.isPending}
+                                  onClick={() => delMut.mutate(r.id)}
+                                >
+                                  確認刪除
+                                </button>{" "}
+                                <button
+                                  type="button"
+                                  className="refresh-btn"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="refresh-btn"
+                                onClick={() => setConfirmDeleteId(r.id)}
+                              >
+                                刪除這筆紀錄
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null,
+                  ];
+                })}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={6}>已入帳合計・兩帳戶合併（{paid.length} 筆）</td>
+                  <td className="r num">{fmtInt(paidNet)}</td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </XRow>
         </>
       )}
     </section>

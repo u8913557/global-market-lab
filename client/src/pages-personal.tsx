@@ -34,6 +34,7 @@ import {
 HoldingsTable,
 INTL_STATUS_LABEL,
 InfoTip,
+XRow,
 arrow,
 chgCls,
 fmtInt,
@@ -350,83 +351,86 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
       >
         {tradeMut.isPending ? "記錄中…" : "記錄這筆交易"}
       </button>
-      <h3 style={{ marginTop: 20 }}>我的交易紀錄</h3>
-      {trades.length === 0 ? (
-        <p className="sub">
-          尚無自行記錄的交易。用上方表單記錄買進／賣出後，會列在這裡並調整持股總覽。
-        </p>
-      ) : (
-        <table className="mini">
-          <thead>
-            <tr>
-              <th>日期</th>
-              <th>帳戶</th>
-              <th>代號</th>
-              <th>買賣</th>
-              <th>股數</th>
-              <th>價格</th>
-              <th>成交金額</th>
-              <th>手續費</th>
-              <th>應付／淨收入</th>
-              <th>已實現損益</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {trades.map((t) => (
-              <tr key={t.id}>
-                <td>{t.date}</td>
-                <td>{t.account}</td>
-                <td>
-                  {t.symbol}
-                  {t.name ? ` ${t.name}` : ""}
-                </td>
-                <td>
-                  <span className={t.side === "buy" ? "up-t" : "down-t"}>
-                    {t.side === "buy" ? "買進" : "賣出"}
-                  </span>
-                </td>
-                <td className="num">{fmtInt(t.shares)}</td>
-                <td className="num">{fmtPrice(t.price)}</td>
-                <td className="num">{fmtInt(t.amount)}</td>
-                <td className="num">{fmtPrice(t.feeCents / 100)}</td>
-                <td className="num">{fmtPrice(Math.round(t.amount) + (t.side === "buy" ? 1 : -1) * t.feeCents / 100)}</td>
-                <td className="num">{t.realizedPnl == null ? "—" : fmtPrice(t.realizedPnl)}</td>
-                <td>
-                  {confirmDelId === t.id ? (
-                    <>
-                      <button
-                        type="button"
-                        className="refresh-btn"
-                        onClick={() => delMut.mutate(t.id)}
-                        disabled={delMut.isPending}
-                      >
-                        確認刪除
-                      </button>{" "}
-                      <button
-                        type="button"
-                        className="refresh-btn"
-                        onClick={() => setConfirmDelId(null)}
-                      >
-                        取消
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="refresh-btn"
-                      onClick={() => setConfirmDelId(t.id)}
-                      aria-label={`刪除 ${t.date} ${t.symbol} 交易紀錄`}
-                    >
-                      刪除
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <div style={{ marginTop: 20 }}>
+        <XRow head={<>我的交易紀錄（{trades.length} 筆）</>} defaultOpen>
+          {trades.length === 0 ? (
+            <p className="sub">
+              尚無自行記錄的交易。用上方表單記錄買進／賣出後，會列在這裡並調整持股總覽。
+            </p>
+          ) : (
+            <table className="mini">
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>帳戶</th>
+                  <th>代號</th>
+                  <th>買賣</th>
+                  <th>股數</th>
+                  <th>價格</th>
+                  <th>成交金額</th>
+                  <th>手續費</th>
+                  <th>應付／淨收入</th>
+                  <th>已實現損益</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {trades.map((t) => (
+                  <tr key={t.id}>
+                    <td>{t.date}</td>
+                    <td>{t.account}</td>
+                    <td>
+                      {t.symbol}
+                      {t.name ? ` ${t.name}` : ""}
+                    </td>
+                    <td>
+                      <span className={t.side === "buy" ? "up-t" : "down-t"}>
+                        {t.side === "buy" ? "買進" : "賣出"}
+                      </span>
+                    </td>
+                    <td className="num">{fmtInt(t.shares)}</td>
+                    <td className="num">{fmtPrice(t.price)}</td>
+                    <td className="num">{fmtInt(t.amount)}</td>
+                    <td className="num">{fmtPrice(t.feeCents / 100)}</td>
+                    <td className="num">{fmtPrice(Math.round(t.amount) + (t.side === "buy" ? 1 : -1) * t.feeCents / 100)}</td>
+                    <td className="num">{t.realizedPnl == null ? "—" : fmtPrice(t.realizedPnl)}</td>
+                    <td>
+                      {confirmDelId === t.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="refresh-btn"
+                            onClick={() => delMut.mutate(t.id)}
+                            disabled={delMut.isPending}
+                          >
+                            確認刪除
+                          </button>{" "}
+                          <button
+                            type="button"
+                            className="refresh-btn"
+                            onClick={() => setConfirmDelId(null)}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="refresh-btn"
+                          onClick={() => setConfirmDelId(t.id)}
+                          aria-label={`刪除 ${t.date} ${t.symbol} 交易紀錄`}
+                        >
+                          刪除
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </XRow>
+      </div>
     </section>
   );
 }
