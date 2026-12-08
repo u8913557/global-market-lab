@@ -165,13 +165,13 @@ object MarketSync {
     }
 
     @Synchronized
-    fun loadIndex(store: MarketStore, from: YearMonth, to: YearMonth) {
+    fun loadIndex(store: MarketStore, from: YearMonth, to: YearMonth, requireExtremes: Boolean = false) {
         val current = YearMonth.from(taipeiToday())
         require(from <= to && to <= current)
         var month = from
         while (month <= to) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            if (!store.hasBars(month) || month >= current.minusMonths(1)) {
+            if (!store.hasBars(month, requireExtremes) || month >= current.minusMonths(1)) {
                 val param = month.atDay(1).toString().replace("-", "")
                 val json = JSONObject(readPublicJson("$INDEX_URL?date=$param&response=json"))
                 val rows = json.optJSONArray("data") ?: throw IllegalStateException("指數日線暫未取得。")

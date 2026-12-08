@@ -65,8 +65,10 @@ internal object OverviewFeeds {
         }.maxByOrNull { it.date }
     }
 
-    fun international(def: IndexDefinition, before: LocalDate? = null): IndexReference? {
-        val url = "https://query1.finance.yahoo.com/v8/finance/chart/${def.ticker}?range=1mo&interval=1d"
+    fun international(def: IndexDefinition): IndexReference? = internationalSeries(def, "1mo").lastOrNull()
+
+    fun internationalSeries(def: IndexDefinition, range: String, before: LocalDate? = null): List<IndexReference> {
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/${def.ticker}?range=$range&interval=1d"
         val payload = JSONObject(MarketSync.readPublicJson(url, "GlobalMarketLab-Android/0.2.6")).getJSONObject("chart")
             .getJSONArray("result").getJSONObject(0)
         val stamps = payload.getJSONArray("timestamp")
@@ -82,10 +84,9 @@ internal object OverviewFeeds {
             val date = Instant.ofEpochSecond(epoch).atZone(def.zone).toLocalDate()
             if (date <= lastCompleted && (before == null || date < before)) daily[date] = close
         }
-        val last = daily.entries.toList().takeLast(2)
-        if (last.size < 2) return null
-        val (previous, current) = last
-        return IndexReference(def.id, current.key, current.value, (current.value / previous.value - 1) * 100)
+        return daily.entries.zipWithNext { previous, current ->
+            IndexReference(def.id, current.key, current.value, (current.value / previous.value - 1) * 100)
+        }
     }
 
     private fun announcements(from: LocalDate, today: LocalDate): List<MarketAnnouncement> {

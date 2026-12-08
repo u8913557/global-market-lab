@@ -110,8 +110,10 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
     }
 
-    fun hasBars(month: YearMonth): Boolean = readableDatabase.rawQuery(
-        "SELECT 1 FROM index_bars WHERE day>=? AND day<? LIMIT 1",
+    fun hasBars(month: YearMonth, requireExtremes: Boolean = false): Boolean = readableDatabase.rawQuery(
+        if (requireExtremes) """SELECT 1 FROM index_bars WHERE day>=? AND day<?
+            GROUP BY substr(day,1,7) HAVING count(*)=count(high) AND count(*)=count(low)"""
+        else "SELECT 1 FROM index_bars WHERE day>=? AND day<? LIMIT 1",
         arrayOf(month.atDay(1).toString(), month.plusMonths(1).atDay(1).toString()),
     ).use { it.moveToFirst() }
 

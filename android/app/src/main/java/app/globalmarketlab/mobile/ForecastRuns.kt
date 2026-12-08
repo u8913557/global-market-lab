@@ -20,6 +20,19 @@ import java.util.concurrent.Future
 internal object ForecastRuns {
     private const val JOB = 570
     private val calendarCache = mutableMapOf<Int, Set<LocalDate>>()
+    private data class Signals(val current: ForecastInputs, val abroad: Map<String, List<IndexReference>>) {
+        fun exogenous(date: LocalDate): Exogenous? {
+            fun average(ids: List<String>): Double? {
+                val rows = ids.mapNotNull { id ->
+                    abroad[id]?.lastOrNull { it.date < date && it.date >= date.minusDays(7) }
+                }
+                return rows.takeIf { it.isNotEmpty() }?.map { it.changePct }?.average()
+            }
+            val us = average(listOf("spx", "ixic", "dji")) ?: return null
+            val asia = average(listOf("nikkei", "kospi")) ?: return null
+            return Exogenous(kotlin.math.round(us * 100) / 100, kotlin.math.round(asia * 100) / 100)
+        }
+    }
 
     fun schedule(context: Context, replace: Boolean = false) {
         val scheduler = context.getSystemService(JobScheduler::class.java)
@@ -68,23 +81,44 @@ internal object ForecastRuns {
         val window = ForecastEngine.window(started, basis, holidays)
             ?: return "最近收盤日期與鎖定目標尚未對齊。"
         val existing = store.forecasts().filter { it.target == window.target && it.stage == window.stage }.map { it.method }
-        val methods = ForecastMethod.entries.filterNot { it in existing }
+        val ai = runCatching { ForecastAi.credentials(context).read() }.getOrNull()
+        val methods = ForecastMethod.entries.filter { it !in existing && (it != ForecastMethod.LSTM || ai != null) }
         if (methods.isEmpty()) return "${window.target} 的${window.stage.title}已鎖定。"
         val inputs = inputs(basis, window)
         if (Thread.currentThread().isInterrupted) return "鎖定作業已中止。"
         val now = taipeiNow()
         if (ForecastEngine.window(now, basis, holidays) != window) return "資料取得時已超過鎖定時段，本次未鎖定。"
         val closes = bars.map { it.close }
-        val records = methods.mapNotNull { method ->
+        val records = methods.filter { it != ForecastMethod.LSTM }.mapNotNull { method ->
             val estimate = when (method) {
-                ForecastMethod.GP -> ForecastEngine.gp(closes, inputs)
-                ForecastMethod.TECH -> ForecastEngine.tech(closes, inputs)
+                ForecastMethod.GP -> ForecastEngine.gp(closes, inputs.current)
+                ForecastMethod.TECH -> ForecastEngine.tech(closes, inputs.current)
+                ForecastMethod.ARIMA -> ArimaxForecast.estimate(closes, bars.map { inputs.exogenous(it.date) },
+                    inputs.exogenous(window.target))
+                ForecastMethod.LSTM -> null
+                ForecastMethod.HHT -> HhtForecast.estimate(closes)
             } ?: return@mapNotNull null
             ForecastLock(method, window.target, window.stage, basis, now, estimate.probability, estimate.details)
         }
-        if (records.isEmpty()) return "本機日線不足，本次未鎖定。"
+        if (Thread.currentThread().isInterrupted || ForecastEngine.window(taipeiNow(), basis, holidays) != window) {
+            return "作業已停止或超過鎖定時段，本次未鎖定。"
+        }
         store.saveForecasts(records)
-        return "已鎖定 ${window.target} 的${window.stage.title} · ${records.size} 種方法。"
+        var count = records.size
+        val requestAi = ForecastMethod.LSTM in methods && ai != null
+        if (requestAi && ai != null) {
+            val estimate = runCatching { ForecastAi.estimate(context, ai, bars, inputs.current) }.getOrNull()
+            val recordedAt = taipeiNow()
+            if (estimate != null && !Thread.currentThread().isInterrupted &&
+                ForecastEngine.window(recordedAt, basis, holidays) == window) {
+                store.saveForecasts(listOf(ForecastLock(ForecastMethod.LSTM, window.target, window.stage,
+                    basis, recordedAt, estimate.probability, estimate.details)))
+                count++
+            }
+        }
+        if (count == 0) return "資料不足或 AI 端點未回應，本次未鎖定。"
+        return "已鎖定 ${window.target} 的${window.stage.title} · $count 種方法。" +
+            if (requestAi && count == records.size) " 方法五未鎖定。" else ""
     }
 
     private fun holidays(year: Int): Set<LocalDate> {
@@ -103,7 +137,7 @@ internal object ForecastRuns {
         }.toSet()
     }
 
-    private fun inputs(basis: LocalDate, window: LockWindow): ForecastInputs {
+    private fun inputs(basis: LocalDate, window: LockWindow): Signals {
         val pool = Executors.newFixedThreadPool(4)
         try {
             val chips = pool.submit(Callable { runCatching { foreign(basis) }.getOrNull() })
@@ -113,14 +147,18 @@ internal object ForecastRuns {
                 if (window.stage == LockStage.FINAL) runCatching { futures(basis, window.target) }.getOrNull()
                 else null
             })
-            val intl = OverviewFeeds.indices.filterNot { it.id == "sox" }.map { def ->
-                pool.submit(Callable { runCatching { OverviewFeeds.international(def, window.target) }.getOrNull() })
-            }.mapNotNull { it.get() }.filter { it.date >= basis.minusDays(6) }
+            val history = OverviewFeeds.indices.filterNot { it.id == "sox" }.associate { def ->
+                def.id to pool.submit(Callable {
+                    runCatching { OverviewFeeds.internationalSeries(def, "1y", window.target) }
+                        .getOrDefault(emptyList())
+                })
+            }.mapValues { it.value.get() }
+            val intl = history.values.mapNotNull { it.lastOrNull() }.filter { it.date >= basis.minusDays(6) }
             val us = intl.filter { it.id in setOf("spx", "ixic", "dji") }
-            return ForecastInputs(chips.get(), margin.get(), options.get(), futures.get(),
+            return Signals(ForecastInputs(chips.get(), margin.get(), options.get(), futures.get(),
                 us.takeIf { it.isNotEmpty() }?.map { it.changePct }?.average(),
                 intl.firstOrNull { it.id == "nikkei" }?.changePct,
-                intl.firstOrNull { it.id == "kospi" }?.changePct)
+                intl.firstOrNull { it.id == "kospi" }?.changePct), history)
         } finally {
             pool.shutdownNow()
         }

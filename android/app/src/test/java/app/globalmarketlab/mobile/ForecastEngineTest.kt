@@ -4,7 +4,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.sin
 
 class ForecastEngineTest {
     private val empty = ForecastInputs(null, null, null, null, null, null, null)
@@ -42,5 +44,37 @@ class ForecastEngineTest {
         assertEquals(quote, LiveQuotes.sameDaySnapshot(quote, quote.at.plusMinutes(2)))
         assertNull(LiveQuotes.sameDaySnapshot(quote, quote.at.plusMinutes(8)))
         assertNull(LiveQuotes.sameDaySnapshot(quote, quote.at.plusDays(1)))
+    }
+
+    @Test
+    fun arimaAndHhtProduceBoundedEstimatesOnVariableHistory() {
+        val closes = List(168) { index -> 1000 + index * .1 + 12 * sin(index * .34) + 3 * sin(index * 1.1) }
+        val arima = requireNotNull(ArimaxForecast.estimate(closes, emptyList(), null))
+        val hht = requireNotNull(HhtForecast.estimate(closes))
+        assertTrue(arima.probability in 5.0..95.0 && arima.details.contains("AIC"))
+        assertTrue(hht.probability in 5.0..95.0 && hht.details.contains("IMF"))
+    }
+
+    @Test
+    fun mantraReplayUsesOpenAndCloseWithoutCreatingPreopenLock() {
+        val day = LocalDate.of(2026, 12, 7)
+        val scores = MantraReplay.calculate(listOf(
+            Bar(day, 100.0, 100.0, 101.0, 99.0),
+            Bar(day.plusDays(1), 98.0, 100.0, 100.5, 97.0),
+        ))
+        assertEquals(1, scores[0].right)
+        assertEquals(0, scores[1].right + scores[1].wrong + scores[1].unclear)
+    }
+
+    @Test
+    fun aiPromptUsesPublicSeriesAndEndpointRequiresHttps() {
+        val day = LocalDate.of(2026, 12, 7)
+        val prompt = ForecastAi.publicPrompt((0 until 45).map {
+            Bar(day.plusDays(it.toLong()), 100.0 + it, 100.0 + it)
+        }, empty)
+        assertTrue(prompt.contains("MACD") && prompt.contains("外資＋投信"))
+        assertEquals(30, prompt.lineSequence().count { it.startsWith("2026-") || it.startsWith("2027-") })
+        assertTrue(runCatching { ForecastAi.validate("http://example.com/v1/chat/completions", "m", "") }.isFailure)
+        assertEquals("m", ForecastAi.validate("https://example.com/v1/chat/completions", "m", "").username)
     }
 }

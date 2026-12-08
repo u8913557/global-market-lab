@@ -8,6 +8,7 @@ import kotlin.math.abs
 
 internal enum class ForecastMethod(val title: String) {
     GP("方法一・大盤預測模型"), TECH("方法三・技術指標投票"),
+    ARIMA("方法四・ARIMAX 統計基準"), LSTM("方法五・LSTM 序列推論"), HHT("方法七・HHT 週期預測"),
 }
 internal enum class LockStage(val title: String, val at: LocalTime, val ends: LocalTime) {
     PREVIEW("初估", LocalTime.of(21, 30), LocalTime.MIDNIGHT),
@@ -24,6 +25,8 @@ internal data class ForecastLock(
     val actual: Double? = null, val grade: String? = null,
 )
 internal data class ForecastEstimate(val probability: Double, val details: String)
+internal data class ForecastIndicators(val k: Double, val d: Double, val rsi: Double,
+    val histogram: Double, val ma5: Double, val ma20: Double)
 
 internal object ForecastEngine {
     fun call(probability: Double): MarketCall = when {
@@ -88,6 +91,23 @@ internal object ForecastEngine {
     }
 
     fun tech(closes: List<Double>, inputs: ForecastInputs): ForecastEstimate? {
+        val values = indicators(closes) ?: return null
+        val votes = linkedMapOf(
+            "KD" to sign(values.k - values.d),
+            "RSI" to if (values.rsi >= 55) 1 else if (values.rsi <= 45) -1 else 0,
+            "MACD" to sign(values.histogram),
+            "均線" to sign(values.ma5 - values.ma20),
+            "布林通道" to sign(closes.last() - values.ma20),
+        )
+        val marketVotes = linkedMapOf("美股" to inputs.us, "日經" to inputs.japan, "KOSPI" to inputs.korea)
+        fun vote(value: Double?) = if (value == null || abs(value) <= .3) 0 else sign(value)
+        val probability = (50 + 5 * (votes.values.sum() + marketVotes.values.sumOf(::vote))).toDouble().coerceIn(5.0, 95.0)
+        val details = votes.map { (name, value) -> "$name · ${voteLabel(value)}" } +
+            marketVotes.map { (name, value) -> "$name · ${if (value == null) "缺資料" else voteLabel(vote(value))}" }
+        return ForecastEstimate(probability, details.joinToString("\n"))
+    }
+
+    fun indicators(closes: List<Double>): ForecastIndicators? {
         if (closes.size < 34) return null
         val window = closes.takeLast(20)
         val average = window.average()
@@ -106,20 +126,7 @@ internal object ForecastEngine {
         val slow = ema(closes, 26)
         val dif = fast.zip(slow) { a, b -> a - b }
         val hist = dif.last() - ema(dif, 9).last()
-        val rsi = rsi(closes)
-        val votes = linkedMapOf(
-            "KD" to sign(k - d),
-            "RSI" to if (rsi >= 55) 1 else if (rsi <= 45) -1 else 0,
-            "MACD" to sign(hist),
-            "均線" to sign(closes.takeLast(5).average() - average),
-            "布林通道" to sign(closes.last() - average),
-        )
-        val marketVotes = linkedMapOf("美股" to inputs.us, "日經" to inputs.japan, "KOSPI" to inputs.korea)
-        fun vote(value: Double?) = if (value == null || abs(value) <= .3) 0 else sign(value)
-        val probability = (50 + 5 * (votes.values.sum() + marketVotes.values.sumOf(::vote))).toDouble().coerceIn(5.0, 95.0)
-        val details = votes.map { (name, value) -> "$name · ${voteLabel(value)}" } +
-            marketVotes.map { (name, value) -> "$name · ${if (value == null) "缺資料" else voteLabel(vote(value))}" }
-        return ForecastEstimate(probability, details.joinToString("\n"))
+        return ForecastIndicators(k, d, rsi(closes), hist, closes.takeLast(5).average(), average)
     }
 
     private fun ema(values: List<Double>, period: Int): List<Double> {

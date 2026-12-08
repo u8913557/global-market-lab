@@ -575,7 +575,9 @@ class MainActivity : Activity() {
 
     private fun scores() {
         heading("成績")
-        val choices = ForecastMethod.entries.map { it.title } + "方法六・週期望值"
+        val choices = listOf(ForecastMethod.GP.title, "方法二・口訣歷史驗收",
+            ForecastMethod.TECH.title, ForecastMethod.ARIMA.title, ForecastMethod.LSTM.title,
+            "方法六・週期望值", ForecastMethod.HHT.title)
         val selector = chooser(choices).apply { setSelection(scoreMethod) }
         body.addView(selector, LinearLayout.LayoutParams(-1, dp(54)))
         selector.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -587,7 +589,18 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val selected = ForecastMethod.entries.getOrNull(scoreMethod)
+        if (scoreMethod == 1) {
+            mantraScores()
+            return
+        }
+        val selected = when (scoreMethod) {
+            0 -> ForecastMethod.GP
+            2 -> ForecastMethod.TECH
+            3 -> ForecastMethod.ARIMA
+            4 -> ForecastMethod.LSTM
+            6 -> ForecastMethod.HHT
+            else -> null
+        }
         if (selected != null) {
             lockedScores(selected)
             return
@@ -618,6 +631,28 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun mantraScores() {
+        val bars = store.bars()
+        val complete = bars.count { it.high != null && it.low != null }
+        card("方法二・口訣歷史驗收") {
+            addView(label("用日線開高低收重播 8 則口訣 · 完整日線 $complete 筆", 14, muted))
+            addView(label("以開盤和當日高低近似盤中觀察，持平帶 ±0.3%。", 13, muted))
+        }
+        action("下載口訣回測日線") {
+            runTask("正在下載加權指數日線…") {
+                val month = YearMonth.from(taipeiToday())
+                MarketSync.loadIndex(store, month.minusMonths(13), month, requireExtremes = true)
+                "口訣回測日線已更新。"
+            }
+        }
+        MantraReplay.calculate(bars).forEachIndexed { index, entry ->
+            card("${(index + 1).toString().padStart(2, '0')} · ${entry.rule}") {
+                val hitRate = entry.hitRate?.let { "${fmt(it)}%" } ?: "—"
+                addView(label("命中率 $hitRate · 對 ${entry.right} · 錯 ${entry.wrong} · 未明確 ${entry.unclear}", 15))
+            }
+        }
+    }
+
     private fun lockedScores(method: ForecastMethod) {
         val records = store.forecasts().filter { it.method == method }
         card(method.title) {
@@ -627,6 +662,22 @@ class MainActivity : Activity() {
             if (graded.isNotEmpty()) {
                 addView(label("已驗收 ${graded.size} 筆 · 方向對 ${graded.count { it.grade == "方向對" }} 筆",
                     15, primaryText, true))
+            }
+        }
+        if (method == ForecastMethod.LSTM) {
+            val configured = runCatching { ForecastAi.credentials(this).read() }.getOrNull()
+            card("自訂 AI 推論端點") {
+                addView(label(if (configured == null) "設定後才會執行方法五。" else "已設定模型 ${configured.username}", 15, muted))
+                addView(label("只送出公開指數與籌碼資料。", 13, muted))
+                addView(control("設定 AI 端點") { editForecastAi(configured) })
+                if (configured != null) addView(control("移除 AI 設定") {
+                    confirm("移除 AI 端點？", "方法五將停止發送新推論請求。") {
+                        runTask("正在移除…") {
+                            ForecastAi.credentials(applicationContext).forget()
+                            "已移除手機上的 AI 端點與金鑰。"
+                        }
+                    }
+                })
             }
         }
         action("檢查本機鎖定") {
@@ -644,6 +695,32 @@ class MainActivity : Activity() {
                 val details = label(record.details, 13, muted).apply { visibility = View.GONE }
                 addView(control("訊號明細") { details.visibility = if (details.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
                 addView(details)
+            }
+        }
+    }
+
+    private fun editForecastAi(configured: SyncLogin?) {
+        val panel = column().apply { setPadding(dp(18), 0, dp(18), 0) }
+        val address = field("https://伺服器/v1/chat/completions", configured?.address.orEmpty(),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val model = field("模型名稱", configured?.username.orEmpty())
+        val token = field("API 金鑰（選填）", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+            .apply { importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO; isSaveEnabled = false }
+        listOf(address, model, token).forEach { panel.addView(it) }
+        panel.addView(label("儲存後，方法五會在本機鎖定時段向此端點傳送公開市場資料。", 14, muted))
+        val dialog = AlertDialog.Builder(this).setTitle("方法五 AI 端點").setView(panel)
+            .setNegativeButton("取消", null).setPositiveButton("儲存並啟用", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val entered = address.text.toString().trim()
+            val secret = token.text.toString().ifEmpty {
+                configured?.takeIf { it.address == entered }?.password.orEmpty()
+            }
+            val result = runCatching { ForecastAi.validate(entered, model.text.toString(), secret) }
+            val config = result.getOrElse { address.error = it.message ?: "格式不正確"; return@setOnClickListener }
+            dialog.dismiss()
+            runTask("正在儲存…") {
+                ForecastAi.credentials(applicationContext).save(config)
+                "已在手機加密儲存方法五設定。"
             }
         }
     }
