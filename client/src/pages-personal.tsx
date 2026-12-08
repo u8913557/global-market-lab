@@ -22,10 +22,10 @@ import { api, type ApiResponse } from "./api";
 
 import { DividendRecordsCard } from "./dividends";
 import {
-REAL_HOLDINGS,
-REAL_HOLDINGS_SECONDARY,
-REAL_TOTAL_COST,
-REAL_TOTAL_COST_SECONDARY,
+REAL_HOLDINGS_1,
+REAL_HOLDINGS_2,
+REAL_TOTAL_COST_1,
+REAL_TOTAL_COST_2,
 SNAPSHOT_HOLDINGS,
 US_WATCHLIST,
 WATCHLIST,
@@ -155,7 +155,7 @@ function QuoteBar({
 }
 
 // ---------------------------------------------------------------------------
-// 持股 page — the user's real brokerage holdings （主要帳戶 + 第二帳戶）
+// 持股 page — the user's real brokerage holdings （帳號一 + 帳號二）
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -178,7 +178,7 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
 
   // (a) Dividend quick form.
   const [dSymbol, setDSymbol] = useState("");
-  const [dAccount, setDAccount] = useState("主要帳戶");
+  const [dAccount, setDAccount] = useState("帳號一");
   const [dPerUnit, setDPerUnit] = useState("");
   const [dUnits, setDUnits] = useState("");
   const [dExDate, setDExDate] = useState("");
@@ -245,7 +245,7 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
   }
 
   // (b) Buy/sell trade form.
-  const [tAccount, setTAccount] = useState("主要帳戶");
+  const [tAccount, setTAccount] = useState("帳號一");
   const [tSymbol, setTSymbol] = useState("");
   const [tName, setTName] = useState("");
   const [tSide, setTSide] = useState<"buy" | "sell">("buy");
@@ -311,8 +311,8 @@ function ManualInputCard({ trades }: { trades: RealTrade[] }) {
         onChange={(e) => onChange(e.target.value)}
         aria-label={label}
       >
-        <option value="主要帳戶">主要帳戶</option>
-        <option value="第二帳戶">第二帳戶</option>
+        <option value="帳號一">帳號一</option>
+        <option value="帳號二">帳號二</option>
       </select>
     </label>
   );
@@ -640,11 +640,11 @@ export function HoldingsPage({
   // is separate from the mantra simulation ledger on the 成績 page.
   const holdingsBase = SNAPSHOT_HOLDINGS.map((h) => {
     const q = quotesBySymbol.get(h.code);
-    const real = REAL_HOLDINGS[h.code];
+    const real = REAL_HOLDINGS_1[h.code];
     const adj = adjustPosition(
       real?.shares ?? 0,
       real?.avgCost ?? 0,
-      tradesFor("主要帳戶", h.code),
+      tradesFor("帳號一", h.code),
     );
     const shares = adj.shares;
     const avgCost = adj.avgCost;
@@ -676,13 +676,13 @@ export function HoldingsPage({
   const extraTwSymbols = [
     ...new Set(
       realTrades
-        .filter((t) => t.account === "主要帳戶")
+        .filter((t) => t.account === "帳號一")
         .map((t) => t.symbol),
     ),
   ].filter((sym) => !SNAPSHOT_HOLDINGS.some((h) => h.code === sym));
   const extraTwRows = extraTwSymbols.map((sym) => {
     const q = quotesBySymbol.get(sym);
-    const adj = adjustPosition(0, 0, tradesFor("主要帳戶", sym));
+    const adj = adjustPosition(0, 0, tradesFor("帳號一", sym));
     const cost = adj.shares * adj.avgCost;
     const mv = q?.latest != null ? adj.shares * q.latest : null;
     const pnl = mv != null ? mv - cost : null;
@@ -707,10 +707,10 @@ export function HoldingsPage({
   // When manual trades exist for this account, the position costs
   // are the trades-adjusted sums; otherwise the opening portfolio's
   // authoritative total cost stands.
-  const twHasTrades = realTrades.some((t) => t.account === "主要帳戶");
+  const twHasTrades = realTrades.some((t) => t.account === "帳號一");
   const twFullCost = twHasTrades
     ? holdings.reduce((s, h) => s + h.cost, 0)
-    : REAL_TOTAL_COST;
+    : REAL_TOTAL_COST_1;
   const quotedCount = holdings.filter((h) => h.mv != null).length;
   const missingCount = holdings.length - quotedCount;
   const allQuoted = missingCount === 0;
@@ -718,7 +718,7 @@ export function HoldingsPage({
   // The old all-or-nothing gate blanked the whole block whenever a
   // single quote flickered out. P/L for a partial set is computed
   // against those same stocks' own cost sum — never against the
-  // full REAL_TOTAL_COST, which would silently mix missing stocks'
+  // full REAL_TOTAL_COST_1, which would silently mix missing stocks'
   // cost into the figure.
   const totalMV =
     quotedCount > 0
@@ -729,7 +729,7 @@ export function HoldingsPage({
     0,
   );
   // Headline unrealized P/L uses the opening portfolio's
-  // authoritative total cost (see REAL_TOTAL_COST in data.ts) when
+  // authoritative total cost (see REAL_TOTAL_COST_1 in data.ts) when
   // all 16 are quoted; a partial set uses its own cost sum.
   const totalPnl =
     totalMV != null
@@ -741,20 +741,20 @@ export function HoldingsPage({
       : null;
   const totalShares = holdings.reduce((s, h) => s + h.shares, 0);
 
-  // Value secondary account positions separately.
+  // Value account 2 positions separately.
   // main account — live quote × its OWN shares and average cost —
   // but kept as a fully separate block: its rows, subtotal and P/L
-  // never enter the 主要帳戶 totals above, and the two accounts'
+  // never enter the 帳號一 totals above, and the two accounts'
   // average costs for the same code (0056 / 00687B / 00878 /
   // 00919 are held in both) are never blended.
-  const secondaryBase = Object.entries(REAL_HOLDINGS_SECONDARY).map(
+  const account2Base = Object.entries(REAL_HOLDINGS_2).map(
     ([code, real]) => {
       const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === code);
       const q = quotesBySymbol.get(code);
       const adj = adjustPosition(
         real.shares,
         real.avgCost,
-        tradesFor("第二帳戶", code),
+        tradesFor("帳號二", code),
       );
       const cost = adj.shares * adj.avgCost;
       const mv = q?.latest != null ? adj.shares * q.latest : null;
@@ -777,19 +777,19 @@ export function HoldingsPage({
       };
     },
   );
-  const extraSecondarySymbols = [
+  const extraAccount2Symbols = [
     ...new Set(
       realTrades
-        .filter((t) => t.account === "第二帳戶")
+        .filter((t) => t.account === "帳號二")
         .map((t) => t.symbol),
     ),
-  ].filter((sym) => !(sym in REAL_HOLDINGS_SECONDARY));
-  const secondaryHoldings = [
-    ...secondaryBase,
-    ...extraSecondarySymbols.map((sym) => {
+  ].filter((sym) => !(sym in REAL_HOLDINGS_2));
+  const account2Holdings = [
+    ...account2Base,
+    ...extraAccount2Symbols.map((sym) => {
       const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === sym);
       const q = quotesBySymbol.get(sym);
-      const adj = adjustPosition(0, 0, tradesFor("第二帳戶", sym));
+      const adj = adjustPosition(0, 0, tradesFor("帳號二", sym));
       const cost = adj.shares * adj.avgCost;
       const mv = q?.latest != null ? adj.shares * q.latest : null;
       const pnl = mv != null ? mv - cost : null;
@@ -813,30 +813,30 @@ export function HoldingsPage({
       };
     }),
   ];
-  const secondaryHasTrades = realTrades.some((t) => t.account === "第二帳戶");
-  const secondaryFullCost = secondaryHasTrades
-    ? secondaryHoldings.reduce((s, h) => s + h.cost, 0)
-    : REAL_TOTAL_COST_SECONDARY;
-  const secondaryQuotedCount = secondaryHoldings.filter((h) => h.mv != null).length;
-  const secondaryMissingCount = secondaryHoldings.length - secondaryQuotedCount;
-  const secondaryAllQuoted = secondaryMissingCount === 0;
-  const secondaryTotalMV =
-    secondaryQuotedCount > 0
-      ? secondaryHoldings.reduce((s, h) => s + (h.mv ?? 0), 0)
+  const account2HasTrades = realTrades.some((t) => t.account === "帳號二");
+  const account2FullCost = account2HasTrades
+    ? account2Holdings.reduce((s, h) => s + h.cost, 0)
+    : REAL_TOTAL_COST_2;
+  const account2QuotedCount = account2Holdings.filter((h) => h.mv != null).length;
+  const account2MissingCount = account2Holdings.length - account2QuotedCount;
+  const account2AllQuoted = account2MissingCount === 0;
+  const account2TotalMV =
+    account2QuotedCount > 0
+      ? account2Holdings.reduce((s, h) => s + (h.mv ?? 0), 0)
       : null;
-  const secondaryQuotedCost = secondaryHoldings.reduce(
+  const account2QuotedCost = account2Holdings.reduce(
     (s, h) => s + (h.mv != null ? h.cost : 0),
     0,
   );
-  const secondaryTotalPnl =
-    secondaryTotalMV != null
-      ? secondaryTotalMV - (secondaryAllQuoted ? secondaryFullCost : secondaryQuotedCost)
+  const account2TotalPnl =
+    account2TotalMV != null
+      ? account2TotalMV - (account2AllQuoted ? account2FullCost : account2QuotedCost)
       : null;
-  const secondaryTotalPnlPct =
-    secondaryTotalPnl != null
-      ? (secondaryTotalPnl / (secondaryAllQuoted ? secondaryFullCost : secondaryQuotedCost)) * 100
+  const account2TotalPnlPct =
+    account2TotalPnl != null
+      ? (account2TotalPnl / (account2AllQuoted ? account2FullCost : account2QuotedCost)) * 100
       : null;
-  const secondaryTotalShares = secondaryHoldings.reduce((s, h) => s + h.shares, 0);
+  const account2TotalShares = account2Holdings.reduce((s, h) => s + h.shares, 0);
 
   const heldChgs = holdings
     .map((h) => h.chg)
@@ -870,11 +870,11 @@ export function HoldingsPage({
               ? (b.chg ?? -Infinity) - (a.chg ?? -Infinity)
               : (a.chg ?? Infinity) - (b.chg ?? Infinity),
           );
-  // The 第二帳戶 block follows the same sort choice as the main table.
-  const visibleSecondaryHoldings =
+  // The 帳號二 block follows the same sort choice as the main table.
+  const visibleAccount2Holdings =
     holdSort === "default"
-      ? secondaryHoldings
-      : secondaryHoldings
+      ? account2Holdings
+      : account2Holdings
           .slice()
           .sort((a, b) =>
             holdSort === "desc"
@@ -901,12 +901,12 @@ export function HoldingsPage({
           <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
         </h2>
         <h3 style={{ marginTop: 12 }}>
-          主要帳戶（主帳戶）・{holdings.length} 檔
+          帳號一・{holdings.length} 檔
         </h3>
         <div className="hero" style={{ margin: "10px 0 14px" }}>
           <div className="hero-grid">
             <div>
-              <div className="lab">主要帳戶總市值（元）</div>
+              <div className="lab">帳號一總市值（元）</div>
               <div className="big">
                 {totalMV != null ? fmtInt(totalMV) : "—"}
               </div>
@@ -919,7 +919,7 @@ export function HoldingsPage({
               </div>
             </div>
             <div>
-              <div className="lab">主要帳戶未實現損益（元）</div>
+              <div className="lab">帳號一未實現損益（元）</div>
               <div className="big">
                 <span className={chgCls(totalPnl)}>
                   {totalPnl != null ? fmtSigned(totalPnl) : "—"}
@@ -934,7 +934,7 @@ export function HoldingsPage({
               </div>
             </div>
             <div>
-              <div className="lab">今日最強持股（主要帳戶）</div>
+              <div className="lab">今日最強持股（帳號一）</div>
               <div className="big" style={{ fontSize: 20 }}>
                 {heldBest ? `${heldBest.name} ${fmtPct(heldBest.chg)}` : "—"}
               </div>
@@ -995,8 +995,8 @@ export function HoldingsPage({
               <tr>
                 <td>
                   {allQuoted
-                    ? "合計・主要帳戶（" + holdings.length + " 檔）"
-                    : `合計・主要帳戶（已取得 ${quotedCount}/${holdings.length} 檔）`}
+                    ? "合計・帳號一（" + holdings.length + " 檔）"
+                    : `合計・帳號一（已取得 ${quotedCount}/${holdings.length} 檔）`}
                 </td>
                 <td className="hide-m">—</td>
                 <td className="r num">{fmtInt(totalShares)}</td>
@@ -1014,7 +1014,7 @@ export function HoldingsPage({
           }
         />
 
-        {/* Secondary account overview. */}
+        {/* Account 2 overview. */}
         <div
           style={{
             marginTop: 26,
@@ -1023,45 +1023,45 @@ export function HoldingsPage({
           }}
         >
           <h3>
-            第二帳戶・{secondaryHoldings.length} 檔{" "}
-            <span className="mode-badge real">持有・第二帳戶</span>
+            帳號二・{account2Holdings.length} 檔{" "}
+            <span className="mode-badge real">持有・帳號二</span>
             <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
           </h3>
           <p className="sub">
-            股數與平均成本為第二帳戶自己的數字，與主要帳戶分開記；下方合計只計這 {secondaryHoldings.length} 檔。
+            股數與平均成本為帳號二自己的數字，與帳號一分開記；下方合計只計這 {account2Holdings.length} 檔。
           </p>
           <div className="sim-grid" style={{ margin: "10px 0 14px" }}>
             <div className="pf-box">
-              <div className="lab">第二帳戶總市值（元）</div>
+              <div className="lab">帳號二總市值（元）</div>
               <div className="val num">
-                {secondaryTotalMV != null ? fmtInt(secondaryTotalMV) : "—"}
+                {account2TotalMV != null ? fmtInt(account2TotalMV) : "—"}
               </div>
               <div className="note">
-                {secondaryAllQuoted
-                  ? `${secondaryHoldings.length} 檔股數 × ${live ? "即時價" : "最新價"}加總`
-                  : secondaryTotalMV != null
-                    ? `已取得 ${secondaryQuotedCount}/${secondaryHoldings.length} 檔加總・缺 ${secondaryMissingCount} 檔未計入`
-                    : `行情待更新（已取得 ${secondaryQuotedCount}/${secondaryHoldings.length} 檔）`}
+                {account2AllQuoted
+                  ? `${account2Holdings.length} 檔股數 × ${live ? "即時價" : "最新價"}加總`
+                  : account2TotalMV != null
+                    ? `已取得 ${account2QuotedCount}/${account2Holdings.length} 檔加總・缺 ${account2MissingCount} 檔未計入`
+                    : `行情待更新（已取得 ${account2QuotedCount}/${account2Holdings.length} 檔）`}
               </div>
             </div>
             <div className="pf-box">
-              <div className="lab">第二帳戶未實現損益（元）</div>
-              <div className={`val num ${chgCls(secondaryTotalPnl)}`}>
-                {secondaryTotalPnl != null ? fmtSigned(secondaryTotalPnl) : "—"}
+              <div className="lab">帳號二未實現損益（元）</div>
+              <div className={`val num ${chgCls(account2TotalPnl)}`}>
+                {account2TotalPnl != null ? fmtSigned(account2TotalPnl) : "—"}
               </div>
               <div className="note">
-                {secondaryAllQuoted
-                  ? `總市值 − 總成本 NT$${fmtInt(secondaryFullCost)}・${fmtPct(secondaryTotalPnlPct)}`
-                  : secondaryTotalPnl != null
-                    ? `已取得 ${secondaryQuotedCount} 檔市值 − 其成本 NT$${fmtInt(secondaryQuotedCost)}・${fmtPct(secondaryTotalPnlPct)}（缺 ${secondaryMissingCount} 檔未計入）`
-                    : `總市值 − 總成本 NT$${fmtInt(secondaryFullCost)}・${fmtPct(secondaryTotalPnlPct)}`}
+                {account2AllQuoted
+                  ? `總市值 − 總成本 NT$${fmtInt(account2FullCost)}・${fmtPct(account2TotalPnlPct)}`
+                  : account2TotalPnl != null
+                    ? `已取得 ${account2QuotedCount} 檔市值 − 其成本 NT$${fmtInt(account2QuotedCost)}・${fmtPct(account2TotalPnlPct)}（缺 ${account2MissingCount} 檔未計入）`
+                    : `總市值 − 總成本 NT$${fmtInt(account2FullCost)}・${fmtPct(account2TotalPnlPct)}`}
               </div>
             </div>
             <div className="pf-box">
-              <div className="lab">第二帳戶總成本（元）</div>
-              <div className="val num">{fmtInt(secondaryFullCost)}</div>
+              <div className="lab">帳號二總成本（元）</div>
+              <div className="val num">{fmtInt(account2FullCost)}</div>
               <div className="note">
-                {secondaryHoldings.length} 檔合計 {fmtInt(secondaryTotalShares)} 股・股數 × 各自平均成本
+                {account2Holdings.length} 檔合計 {fmtInt(account2TotalShares)} 股・股數 × 各自平均成本
               </div>
             </div>
           </div>
@@ -1069,7 +1069,7 @@ export function HoldingsPage({
             mode="real"
             onPick={onGoFocus}
             priceLabel={live ? "最新價" : "收盤價"}
-            rows={visibleSecondaryHoldings.map((h) => ({
+            rows={visibleAccount2Holdings.map((h) => ({
               code: h.code,
               name: h.name,
               cat: h.cat,
@@ -1092,27 +1092,27 @@ export function HoldingsPage({
               <tfoot>
                 <tr>
                   <td>
-                    {secondaryAllQuoted
-                      ? "合計・第二帳戶（" + secondaryHoldings.length + " 檔）"
-                      : `合計・第二帳戶（已取得 ${secondaryQuotedCount}/${secondaryHoldings.length} 檔）`}
+                    {account2AllQuoted
+                      ? "合計・帳號二（" + account2Holdings.length + " 檔）"
+                      : `合計・帳號二（已取得 ${account2QuotedCount}/${account2Holdings.length} 檔）`}
                   </td>
                   <td className="hide-m">—</td>
-                  <td className="r num">{fmtInt(secondaryTotalShares)}</td>
+                  <td className="r num">{fmtInt(account2TotalShares)}</td>
                   <td className="r hide-m">—</td>
                   <td className="r">—</td>
                   <td className="r hide-m">—</td>
                   <td className="r num">
-                    {secondaryTotalMV != null ? fmtInt(secondaryTotalMV) : "—"}
+                    {account2TotalMV != null ? fmtInt(account2TotalMV) : "—"}
                   </td>
-                  <td className={`r num ${chgCls(secondaryTotalPnl)}`}>
-                    {secondaryTotalPnl != null ? fmtSigned(secondaryTotalPnl) : "—"}
+                  <td className={`r num ${chgCls(account2TotalPnl)}`}>
+                    {account2TotalPnl != null ? fmtSigned(account2TotalPnl) : "—"}
                   </td>
                 </tr>
               </tfoot>
             }
           />
           <p className="sub" style={{ marginTop: 8 }}>
-            此合計為第二帳戶小計，未併入上方主要帳戶的總市值與未實現損益。
+            此合計為帳號二小計，未併入上方帳號一的總市值與未實現損益。
           </p>
         </div>
       </section>
@@ -1203,7 +1203,7 @@ export function WatchlistPage({
           ? `${q.tradeDate.slice(5).replace("-", "/")} ${q.tradeTime.slice(0, 5)}・上一筆`
           : null,
       isHeld:
-        REAL_HOLDINGS[w.code] != null || REAL_HOLDINGS_SECONDARY[w.code] != null,
+        REAL_HOLDINGS_1[w.code] != null || REAL_HOLDINGS_2[w.code] != null,
     };
   });
 

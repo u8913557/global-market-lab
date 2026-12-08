@@ -11,7 +11,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FIELDS } from "./fields.generated";
 import { api } from "./api";
 import { fmtInt, fmtPrice, InfoTip } from "./shared";
-import { BROKER_ACCOUNTS, REAL_HOLDINGS, REAL_HOLDINGS_SECONDARY } from "./data";
+import { BROKER_ACCOUNTS, REAL_HOLDINGS_1, REAL_HOLDINGS_2 } from "./data";
 
 
 function todayTaipei(): string {
@@ -179,7 +179,7 @@ export function DividendRecordsCard() {
       <h3>
         股息入帳紀錄{" "}
         <span className="mode-badge real">實際入帳・收益分配通知書</span>
-        <InfoTip text="每一筆都是實際收到的配息，金額照收益分配通知書逐項記錄：持有單位、每單位分配金額、分配金額、扣補繳稅額、補充保費、未領息、郵／匯費與實付金額，並附通知書的所得類別明細。紀錄依券商帳戶分開列（主要帳戶／第二帳戶，平均成本也分開記），但合計一律把兩個帳戶加在一起算。與行事曆的除息預告（預估／排定）不同，這裡只記真正入帳的數字；發放日還沒到的會標示「待入帳」，不計入已入帳合計。" />
+        <InfoTip text="每一筆都是實際收到的配息，金額照收益分配通知書逐項記錄：持有單位、每單位分配金額、分配金額、扣補繳稅額、補充保費、未領息、郵／匯費與實付金額，並附通知書的所得類別明細。紀錄依券商帳戶分開列（帳號一／帳號二，平均成本也分開記），但合計一律把兩個帳戶加在一起算。與行事曆的除息預告（預估／排定）不同，這裡只記真正入帳的數字；發放日還沒到的會標示「待入帳」，不計入已入帳合計。" />
       </h3>
 
       {q.isPending ? (
@@ -247,10 +247,10 @@ export function DividendRecordsCard() {
               {records.map((r) => {
                 const isPending = r.payDate > today;
                 const expanded = expandedId === r.id;
-                const heldMain = REAL_HOLDINGS[r.symbol];
-                const heldSecondary = REAL_HOLDINGS_SECONDARY[r.symbol];
+                const heldAccount1 = REAL_HOLDINGS_1[r.symbol];
+                const heldAccount2 = REAL_HOLDINGS_2[r.symbol];
                 const heldTotal =
-                  (heldMain?.shares ?? 0) + (heldSecondary?.shares ?? 0);
+                  (heldAccount1?.shares ?? 0) + (heldAccount2?.shares ?? 0);
                 const unitsMismatch = heldTotal > 0 && heldTotal !== r.units;
                 const deduction =
                   r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
@@ -346,12 +346,12 @@ export function DividendRecordsCard() {
                           <p className="kv" style={{ margin: "6px 0 2px" }}>
                             注意：通知書上的持有單位為 {fmtInt(r.units)}{" "}
                             單位，與兩帳戶持股合計 {fmtInt(heldTotal)} 股（
-                            {heldMain
-                              ? `主要帳戶 ${fmtInt(heldMain.shares)} 股`
+                            {heldAccount1
+                              ? `帳號一 ${fmtInt(heldAccount1.shares)} 股`
                               : ""}
-                            {heldMain && heldSecondary ? "＋" : ""}
-                            {heldSecondary
-                              ? `第二帳戶 ${fmtInt(heldSecondary.shares)} 股`
+                            {heldAccount1 && heldAccount2 ? "＋" : ""}
+                            {heldAccount2
+                              ? `帳號二 ${fmtInt(heldAccount2.shares)} 股`
                               : ""}
                             ）不同；本紀錄以通知書數字為準，持股紀錄未更動。
                           </p>

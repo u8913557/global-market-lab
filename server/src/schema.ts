@@ -569,8 +569,8 @@ export const dividendRecords = sqliteTable("dividend_records", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Fund / stock code, e.g. "00878".
   symbol: text("symbol").notNull(),
-  // Broker account the holding sits in: "主要帳戶" (main) or
-  // "第二帳戶" (second account). "" when the notice does not say —
+  // Broker account the holding sits in: "帳號一" (main) or
+  // "帳號二" (second account). "" when the notice does not say —
   // Records are listed per
   // account; the card's headline total always combines ALL accounts.
   account: text("account").notNull().default(""),
@@ -749,8 +749,8 @@ export const realTrades = sqliteTable("real_trades", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Trade date, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull(),
-  // Broker account: "主要帳戶" (main) or "第二帳戶" (second account).
-  account: text("account").notNull().default("主要帳戶"),
+  // Broker account: "帳號一" (main) or "帳號二" (second account).
+  account: text("account").notNull().default("帳號一"),
   symbol: text("symbol").notNull(),
   name: text("name").notNull().default(""),
   side: text("side", { enum: ["buy", "sell"] }).notNull(),

@@ -43,24 +43,24 @@ export const SNAPSHOT_HOLDINGS: SnapHolding[] = [
 ];
 
 // Published defaults omit user records.
-export const REAL_HOLDINGS: Record<
+export const REAL_HOLDINGS_1: Record<
   string,
   { shares: number; avgCost: number }
 > = {};
 
 // Published defaults omit user records.
-export const REAL_HOLDINGS_SECONDARY: Record<
+export const REAL_HOLDINGS_2: Record<
   string,
   { shares: number; avgCost: number }
 > = {};
 
-export const BROKER_ACCOUNTS = ["主要帳戶", "第二帳戶"] as const;
+export const BROKER_ACCOUNTS = ["帳號一", "帳號二"] as const;
 
 // Published defaults omit user records.
-export const REAL_TOTAL_COST_SECONDARY = 0;
+export const REAL_TOTAL_COST_2 = 0;
 
 // Published defaults omit user records.
-export const REAL_TOTAL_COST = 0;
+export const REAL_TOTAL_COST_1 = 0;
 
 export const MANTRAS = [
   { no: "01", txt: "早上大跌就要買，早上大漲就要賣" },

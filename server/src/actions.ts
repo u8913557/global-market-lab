@@ -20737,7 +20737,7 @@ export const Actions = {
 
   getDividendRecords: defineAction({
     description:
-      "Returns the user's real dividend receipt records (股息入帳紀錄): every distribution transcribed from a 收益分配通知書 the user supplied — symbol, broker account (主要帳戶 / 第二帳戶; blank when the notice does not name one), ex-dividend date, payment date, units held, per-unit amount, gross, deductions, and the net amount actually received — newest payment date first, plus net/gross totals COMBINED across both broker accounts and per-account subtotals. Read-only; never estimates amounts from holdings or calendar forecasts.",
+      "Returns the user's real dividend receipt records (股息入帳紀錄): every distribution transcribed from a 收益分配通知書 the user supplied — symbol, broker account (帳號一 / 帳號二; blank when the notice does not name one), ex-dividend date, payment date, units held, per-unit amount, gross, deductions, and the net amount actually received — newest payment date first, plus net/gross totals COMBINED across both broker accounts and per-account subtotals. Read-only; never estimates amounts from holdings or calendar forecasts.",
     request: z.object({}),
     response: dividendRecordsResponse,
     async handler(ctx): Promise<z.infer<typeof dividendRecordsResponse>> {

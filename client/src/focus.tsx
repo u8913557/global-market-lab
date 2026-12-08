@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { REAL_HOLDINGS, WATCHLIST } from "./data";
+import { REAL_HOLDINGS_1, WATCHLIST } from "./data";
 import {
 PageLink,
 ProbBar,
@@ -258,7 +258,7 @@ export function FocusPage({
 
   const q = d?.quote ?? quotesBySymbol.get(symbol) ?? null;
   const price = q?.latest ?? null;
-  const real = REAL_HOLDINGS[symbol];
+  const real = REAL_HOLDINGS_1[symbol];
   const holdingMv = real && price != null ? real.shares * price : null;
   const holdingCost = real ? real.shares * real.avgCost : null;
   const holdingPnl =
@@ -318,7 +318,7 @@ export function FocusPage({
             {WATCHLIST.map((s) => (
               <option key={s.code} value={s.code}>
                 {s.code} {s.name}
-                {REAL_HOLDINGS[s.code] ? "（持有）" : ""}
+                {REAL_HOLDINGS_1[s.code] ? "（持有）" : ""}
               </option>
             ))}
           </select>
