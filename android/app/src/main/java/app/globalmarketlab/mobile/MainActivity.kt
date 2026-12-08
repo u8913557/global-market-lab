@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -46,11 +48,13 @@ class MainActivity : Activity() {
     private lateinit var contentScroll: ScrollView
     private lateinit var status: TextView
     private var page = Page.TODAY
+    private var focused: WatchSymbol? = null
+    private var rankLosers = false
     private var busy = false
     private val accounts = listOf("帳號一", "帳號二")
 
     private enum class Page(val title: String) {
-        TODAY("今日"), HOLDINGS("持股"),
+        TODAY("今日"), HOLDINGS("持股"), WATCH("觀察名單"), FOCUS("專注"), RANK("排行"),
         REPORT("日報"), BACKTEST("回測"), PAPER("模擬交易"), DIVIDENDS("股息"),
         SYNC("同步"), BACKUP("備份"), SETTINGS("設定"),
     }
@@ -60,6 +64,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         page = Page.entries.find { it.name == savedInstanceState?.getString("pageName") } ?: Page.TODAY
+        focused = savedInstanceState?.getString("focusCode")?.let { code ->
+            WatchSymbol(code, savedInstanceState.getString("focusName") ?: code)
+        }
+        rankLosers = savedInstanceState?.getBoolean("rankLosers") ?: false
         certificateAddress = savedInstanceState?.getString("certificateAddress")
         root = column().apply { setBackgroundColor(baseColor) }
         setContentView(root)
@@ -81,6 +89,7 @@ class MainActivity : Activity() {
         brand.addView(label("我的台股", 25, primaryText, true).apply { typeface = Typeface.SERIF })
         brand.addView(label("TAIWAN MARKET", 10, muted).apply { letterSpacing = .13f })
         header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(control("搜尋") { if (!busy) searchStock() })
         val menu = control("更多") {}
         menu.setOnClickListener { if (!busy) showMenu(menu) }
         header.addView(menu)
@@ -103,6 +112,9 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("pageName", page.name)
+        outState.putString("focusCode", focused?.code)
+        outState.putString("focusName", focused?.name)
+        outState.putBoolean("rankLosers", rankLosers)
         outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)
     }
@@ -126,6 +138,9 @@ class MainActivity : Activity() {
         when (page) {
             Page.TODAY -> today()
             Page.HOLDINGS -> holdings()
+            Page.WATCH -> watchlist()
+            Page.FOCUS -> focus()
+            Page.RANK -> ranking()
             Page.DIVIDENDS -> dividends()
             Page.REPORT -> reports()
             Page.BACKTEST -> backtests()
@@ -233,6 +248,139 @@ class MainActivity : Activity() {
     }
 
 
+
+    private fun watchlist() {
+        heading("觀察名單")
+        action("搜尋並新增觀察股") { searchStock(addToWatch = true) }
+        val watched = store.watchlist()
+        if (watched.isEmpty()) {
+            card("尚無觀察股") { addView(label("下載行情後，可用上市股票代號或名稱搜尋。", 15, muted)) }
+            return
+        }
+        card("上市觀察股 · ${watched.size} 檔") {
+            watched.forEach { symbol ->
+                val quote = store.quote(symbol.code)
+                stockRow(this, symbol, quote?.let { fmt(it.close) } ?: "—", quote?.changePct?.let(::pct),
+                    trendColor(quote?.changePct), quote?.date?.toString())
+            }
+        }
+    }
+
+    private fun focus() {
+        val symbol = focused
+        heading("個股專注")
+        if (symbol == null) {
+            action("搜尋股票") { searchStock() }
+            return
+        }
+        val quote = store.quote(symbol.code)
+        card("${symbol.code}  ${symbol.name}") {
+            addView(label(quote?.let { fmt(it.close) } ?: "尚無行情", 32, primaryText, true))
+            if (quote != null) {
+                addView(label("${quote.date} 收盤", 14, muted))
+                quote.changePct?.let { addView(label(pct(it), 19, trendColor(it), true)) }
+            }
+        }
+        val watching = store.watchlist().any { it.code == symbol.code }
+        action(if (watching) "從觀察名單移除" else "加入觀察名單") {
+            if (watching) store.removeWatch(symbol.code) else store.addWatch(symbol)
+            render()
+        }
+        val positions = store.holdings().filter { it.code == symbol.code }
+        if (positions.isNotEmpty()) card("我的持股") {
+            positions.forEach {
+                addView(label("${it.account} · ${fmt(it.shares)} 股 · 均價 ${fmt(it.averageCost)}", 15))
+            }
+        }
+    }
+
+    private fun ranking() {
+        val latest = store.latestQuotes()
+        val sorted = latest.mapNotNull { quote ->
+            quote.changePct?.let { quote to it }
+        }.filter { (_, change) -> if (rankLosers) change < 0.0 else change > 0.0 }
+        val entries = if (rankLosers) sorted.sortedBy { it.second } else sorted.sortedByDescending { it.second }
+        heading("上市漲跌排行", latest.firstOrNull()?.date?.let { "$it · 證交所收盤" })
+        val picker = LinearLayout(this)
+        picker.addView(control("漲幅榜", !rankLosers) { rankLosers = false; render() },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        picker.addView(control("跌幅榜", rankLosers) { rankLosers = true; render() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        body.addView(picker, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        card(if (rankLosers) "跌幅前 20" else "漲幅前 20") {
+            if (entries.isEmpty()) addView(label("目前沒有符合條件的收盤行情。", 15, muted))
+            entries.take(20).forEach { (quote, change) ->
+                stockRow(this, WatchSymbol(quote.code, quote.name), fmt(quote.close), pct(change), trendColor(change))
+            }
+        }
+    }
+
+    private fun searchStock(addToWatch: Boolean = false) {
+        val panel = column().apply { setPadding(dp(18), 0, dp(18), 0) }
+        val query = field("搜尋上市股票代號或名稱", "")
+        panel.addView(query)
+        val hint = label("輸入代號或名稱", 14, muted)
+        panel.addView(hint)
+        val matches = ListView(this).apply { divider = null }
+        panel.addView(matches, LinearLayout.LayoutParams(-1, dp(260)))
+        val dialog = AlertDialog.Builder(this).setTitle(if (addToWatch) "新增觀察股" else "搜尋上市股票")
+            .setView(panel).setNegativeButton("關閉", null).show()
+        var found = emptyList<Quote>()
+        query.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(value: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun afterTextChanged(value: Editable?) = Unit
+            override fun onTextChanged(value: CharSequence?, start: Int, before: Int, count: Int) {
+                val keyword = value.toString().trim()
+                found = if (keyword.isBlank()) emptyList() else store.searchQuotes(keyword)
+                hint.text = when {
+                    keyword.isBlank() -> "輸入代號或名稱"
+                    found.isEmpty() -> "本機行情沒有符合的股票"
+                    else -> "點選股票查看收盤行情"
+                }
+                matches.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1,
+                    found.map { "${it.code}   ${it.name}" })
+            }
+        })
+        matches.setOnItemClickListener { _, _, index, _ ->
+            val quote = found[index]
+            val symbol = WatchSymbol(quote.code, quote.name)
+            dialog.dismiss()
+            if (addToWatch) {
+                store.addWatch(symbol)
+                render()
+            } else openFocus(symbol)
+        }
+    }
+
+    private fun openFocus(symbol: WatchSymbol) {
+        focused = symbol
+        open(Page.FOCUS)
+    }
+
+    private fun stockRow(
+        parent: LinearLayout, symbol: WatchSymbol, value: String, change: String?,
+        changeColor: Int, detail: String? = null, trailing: View? = null,
+    ) {
+        parent.addView(View(this).apply { setBackgroundColor(borderColor) }, LinearLayout.LayoutParams(-1, dp(1)))
+        val outer = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(3), dp(10), dp(4), dp(10))
+            minimumHeight = dp(56)
+            setOnClickListener { if (!busy) openFocus(symbol) }
+        }
+        val name = column()
+        name.addView(label("${symbol.code}  ${symbol.name}", 15, primaryText, true))
+        if (detail != null) name.addView(label(detail, 12, muted))
+        row.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+        val prices = column().apply { gravity = Gravity.END }
+        prices.addView(label(value, 16, primaryText, true))
+        if (change != null) prices.addView(label(change, 13, changeColor))
+        row.addView(prices)
+        outer.addView(row, LinearLayout.LayoutParams(0, -2, 1f))
+        if (trailing != null) outer.addView(trailing)
+        parent.addView(outer, LinearLayout.LayoutParams(-1, -2))
+    }
 
     private fun editHolding(existing: Holding?) {
         val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
