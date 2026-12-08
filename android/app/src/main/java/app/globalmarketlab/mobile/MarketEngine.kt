@@ -6,7 +6,10 @@ import kotlin.math.min
 
 data class Bar(val date: LocalDate, val open: Double, val close: Double)
 data class Quote(val code: String, val name: String, val date: LocalDate, val close: Double)
-data class Holding(val code: String, val name: String, val shares: Long, val averageCost: Double)
+data class Holding(
+    val code: String, val name: String, val shares: Long, val averageCost: Double,
+    val account: String = "帳號一",
+)
 data class PaperState(val date: LocalDate, val cash: Double, val units: Double, val side: String?)
 data class BacktestResult(
     val from: LocalDate,

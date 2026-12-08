@@ -16,6 +16,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     private val baseColor = Color.rgb(13, 24, 38)
@@ -33,7 +34,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private var page = 0
     private var busy = false
-    private val sections = listOf("今日", "持股", "日報", "回測", "模擬交易", "同步")
+    private val sections = listOf("今日", "持股", "股息", "日報", "回測", "模擬交易", "同步")
+    private val accounts = listOf("帳號一", "帳號二")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,10 +90,11 @@ class MainActivity : Activity() {
         when (page) {
             0 -> today()
             1 -> holdings()
-            2 -> reports()
-            3 -> backtests()
-            4 -> paper()
-            5 -> sync()
+            2 -> dividends()
+            3 -> reports()
+            4 -> backtests()
+            5 -> paper()
+            6 -> sync()
         }
     }
 
@@ -129,6 +132,7 @@ class MainActivity : Activity() {
         for (holding in holdings) {
             val quote = store.quote(holding.code)
             card("${holding.code}  ${holding.name}") {
+                addView(label(holding.account, 14, muted))
                 addView(label("${fmt(holding.shares)} 股 · 均價 ${fmt(holding.averageCost)}", 16))
                 if (quote != null) {
                     val value = quote.close * holding.shares
@@ -144,31 +148,104 @@ class MainActivity : Activity() {
         val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
         val code = field("代號", existing?.code.orEmpty()).apply { isEnabled = existing == null }
         val name = field("名稱", existing?.name.orEmpty())
+        val account = chooser(accounts).apply {
+            setSelection(accounts.indexOf(existing?.account).coerceAtLeast(0))
+            isEnabled = existing == null
+        }
         val shares = field("股數", existing?.shares?.toString().orEmpty(), InputType.TYPE_CLASS_NUMBER)
         val cost = field("平均成本", existing?.averageCost?.toString().orEmpty(), InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
-        listOf(code, name, shares, cost).forEach { fields.addView(it) }
+        listOf(account, code, name, shares, cost).forEach { fields.addView(it) }
         val builder = AlertDialog.Builder(this).setTitle(if (existing == null) "新增持股" else "編輯持股")
             .setView(fields).setNegativeButton("取消", null).setPositiveButton("儲存", null)
         if (existing != null) builder.setNeutralButton("刪除") { _, _ ->
-            confirm("刪除 ${existing.code}？", "這筆手機本機持股會被移除。") { store.deleteHolding(existing.code); render() }
+            confirm("刪除 ${existing.code}？", "下一次同步會將這個帳戶的該項部位歸零。") { store.deleteHolding(existing); render() }
         }
         val dialog = builder.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val ticker = code.text.toString().trim().uppercase(Locale.ROOT)
             val count = shares.text.toString().toLongOrNull()
             val average = cost.text.toString().toDoubleOrNull()
+            val broker = account.selectedItem.toString()
             when {
                 !ticker.matches(Regex("[0-9][0-9A-Z]{3,9}")) -> code.error = "請輸入台股代號"
-                existing == null && store.holdings().any { it.code == ticker } -> code.error = "這個代號已存在"
-                count == null || count <= 0 -> shares.error = "請輸入正整數"
-                average == null || !average.isFinite() || average < 0 -> cost.error = "請輸入有效成本"
+                existing == null && store.holdings().any { it.code == ticker && it.account == broker } -> code.error = "這個帳戶已有此代號"
+                count == null || count !in 1L..10_000_000_000L -> shares.error = "請輸入有效股數"
+                average == null || average !in 0.0..1e12 -> cost.error = "請輸入有效成本"
                 else -> {
                     val title = name.text.toString().trim().ifEmpty { store.quote(ticker)?.name ?: ticker }
-                    store.putHolding(Holding(ticker, title, count, average))
+                    store.putHolding(Holding(ticker, title.take(80), count, average, broker))
                     dialog.dismiss()
                     render()
                 }
             }
+        }
+    }
+
+    private fun dividends() {
+        action("新增股息") { addDividend() }
+        val rows = store.dividends()
+        if (rows.isEmpty()) card("尚無股息紀錄") { addView(label("可手動新增，或從伺服器同步。", 15, muted)) }
+        for (row in rows) {
+            card(row.getString("symbol") + "  " + row.optString("name")) {
+                addView(label("${row.optString("account").ifBlank { "未指定帳戶" }} · 發放 ${row.getString("payDate")}", 15))
+                addView(label("分配 ${fmt(row.getDouble("grossAmount"))} · 實收 ${fmt(row.getDouble("netAmount"))}", 16))
+                addView(label("除息 ${row.getString("exDate")} · ${fmt(row.getDouble("units"))} 單位", 14, muted))
+                addView(Button(this@MainActivity).apply {
+                    text = "刪除"
+                    setOnClickListener {
+                        confirm("刪除這筆股息？", "已同步的紀錄會在下次同步時從伺服器移除。") {
+                            store.deleteDividend(row)
+                            render()
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    private fun addDividend() {
+        val broker = chooser(accounts + "未指定帳戶")
+        val code = field("股票代號", "")
+        val name = field("名稱（選填）", "")
+        val ex = field("除息日 YYYY-MM-DD", "")
+        val pay = field("發放日 YYYY-MM-DD", "")
+        val numeric = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val amounts = listOf("持有單位", "每單位金額", "分配金額", "實收金額").map { field(it, "", numeric) }
+        val fields = column().apply {
+            setPadding(dp(20), 0, dp(20), 0)
+            (listOf(broker, code, name, ex, pay) + amounts).forEach { addView(it) }
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("新增股息")
+            .setView(ScrollView(this).apply { addView(fields) })
+            .setNegativeButton("取消", null).setPositiveButton("儲存", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val ticker = code.text.toString().trim().uppercase(Locale.ROOT)
+            if (!ticker.matches(Regex("[0-9][0-9A-Z]{3,9}"))) {
+                code.error = "請輸入有效代號"
+                return@setOnClickListener
+            }
+            for (date in listOf(ex, pay)) {
+                if (runCatching { LocalDate.parse(date.text.toString()) }.isFailure) {
+                    date.error = "請輸入 YYYY-MM-DD"
+                    return@setOnClickListener
+                }
+            }
+            val numbers = amounts.map { input ->
+                val value = input.text.toString().toDoubleOrNull()
+                if (value == null || value !in 0.0..1e12) {
+                    input.error = "請輸入有效數字"
+                    return@setOnClickListener
+                }
+                value
+            }
+            store.addDividend(JSONObject()
+                .put("account", accounts.getOrNull(broker.selectedItemPosition).orEmpty())
+                .put("symbol", ticker).put("name", name.text.toString().trim().take(80))
+                .put("exDate", ex.text.toString()).put("payDate", pay.text.toString())
+                .put("units", numbers[0]).put("perUnit", numbers[1])
+                .put("grossAmount", numbers[2]).put("netAmount", numbers[3]))
+            dialog.dismiss()
+            render()
         }
     }
 
@@ -277,11 +354,11 @@ class MainActivity : Activity() {
         val user = field("登入帳號", "admin")
         val password = field("APP_PASSWORD", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         card("與 self-hosted 同步") {
-            addView(label("手動上傳或下載 Android 資料庫快照。手機和網站各自提供介面及排程。", 15, muted))
+            addView(label("上傳本機變更並下載最新持股與股息。其他資料由手機本機保管。", 15, muted))
             listOf(address, user, password).forEach { addView(it) }
         }
-        for (upload in listOf(true, false)) {
-            action(if (upload) "上傳手機快照" else "下載並還原快照") {
+        for (discard in listOf(false, true)) {
+            action(if (discard) "改用伺服器持股" else "同步持股與股息") {
                 val url = address.text.toString().trim()
                 val username = user.text.toString().trim()
                 val secret = password.text.toString()
@@ -290,14 +367,14 @@ class MainActivity : Activity() {
                     return@action
                 }
                 confirm(
-                    if (upload) "上傳到你的伺服器？" else "以遠端快照替換本機資料？",
-                    if (upload) "會傳送持股、行情、回測與模擬帳本。" else "目前手機上的持股、行情、回測與模擬帳本將被替換。",
+                    if (discard) "放棄未同步的持股變更？" else "與你的伺服器同步？",
+                    if (discard) "手機的未同步持股變更將被替換。股息仍會正常同步。" else "只會交換持股與股息。",
                 ) {
                     runTask("同步中…") {
                         val sync = SnapshotSync(applicationContext, url, username, secret)
-                        if (upload) sync.upload() else sync.download()
+                        sync.synchronize(discard)
                         prefs.edit().putString("sync_address", url).apply()
-                        if (upload) "快照已上傳。" else "已還原遠端快照。"
+                        "持股與股息已同步。"
                     }
                 }
             }
@@ -319,7 +396,7 @@ class MainActivity : Activity() {
                 if (!isDestroyed) {
                     busy = false
                     showStatus(message)
-                    if (page != 3 || !message.contains("日線已下載")) render()
+                    if (page != 4 || !message.contains("日線已下載")) render()
                 }
             }
         }

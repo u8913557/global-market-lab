@@ -9,71 +9,32 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.YearMonth
 
-class MarketStore(context: Context) : SQLiteOpenHelper(context, "market-lab.db", null, 1) {
-    private val tables = mapOf(
-        "index_bars" to 3, "quotes" to 4, "holdings" to 4, "backtests" to 2, "paper" to 5,
-    )
-
-    @Suppress("DEPRECATION")
-    fun snapshot(paperSince: String?): JSONObject {
-        val result = JSONObject()
-        transaction { db ->
-            for ((table, _) in tables) {
-                val rows = JSONArray()
-                db.rawQuery("SELECT * FROM $table", null).use { cursor ->
-                    while (cursor.moveToNext()) {
-                        val row = JSONArray()
-                        repeat(cursor.columnCount) { column ->
-                            row.put(when (cursor.getType(column)) {
-                                android.database.Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
-                                android.database.Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(column)
-                                android.database.Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(column)
-                                else -> cursor.getString(column)
-                            })
-                        }
-                        rows.put(row)
-                    }
-                }
-                result.put(table, rows)
-            }
-        }
-        return JSONObject().put("version", 1).put("tables", result).put("paperSince", paperSince ?: JSONObject.NULL)
-    }
-
-    fun restore(snapshot: JSONObject) {
-        require(snapshot.getInt("version") == 1)
-        val incoming = snapshot.getJSONObject("tables")
-        if (!snapshot.isNull("paperSince")) LocalDate.parse(snapshot.getString("paperSince"))
-        transaction { db ->
-            for ((table, columns) in tables) {
-                val rows = incoming.getJSONArray(table)
-                db.delete(table, null, null)
-                val placeholders = List(columns) { "?" }.joinToString(",")
-                for (index in 0 until rows.length()) {
-                    val row = rows.getJSONArray(index)
-                    require(row.length() == columns)
-                    db.execSQL("INSERT INTO $table VALUES ($placeholders)", Array<Any?>(columns) { column ->
-                        val value = row.get(column)
-                        require(value === JSONObject.NULL || value is String || value is Number)
-                        if (value === JSONObject.NULL) null else value
-                    })
-                }
-            }
-            bars()
-            paper()
-            backtests()
-        }
-    }
-
+class MarketStore(context: Context) : SQLiteOpenHelper(context, "market-lab.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL)")
         db.execSQL("CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL)")
-        db.execSQL("CREATE TABLE holdings (code TEXT PRIMARY KEY, name TEXT NOT NULL, shares INTEGER NOT NULL, cost REAL NOT NULL)")
+        createPersonalTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    private fun createPersonalTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE holdings (account TEXT NOT NULL, code TEXT NOT NULL,
+            name TEXT NOT NULL, shares INTEGER NOT NULL, cost REAL NOT NULL, revision TEXT,
+            dirty INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (account, code))""")
+        db.execSQL("CREATE TABLE dividends (key TEXT PRIMARY KEY, data TEXT NOT NULL, pending INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE sync_settings (server TEXT PRIMARY KEY)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion == 1) {
+            db.execSQL("ALTER TABLE holdings RENAME TO old_holdings")
+            createPersonalTables(db)
+            db.execSQL("""INSERT INTO holdings (account,code,name,shares,cost)
+                SELECT '帳號一',code,name,shares,cost FROM old_holdings""")
+            db.execSQL("DROP TABLE old_holdings")
+        }
+    }
 
     fun putBars(bars: List<Bar>) = transaction { db ->
         bars.forEach { bar ->
@@ -110,22 +71,97 @@ class MarketStore(context: Context) : SQLiteOpenHelper(context, "market-lab.db",
         "SELECT name,day,close FROM quotes WHERE code=?", arrayOf(code),
     ).use { if (it.moveToFirst()) Quote(code, it.getString(0), LocalDate.parse(it.getString(1)), it.getDouble(2)) else null }
 
-    fun putHolding(holding: Holding) {
-        writableDatabase.insertWithOnConflict("holdings", null, ContentValues().apply {
-            put("code", holding.code); put("name", holding.name); put("shares", holding.shares); put("cost", holding.averageCost)
-        }, SQLiteDatabase.CONFLICT_REPLACE)
+    fun putHolding(holding: Holding) = transaction { db ->
+        val args = arrayOf(holding.account, holding.code)
+        val values = ContentValues().apply {
+            put("name", holding.name)
+            put("shares", holding.shares)
+            put("cost", holding.averageCost)
+            put("dirty", 1)
+        }
+        if (db.update("holdings", values, "account=? AND code=?", args) == 0) {
+            values.put("account", holding.account)
+            values.put("code", holding.code)
+            db.insertOrThrow("holdings", null, values)
+        }
     }
 
-    fun deleteHolding(code: String) {
-        writableDatabase.delete("holdings", "code=?", arrayOf(code))
+    fun deleteHolding(holding: Holding) = transaction { db ->
+        val args = arrayOf(holding.account, holding.code)
+        if (db.delete("holdings", "account=? AND code=? AND revision IS NULL", args) == 0) {
+            db.execSQL("UPDATE holdings SET shares=0,cost=0,dirty=1 WHERE account=? AND code=?", args)
+        }
     }
 
     fun holdings(): List<Holding> = readableDatabase.rawQuery(
-        "SELECT code,name,shares,cost FROM holdings ORDER BY code", null,
+        "SELECT code,name,shares,cost,account FROM holdings WHERE shares>0 ORDER BY account,code", null,
     ).use { cursor ->
         buildList {
-            while (cursor.moveToNext()) add(Holding(cursor.getString(0), cursor.getString(1), cursor.getLong(2), cursor.getDouble(3)))
+            while (cursor.moveToNext()) add(Holding(cursor.getString(0), cursor.getString(1), cursor.getLong(2), cursor.getDouble(3), cursor.getString(4)))
         }
+    }
+
+    fun dividends(): List<JSONObject> = readableDatabase.rawQuery(
+        "SELECT data FROM dividends WHERE pending<>2", null,
+    ).use { cursor ->
+        buildList { while (cursor.moveToNext()) add(JSONObject(cursor.getString(0))) }
+            .sortedByDescending { it.getString("payDate") }
+    }
+
+    fun addDividend(row: JSONObject) {
+        val key = java.util.UUID.randomUUID().toString()
+        writableDatabase.execSQL("INSERT INTO dividends VALUES (?,?,1)", arrayOf(key, row.put("key", key).toString()))
+    }
+
+    fun deleteDividend(row: JSONObject) {
+        if (row.has("id")) writableDatabase.execSQL("UPDATE dividends SET pending=2 WHERE key=?", arrayOf(row.getLong("id").toString()))
+        else writableDatabase.delete("dividends", "key=?", arrayOf(row.getString("key")))
+    }
+
+    fun syncServer(): String? = readableDatabase.rawQuery("SELECT server FROM sync_settings", null)
+        .use { if (it.moveToFirst()) it.getString(0) else null }
+
+    fun pendingPersonal(includeHoldings: Boolean): JSONObject {
+        val holdings = JSONArray()
+        val dividends = JSONArray()
+        val deleted = JSONArray()
+        transaction { db ->
+            if (includeHoldings) db.rawQuery(
+                "SELECT account,code,name,shares,cost,revision FROM holdings WHERE dirty=1", null,
+            ).use { rows ->
+                while (rows.moveToNext()) holdings.put(JSONObject()
+                    .put("account", rows.getString(0)).put("code", rows.getString(1))
+                    .put("name", rows.getString(2)).put("shares", rows.getLong(3))
+                    .put("averageCost", rows.getDouble(4))
+                    .put("revision", rows.getString(5) ?: JSONObject.NULL))
+            }
+            db.rawQuery("SELECT data,pending FROM dividends WHERE pending<>0", null).use { rows ->
+                while (rows.moveToNext()) {
+                    val row = JSONObject(rows.getString(0))
+                    if (rows.getInt(1) == 1) dividends.put(row) else deleted.put(row.getLong("id"))
+                }
+            }
+        }
+        return JSONObject().put("holdings", holdings).put("dividends", dividends).put("deletedDividends", deleted)
+    }
+
+    fun applyPersonal(server: String, response: JSONObject) = transaction { db ->
+        val holdings = response.getJSONArray("holdings")
+        val dividends = response.getJSONArray("dividends")
+        db.delete("holdings", null, null)
+        db.delete("dividends", null, null)
+        for (i in 0 until holdings.length()) {
+            val row = holdings.getJSONObject(i)
+            db.execSQL("INSERT INTO holdings VALUES (?,?,?,?,?,?,0)", arrayOf<Any>(
+                row.getString("account"), row.getString("code"), row.getString("name"),
+                row.getLong("shares"), row.getDouble("averageCost"), row.getString("revision"),
+            ))
+        }
+        for (i in 0 until dividends.length()) {
+            val row = dividends.getJSONObject(i)
+            db.execSQL("INSERT INTO dividends VALUES (?,?,0)", arrayOf(row.getLong("id").toString(), row.toString()))
+        }
+        db.execSQL("INSERT OR IGNORE INTO sync_settings VALUES (?)", arrayOf(server))
     }
 
     fun saveBacktest(result: BacktestResult) {

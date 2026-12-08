@@ -1,98 +1,33 @@
-# Global Market Lab
+# Global Market Lab Android
 
-Global Market Lab 是一套以台股為核心的市場觀察與策略研究工具。專案納入美股、日股與韓股等海外指數作為行情參考及部分預測模型的輸入。個股分析、回測及交易規則目前以台灣市場為主。
+Kotlin 原生台股 App，支援 Android 8.0（API 26）以上。手機使用自己的 SQLite 和 Android 背景排程。
 
-## 介面預覽
+## 安裝
 
-![Docker 自架版今日頁的大盤總覽，包含加權指數、漲跌、成交值、櫃買指數、漲跌家數及週線表現](docs/dashboard-preview.png)
+使用簽署的測試 APK 安裝，或在 Android Studio 開啟 [android](android/) 專案自行建置。
 
-## 功能
+## 離線使用
 
-| 功能 | 內容 |
-| --- | --- |
-| 市場觀察 | 台股與 ETF 行情、個股追蹤、排行、產業板塊、國際指數與市場行事曆。 |
-| 大盤預測 | 比較技術指標投票、ARIMAX、AI 序列預測、週期望值與 HHT 等方法。追蹤鎖定預測、輸入快照與事後驗證結果。 |
-| 策略回測 | 支援買入持有、定期定額、股息再投入、輪動與再平衡，並提供策略比較、參數掃描及滾動樣本外驗證（walk-forward）。引擎模擬手續費、交易稅、滑價及台股成交限制。 |
-| 交易與持股紀錄 | 提供模擬交易帳本，以及手動登錄實際交易與股息的介面。 |
-| 市場日報 | 彙整市場資料與預測結果，並透過託管平台的 AI 整合產生日報。 |
+- **今日**可下載證交所公開行情。離線時仍可查看已下載的收盤行情。
+- **持股與股息**可離線記錄。兩個券商帳號分開管理。
+- **日報、回測與模擬交易**使用手機上的日線與帳本。下載所需交易日後，可離線執行回測。
 
-## 程式結構
+## 與自己的伺服器同步
 
-| 路徑 | 用途 |
-| --- | --- |
-| `client/src/` | React 與 TypeScript 前端，使用 TanStack Query 管理資料請求、Recharts 繪製圖表。 |
-| `server/src/actions.ts` | 行情擷取、預測、帳本、回測與排程使用的伺服器動作。 |
-| `server/src/engine.ts` | 技術指標、台股成交模擬、策略回測及績效統計。 |
-| `server/src/schema.ts`、`drizzle/` | Drizzle 資料表定義、SQL 遷移及公開公司行動種子資料。 |
-| `server/src/serve.ts`、`server/src/scheduler.ts` | 自架 HTTP 入口、SQLite 初始化與台北時區排程。 |
+1. 更新 [self-hosted](https://github.com/u8913557/global-market-lab/tree/self-hosted) 的 Docker 部署，設定 `APP_PASSWORD` 並提供 HTTPS。
+2. 若網頁有寫在設定中的既有期初持股，先在網頁「持股」按「將既有期初持股加入手機同步」。
+3. App 打開「同步」，填入 HTTPS 網址、帳號（預設 `admin`）與密碼，點「同步持股與股息」。
 
-## 執行環境
+每次同步會送出手機變更，再取得伺服器最新持股和股息。行情、回測、報告、模擬帳本及排程設定仍由手機各自管理。股息交換的欄位包含券商帳號、代號、日期、單位、分配金額和實收金額，網頁已有的銀行資訊與所得細項保留在伺服器。密碼只在這次同步使用。
 
-自架版使用 Bun 提供 HTTP 與 SQLite 服務，沿用原專案的行情、預測及回測運算。排程在 Bun 程序內執行，AI 推論可連接相容的外部服務。
+若同一筆持股在兩端修改，同步會保留手機的未送出變更並提示衝突。可選「改用伺服器持股」放棄手機尚未同步的持股變更，再依最新資料編輯。
 
-行情來源依功能包含台灣證券交易所、櫃買中心、台灣期貨交易所與 Yahoo Finance。部分畫面在即時資料尚未載入時會顯示標有日期的靜態行情。公開儲存庫未附託管環境的執行期資料庫。
+## 從原始碼建置
 
-## Docker 自架
-
-
-在專案目錄執行：
+使用 JDK 17、Android SDK 35 和 Gradle 8.11.1。在 `android/` 執行：
 
 ```sh
-docker compose up -d --build
-docker compose ps
+gradle :app:testDebugUnitTest :app:assembleDebug
 ```
 
-開啟 [http://localhost:3000](http://localhost:3000)。容器第一次啟動時會建立 SQLite 資料庫並執行 Drizzle 遷移。SQLite 檔案存在 `market-data` Docker 磁碟區，重啟或重建容器會保留資料。這個版本從空的執行期資料庫開始，既有 Muse 帳本和預測記錄需要另行匯入。
-
-### 設定
-
-可將 `.env.example` 複製為 `.env` 並填入所需設定。
-
-| 變數 | 用途 |
-| --- | --- |
-| `APP_PORT` | 主機連接埠，預設 `3000`。 |
-| `APP_BIND` | 主機監聽位址，預設 `127.0.0.1`。同機 HTTPS 反向代理可維持此預設。 |
-| `APP_USERNAME`、`APP_PASSWORD` | 設定密碼後啟用 HTTP Basic Auth，預設帳號為 `admin`。帳本為單一共用資料庫，請先設定密碼並使用 HTTPS 反向代理，再開放遠端使用。 |
-| `AI_PROVIDER`、`AI_MODEL` | 選擇下方的 AI 供應商及模型。AI 預設停用。 |
-| `ENABLE_SCHEDULER` | 預設啟用台北時區排程，包括行情更新、預測鎖定、日報、模擬交易檢查及每週參數優化。設為 `0` 可停用。 |
-
-行情及歷史資料由容器直接向外部資料來源擷取。查看啟動或排程紀錄可執行 `docker compose logs -f app`。使用 `docker compose down` 停止服務。備份資料時先停止服務，再備份 `market-data` 磁碟區，確保 SQLite 資料檔與 WAL 檔一致。
-
-### AI 供應商
-
-在 `.env` 選擇一種接入方式。日報摘要、新聞情緒與 AI 序列預測共用同一個供應商。停用或推論失敗時，日報仍可保留市場及預測資料。啟用雲端供應商時，這些功能的推論輸入會送到所選服務。只想在自己的主機上處理推論時，請選擇受控的本機模型端點。
-
-| `AI_PROVIDER` | 設定 |
-| --- | --- |
-| `openai` | 設定 `OPENAI_API_KEY`。`AI_MODEL` 留空時使用 `gpt-6.2-sol`，也可指定支援 Chat Completions JSON 模式的模型。 |
-| `claude` | 設定 `ANTHROPIC_API_KEY`。`AI_MODEL` 留空時使用 `claude-haiku-5-5`，也可指定其他 Claude API 模型。 |
-| `local` | 設定 `AI_BASE_URL` 與本機模型伺服器提供的 `AI_MODEL`。有設定伺服器驗證時填入 `LOCAL_LLM_API_KEY`。 |
-| `codex` | 透過下方的 Codex CLI 橋接服務使用 ChatGPT 登入。`AI_MODEL` 可留空以沿用 CLI 預設模型。 |
-| `off` | 停用推論。 |
-
-本機 LLM 使用 OpenAI 相容的 `/v1/chat/completions`。模型跑在同一台 Docker 主機時，LM Studio 的 `AI_BASE_URL` 可填 `http://host.docker.internal:1234/v1`，Ollama 可填 `http://host.docker.internal:11434/v1`。模型伺服器須允許 Docker 容器連入。若本機伺服器不接受 `response_format`，設 `AI_LOCAL_JSON_MODE=0`，程式仍會驗證回傳 JSON。`AI_TIMEOUT_SECONDS` 可覆寫各功能原有的等待時間，接受 1–240 秒。
-
-原有未指定 `AI_PROVIDER` 的設定仍可使用。相容模式會讀取舊的 `AI_API_KEY`。使用新版設定時，請把金鑰填入對應供應商的變數。 [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Claude Messages](https://platform.claude.com/docs/en/api/messages/create) · [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) · [Ollama](https://docs.ollama.com/api/openai-compatibility) · [Docker Desktop 網路](https://docs.docker.com/desktop/features/networking/networking-how-tos/)
-
-#### Codex 訂閱登入
-
-在 `.env` 設 `AI_PROVIDER=codex`，並將 `CODEX_BRIDGE_TOKEN` 設為至少 32 字元的隨機秘密。這是容器間使用的密鑰，與 ChatGPT 登入分開。橋接服務只有 Docker 網路能存取，登入狀態由官方 CLI 存在獨立的 `codex-auth` 磁碟區。橋接容器沒有掛載帳本資料庫。
-
-```sh
-docker compose --profile codex build codex-bridge
-docker compose --profile codex run --rm codex-bridge codex -c 'cli_auth_credentials_store="file"' -c 'forced_login_method="chatgpt"' login --device-auth
-docker compose --profile codex up -d --build
-docker compose exec app bun server/src/ai-check.ts
-```
-
-依 CLI 顯示的網址與一次性代碼完成登入。若裝置登入被停用，在 ChatGPT 安全性設定或工作區權限啟用。Codex 使用量依所登入帳戶的方案及限額。 [Codex 裝置登入](https://developers.openai.com/codex/auth/#login-on-headless-devices) · [Codex 非互動執行](https://developers.openai.com/codex/noninteractive/)
-
-OpenAI、Claude 或 Local LLM 改好 `.env` 後，執行 `docker compose up -d --build` 即可切換。可用 `docker compose exec app bun server/src/ai-check.ts` 測試接入。測試只傳送一段固定的測試字串。
-
-## Android 持股與股息同步
-
-更新 self-hosted 後，用 HTTPS 提供服務並設定 `APP_PASSWORD`。在原生 App 的「同步」頁輸入伺服器 HTTPS 網址、`APP_USERNAME`（預設 `admin`）和密碼，點「同步持股與股息」。持股以帳戶和代號區分，網頁的實際交易會更新可同步持股。持股的同步變更會記錄當下股數及均價，後續交易再依序加計。股息新增與刪除會反映在兩端。
-
-如果本機自訂版本以 `REAL_HOLDINGS_1` 或 `REAL_HOLDINGS_2` 保存期初持股，先在網頁「持股」按「將既有期初持股加入手機同步」。該操作保留伺服器已同步的部位。行情、排程、回測、日報及模擬交易各自留在裝置上。舊版 Android 全庫快照端點已停止寫入，請更新 APK。
-
-[Android 安裝與使用說明](https://github.com/u8913557/global-market-lab/tree/android)
+APK 會產生在 `android/app/build/outputs/apk/debug/app-debug.apk`。
