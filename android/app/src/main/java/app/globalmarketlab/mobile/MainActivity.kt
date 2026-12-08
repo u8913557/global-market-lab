@@ -408,6 +408,7 @@ class MainActivity : Activity() {
 
     private fun holdings() {
         heading("我的持有總覽")
+        action("記錄買進／賣出") { recordStockTrade() }
         val actions = LinearLayout(this)
         actions.addView(control("新增持股", true) { editHolding(null) },
             LinearLayout.LayoutParams(0, -2, 1f))
@@ -425,16 +426,18 @@ class MainActivity : Activity() {
             val priced = rows.filter { it.second != null }
             val marketValue = priced.sumOf { (holding, quote) -> holding.shares * requireNotNull(quote).close }
             val gain = priced.sumOf { (holding, quote) ->
-                holding.shares * (requireNotNull(quote).close - holding.averageCost)
+                holding.shares * requireNotNull(quote).close - holding.totalCost
             }
             val coverage = "已取得行情 ${priced.size}/${holdings.size} 檔"
             card("$account · ${holdings.size} 檔") {
                 metricRow(this, metric("總市值", if (priced.isNotEmpty()) fmt(marketValue) else null, coverage),
                     metric("未實現損益", if (priced.isNotEmpty()) signed(gain) else null, null, trendColor(gain)))
+                val totalCost = holdings.sumOf { it.totalCost }
+                addView(label("總成本（含買進手續費） ${fmt(totalCost)}", 16, primaryText, true))
                 rows.forEach { (holding, quote) ->
                     val position = "${fmt(holding.shares)} 股 · 均價 ${fmt(holding.averageCost)}"
                     val detail = if (quote == null) position else {
-                        val stockGain = holding.shares * (quote.close - holding.averageCost)
+                        val stockGain = holding.shares * quote.close - holding.totalCost
                         "$position\n${quote.date} · 損益 ${signed(stockGain)}"
                     }
                     stockRow(this, WatchSymbol(holding.code, holding.name), quote?.let { fmt(it.close) } ?: "—",
@@ -442,6 +445,75 @@ class MainActivity : Activity() {
                         detail,
                         trailing = control("編輯") { editHolding(holding) },
                     )
+                }
+            }
+        }
+        val trades = store.recentStockTrades()
+        if (trades.isNotEmpty()) card("我的交易紀錄") {
+            trades.forEach { (trade, gain) ->
+                val side = if (trade.buy) "買進" else "賣出"
+                val paid = if (trade.buy) "應付" else "淨收入"
+                addView(label("${trade.day} · ${trade.account} · $side ${trade.code} · ${fmt(trade.shares)} 股 @ ${fmt(trade.price)}", 15, primaryText))
+                val realized = gain?.let { " · 已實現損益 ${signed(it)}" }.orEmpty()
+                addView(label("手續費 ${fmt(trade.feeCents / 100.0)} · $paid ${fmt(trade.settlement)}$realized", 14, muted))
+            }
+        }
+    }
+
+    private fun recordStockTrade() {
+        val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
+        val account = chooser(accounts)
+        val side = chooser(listOf("買進", "賣出"))
+        val code = field("代號", "")
+        val shares = field("股數", "", InputType.TYPE_CLASS_NUMBER)
+        val decimal = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val price = field("成交價格（元）", "", decimal)
+        val date = field("成交日期 YYYY-MM-DD", taipeiNow().toLocalDate().toString())
+        val fee = field("留白自動估算手續費", "", decimal)
+        val preview = label("", 14, muted)
+        listOf(account, side, code, shares, price, date, fee, preview).forEach { fields.addView(it) }
+        fun estimatedFee(): Long {
+            val count = shares.text.toString().toLongOrNull()?.takeIf { it in 1..100_000_000 } ?: return 0
+            val unit = price.text.toString().toDoubleOrNull()?.takeIf { it > 0 && it <= 1_000_000 } ?: return 0
+            return brokerageFeeCents(Math.round(count * unit * 100) / 100.0)
+        }
+        fun updatePreview() {
+            preview.text = "自動估算手續費 NT$${fmt(estimatedFee() / 100.0)} · 可依交割單調整"
+        }
+        for (input in listOf(shares, price)) input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updatePreview()
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        updatePreview()
+        val scroll = ScrollView(this).apply { addView(fields) }
+        val dialog = AlertDialog.Builder(this).setTitle("記錄股票交易").setView(scroll)
+            .setNegativeButton("取消", null).setPositiveButton("記錄", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val ticker = code.text.toString().trim().uppercase(Locale.ROOT)
+            val count = shares.text.toString().toLongOrNull()
+            val unit = price.text.toString().toDoubleOrNull()
+            val day = runCatching { LocalDate.parse(date.text.toString().trim()) }.getOrNull()
+            val inputFee = fee.text.toString().trim()
+            val cents = if (inputFee.isEmpty()) estimatedFee() else runCatching {
+                inputFee.toBigDecimal().movePointRight(2).longValueExact()
+            }.getOrNull()
+            when {
+                !ticker.matches(Regex("[0-9][0-9A-Z]{3,9}")) -> code.error = "請輸入台股代號"
+                count == null || count !in 1..100_000_000 -> shares.error = "請輸入有效股數"
+                unit == null || !(unit > 0 && unit <= 1_000_000) -> price.error = "請輸入有效成交價"
+                day == null -> date.error = "請輸入有效日期"
+                cents == null || cents !in 0..1_000_000_000_000L -> fee.error = "請輸入有效金額，最多兩位小數"
+                else -> {
+                    val trade = StockTrade(account.selectedItem.toString(), ticker,
+                        store.quote(ticker)?.name ?: ticker, side.selectedItemPosition == 0,
+                        count, unit, day, cents)
+                    val result = runCatching { store.recordStockTrade(trade) }
+                    if (result.isFailure) preview.text = result.exceptionOrNull()?.message ?: "交易未儲存"
+                    else {
+                        dialog.dismiss()
+                        open(Page.HOLDINGS)
+                    }
                 }
             }
         }
@@ -829,7 +901,10 @@ class MainActivity : Activity() {
                 average == null || average !in 0.0..1e12 -> cost.error = "請輸入有效成本"
                 else -> {
                     val title = name.text.toString().trim().ifEmpty { store.quote(ticker)?.name ?: ticker }
-                    store.putHolding(Holding(ticker, title.take(80), count, average, broker))
+                    val retained = existing?.let {
+                        Math.round(it.buyFeeCents * minOf(1.0, count.toDouble() / it.shares))
+                    } ?: 0
+                    store.putHolding(Holding(ticker, title.take(80), count, average, broker, retained))
                     dialog.dismiss()
                     render()
                 }

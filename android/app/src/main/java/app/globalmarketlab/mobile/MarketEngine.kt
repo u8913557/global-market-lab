@@ -29,7 +29,36 @@ data class MarketAnnouncement(val code: String, val date: LocalDate, val time: S
 data class Holding(
     val code: String, val name: String, val shares: Long, val averageCost: Double,
     val account: String = "帳號一",
-)
+    val buyFeeCents: Long = 0,
+) {
+    val totalCost get() = shares * averageCost + buyFeeCents / 100.0
+}
+
+internal data class StockTrade(
+    val account: String, val code: String, val name: String, val buy: Boolean,
+    val shares: Long, val price: Double, val day: LocalDate, val feeCents: Long,
+) {
+    val gross get() = Math.round(shares * price * 100) / 100.0
+    val settlement get() = gross + (if (buy) feeCents else -feeCents) / 100.0
+}
+
+internal fun brokerageFeeCents(gross: Double): Long =
+    minOf(Math.round(gross * 100), maxOf(2000L, Math.round(gross * 0.1425)))
+
+internal fun applyStockTrade(existing: Holding?, trade: StockTrade): Pair<Holding, Double?> {
+    val old = existing ?: Holding(trade.code, trade.name, 0, 0.0, trade.account)
+    val shares = old.shares + if (trade.buy) trade.shares else -trade.shares
+    require(shares in 0..10_000_000_000L) { "股數超出可用範圍。" }
+    if (trade.buy) {
+        val average = (old.shares * old.averageCost + trade.shares * trade.price) / shares
+        return old.copy(shares = shares, averageCost = average, buyFeeCents = old.buyFeeCents + trade.feeCents) to null
+    }
+    require(old.shares > 0 && trade.settlement >= 0) { "請檢查賣出股數及手續費。" }
+    val retained = Math.round(old.buyFeeCents * (shares.toDouble() / old.shares))
+    val cost = trade.shares * old.averageCost + (old.buyFeeCents - retained) / 100.0
+    val gain = Math.round((trade.settlement - cost) * 100) / 100.0
+    return old.copy(shares = shares, averageCost = if (shares > 0) old.averageCost else 0.0, buyFeeCents = retained) to gain
+}
 data class PaperState(val date: LocalDate, val cash: Double, val units: Double, val side: String?)
 data class BacktestResult(
     val from: LocalDate,

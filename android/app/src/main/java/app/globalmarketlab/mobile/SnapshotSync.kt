@@ -14,6 +14,7 @@ class SnapshotSync(context: Context, address: String, user: String, password: St
     fun synchronize(discardHoldingChanges: Boolean = false) = synchronized(MarketSync) {
         val endpoint = url.toExternalForm()
         require(store.syncServer()?.let { it == endpoint } != false) { "此資料庫已與另一台伺服器配對。" }
+        require(request("GET").optBoolean("holdingFees")) { "伺服器尚未支援含手續費的持股同步，請先更新 self-hosted。" }
         val response = request("PUT", store.pendingPersonal(!discardHoldingChanges))
         store.applyPersonal(endpoint, response)
     }

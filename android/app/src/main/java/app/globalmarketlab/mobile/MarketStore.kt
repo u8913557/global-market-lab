@@ -11,7 +11,7 @@ import java.time.LocalDateTime
 import java.time.YearMonth
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 7) {
+    SQLiteOpenHelper(context, name, null, 8) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -22,6 +22,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createReferenceTables(db)
         createOverviewTables(db)
         createForecastTable(db)
+        createTradeTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
     }
@@ -66,6 +67,14 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         db.execSQL("CREATE TABLE sync_settings (server TEXT PRIMARY KEY)")
     }
 
+    private fun createTradeTables(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE holdings ADD COLUMN buy_fee_cents INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("""CREATE TABLE stock_trades (
+            id INTEGER PRIMARY KEY, account TEXT NOT NULL, code TEXT NOT NULL, side TEXT NOT NULL,
+            day TEXT NOT NULL, shares INTEGER NOT NULL, price REAL NOT NULL, fee_cents INTEGER NOT NULL,
+            realized_pnl REAL)""")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion == 1) {
             db.execSQL("ALTER TABLE holdings RENAME TO old_holdings")
@@ -89,6 +98,28 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             createOverviewTables(db)
         }
         if (oldVersion < 7) createForecastTable(db)
+        if (oldVersion < 8) {
+            createTradeTables(db)
+            val prefs = context.getSharedPreferences("holding_costs", Context.MODE_PRIVATE)
+            db.rawQuery("SELECT DISTINCT account FROM holdings WHERE shares>0", null).use { accounts ->
+                while (accounts.moveToNext()) {
+                    val account = accounts.getString(0)
+                    val fees = prefs.getLong(account, 0L)
+                    val rows = readHoldings(db).filter { it.account == account }
+                    val total = rows.sumOf { it.shares * it.averageCost }
+                    if (fees <= 0 || total <= 0) continue
+                    var cost = 0.0
+                    var allocated = 0L
+                    for (row in rows) {
+                        cost += row.shares * row.averageCost
+                        val next = Math.round(fees * (cost / total))
+                        db.execSQL("UPDATE holdings SET buy_fee_cents=? WHERE account=? AND code=?",
+                            arrayOf(next - allocated, row.account, row.code))
+                        allocated = next
+                    }
+                }
+            }
+        }
     }
 
     fun putBars(bars: List<Bar>) = transaction { db ->
@@ -287,12 +318,15 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         writableDatabase.delete("watchlist", "code=?", arrayOf(code))
     }
 
-    fun putHolding(holding: Holding) = transaction { db ->
+    fun putHolding(holding: Holding) = transaction { db -> saveHolding(db, holding) }
+
+    private fun saveHolding(db: SQLiteDatabase, holding: Holding) {
         val args = arrayOf(holding.account, holding.code)
         val values = ContentValues().apply {
             put("name", holding.name)
             put("shares", holding.shares)
             put("cost", holding.averageCost)
+            put("buy_fee_cents", holding.buyFeeCents)
             put("dirty", 1)
         }
         if (db.update("holdings", values, "account=? AND code=?", args) == 0) {
@@ -305,17 +339,45 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     fun deleteHolding(holding: Holding) = transaction { db ->
         val args = arrayOf(holding.account, holding.code)
         if (db.delete("holdings", "account=? AND code=? AND revision IS NULL", args) == 0) {
-            db.execSQL("UPDATE holdings SET shares=0,cost=0,dirty=1 WHERE account=? AND code=?", args)
+            db.execSQL("UPDATE holdings SET shares=0,cost=0,buy_fee_cents=0,dirty=1 WHERE account=? AND code=?", args)
         }
     }
 
-    fun holdings(): List<Holding> = readableDatabase.rawQuery(
-        "SELECT code,name,shares,cost,account FROM holdings WHERE shares>0 ORDER BY account,code", null,
+    fun holdings(): List<Holding> = readHoldings(readableDatabase)
+
+    private fun readHoldings(db: SQLiteDatabase): List<Holding> = db.rawQuery(
+        "SELECT code,name,shares,cost,account,buy_fee_cents FROM holdings WHERE shares>0 ORDER BY account,code", null,
     ).use { cursor ->
         buildList {
-            while (cursor.moveToNext()) add(Holding(cursor.getString(0), cursor.getString(1), cursor.getLong(2), cursor.getDouble(3), cursor.getString(4)))
+            while (cursor.moveToNext()) add(Holding(cursor.getString(0), cursor.getString(1), cursor.getLong(2),
+                cursor.getDouble(3), cursor.getString(4), cursor.getLong(5)))
         }
     }
+
+    internal fun recordStockTrade(trade: StockTrade): Double? = synchronized(MarketSync) {
+        transaction { db ->
+            val later = db.rawQuery("SELECT 1 FROM stock_trades WHERE account=? AND code=? AND day>? LIMIT 1",
+                arrayOf(trade.account, trade.code, trade.day.toString())).use { it.moveToFirst() }
+            require(!later) { "這檔持股已有較晚的交易，請依成交日順序記錄。" }
+            val old = readHoldings(db).find { it.account == trade.account && it.code == trade.code }
+            val (holding, gain) = applyStockTrade(old, trade)
+            saveHolding(db, holding)
+            db.execSQL("""INSERT INTO stock_trades
+                (account,code,side,day,shares,price,fee_cents,realized_pnl) VALUES (?,?,?,?,?,?,?,?)""",
+                arrayOf(trade.account, trade.code, if (trade.buy) "buy" else "sell",
+                    trade.day.toString(), trade.shares, trade.price, trade.feeCents, gain))
+            gain
+        }
+    }
+
+    internal fun recentStockTrades(): List<Pair<StockTrade, Double?>> = readableDatabase.rawQuery(
+        "SELECT account,code,side,day,shares,price,fee_cents,realized_pnl FROM stock_trades ORDER BY day DESC,id DESC LIMIT 50", null,
+    ).use { cursor -> buildList {
+        while (cursor.moveToNext()) add(StockTrade(cursor.getString(0), cursor.getString(1), "",
+            cursor.getString(2) == "buy", cursor.getLong(4), cursor.getDouble(5),
+            LocalDate.parse(cursor.getString(3)), cursor.getLong(6)) to
+            if (cursor.isNull(7)) null else cursor.getDouble(7))
+    } }
 
     fun dividends(): List<JSONObject> = readableDatabase.rawQuery(
         "SELECT data FROM dividends WHERE pending<>2", null,
@@ -343,12 +405,13 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         val deleted = JSONArray()
         transaction { db ->
             if (includeHoldings) db.rawQuery(
-                "SELECT account,code,name,shares,cost,revision FROM holdings WHERE dirty=1", null,
+                "SELECT account,code,name,shares,cost,revision,buy_fee_cents FROM holdings WHERE dirty=1", null,
             ).use { rows ->
                 while (rows.moveToNext()) holdings.put(JSONObject()
                     .put("account", rows.getString(0)).put("code", rows.getString(1))
                     .put("name", rows.getString(2)).put("shares", rows.getLong(3))
                     .put("averageCost", rows.getDouble(4))
+                    .put("buyFeeCents", rows.getLong(6))
                     .put("revision", rows.getString(5) ?: JSONObject.NULL))
             }
             db.rawQuery("SELECT data,pending FROM dividends WHERE pending<>0", null).use { rows ->
@@ -368,9 +431,11 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         db.delete("dividends", null, null)
         for (i in 0 until holdings.length()) {
             val row = holdings.getJSONObject(i)
-            db.execSQL("INSERT INTO holdings VALUES (?,?,?,?,?,?,0)", arrayOf<Any>(
+            db.execSQL("""INSERT INTO holdings (account,code,name,shares,cost,revision,dirty,buy_fee_cents)
+                VALUES (?,?,?,?,?,?,0,?)""", arrayOf<Any>(
                 row.getString("account"), row.getString("code"), row.getString("name"),
                 row.getLong("shares"), row.getDouble("averageCost"), row.getString("revision"),
+                row.optLong("buyFeeCents"),
             ))
         }
         for (i in 0 until dividends.length()) {

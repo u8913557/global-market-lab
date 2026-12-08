@@ -33,7 +33,7 @@ internal class LocalBackup(private val store: MarketStore) {
             }
             tables.put(table.name, rows)
         }
-        JSONObject().put("format", FORMAT).put("version", 5)
+        JSONObject().put("format", FORMAT).put("version", 6)
             .put("createdAt", Instant.now().toString()).put("tables", tables)
             .toString().toByteArray(Charsets.UTF_8).also {
                 require(it.size <= MAX_BYTES) { "目前資料超過 16 MB 備份上限。" }
@@ -51,7 +51,7 @@ internal class LocalBackup(private val store: MarketStore) {
         }
         val data = JSONObject(output.toString(Charsets.UTF_8.name()))
         val version = data.getInt("version")
-        require(data.getString("format") == FORMAT && version in 1..5) { "不支援這份備份的格式。" }
+        require(data.getString("format") == FORMAT && version in 1..6) { "不支援這份備份的格式。" }
         Instant.parse(data.getString("createdAt"))
         val tables = data.getJSONObject("tables")
         val unavailable = buildSet {
@@ -59,6 +59,7 @@ internal class LocalBackup(private val store: MarketStore) {
             if (version < 3) addAll(listOf("sector_closes", "calendar_events"))
             if (version < 4) addAll(listOf("index_reference", "public_announcements"))
             if (version < 5) add("forecast_locks")
+            if (version < 6) add("stock_trades")
         }
         require(tables.length() == schema.size - unavailable.size) { "備份缺少資料表或包含不支援的資料。" }
         return Prepared(schema.associate { table ->
@@ -73,6 +74,7 @@ internal class LocalBackup(private val store: MarketStore) {
                 if (version < 4 && table.name == "index_bars" && row.length() == 3) {
                     row.put(JSONObject.NULL).put(JSONObject.NULL)
                 }
+                if (version < 6 && table.name == "holdings" && row.length() == 7) row.put(0)
                 require(row.length() == table.types.length)
                 Array(table.types.length) { column -> checked(row.get(column), table.types[column]) }
                     .also { checkPayload(table.name, it) }
@@ -114,6 +116,12 @@ internal class LocalBackup(private val store: MarketStore) {
                 require(row[0] in setOf("帳號一", "帳號二"))
                 require(row[3] as Long >= 0 && row[4] as Double >= 0 && row[6] in listOf(0L, 1L))
                 require(row[5] == null || (row[5] as String).matches(Regex("[0-9a-f]{64}")))
+                require(row[7] as Long in 0L..100_000_000_000_000L)
+            }
+            "stock_trades" -> {
+                require(row[1] in setOf("帳號一", "帳號二") && row[3] in setOf("buy", "sell"))
+                require((row[2] as String).matches(Regex("[0-9][0-9A-Z]{3,9}")))
+                require(row[5] as Long > 0 && row[6] as Double > 0 && row[7] as Long >= 0)
             }
             "dividends" -> {
                 val record = JSONObject(row[1] as String)
@@ -168,7 +176,8 @@ internal class LocalBackup(private val store: MarketStore) {
         val schema = listOf(
             Table("index_bars", "day,open,close,high,low", "DNNnn"),
             Table("quotes", "code,name,day,close,change,market", "SSDNnS"),
-            Table("holdings", "account,code,name,shares,cost,revision,dirty", "SSSINsI"),
+            Table("holdings", "account,code,name,shares,cost,revision,dirty,buy_fee_cents", "SSSINsII"),
+            Table("stock_trades", "id,account,code,side,day,shares,price,fee_cents,realized_pnl", "ISSSDINIn"),
             Table("dividends", "key,data,pending", "SSI"),
             Table("backtests", "id,result", "IS"),
             Table("paper", "day,cash,units,side,execution_price", "DNNsn"),

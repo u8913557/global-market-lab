@@ -18,6 +18,25 @@ class MarketEngineTest {
     private val day = LocalDate.of(2025, 1, 1)
 
     @Test
+    fun brokerageFeesFollowTheRemainingShares() {
+        val opening = Holding("1234", "Test", 100, 10.0, buyFeeCents = 1_000)
+        val buy = StockTrade(opening.account, opening.code, opening.name, true, 100, 20.0,
+            day, brokerageFeeCents(2_000.0))
+        val (bought, buyGain) = applyStockTrade(opening, buy)
+        assertNull(buyGain)
+        assertEquals(15.0, bought.averageCost, 0.0001)
+        assertEquals(3030.0, bought.totalCost, 0.0001)
+        val sell = buy.copy(buy = false, shares = 50, price = 30.0)
+        val (remaining, gain) = applyStockTrade(bought, sell)
+        assertEquals(1480.0, sell.settlement, 0.0001)
+        assertEquals(722.5, gain!!, 0.0001)
+        assertEquals(2272.5, remaining.totalCost, 0.0001)
+        val (closed, _) = applyStockTrade(remaining, sell.copy(shares = 150))
+        assertEquals(0L, closed.buyFeeCents)
+        assertEquals(0.0, closed.totalCost, 0.0001)
+    }
+
+    @Test
     fun crossoverTradesAtTheFollowingOpen() {
         val bars = List(52) { index ->
             Bar(day.plusDays(index.toLong()), if (index == 51) 105.0 else 100.0,
