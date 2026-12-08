@@ -415,15 +415,10 @@ class MainActivity : Activity() {
         heading("我的持有總覽")
         action("更新收盤行情") { refreshHoldingQuotes(force = true) }
         action("記錄買進／賣出") { recordStockTrade() }
-        val actions = LinearLayout(this)
-        actions.addView(control("新增持股", true) { editHolding(null) },
-            LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(control("股息入帳紀錄") { open(Page.DIVIDENDS) },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-        body.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        action("股息入帳紀錄") { open(Page.DIVIDENDS) }
         val positions = store.holdings()
         if (positions.isEmpty()) card("尚無持股") {
-            addView(label("新增持股後，已下載的收盤行情可離線查看。", 15, muted))
+            addView(label("記錄買進交易後，持股會出現在這裡。", 15, muted))
         }
         for (account in accounts) {
             val holdings = positions.filter { it.account == account }
@@ -884,39 +879,28 @@ class MainActivity : Activity() {
         parent.addView(outer, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun editHolding(existing: Holding?) {
+    private fun editHolding(existing: Holding) {
         val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
-        val code = field("代號", existing?.code.orEmpty()).apply { isEnabled = existing == null }
-        val name = field("名稱", existing?.name.orEmpty())
-        val account = chooser(accounts).apply {
-            setSelection(accounts.indexOf(existing?.account).coerceAtLeast(0))
-            isEnabled = existing == null
-        }
-        val shares = field("股數", existing?.shares?.toString().orEmpty(), InputType.TYPE_CLASS_NUMBER)
-        val cost = field("平均成本", existing?.averageCost?.toString().orEmpty(), InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
-        listOf(account, code, name, shares, cost).forEach { fields.addView(it) }
-        val builder = AlertDialog.Builder(this).setTitle(if (existing == null) "新增持股" else "編輯持股")
+        val name = field("名稱", existing.name)
+        val shares = field("股數", existing.shares.toString(), InputType.TYPE_CLASS_NUMBER)
+        val cost = field("平均成本", existing.averageCost.toString(), InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        listOf(name, shares, cost).forEach { fields.addView(it) }
+        val dialog = AlertDialog.Builder(this).setTitle("編輯持股")
+            .setMessage("${existing.account} · ${existing.code}")
             .setView(fields).setNegativeButton("取消", null).setPositiveButton("儲存", null)
-        if (existing != null) builder.setNeutralButton("刪除") { _, _ ->
-            confirm("刪除 ${existing.code}？", "下一次同步會將這個帳戶的該項部位歸零。") { store.deleteHolding(existing); render() }
-        }
-        val dialog = builder.show()
+            .setNeutralButton("刪除") { _, _ ->
+                confirm("刪除 ${existing.code}？", "下一次同步會將這個帳戶的該項部位歸零。") { store.deleteHolding(existing); render() }
+            }.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val ticker = code.text.toString().trim().uppercase(Locale.ROOT)
             val count = shares.text.toString().toLongOrNull()
             val average = cost.text.toString().toDoubleOrNull()
-            val broker = account.selectedItem.toString()
             when {
-                !ticker.matches(Regex("[0-9][0-9A-Z]{3,9}")) -> code.error = "請輸入台股代號"
-                existing == null && store.holdings().any { it.code == ticker && it.account == broker } -> code.error = "這個帳戶已有此代號"
                 count == null || count !in 1L..10_000_000_000L -> shares.error = "請輸入有效股數"
                 average == null || average !in 0.0..1e12 -> cost.error = "請輸入有效成本"
                 else -> {
-                    val title = name.text.toString().trim().ifEmpty { store.quote(ticker)?.name ?: ticker }
-                    val retained = existing?.let {
-                        Math.round(it.buyFeeCents * minOf(1.0, count.toDouble() / it.shares))
-                    } ?: 0
-                    store.putHolding(Holding(ticker, title.take(80), count, average, broker, retained))
+                    val title = name.text.toString().trim().ifEmpty { store.quote(existing.code)?.name ?: existing.code }
+                    val retained = Math.round(existing.buyFeeCents * minOf(1.0, count.toDouble() / existing.shares))
+                    store.putHolding(existing.copy(name = title.take(80), shares = count, averageCost = average, buyFeeCents = retained))
                     dialog.dismiss()
                     render()
                 }
