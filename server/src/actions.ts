@@ -7915,6 +7915,17 @@ const dividendWriteResponse = z.object({
 
 type DividendRow = typeof schema.dividendRecords.$inferSelect;
 
+function brokerAccountLabel(account: string): string {
+  switch (account) {
+    case "主要帳戶":
+      return "帳號一";
+    case "第二帳戶":
+      return "帳號二";
+    default:
+      return account;
+  }
+}
+
 function dividendRowOut(r: DividendRow): z.infer<typeof dividendRecordOut> {
   let breakdown: Array<{ code: string; label: string; amount: number }> = [];
   try {
@@ -7938,7 +7949,7 @@ function dividendRowOut(r: DividendRow): z.infer<typeof dividendRecordOut> {
   return {
     id: r.id,
     symbol: r.symbol,
-    account: r.account,
+    account: brokerAccountLabel(r.account),
     name: r.name,
     currency: r.currency,
     exDate: r.exDate,
@@ -20814,7 +20825,7 @@ export const Actions = {
       const now = new Date();
       await db.insert(schema.dividendRecords).values({
         symbol: args.symbol,
-        account: args.account,
+        account: brokerAccountLabel(args.account),
         name: args.name || (NAME_BY_SYMBOL.get(args.symbol) ?? ""),
         currency: args.currency,
         exDate: args.exDate,
@@ -20898,7 +20909,7 @@ export const Actions = {
         trades: rows.map((r) => ({
           id: r.id,
           date: r.date,
-          account: r.account,
+          account: brokerAccountLabel(r.account),
           symbol: r.symbol,
           name: r.name,
           side: r.side,
@@ -20929,7 +20940,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       await db.insert(schema.realTrades).values({
         date: args.date,
-        account: args.account,
+        account: brokerAccountLabel(args.account),
         symbol: args.symbol,
         name: args.name || (NAME_BY_SYMBOL.get(args.symbol) ?? ""),
         side: args.side,
