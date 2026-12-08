@@ -9,6 +9,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.text.Editable
 import android.text.TextWatcher
@@ -36,6 +38,18 @@ class MainActivity : Activity() {
     private val downColor = Color.rgb(126, 212, 137)
     private val number = NumberFormat.getNumberInstance(Locale.TAIWAN).apply { maximumFractionDigits = 2 }
     private val worker = Executors.newSingleThreadExecutor()
+    private val liveWorker = Executors.newSingleThreadExecutor()
+    private val liveHandler = Handler(Looper.getMainLooper())
+    private var liveQuotes = emptyMap<String, LiveIndex>()
+    private var polling = false
+    private var liveRequest = false
+    private val livePoll = object : Runnable {
+        override fun run() {
+            if (!polling) return
+            if (page == Page.TODAY && LiveQuotes.sessionIsOpen(taipeiNow())) refreshLive()
+            liveHandler.postDelayed(this, 60_000)
+        }
+    }
     private val store by lazy { MarketStore.get(this) }
     private val prefs by lazy { MarketSync.preferences(this) }
     private val savedSyncLogin by lazy { SavedSyncLogin(applicationContext) }
@@ -132,7 +146,36 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         worker.shutdown()
+        liveWorker.shutdownNow()
         super.onDestroy()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        polling = true
+        if (page == Page.TODAY) refreshLive()
+        liveHandler.postDelayed(livePoll, 60_000)
+    }
+
+    override fun onStop() {
+        polling = false
+        liveHandler.removeCallbacks(livePoll)
+        super.onStop()
+    }
+
+    private fun refreshLive() {
+        if (liveRequest) return
+        liveRequest = true
+        liveWorker.execute {
+            val updates = runCatching { LiveQuotes.fetch(taipeiNow()) }.getOrDefault(emptyMap())
+            runOnUiThread {
+                if (!isDestroyed) {
+                    liveRequest = false
+                    liveQuotes = liveQuotes + updates
+                    if (polling && page == Page.TODAY && !busy) render()
+                }
+            }
+        }
     }
 
     private fun render() {
@@ -171,6 +214,7 @@ class MainActivity : Activity() {
         showStatus("")
         contentScroll.scrollTo(0, 0)
         render()
+        if (section == Page.TODAY && polling) refreshLive()
     }
 
     private fun showMenu(anchor: View) {
@@ -196,24 +240,30 @@ class MainActivity : Activity() {
         val breadth = store.breadth()
         val references = store.indexReferences().associateBy { it.id }
         val otc = references["otc"]
-        val points = latest?.let { index ->
-            listOfNotNull("開 ${fmt(index.open)}", index.high?.let { "高 ${fmt(it)}" },
-                index.low?.let { "低 ${fmt(it)}" }).joinToString(" · ")
-        }
+        val now = taipeiNow()
+        val liveTaiex = LiveQuotes.sameDaySnapshot(liveQuotes["t00"], now)
+        val liveOtc = LiveQuotes.sameDaySnapshot(liveQuotes["o00"], now)
+        val points = listOfNotNull((liveTaiex?.open ?: latest?.open)?.let { "開 ${fmt(it)}" },
+            (if (liveTaiex != null) liveTaiex.high else latest?.high)?.let { "高 ${fmt(it)}" },
+            (if (liveTaiex != null) liveTaiex.low else latest?.low)?.let { "低 ${fmt(it)}" })
+            .joinToString(" · ").ifBlank { null }
+        val visibleDelta = liveTaiex?.change ?: delta
+        val changePct = liveTaiex?.changePct ?: if (delta != null && prior != null) delta / prior.close * 100 else null
 
-        heading("今日", latest?.let { "${it.date} · 證交所收盤" } ?: "下載後可離線查看")
+        heading("今日", liveTaiex?.let { "${it.at.toLocalDate()} · ${LiveQuotes.label(it)} · 證交所" }
+            ?: latest?.let { "${it.date} · 證交所收盤" } ?: "下載後可離線查看")
         action("更新行情") { refresh() }
         card("大盤總覽") {
             metricRow(this,
-                metric("加權指數", latest?.let { fmt(it.close) }, points),
-                metric("漲跌", delta?.let(::signed),
-                    if (delta != null && prior != null) pct(delta / prior.close * 100) else null,
-                    trendColor(delta)),
+                metric("加權指數", (liveTaiex?.last ?: latest?.close)?.let(::fmt), points),
+                metric("漲跌", visibleDelta?.let(::signed), changePct?.let(::pct), trendColor(visibleDelta)),
             )
             metricRow(this,
                 metric("成交值", turnover?.let { "${fmt(it.second / 100_000_000)} 億" }, turnover?.first?.toString()),
-                metric("櫃買指數", otc?.let { fmt(it.close) },
-                    otc?.let { "${it.date} · ${pct(it.changePct)}" }, trendColor(otc?.changePct)),
+                metric("櫃買指數", (liveOtc?.last ?: otc?.close)?.let(::fmt),
+                    liveOtc?.let { "${LiveQuotes.label(it)}\n${pct(it.changePct)}" }
+                        ?: otc?.let { "${it.date} · ${pct(it.changePct)}" },
+                    trendColor(liveOtc?.changePct ?: otc?.changePct)),
             )
             val breadthText = breadth?.let { "▲ ${it.rising}  ▼ ${it.falling}" }
             metricRow(this,
@@ -996,9 +1046,12 @@ class MainActivity : Activity() {
         const val BACKUP_READ_REQUEST = 21
     }
 
-    private fun refresh() = runTask("正在更新公開行情…") {
-        val errors = MarketSync.refresh(applicationContext)
-        if (errors.isEmpty()) "行情已更新。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
+    private fun refresh() {
+        if (page == Page.TODAY) refreshLive()
+        runTask("正在更新公開行情…") {
+            val errors = MarketSync.refresh(applicationContext)
+            if (errors.isEmpty()) "行情已更新。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
+        }
     }
 
     private fun runTask(working: String, task: () -> String) = runTask(working, { message: String ->
