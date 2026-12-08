@@ -1461,7 +1461,6 @@ export function App() {
             refreshing={refreshing}
             quoteFetchedAt={dataStatus.data?.quote.fetchedAt ?? null}
             nowMs={nowTick}
-            onRefresh={() => refreshQuoteMut.mutate({ force: true })}
             onGoFocus={(code) => {
               focusMut.mutate(code);
               setPage("focus");

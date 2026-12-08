@@ -109,20 +109,18 @@ function quoteAgeLabel(iso: string | null, nowMs: number): string {
 
 // The quote toolbar atop the 持股 / 觀察名單 pages: when the
 // displayed prices were last fetched (absolute + relative), the
-// in-session auto-refresh note, and the page's own 更新行情
-// button. Refresh failures are NOT repeated here — App shows the
-// failure as an alert bar under the header; this bar's timestamp
-// staying old is the visible proof the numbers did not move.
+// in-session auto-refresh note, and an optional page refresh button.
+// App displays refresh failures in an alert under the header.
 function QuoteBar({
   quoteFetchedAt,
   nowMs,
-  refreshing,
+  refreshing = false,
   onRefresh,
 }: {
   quoteFetchedAt: string | null;
   nowMs: number;
-  refreshing: boolean;
-  onRefresh: () => void;
+  refreshing?: boolean;
+  onRefresh?: () => void;
 }) {
   const marketOpen = isTwMarketOpen(new Date(nowMs));
   return (
@@ -141,15 +139,17 @@ function QuoteBar({
         {quoteAgeLabel(quoteFetchedAt, nowMs)}
         {marketOpen ? "・盤中每 60 秒自動更新" : ""}
       </p>
-      <button
-        type="button"
-        className="refresh-btn"
-        disabled={refreshing}
-        onClick={onRefresh}
-        aria-label="更新行情"
-      >
-        {refreshing ? "更新中…" : "更新行情"}
-      </button>
+      {onRefresh && (
+        <button
+          type="button"
+          className="refresh-btn"
+          disabled={refreshing}
+          onClick={onRefresh}
+          aria-label="更新行情"
+        >
+          {refreshing ? "更新中…" : "更新行情"}
+        </button>
+      )}
     </div>
   );
 }
@@ -597,7 +597,6 @@ export function HoldingsPage({
   refreshing,
   quoteFetchedAt,
   nowMs,
-  onRefresh,
   onGoFocus,
 }: {
   ledger: Ledger | undefined;
@@ -608,7 +607,6 @@ export function HoldingsPage({
   quoteFetchedAt: string | null;
   /** Ticking clock from App, for the 上次更新 relative label. */
   nowMs: number;
-  onRefresh: () => void;
   onGoFocus: (code: string) => void;
 }) {
   const quotesBySymbol = useMemo(() => {
@@ -894,12 +892,7 @@ export function HoldingsPage({
             : { transition: "opacity .2s" }
         }
       >
-      <QuoteBar
-        quoteFetchedAt={quoteFetchedAt}
-        nowMs={nowMs}
-        refreshing={refreshing}
-        onRefresh={onRefresh}
-      />
+      <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
       {/* Holdings overview by account. */}
       <section className="card" id="holdings" aria-label="我的持有總覽">
         <h2>
