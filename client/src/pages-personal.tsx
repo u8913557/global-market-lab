@@ -46,6 +46,17 @@ isTwMarketOpen,
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Quote = Ledger["quotes"][number];
 type RealTrade = ApiResponse<typeof api, "getRealTrades">["trades"][number];
+type SyncedHolding = {
+  account: string; code: string; name: string; shares: number; averageCost: number;
+  revision: string; checkpoint: boolean;
+};
+
+async function readSyncedHoldings(): Promise<SyncedHolding[]> {
+  const response = await fetch("/sync/personal");
+  if (response.status === 403 || response.status === 404) return [];
+  if (!response.ok) throw new Error("無法讀取同步持股");
+  return (await response.json()).holdings;
+}
 
 /** Apply the user's manually entered trades on top of a
  *  opening portfolio position: buys add shares and re-weight the
@@ -623,6 +634,20 @@ export function HoldingsPage({
     staleTime: 60 * 1000,
   });
   const realTrades = tradesQ.data?.trades ?? [];
+  const syncedQ = useQuery({
+    queryKey: ["synced-holdings"],
+    queryFn: readSyncedHoldings,
+    refetchInterval: 30_000,
+  });
+  const syncedHoldings = syncedQ.data ?? [];
+  const syncedFor = (account: string, code: string) =>
+    syncedHoldings.find(row => row.account === account && row.code === code && row.checkpoint);
+  const positionFor = (account: string, code: string, shares: number, cost: number) => {
+    const synced = syncedFor(account, code);
+    return synced
+      ? { shares: synced.shares, avgCost: synced.averageCost }
+      : adjustPosition(shares, cost, tradesFor(account, code));
+  };
   const tradesFor = (account: string, symbol: string) =>
     realTrades.filter((t) => t.account === account && t.symbol === symbol);
 
@@ -641,10 +666,9 @@ export function HoldingsPage({
   const holdingsBase = SNAPSHOT_HOLDINGS.map((h) => {
     const q = quotesBySymbol.get(h.code);
     const real = REAL_HOLDINGS_1[h.code];
-    const adj = adjustPosition(
+    const adj = positionFor("帳號一", h.code,
       real?.shares ?? 0,
       real?.avgCost ?? 0,
-      tradesFor("帳號一", h.code),
     );
     const shares = adj.shares;
     const avgCost = adj.avgCost;
@@ -675,21 +699,21 @@ export function HoldingsPage({
   // screenshot list) join the table as their own rows.
   const extraTwSymbols = [
     ...new Set(
-      realTrades
+      [...realTrades, ...syncedHoldings.filter(row => row.checkpoint).map(row => ({ ...row, symbol: row.code }))]
         .filter((t) => t.account === "帳號一")
         .map((t) => t.symbol),
     ),
   ].filter((sym) => !SNAPSHOT_HOLDINGS.some((h) => h.code === sym));
   const extraTwRows = extraTwSymbols.map((sym) => {
     const q = quotesBySymbol.get(sym);
-    const adj = adjustPosition(0, 0, tradesFor("帳號一", sym));
+    const adj = positionFor("帳號一", sym, 0, 0);
     const cost = adj.shares * adj.avgCost;
     const mv = q?.latest != null ? adj.shares * q.latest : null;
     const pnl = mv != null ? mv - cost : null;
     return {
       code: sym,
       name:
-        realTrades.find((t) => t.symbol === sym && t.name)?.name ?? sym,
+        syncedFor("帳號一", sym)?.name || (realTrades.find((t) => t.symbol === sym && t.name)?.name ?? sym),
       cat: "手動新增",
       close: q?.latest ?? null,
       chg: q?.changePct ?? null,
@@ -703,11 +727,12 @@ export function HoldingsPage({
       pnlPct: pnl != null && cost > 0 ? (pnl / cost) * 100 : null,
     };
   });
-  const holdings = [...holdingsBase, ...extraTwRows];
+  const holdings = [...holdingsBase, ...extraTwRows].filter(row => row.shares > 0 || !syncedFor("帳號一", row.code));
   // When manual trades exist for this account, the position costs
   // are the trades-adjusted sums; otherwise the opening portfolio's
   // authoritative total cost stands.
-  const twHasTrades = realTrades.some((t) => t.account === "帳號一");
+  const twHasTrades = realTrades.some((t) => t.account === "帳號一") ||
+    syncedHoldings.some(row => row.account === "帳號一" && row.checkpoint);
   const twFullCost = twHasTrades
     ? holdings.reduce((s, h) => s + h.cost, 0)
     : REAL_TOTAL_COST_1;
@@ -751,10 +776,9 @@ export function HoldingsPage({
     ([code, real]) => {
       const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === code);
       const q = quotesBySymbol.get(code);
-      const adj = adjustPosition(
+      const adj = positionFor("帳號二", code,
         real.shares,
         real.avgCost,
-        tradesFor("帳號二", code),
       );
       const cost = adj.shares * adj.avgCost;
       const mv = q?.latest != null ? adj.shares * q.latest : null;
@@ -779,7 +803,7 @@ export function HoldingsPage({
   );
   const extraAccount2Symbols = [
     ...new Set(
-      realTrades
+      [...realTrades, ...syncedHoldings.filter(row => row.checkpoint).map(row => ({ ...row, symbol: row.code }))]
         .filter((t) => t.account === "帳號二")
         .map((t) => t.symbol),
     ),
@@ -789,16 +813,17 @@ export function HoldingsPage({
     ...extraAccount2Symbols.map((sym) => {
       const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === sym);
       const q = quotesBySymbol.get(sym);
-      const adj = adjustPosition(0, 0, tradesFor("帳號二", sym));
+      const adj = positionFor("帳號二", sym, 0, 0);
       const cost = adj.shares * adj.avgCost;
       const mv = q?.latest != null ? adj.shares * q.latest : null;
       const pnl = mv != null ? mv - cost : null;
       return {
         code: sym,
         name:
-          snap?.name ??
+          syncedFor("帳號二", sym)?.name ||
+          (snap?.name ??
           realTrades.find((t) => t.symbol === sym && t.name)?.name ??
-          sym,
+          sym),
         cat: snap?.cat ?? "手動新增",
         shares: adj.shares,
         avgCost: adj.avgCost,
@@ -812,8 +837,9 @@ export function HoldingsPage({
         pnlPct: pnl != null && cost > 0 ? (pnl / cost) * 100 : null,
       };
     }),
-  ];
-  const account2HasTrades = realTrades.some((t) => t.account === "帳號二");
+  ].filter(row => row.shares > 0 || !syncedFor("帳號二", row.code));
+  const account2HasTrades = realTrades.some((t) => t.account === "帳號二") ||
+    syncedHoldings.some(row => row.account === "帳號二" && row.checkpoint);
   const account2FullCost = account2HasTrades
     ? account2Holdings.reduce((s, h) => s + h.cost, 0)
     : REAL_TOTAL_COST_2;
@@ -837,6 +863,33 @@ export function HoldingsPage({
       ? (account2TotalPnl / (account2AllQuoted ? account2FullCost : account2QuotedCost)) * 100
       : null;
   const account2TotalShares = account2Holdings.reduce((s, h) => s + h.shares, 0);
+
+  async function publishOpeningPositions() {
+    const rows = [
+      ...holdings.filter(row => row.code in REAL_HOLDINGS_1)
+        .map(row => ({ ...row, account: "帳號一" })),
+      ...account2Holdings.filter(row => row.code in REAL_HOLDINGS_2)
+        .map(row => ({ ...row, account: "帳號二" })),
+    ];
+    const existing = await readSyncedHoldings();
+    const changes = rows.filter(row => !existing.some(item =>
+      item.account === row.account && item.code === row.code && item.checkpoint,
+    )).map(row => ({
+      account: row.account, code: row.code, name: row.name, shares: row.shares,
+      averageCost: row.avgCost, revision: existing.find(item =>
+        item.account === row.account && item.code === row.code,
+      )?.revision ?? null,
+    }));
+    if (!changes.length) return;
+    const response = await fetch("/sync/personal", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ holdings: changes, dividends: [], deletedDividends: [] }),
+    });
+    if (!response.ok) throw new Error("同步失敗，請確認已設定 APP_PASSWORD，並重新整理後再試。");
+    await syncedQ.refetch();
+  }
+  const publishPositions = useMutation({ mutationFn: publishOpeningPositions });
 
   const heldChgs = holdings
     .map((h) => h.chg)
@@ -895,6 +948,16 @@ export function HoldingsPage({
       <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
       {/* Holdings overview by account. */}
       <section className="card" id="holdings" aria-label="我的持有總覽">
+        {(Object.keys(REAL_HOLDINGS_1).length > 0 || Object.keys(REAL_HOLDINGS_2).length > 0) && (
+          <div>
+            <button type="button" className="btn" disabled={publishPositions.isPending || tradesQ.isPending}
+              onClick={() => publishPositions.mutate()}>
+              將既有期初持股加入手機同步
+            </button>
+            {publishPositions.isError && <span role="alert">{publishPositions.error.message}</span>}
+            {publishPositions.isSuccess && <span role="status">已檢查並加入可同步的持股。</span>}
+          </div>
+        )}
         <h2>
           我的持有總覽{" "}
           <span className="mode-badge real">持有・券商部位</span>
