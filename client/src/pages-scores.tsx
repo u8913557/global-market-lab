@@ -205,7 +205,7 @@ function LatestLockZone({
 // one-line score summary under its title in the other views. Locks
 // and backtests are still scored per method and never combined.
 
-type HubView = "lock" | "backtest";
+type HubView = "lock" | "backtest" | "compare";
 
 /** 定案 lock record tally for one track (graded rows only;
  *  data-quality-flagged rows never count). */
@@ -2422,6 +2422,189 @@ function HhtScores({
   );
 }
 
+function CompareSummary({
+  ledger,
+  preview,
+  methods,
+  weekly,
+}: {
+  ledger: Ledger | undefined;
+  preview: Preview | undefined;
+  methods: Methods | undefined;
+  weekly: Weekly | undefined;
+}) {
+  const bt = preview?.backtest ?? null;
+  const days = ledger?.days ?? [];
+  const formalStats = (ledger?.mantraStats ?? []).filter(
+    (s) => s.mantra !== "05",
+  );
+  const fr = formalStats.reduce((s, x) => s + x.right, 0);
+  const fw = formalStats.reduce((s, x) => s + x.wrong, 0);
+  const fu = formalStats.reduce((s, x) => s + x.unclear, 0);
+  const m1Lock = finalLockStat(ledger?.predictions ?? []);
+  const bestControl =
+    bt != null
+      ? Math.max(
+          bt.controlUpRate ?? 0,
+          bt.controlPrevRate ?? 0,
+          bt.controlBaseRate ?? 0,
+        )
+      : null;
+  const methodBestControl = (b: Methods["techBacktest"]) =>
+    b != null ? Math.max(b.controlUpRate ?? 0, b.controlPrevRate ?? 0) : null;
+  const techBt = methods?.techBacktest ?? null;
+  const arimaBt = methods?.arimaBacktest ?? null;
+  const techLock = finalLockStat(
+    (methods?.locks ?? []).filter((l) => l.method === "tech"),
+  );
+  const arimaLock = finalLockStat(
+    (methods?.locks ?? []).filter((l) => l.method === "arima"),
+  );
+  const lstmLock = finalLockStat(
+    (methods?.locks ?? []).filter((l) => l.method === "lstm"),
+  );
+  const mantraBt = useQuery({
+    queryKey: ["mantra-backtest"],
+    queryFn: () => api.getMantraBacktest({}),
+    staleTime: 5 * 60 * 1000,
+  });
+  const mantraSnap = mantraBt.data?.snapshot ?? null;
+  const mantraJudged = (mantraSnap?.rows ?? []).filter(
+    (r) => r.right + r.wrong >= 20 && r.hitRate != null,
+  );
+  const mantraBest = mantraJudged.reduce<MantraBacktestRow | null>(
+    (b, r) => (b == null || (r.hitRate ?? 0) > (b.hitRate ?? 0) ? r : b),
+    null,
+  );
+  const mantraWorst = mantraJudged.reduce<MantraBacktestRow | null>(
+    (w, r) => (w == null || (r.hitRate ?? 100) < (w.hitRate ?? 100) ? r : w),
+    null,
+  );
+  const lockText = (s: { graded: number; right: number }) =>
+    s.graded > 0 ? `命中 ${s.right}／${s.graded} 筆` : "尚無鎖定紀錄";
+  const btText = (
+    b: Methods["techBacktest"],
+  ) =>
+    b
+      ? `三向命中率 ${b.threeWayRate ?? "—"}%（對照組較強者 ${methodBestControl(b) ?? "—"}%）`
+      : "回測載入中";
+
+  const rows: Array<{
+    name: string;
+    lock: string;
+    backtest: string;
+    status: string;
+  }> = [
+    {
+      name: "方法一・大盤預測模型",
+      lock: lockText(m1Lock),
+      backtest: bt
+        ? `三向命中率 ${bt.threeWayRate ?? "—"}%（對照組較強者 ${bestControl ?? "—"}%）`
+        : "回測載入中",
+      status: "回測僅含技術子模型；鎖定與回測分開計算",
+    },
+    {
+      name: "方法二・口訣預測",
+      lock: `每日判定 ${days.length} 日：對 ${fr}・錯 ${fw}・未明確判定 ${fu}`,
+      backtest:
+        mantraSnap && mantraBest && mantraWorst
+          ? `命中率最高 ${mantraBest.mantra} 號 ${mantraBest.hitRate}%・最低 ${mantraWorst.mantra} 號 ${mantraWorst.hitRate}%（${fmtInt(mantraSnap.sessions)} 個交易日）`
+          : "回測待更新（見方法二）",
+      status: ledger?.portfolio
+        ? `口訣策略帳本總值 ${fmtInt(ledger.portfolio.totalAssets)}（開局總值已移除，帳本在模擬交易頁）；樣本不足，不計算勝率`
+        : "口訣策略帳本載入中",
+    },
+    {
+      name: "方法三・技術指標投票",
+      lock: lockText(techLock),
+      backtest: btText(techBt),
+      status: "八指標多數決（五技術＋三國際）；回測不代表實際成績",
+    },
+    {
+      name: "方法四・ARIMAX 統計基準",
+      lock: lockText(arimaLock),
+      backtest: btText(arimaBt),
+      status: "指數自身歷史＋美股／日韓外生變數；基準本色多為持平",
+    },
+    {
+      name: "方法五・LSTM 深度學習",
+      lock: lockText(lstmLock),
+      backtest: "無歷史回測",
+      status: "AI 序列預測；只累積鎖定紀錄",
+    },
+    {
+      name: "方法六・週期望值預測",
+      lock: (() => {
+        const t = (days: number) => {
+          const rows = (weekly?.locks ?? []).filter(
+            (l) => l.windowDays === days && l.outcome != null,
+          );
+          return rows.length > 0
+            ? `命中 ${rows.filter((r) => r.outcome === "right").length}／${rows.length} 筆`
+            : "尚無鎖定紀錄";
+        };
+        const wins = weekly?.windows ?? [];
+        return wins.length > 0
+          ? wins.map((w) => `${w.label} ${t(w.windowDays)}`).join("・")
+          : "尚無鎖定紀錄";
+      })(),
+      backtest: (() => {
+        const wins = weekly?.windows ?? [];
+        return weekly && wins.length > 0
+          ? wins
+              .map(
+                (w) =>
+                  `${w.label} 三向 ${w.backtest?.threeWayRate ?? "—"}%`,
+              )
+              .join("・")
+          : "回測載入中";
+      })(),
+      status: "週頻：每週五鎖定下週方向；兩窗口分開計分，不與日頻方法合計",
+    },
+    {
+      name: "方法七・HHT 週期預測",
+      lock: lockText(
+        finalLockStat(
+          (methods?.locks ?? []).filter((l) => l.method === "hht"),
+        ),
+      ),
+      backtest: btText(methods?.hhtBacktest ?? null),
+      status: "EMD＋希爾伯特轉換的週期方向合成；與其他方法分開計分",
+    },
+  ];
+
+  return (
+    <section className="card" aria-label="七種方法比較">
+      <h2>七種方法比較</h2>
+      <p className="sub">
+        七種方法各自計分、互不合計；每一方法一行，鎖定成績與回測成績並排，樣本累積到可判讀的量之後再下結論。方法六為週頻，與六種日頻方法分開看。
+      </p>
+      <table className="mini">
+        <thead>
+          <tr>
+            <th>方法</th>
+            <th>鎖定成績（定案）</th>
+            <th>回測成績</th>
+            <th>狀態</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.name}>
+              <td>
+                <b>{r.name}</b>
+              </td>
+              <td>{r.lock}</td>
+              <td>{r.backtest}</td>
+              <td>{r.status}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
 export function ScoresPage({
   ledger,
   preview,
@@ -2446,7 +2629,10 @@ export function ScoresPage({
   // with a single method instead of all seven expanded.
   const [methodSel, setMethodSel] = useState<string>("method-1");
   const showAll = methodSel === "all";
+  const effView: HubView =
+    !showAll && view === "compare" ? "lock" : view;
   const goMethod = (id: string) => {
+    if (view === "compare") setView("lock");
     window.setTimeout(() => {
       document
         .getElementById(id)
@@ -2486,20 +2672,30 @@ export function ScoresPage({
         <div className="seg" role="group" aria-label="預測中樞視圖">
           <button
             type="button"
-            className={view === "lock" ? "on" : ""}
-            aria-pressed={view === "lock"}
+            className={effView === "lock" ? "on" : ""}
+            aria-pressed={effView === "lock"}
             onClick={() => setView("lock")}
           >
             鎖定
           </button>
           <button
             type="button"
-            className={view === "backtest" ? "on" : ""}
-            aria-pressed={view === "backtest"}
+            className={effView === "backtest" ? "on" : ""}
+            aria-pressed={effView === "backtest"}
             onClick={() => setView("backtest")}
           >
             回測
           </button>
+          {showAll && (
+            <button
+              type="button"
+              className={view === "compare" ? "on" : ""}
+              aria-pressed={view === "compare"}
+              onClick={() => setView("compare")}
+            >
+              比較
+            </button>
+          )}
         </div>
         {showAll &&
           (
@@ -2523,42 +2719,53 @@ export function ScoresPage({
             </button>
           ))}
       </div>
-      {(showAll || methodSel === "method-1") && (
-        <ModelScores ledger={ledger} preview={preview} view={view} />
-      )}
-      {(showAll || methodSel === "method-2") && (
-        <MantraScores ledger={ledger} view={view} />
-      )}
-      {(showAll || methodSel === "method-3") && (
-        <TechScores
+      {view === "compare" && showAll ? (
+        <CompareSummary
+          ledger={ledger}
+          preview={preview}
           methods={methods.data}
-          view={view}
-          indexQuote={ledger?.indexQuote ?? null}
+          weekly={weekly.data}
         />
-      )}
-      {(showAll || methodSel === "method-4") && (
-        <ArimaScores
-          methods={methods.data}
-          view={view}
-          indexQuote={ledger?.indexQuote ?? null}
-        />
-      )}
-      {(showAll || methodSel === "method-5") && (
-        <LstmScores
-          methods={methods.data}
-          view={view}
-          indexQuote={ledger?.indexQuote ?? null}
-        />
-      )}
-      {(showAll || methodSel === "method-6") && (
-        <WeeklyScores weekly={weekly.data} view={view} />
-      )}
-      {(showAll || methodSel === "method-7") && (
-        <HhtScores
-          methods={methods.data}
-          view={view}
-          indexQuote={ledger?.indexQuote ?? null}
-        />
+      ) : (
+        <>
+          {(showAll || methodSel === "method-1") && (
+            <ModelScores ledger={ledger} preview={preview} view={effView} />
+          )}
+          {(showAll || methodSel === "method-2") && (
+            <MantraScores ledger={ledger} view={effView} />
+          )}
+          {(showAll || methodSel === "method-3") && (
+            <TechScores
+              methods={methods.data}
+              view={effView}
+              indexQuote={ledger?.indexQuote ?? null}
+            />
+          )}
+          {(showAll || methodSel === "method-4") && (
+            <ArimaScores
+              methods={methods.data}
+              view={effView}
+              indexQuote={ledger?.indexQuote ?? null}
+            />
+          )}
+          {(showAll || methodSel === "method-5") && (
+            <LstmScores
+              methods={methods.data}
+              view={effView}
+              indexQuote={ledger?.indexQuote ?? null}
+            />
+          )}
+          {(showAll || methodSel === "method-6") && (
+            <WeeklyScores weekly={weekly.data} view={effView} />
+          )}
+          {(showAll || methodSel === "method-7") && (
+            <HhtScores
+              methods={methods.data}
+              view={effView}
+              indexQuote={ledger?.indexQuote ?? null}
+            />
+          )}
+        </>
       )}
       <SnapshotsSection
         methodFilter={
