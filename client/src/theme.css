@@ -738,6 +738,24 @@ table.hold.mkt td:first-child { min-width: 150px; }
 .summary-block + .summary-block { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line-soft); }
 .summary-topic { font-size: 13px; font-weight: 700; color: var(--accent); letter-spacing: 0.1em; margin-bottom: 5px; }
 .summary-block p { font-size: 15.5px; line-height: 2.05; margin: 0; }
+.report-scenario h4, .report-scenario-verdict h4 { font-size: 15px; font-weight: 700; margin: 0 0 10px; }
+.report-scenario-blocks { display: grid; gap: 8px; }
+.report-scenario-row, .report-scenario-intro, .report-scenario-verdict {
+  background: var(--soft); border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm); padding: 10px 14px;
+}
+.report-scenario-row {
+  display: grid; grid-template-columns: 128px minmax(0, 1fr);
+  align-items: baseline; gap: 4px 14px;
+}
+.report-scenario-row h5 { font-size: 14px; font-weight: 700; color: var(--accent); margin: 0; }
+.report-scenario p, .report-scenario-verdict p { margin: 0; line-height: 1.8; font-size: 14px; white-space: pre-wrap; }
+.report-scenario-verdict { margin-top: 14px; }
+.report-scenario-verdict h4 { margin-bottom: 4px; }
+@media (max-width: 560px) {
+  .report-scenario-row { grid-template-columns: minmax(0, 1fr); }
+  .report-scenario-row, .report-scenario-intro, .report-scenario-verdict { padding: 10px 12px; }
+}
 @media (max-width: 560px) {
   .report-summary-card { padding: 20px 17px 22px; }
   .report-summary-card h2 { font-size: 21px; }

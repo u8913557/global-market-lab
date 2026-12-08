@@ -74,6 +74,25 @@ function summaryBlocks(summary: string): SummaryBlock[] {
   return blocks;
 }
 
+function scenarioSections(text: string): SummaryBlock[] {
+  const headingPattern = /(^|[。！？；;]\s*|\r?\n[ \t]*)((?:盤前|開盤(?:檢查)?|盤間|盤中|尾盤|收盤)(?:[ \t]*[（(]\d{1,2}:\d{2}[）)])?)[：:][ \t]*/g;
+  const headings = Array.from(text.matchAll(headingPattern), (match) => ({
+    start: (match.index ?? 0) + (match[1]?.length ?? 0),
+    bodyStart: (match.index ?? 0) + match[0].length,
+    label: match[2] ?? null,
+  }));
+  const first = headings[0];
+  if (!first) return [{ label: null, text }];
+
+  const intro = text.slice(0, first.start).trim();
+  const sections: SummaryBlock[] = intro ? [{ label: null, text: intro }] : [];
+  for (const [index, heading] of headings.entries()) {
+    const body = text.slice(heading.bodyStart, headings[index + 1]?.start).trim();
+    sections.push({ label: heading.label, text: body });
+  }
+  return sections;
+}
+
 /** Overall lock state of the report's predictions, from the
  *  per-method status labels: any 定案 wins, then 初估, then the
  *  fallback states. */
@@ -446,20 +465,23 @@ function ReportBody({
               {fmtPct(report.mantra.changePct)}）
             </p>
             {report.mantra.matched && (
-              <>
-                <h4 className="sim-h">情境判斷</h4>
-                <p className="sim-day" style={{ whiteSpace: "pre-wrap" }}>
-                  {report.mantra.matched}
-                </p>
-              </>
+              <div className="report-scenario">
+                <h4>情境判斷</h4>
+                <div className="report-scenario-blocks">
+                  {scenarioSections(report.mantra.matched).map(({ label, text }, index) => (
+                    <div className={label ? "report-scenario-row" : "report-scenario-intro"} key={index}>
+                      {label && <h5>{label}</h5>}
+                      {text && <p>{text}</p>}
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
             {report.mantra.verdict && (
-              <>
-                <h4 className="sim-h">收盤驗收</h4>
-                <p className="sim-day" style={{ whiteSpace: "pre-wrap" }}>
-                  {report.mantra.verdict}
-                </p>
-              </>
+              <div className="report-scenario-verdict">
+                <h4>收盤驗收</h4>
+                <p>{report.mantra.verdict}</p>
+              </div>
             )}
           </>
         ) : (
