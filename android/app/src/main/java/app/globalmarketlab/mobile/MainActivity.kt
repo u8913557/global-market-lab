@@ -476,23 +476,9 @@ class MainActivity : Activity() {
         val decimal = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         val price = field("成交價格（元）", "", decimal)
         val date = field("成交日期 YYYY-MM-DD", taipeiNow().toLocalDate().toString())
-        val fee = field("留白自動估算手續費", "", decimal)
-        val preview = label("", 14, muted)
-        listOf(account, side, code, shares, price, date, fee, preview).forEach { fields.addView(it) }
-        fun estimatedFee(): Long {
-            val count = shares.text.toString().toLongOrNull()?.takeIf { it in 1..100_000_000 } ?: return 0
-            val unit = price.text.toString().toDoubleOrNull()?.takeIf { it > 0 && it <= 1_000_000 } ?: return 0
-            return brokerageFeeCents(Math.round(count * unit * 100) / 100.0)
-        }
-        fun updatePreview() {
-            preview.text = "自動估算手續費 NT$${fmt(estimatedFee() / 100.0)} · 可依交割單調整"
-        }
-        for (input in listOf(shares, price)) input.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updatePreview()
-            override fun afterTextChanged(s: Editable?) {}
-        })
-        updatePreview()
+        val fee = field("手續費（元，留白為 0）", "", decimal)
+        val tradeError = label("", 14, muted)
+        listOf(account, side, code, shares, price, date, fee, tradeError).forEach { fields.addView(it) }
         val scroll = ScrollView(this).apply { addView(fields) }
         val dialog = AlertDialog.Builder(this).setTitle("記錄股票交易").setView(scroll)
             .setNegativeButton("取消", null).setPositiveButton("記錄", null).show()
@@ -502,7 +488,7 @@ class MainActivity : Activity() {
             val unit = price.text.toString().toDoubleOrNull()
             val day = runCatching { LocalDate.parse(date.text.toString().trim()) }.getOrNull()
             val inputFee = fee.text.toString().trim()
-            val cents = if (inputFee.isEmpty()) estimatedFee() else runCatching {
+            val cents = if (inputFee.isEmpty()) 0L else runCatching {
                 inputFee.toBigDecimal().movePointRight(2).longValueExact()
             }.getOrNull()
             when {
@@ -516,7 +502,7 @@ class MainActivity : Activity() {
                         store.quote(ticker)?.name ?: ticker, side.selectedItemPosition == 0,
                         count, unit, day, cents)
                     val result = runCatching { store.recordStockTrade(trade) }
-                    if (result.isFailure) preview.text = result.exceptionOrNull()?.message ?: "交易未儲存"
+                    if (result.isFailure) tradeError.text = result.exceptionOrNull()?.message ?: "交易未儲存"
                     else {
                         dialog.dismiss()
                         open(Page.HOLDINGS)

@@ -31,7 +31,7 @@ class MarketEngineTest {
     fun brokerageFeesFollowTheRemainingShares() {
         val opening = Holding("1234", "Test", 100, 10.0, buyFeeCents = 1_000)
         val buy = StockTrade(opening.account, opening.code, opening.name, true, 100, 20.0,
-            day, brokerageFeeCents(2_000.0))
+            day, feeCents = 2_000)
         val (bought, buyGain) = applyStockTrade(opening, buy)
         assertNull(buyGain)
         assertEquals(15.0, bought.averageCost, 0.0001)

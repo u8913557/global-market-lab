@@ -42,9 +42,6 @@ internal data class StockTrade(
     val settlement get() = gross + (if (buy) feeCents else -feeCents) / 100.0
 }
 
-internal fun brokerageFeeCents(gross: Double): Long =
-    minOf(Math.round(gross * 100), maxOf(2000L, Math.round(gross * 0.1425)))
-
 internal fun applyStockTrade(existing: Holding?, trade: StockTrade): Pair<Holding, Double?> {
     val old = existing ?: Holding(trade.code, trade.name, 0, 0.0, trade.account)
     val shares = old.shares + if (trade.buy) trade.shares else -trade.shares
