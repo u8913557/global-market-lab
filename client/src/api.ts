@@ -1,20 +1,31 @@
-// Typed RPC client. Types come straight from `server/src/actions.ts` — no
-// codegen. `createActionClient` returns a proxy that POSTs `{action, args}`
-// to `./actions` and returns the typed response.
-//
-// `import type { Actions }` is type-only by design: the client bundle never
-// pulls in any server runtime (bun:sqlite, file APIs, etc.). With
-// `verbatimModuleSyntax: true`, dropping `type` is a compile error.
-
+import { QueryClient } from "@tanstack/react-query";
+import type { z } from "zod";
 import type { Actions } from "../../server/src/actions";
-import { createActionClient } from "@hatch/space-sdk/client";
 
-export const api = createActionClient<typeof Actions>();
+type Registry = typeof Actions;
+type Client = {
+  [K in keyof Registry]: (args: z.input<Registry[K]["request"]>) => Promise<z.output<Registry[K]["response"]>>;
+};
 
-// Re-exported for convenience so client code can do
-//
-//     import { api, type ApiResponse } from "./api";
-//     type Article = ApiResponse<typeof api, "listArticles">["articles"][number];
-//
-// They are also available directly from "@hatch/space-sdk/client".
-export type { ApiRequest, ApiResponse } from "@hatch/space-sdk/client";
+export type ApiRequest<T, K extends keyof T> = T[K] extends (args: infer A) => unknown ? A : never;
+export type ApiResponse<T, K extends keyof T> = T[K] extends (args: never) => Promise<infer R> ? R : never;
+export const queryClient = new QueryClient();
+
+export const api = new Proxy({} as Client, {
+  get(_target, action: string) {
+    return async (args: unknown) => {
+      const response = await fetch("/actions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, args }),
+      });
+      if (!response.ok) {
+        const problem = await response.json().catch(() => ({}));
+        throw new Error(problem.error || "Request failed (" + response.status + ")");
+      }
+      const { data, invalidate } = await response.json();
+      if (invalidate) void queryClient.invalidateQueries({}, { cancelRefetch: false });
+      return data;
+    };
+  },
+});

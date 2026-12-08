@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+node_modules
+**/node_modules
+data
+**/*.db*
+**/*.tsbuildinfo*
+client/dist
+server/dist
+client/src/fields.generated.ts

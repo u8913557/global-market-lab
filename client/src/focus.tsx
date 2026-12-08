@@ -13,10 +13,8 @@ fmtPct,
 fmtPrice,
 fmtSigned,
 } from "./shared";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
+import { FIELDS } from "./fields.generated";
 
-const FIELDS = actionFields<typeof Actions>();
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type FocusDetail = ApiResponse<typeof api, "getFocusDetail">;

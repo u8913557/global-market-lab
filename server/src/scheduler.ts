@@ -1,0 +1,38 @@
+import { Cron } from "croner";
+import type { Actions } from "./actions";
+
+type Job = [name: keyof typeof Actions, args: object];
+type Invoke = (name: Job[0], args: Job[1]) => Promise<Response>;
+
+export function startScheduler(invoke: Invoke) {
+  function schedule(expression: string, jobs: Job[]) {
+    new Cron(expression, { timezone: "Asia/Taipei", protect: true }, async () => {
+      for (const [name, args] of jobs) {
+        try {
+          const response = await invoke(name, args);
+          if (!response.ok) console.error("Scheduled action failed:", name, response.status);
+          await response.body?.cancel();
+        } catch (error) {
+          console.error("Scheduled action failed:", name, error instanceof Error ? error.name : "UnknownError");
+        }
+      }
+    });
+  }
+
+  schedule("*/5 9-13 * * 1-5", [["refreshQuote", {}]]);
+  schedule("5 9 * * 1-5", [["runSimCheckpoint", { checkpoint: "09:05" }]]);
+  schedule("10 12 * * 1-5", [["runSimCheckpoint", { checkpoint: "12:10" }]]);
+  schedule("20 13 * * 1-5", [["runSimCheckpoint", { checkpoint: "13:20" }]]);
+  schedule("10 14 * * 1-5", [["warmMarketData", {}]]);
+  schedule("30 7 * * 1-5", [
+    ["lockPrediction", { kind: "final" }],
+    ["lockMethodPredictions", { kind: "final" }],
+  ]);
+  schedule("45 7 * * 1-5", [["generateDailyReport", {}]]);
+  schedule("30 21 * * 1-5", [
+    ["lockPrediction", { kind: "preliminary" }],
+    ["lockMethodPredictions", { kind: "preliminary" }],
+  ]);
+  schedule("35 21 * * 5", [["lockWeeklyPrediction", {}]]);
+  schedule("0 23 * * 5", [["runParamOptimization", {}]]);
+}

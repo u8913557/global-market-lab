@@ -17,11 +17,9 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
-import type { Actions } from "../../server/src/actions";
 
-const FIELDS = actionFields<typeof Actions>();
 import { DividendRecordsCard } from "./dividends";
 import {
 REAL_HOLDINGS,

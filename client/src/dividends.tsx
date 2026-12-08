@@ -8,13 +8,11 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { FIELDS } from "./fields.generated";
 import { api } from "./api";
-import type { Actions } from "../../server/src/actions";
 import { fmtInt, fmtPrice, InfoTip } from "./shared";
 import { BROKER_ACCOUNTS, REAL_HOLDINGS, REAL_HOLDINGS_SECONDARY } from "./data";
 
-const FIELDS = actionFields<typeof Actions>();
 
 function todayTaipei(): string {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });

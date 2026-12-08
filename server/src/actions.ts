@@ -25,7 +25,7 @@
 // holding; at most 5 picks at once. Whole lots only, zero fees,
 // long-only, no day trading (server-enforced).
 
-import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { defineAction, z, type ActionsModule, type Ctx } from "./runtime";
 import {
 and,
 asc,
@@ -1389,9 +1389,9 @@ async function executeSell(
 // Published defaults omit user records.
 const SEED_OPENING: Array<{ symbol: string; price: number }> = [];
 
-const SEED_DAYS = [] as const;
+const SEED_DAYS: ReadonlyArray<Omit<typeof schema.days.$inferInsert, "note">> = [];
 
-const SEED_MANTRA_STATS = [] as const;
+const SEED_MANTRA_STATS: ReadonlyArray<typeof schema.mantraStats.$inferInsert> = [];
 
 // ---------------------------------------------------------------------------
 // Index prediction model — OUR OWN transparent implementation.
@@ -7960,7 +7960,10 @@ function dividendRowOut(r: DividendRow): z.infer<typeof dividendRecordOut> {
 }
 
 // Published defaults omit user records.
-const SEED_DIVIDEND_RECORDS = [] as const;
+type DividendSeed = Omit<typeof schema.dividendRecords.$inferInsert, "breakdown"> & {
+  breakdown: Array<{ code: string; label: string; amount: number }>;
+};
+const SEED_DIVIDEND_RECORDS: readonly DividendSeed[] = [];
 
 type FocusBar = {
   date: string;
@@ -20727,7 +20730,7 @@ export const Actions = {
       ctx.invalidateQueries();
       return {
         ok: true,
-        message: "初始帳本已匯入：開局持有 16 筆、每日紀錄 2 筆、口訣判定 4 筆。",
+        message: `初始帳本已匯入：開局持有 ${SEED_OPENING.length} 筆、每日紀錄 ${SEED_DAYS.length} 筆、口訣判定 ${SEED_MANTRA_STATS.length} 筆。`,
       };
     },
   }),

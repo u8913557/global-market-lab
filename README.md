@@ -20,10 +20,35 @@ Global Market Lab 是一套以台股為核心的市場觀察與策略研究工�
 | `server/src/actions.ts` | 行情擷取、預測、帳本、回測與排程使用的伺服器動作。 |
 | `server/src/engine.ts` | 技術指標、台股成交模擬、策略回測及績效統計。 |
 | `server/src/schema.ts`、`drizzle/` | Drizzle 資料表定義、SQL 遷移及公開公司行動種子資料。 |
-| `space.json` | Muse Space 的執行入口與受管排程設定。 |
+| `server/src/serve.ts`、`server/src/scheduler.ts` | 自架 HTTP 入口、SQLite 初始化與台北時區排程。 |
 
 ## 執行環境
 
-完整應用需要 Muse 託管的 TypeScript Space。行情頁面透過 Space 伺服器動作取得資料，資料庫、排程與 AI 推論由平台提供。專案以 Bun 管理套件，並從平台環境提供的本機套件檔載入 `@hatch/space-sdk`。在一般環境 clone 後，需要先提供相容的 SDK、伺服器動作執行環境及資料服務，才能執行完整應用。
+自架版使用 Bun 提供 HTTP 與 SQLite 服務，沿用原專案的行情、預測及回測運算。排程在 Bun 程序內執行，AI 推論可連接相容的外部服務。
 
 行情來源依功能包含台灣證券交易所、櫃買中心、台灣期貨交易所與 Yahoo Finance。部分畫面在即時資料尚未載入時會顯示標有日期的靜態行情。公開儲存庫未附託管環境的執行期資料庫。
+
+## Docker 自架
+
+在專案目錄執行：
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+開啟 [http://localhost:3000](http://localhost:3000)。容器第一次啟動時會建立 SQLite 資料庫並執行 Drizzle 遷移。SQLite 檔案存在 `market-data` Docker 磁碟區，重啟或重建容器會保留資料。這個版本從空的執行期資料庫開始，既有 Muse 帳本和預測記錄需要另行匯入。
+
+### 設定
+
+可將 `.env.example` 複製為 `.env` 並填入所需設定。
+
+| 變數 | 用途 |
+| --- | --- |
+| `APP_PORT` | 主機連接埠，預設 `3000`。 |
+| `APP_BIND` | 主機監聽位址，預設 `127.0.0.1`。同機 HTTPS 反向代理可維持此預設。 |
+| `APP_USERNAME`、`APP_PASSWORD` | 設定密碼後啟用 HTTP Basic Auth，預設帳號為 `admin`。帳本為單一共用資料庫，請先設定密碼並使用 HTTPS 反向代理，再開放遠端使用。 |
+| `AI_BASE_URL`、`AI_MODEL`、`AI_API_KEY` | 選用 OpenAI 相容服務的 API 根網址、模型和金鑰。模型需支援 Chat Completions 的 JSON object 模式。未設定模型時，AI 日報照常保留行情及預測區塊，AI 摘要、新聞情緒及 AI 序列預測會標為不可用。 |
+| `ENABLE_SCHEDULER` | 預設啟用台北時區排程，包括行情更新、預測鎖定、日報、模擬交易檢查及每週參數優化。設為 `0` 可停用。 |
+
+行情及歷史資料由容器直接向外部資料來源擷取。查看啟動或排程紀錄可執行 `docker compose logs -f app`。使用 `docker compose down` 停止服務。備份資料時先停止服務，再備份 `market-data` 磁碟區，確保 SQLite 資料檔與 WAL 檔一致。

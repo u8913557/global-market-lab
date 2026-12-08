@@ -9,10 +9,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ApiRequest, type ApiResponse } from "./api";
 import { WATCHLIST } from "./data";
 import { fmtInt, fmtPct, fmtPrice } from "./shared";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import type { Actions } from "../../server/src/actions";
+export { FIELDS } from "./fields.generated";
 
-export const FIELDS = actionFields<typeof Actions>();
 
 export type Backtest = ApiResponse<typeof api, "runStrategyBacktest">;
 export type RunArgs = ApiRequest<typeof api, "runStrategyBacktest">;

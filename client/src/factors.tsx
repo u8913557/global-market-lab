@@ -1,11 +1,9 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
-import type { Actions } from "../../server/src/actions";
 import { chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
 
-const FIELDS = actionFields<typeof Actions>();
 
 type FactorData = ApiResponse<typeof api, "getFactorScreener">;
 type FactorRow = FactorData["rows"][number];
