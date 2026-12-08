@@ -10,12 +10,13 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 3) {
+    SQLiteOpenHelper(context, name, null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL)")
-        db.execSQL("CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL)")
+        db.execSQL("CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, change REAL)")
         createPersonalTables(db)
         createPaperSettings(db)
+        createMarketTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
     }
@@ -24,6 +25,11 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         db.execSQL("CREATE TABLE paper_settings (id INTEGER PRIMARY KEY CHECK (id=1), start_day TEXT NOT NULL)")
         val legacy = MarketSync.preferences(context).getString("paper_since", null)
         if (legacy != null) db.execSQL("INSERT INTO paper_settings VALUES (1,?)", arrayOf(legacy))
+    }
+
+    private fun createMarketTables(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE watchlist (code TEXT PRIMARY KEY, name TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE market_turnover (day TEXT PRIMARY KEY, value REAL NOT NULL)")
     }
 
     private fun createPersonalTables(db: SQLiteDatabase) {
@@ -43,6 +49,10 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             db.execSQL("DROP TABLE old_holdings")
         }
         if (oldVersion < 3) createPaperSettings(db)
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE quotes ADD COLUMN change REAL")
+            createMarketTables(db)
+        }
     }
 
     fun putBars(bars: List<Bar>) = transaction { db ->
@@ -69,16 +79,67 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     fun putQuotes(quotes: List<Quote>) = transaction { db ->
         quotes.forEach { quote ->
             db.execSQL(
-                """INSERT OR REPLACE INTO quotes(code,name,day,close)
-                    SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM quotes WHERE code=? AND day>?)""",
-                arrayOf(quote.code, quote.name, quote.date.toString(), quote.close, quote.code, quote.date.toString()),
+                """INSERT OR REPLACE INTO quotes(code,name,day,close,change)
+                    SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM quotes WHERE code=? AND day>?)""",
+                arrayOf<Any?>(quote.code, quote.name, quote.date.toString(), quote.close, quote.change,
+                    quote.code, quote.date.toString()),
             )
         }
     }
 
-    fun quote(code: String): Quote? = readableDatabase.rawQuery(
-        "SELECT name,day,close FROM quotes WHERE code=?", arrayOf(code),
-    ).use { if (it.moveToFirst()) Quote(code, it.getString(0), LocalDate.parse(it.getString(1)), it.getDouble(2)) else null }
+    fun quote(code: String): Quote? = quotes("WHERE code=?", arrayOf(code)).firstOrNull()
+
+    fun latestQuotes(): List<Quote> = quotes("WHERE day=(SELECT max(day) FROM quotes)", null)
+
+    fun searchQuotes(query: String): List<Quote> {
+        val escaped = query.replace("!", "!!").replace("_", "!_").replace("%", "!%")
+        return quotes(
+            "WHERE code LIKE ? ESCAPE '!' OR name LIKE ? ESCAPE '!' ORDER BY (code = ?) DESC, code LIMIT 35",
+            arrayOf("$escaped%", "%$escaped%", query),
+        )
+    }
+
+    private fun quotes(suffix: String, args: Array<String>?) = readableDatabase.rawQuery(
+        "SELECT code,name,day,close,change FROM quotes $suffix", args,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(Quote(cursor.getString(0), cursor.getString(1),
+                LocalDate.parse(cursor.getString(2)), cursor.getDouble(3),
+                if (cursor.isNull(4)) null else cursor.getDouble(4)))
+        }
+    }
+
+    fun breadth(): MarketBreadth? = readableDatabase.rawQuery(
+        """SELECT day, sum(change>0), sum(change<0), sum(change=0) FROM quotes
+            WHERE day=(SELECT max(day) FROM quotes) AND change IS NOT NULL GROUP BY day""", null,
+    ).use { cursor ->
+        if (cursor.moveToFirst()) MarketBreadth(LocalDate.parse(cursor.getString(0)),
+            cursor.getInt(1), cursor.getInt(2), cursor.getInt(3)) else null
+    }
+
+    fun putTurnover(values: List<Pair<LocalDate, Double>>) = transaction { db ->
+        for ((day, value) in values) db.execSQL(
+            "INSERT OR REPLACE INTO market_turnover VALUES (?,?)", arrayOf<Any>(day.toString(), value),
+        )
+    }
+
+    fun latestTurnover(): Pair<LocalDate, Double>? = readableDatabase.rawQuery(
+        "SELECT day,value FROM market_turnover ORDER BY day DESC LIMIT 1", null,
+    ).use { if (it.moveToFirst()) LocalDate.parse(it.getString(0)) to it.getDouble(1) else null }
+
+    fun watchlist(): List<WatchSymbol> = readableDatabase.rawQuery(
+        "SELECT code,name FROM watchlist ORDER BY code", null,
+    ).use { cursor ->
+        buildList { while (cursor.moveToNext()) add(WatchSymbol(cursor.getString(0), cursor.getString(1))) }
+    }
+
+    fun addWatch(symbol: WatchSymbol) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO watchlist VALUES (?,?)", arrayOf(symbol.code, symbol.name))
+    }
+
+    fun removeWatch(code: String) {
+        writableDatabase.delete("watchlist", "code=?", arrayOf(code))
+    }
 
     fun putHolding(holding: Holding) = transaction { db ->
         val args = arrayOf(holding.account, holding.code)

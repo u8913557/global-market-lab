@@ -26,6 +26,7 @@ object MarketSync {
     private const val TWO_HOURS = 2L * 60 * 60 * 1000
     private const val INDEX_URL = "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST"
     private const val QUOTES_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+    private const val TURNOVER_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK"
 
     fun preferences(context: Context) = context.getSharedPreferences("market_settings", Context.MODE_PRIVATE)
 
@@ -66,12 +67,27 @@ object MarketSync {
                 val close = number(row.optString("ClosingPrice"))
                 val date = marketDate(row.optString("Date"))
                 if (code.isBlank() || close == null || close <= 0 || date == null || date > today) null
-                else Quote(code, row.optString("Name"), date, close)
+                else Quote(code, row.optString("Name"), date, close, number(row.optString("Change")))
             }
             require(quotes.isNotEmpty())
             store.putQuotes(quotes)
         } catch (error: Exception) {
             errors.add("上市收盤行情未更新。")
+        }
+        try {
+            val monthStart = month.atDay(1).toString().replace("-", "")
+            val rows = JSONObject(readPublicJson("$TURNOVER_URL?date=$monthStart&response=json"))
+                .getJSONArray("data")
+            val values = (0 until rows.length()).mapNotNull { index ->
+                val row = rows.getJSONArray(index)
+                val date = marketDate(row.optString(0))
+                val amount = number(row.optString(2))
+                if (date != null && date <= today && amount != null && amount >= 0) date to amount else null
+            }
+            require(values.isNotEmpty())
+            store.putTurnover(values)
+        } catch (error: Exception) {
+            errors.add("上市成交值未更新。")
         }
         return errors
     }
@@ -141,7 +157,7 @@ class MarketSyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         active = params
         task = worker.submit {
-            val retry = runCatching { MarketSync.refresh(applicationContext).size == 2 }.getOrDefault(true)
+            val retry = runCatching { MarketSync.refresh(applicationContext).size == 3 }.getOrDefault(true)
             Handler(Looper.getMainLooper()).post {
                 if (active === params) {
                     active = null

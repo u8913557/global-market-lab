@@ -6,6 +6,15 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MarketEngineTest {
+    @Test
+    fun quotePercentUsesPreviousCloseAndKeepsMissingChangesUnknown() {
+        val day = LocalDate.of(2026, 12, 7)
+        assertEquals(10.0, Quote("0050", "Test", day, 110.0, 10.0).changePct!!, 0.0001)
+        assertEquals(-10.0, Quote("0050", "Test", day, 90.0, -10.0).changePct!!, 0.0001)
+        assertNull(Quote("0050", "Test", day, 90.0).changePct)
+        assertNull(Quote("0050", "Test", day, 90.0, 90.0).changePct)
+    }
+
     private val day = LocalDate.of(2025, 1, 1)
 
     @Test

@@ -5,7 +5,17 @@ import kotlin.math.max
 import kotlin.math.min
 
 data class Bar(val date: LocalDate, val open: Double, val close: Double)
-data class Quote(val code: String, val name: String, val date: LocalDate, val close: Double)
+data class Quote(
+    val code: String, val name: String, val date: LocalDate, val close: Double,
+    val change: Double? = null,
+) {
+    val changePct: Double?
+        get() = change?.let { pointChange ->
+            (close - pointChange).takeIf { it > 0 }?.let { pointChange / it * 100 }
+        }
+}
+data class WatchSymbol(val code: String, val name: String)
+data class MarketBreadth(val date: LocalDate, val rising: Int, val falling: Int, val unchanged: Int)
 data class Holding(
     val code: String, val name: String, val shares: Long, val averageCost: Double,
     val account: String = "帳號一",
