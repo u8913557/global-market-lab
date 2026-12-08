@@ -10,22 +10,28 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.widget.*
 import java.text.NumberFormat
 import java.time.LocalDate
+import java.time.DayOfWeek
 import java.time.YearMonth
 import java.util.Locale
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
 class MainActivity : Activity() {
-    private val baseColor = Color.rgb(13, 24, 38)
-    private val surface = Color.rgb(22, 39, 58)
+    private val baseColor = Color.rgb(13, 20, 30)
+    private val surface = Color.rgb(18, 30, 45)
+    private val tileColor = Color.rgb(23, 37, 53)
+    private val borderColor = Color.rgb(42, 63, 83)
     private val primaryText = Color.rgb(235, 243, 252)
     private val muted = Color.rgb(168, 190, 213)
     private val accent = Color.rgb(245, 187, 70)
+    private val upColor = Color.rgb(255, 132, 126)
+    private val downColor = Color.rgb(126, 212, 137)
     private val number = NumberFormat.getNumberInstance(Locale.TAIWAN).apply { maximumFractionDigits = 2 }
     private val worker = Executors.newSingleThreadExecutor()
     private val store by lazy { MarketStore.get(this) }
@@ -36,15 +42,24 @@ class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private lateinit var body: LinearLayout
     private lateinit var tabs: LinearLayout
+    private lateinit var navigation: HorizontalScrollView
+    private lateinit var contentScroll: ScrollView
     private lateinit var status: TextView
-    private var page = 0
+    private var page = Page.TODAY
     private var busy = false
-    private val sections = listOf("今日", "持股", "股息", "日報", "回測", "模擬交易", "同步", "備份")
     private val accounts = listOf("帳號一", "帳號二")
+
+    private enum class Page(val title: String) {
+        TODAY("今日"), HOLDINGS("持股"),
+        REPORT("日報"), BACKTEST("回測"), PAPER("模擬交易"), DIVIDENDS("股息"),
+        SYNC("同步"), BACKUP("備份"), SETTINGS("設定"),
+    }
+
+    private val sections = Page.entries.takeWhile { it != Page.DIVIDENDS }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        page = savedInstanceState?.getInt("page") ?: 0
+        page = Page.entries.find { it.name == savedInstanceState?.getString("pageName") } ?: Page.TODAY
         certificateAddress = savedInstanceState?.getString("certificateAddress")
         root = column().apply { setBackgroundColor(baseColor) }
         setContentView(root)
@@ -57,23 +72,37 @@ class MainActivity : Activity() {
             }
             root.requestApplyInsets()
         }
-        val header = column().apply { setPadding(dp(20), dp(18), dp(20), dp(6)) }
-        header.addView(label("Global Market Lab", 26, accent, true))
-        header.addView(label("台股 · 手機本機資料", 14, muted))
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(10), dp(10), dp(7))
+            setBackgroundColor(Color.rgb(12, 27, 44))
+        }
+        val brand = column()
+        brand.addView(label("我的台股", 25, primaryText, true).apply { typeface = Typeface.SERIF })
+        brand.addView(label("TAIWAN MARKET", 10, muted).apply { letterSpacing = .13f })
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        val menu = control("更多") {}
+        menu.setOnClickListener { if (!busy) showMenu(menu) }
+        header.addView(menu)
         root.addView(header)
-        tabs = LinearLayout(this).apply { setPadding(dp(12), 0, dp(12), 0) }
-        root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabs) })
+        tabs = LinearLayout(this).apply { setPadding(dp(10), dp(3), dp(10), dp(4)) }
+        navigation = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Color.rgb(12, 27, 44))
+            addView(tabs)
+        }
+        root.addView(navigation)
         status = label("", 14, accent).apply { setPadding(dp(20), dp(4), dp(20), dp(4)); visibility = View.GONE }
         root.addView(status)
         body = column().apply { setPadding(dp(16), dp(12), dp(16), dp(24)) }
-        root.addView(ScrollView(this).apply { isFillViewport = true; addView(body) },
-            LinearLayout.LayoutParams(-1, 0, 1f))
+        contentScroll = ScrollView(this).apply { isFillViewport = true; addView(body) }
+        root.addView(contentScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         render()
         if (!MarketSync.schedule(this)) showStatus("Android 暫時無法登記背景更新。")
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putInt("page", page)
+        outState.putString("pageName", page.name)
         outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)
     }
@@ -85,42 +114,92 @@ class MainActivity : Activity() {
 
     private fun render() {
         tabs.removeAllViews()
-        sections.forEachIndexed { index, name ->
-            tabs.addView(Button(this).apply {
-                text = name
-                isAllCaps = false
-                setTextColor(if (page == index) accent else primaryText)
-                setOnClickListener { if (!busy) { page = index; showStatus(""); render() } }
-            })
+        for (section in sections) {
+            val selected = page == section || page == Page.DIVIDENDS && section == Page.HOLDINGS
+            val item = control(section.title, selected) { open(section) }
+            tabs.addView(item, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(3) })
+            if (selected) navigation.post {
+                navigation.smoothScrollTo((item.left - (navigation.width - item.width) / 2).coerceAtLeast(0), 0)
+            }
         }
         body.removeAllViews()
         when (page) {
-            0 -> today()
-            1 -> holdings()
-            2 -> dividends()
-            3 -> reports()
-            4 -> backtests()
-            5 -> paper()
-            6 -> sync()
-            7 -> backups()
+            Page.TODAY -> today()
+            Page.HOLDINGS -> holdings()
+            Page.DIVIDENDS -> dividends()
+            Page.REPORT -> reports()
+            Page.BACKTEST -> backtests()
+            Page.PAPER -> paper()
+            Page.SYNC -> sync()
+            Page.BACKUP -> backups()
+            Page.SETTINGS -> settings()
+        }
+    }
+
+    private fun open(section: Page) {
+        if (busy) return
+        page = section
+        showStatus("")
+        contentScroll.scrollTo(0, 0)
+        render()
+    }
+
+    private fun showMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            for (section in listOf(Page.SYNC, Page.BACKUP, Page.SETTINGS)) {
+                menu.add(0, section.ordinal, 0, section.title)
+            }
+            setOnMenuItemClickListener { open(Page.entries[it.itemId]); true }
+            show()
         }
     }
 
     private fun today() {
         val bars = store.bars()
         val latest = bars.lastOrNull()
-        card("加權指數") {
-            addView(label(latest?.let { fmt(it.close) } ?: "尚無行情", 32, primaryText, true))
-            if (latest != null) {
-                val prior = bars.getOrNull(bars.lastIndex - 1)
-                addView(label("${latest.date} 收盤" + (prior?.let {
-                    " · ${pct((latest.close / it.close - 1) * 100)}"
-                } ?: ""), 15, muted))
+        val prior = bars.getOrNull(bars.lastIndex - 1)
+        val delta = if (latest != null && prior != null) latest.close - prior.close else null
+        val weekly = latest?.let { last ->
+            val monday = last.date.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            bars.lastOrNull { it.date < monday }?.let { previous -> (last.close - previous.close) / previous.close * 100 }
+        }
+        val turnover = store.latestTurnover()
+        val breadth = store.breadth()
+
+        heading("今日", latest?.let { "${it.date} · 證交所收盤" } ?: "下載後可離線查看")
+        action("更新行情") { refresh() }
+        card("大盤總覽") {
+            metricRow(this,
+                metric("加權指數", latest?.let { fmt(it.close) }, latest?.let { "開盤 ${fmt(it.open)}" }),
+                metric("漲跌", delta?.let { signed(it) },
+                    if (delta != null && prior != null) pct(delta / prior.close * 100) else null,
+                    trendColor(delta)),
+            )
+            metricRow(this,
+                metric("成交值", turnover?.let { "${fmt(it.second / 100_000_000)} 億" }, turnover?.first?.toString()),
+                metric("週線表現", weekly?.let(::pct), if (weekly != null) "較上週最後收盤" else null, trendColor(weekly)),
+            )
+            addView(label("上市漲跌家數", 14, muted).apply { setPadding(0, dp(8), 0, dp(4)) })
+            if (breadth == null) addView(label("待更新", 15, muted))
+            else {
+                val counts = LinearLayout(this@MainActivity)
+                counts.addView(label("▲ ${fmt(breadth.rising)}", 18, upColor, true),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                counts.addView(label("▼ ${fmt(breadth.falling)}", 18, downColor, true),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                counts.addView(label("平 ${fmt(breadth.unchanged)}", 18, primaryText, true))
+                addView(counts)
+                addView(label("${breadth.date} · 已取得收盤行情", 13, muted).apply {
+                    setPadding(0, dp(5), 0, 0)
+                })
             }
         }
-        action("更新公開行情") { refresh() }
+    }
+
+    private fun settings() {
+        heading("設定")
         card("背景更新") {
-            addView(label("手機約每兩小時檢查一次。實際時間依 Android 電量和網路狀態安排。", 15, muted))
+            addView(label("手機約每兩小時檢查一次。實際時間依 Android 電量與網路狀態安排。", 15, muted))
             addView(Switch(this@MainActivity).apply {
                 text = "允許背景更新"
                 setTextColor(primaryText)
@@ -135,6 +214,7 @@ class MainActivity : Activity() {
 
     private fun holdings() {
         action("新增持股") { editHolding(null) }
+        action("股息入帳紀錄") { open(Page.DIVIDENDS) }
         val holdings = store.holdings()
         if (holdings.isEmpty()) card("尚無持股") { addView(label("新增持股後，已下載的收盤行情可離線查看。", 15, muted)) }
         for (holding in holdings) {
@@ -151,6 +231,8 @@ class MainActivity : Activity() {
             }
         }
     }
+
+
 
     private fun editHolding(existing: Holding?) {
         val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
@@ -190,6 +272,8 @@ class MainActivity : Activity() {
     }
 
     private fun dividends() {
+        heading("股息入帳紀錄")
+        action("返回持股") { open(Page.HOLDINGS) }
         action("新增股息") { addDividend() }
         val rows = store.dividends()
         if (rows.isEmpty()) card("尚無股息紀錄") { addView(label("可手動新增，或從伺服器同步。", 15, muted)) }
@@ -537,7 +621,7 @@ class MainActivity : Activity() {
 
     private fun runTask(working: String, task: () -> String) = runTask(working, { message: String ->
         showStatus(message)
-        if (page != 4 || !message.contains("日線已下載")) render()
+        if (page != Page.BACKTEST || !message.contains("日線已下載")) render()
     }, task)
 
     private fun <T> runTask(working: String, onSuccess: (T) -> Unit, task: () -> T) {
@@ -566,14 +650,66 @@ class MainActivity : Activity() {
     }
 
     private fun action(title: String, onClick: () -> Unit) {
-        body.addView(Button(this).apply { text = title; setOnClickListener { if (!busy) onClick() } },
-            LinearLayout.LayoutParams(-1, -2))
+        body.addView(control(title, selected = true) { if (!busy) onClick() },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    private fun control(title: String, selected: Boolean = false, click: () -> Unit) =
+        Button(this).apply {
+            text = title
+            isAllCaps = false
+            textSize = 14f
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(10), 0, dp(10), 0)
+            setTextColor(if (selected) accent else primaryText)
+            background = panelDrawable(if (selected) Color.rgb(29, 44, 60) else surface, 8)
+            setOnClickListener { if (!busy) click() }
+        }
+
+    private fun heading(title: String, subtitle: String? = null) {
+        val group = column().apply { setPadding(0, dp(3), 0, dp(10)) }
+        group.addView(label(title, 24, primaryText, true).apply {
+            if (Build.VERSION.SDK_INT >= 28) setAccessibilityHeading(true)
+        })
+        if (subtitle != null) group.addView(label(subtitle, 14, muted))
+        body.addView(group)
+    }
+
+    private fun metric(title: String, value: String?, detail: String?, color: Int = primaryText) =
+        column().apply {
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = panelDrawable(tileColor, 10)
+            addView(label(title, 13, muted))
+            addView(label(value ?: "—", 22, color, true).apply {
+                maxLines = 1
+                setAutoSizeTextTypeUniformWithConfiguration(14, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                minHeight = dp(31)
+            })
+            if (detail != null) addView(label(detail, 12, muted))
+        }
+
+    private fun metricRow(parent: LinearLayout, left: View, right: View) {
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.FILL_VERTICAL
+            addView(left, LinearLayout.LayoutParams(0, -1, 1f))
+            addView(right, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(8) })
+        }
+        parent.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    private fun panelDrawable(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radius).toFloat()
+        setStroke(dp(1), borderColor)
     }
 
     private fun card(title: String, contents: LinearLayout.() -> Unit) {
         val panel = column().apply {
             setPadding(dp(16), dp(13), dp(16), dp(13))
-            background = GradientDrawable().apply { setColor(surface); cornerRadius = dp(12).toFloat() }
+            background = panelDrawable(surface, 12)
             addView(label(title, 19, primaryText, true).apply { setPadding(0, 0, 0, dp(8)) })
             contents()
         }
@@ -597,6 +733,12 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
     private fun fmt(value: Number) = number.format(value)
+    private fun signed(value: Double) = if (value > 0) "+${fmt(value)}" else fmt(value)
+    private fun trendColor(value: Double?) = when {
+        value == null || value == 0.0 -> primaryText
+        value > 0 -> upColor
+        else -> downColor
+    }
     private fun pct(value: Double) = String.format(Locale.TAIWAN, "%+.2f%%", value)
     private fun side(value: String?) = if (value == "buy") "買進" else "賣出"
 }
