@@ -8,11 +8,8 @@ import javax.net.ssl.HttpsURLConnection
 
 class SnapshotSync(context: Context, address: String, user: String, password: String) {
     private val store = MarketStore.get(context)
-    private val prefs = MarketSync.preferences(context)
-    private val url = URI(address.trim().trimEnd('/') + "/sync/personal").also {
-        require(it.scheme == "https" && it.host != null && it.userInfo == null &&
-            it.query == null && it.fragment == null) { "請輸入 HTTPS 伺服器網址。" }
-    }.toURL()
+    private val trust = SavedSyncTrust(context)
+    private val url = endpoint(address)
     private val auth = "Basic " + Base64.encodeToString("$user:$password".toByteArray(), Base64.NO_WRAP)
     fun synchronize(discardHoldingChanges: Boolean = false) = synchronized(MarketSync) {
         val endpoint = url.toExternalForm()
@@ -24,6 +21,7 @@ class SnapshotSync(context: Context, address: String, user: String, password: St
     private fun request(method: String, body: JSONObject? = null): JSONObject {
         val connection = url.openConnection() as HttpsURLConnection
         try {
+            trust.socketFactory(url)?.let { connection.sslSocketFactory = it }
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
@@ -49,5 +47,12 @@ class SnapshotSync(context: Context, address: String, user: String, password: St
         } finally {
             connection.disconnect()
         }
+    }
+
+    companion object {
+        fun endpoint(address: String) = URI(address.trim().trimEnd('/') + "/sync/personal").also {
+            require(it.scheme == "https" && it.host != null && it.userInfo == null &&
+                it.query == null && it.fragment == null) { "請輸入 HTTPS 伺服器網址。" }
+        }.toURL()
     }
 }

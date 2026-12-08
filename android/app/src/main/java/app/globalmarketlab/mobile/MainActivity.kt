@@ -2,6 +2,7 @@ package app.globalmarketlab.mobile
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -29,6 +30,8 @@ class MainActivity : Activity() {
     private val store by lazy { MarketStore.get(this) }
     private val prefs by lazy { MarketSync.preferences(this) }
     private val savedSyncLogin by lazy { SavedSyncLogin(applicationContext) }
+    private val savedSyncTrust by lazy { SavedSyncTrust(applicationContext) }
+    private var certificateAddress: String? = null
     private lateinit var root: LinearLayout
     private lateinit var body: LinearLayout
     private lateinit var tabs: LinearLayout
@@ -41,6 +44,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         page = savedInstanceState?.getInt("page") ?: 0
+        certificateAddress = savedInstanceState?.getString("certificateAddress")
         root = column().apply { setBackgroundColor(baseColor) }
         setContentView(root)
         if (Build.VERSION.SDK_INT >= 30) {
@@ -69,6 +73,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("page", page)
+        outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)
     }
 
@@ -352,17 +357,19 @@ class MainActivity : Activity() {
 
     private fun sync() {
         val saved = runCatching { savedSyncLogin.read() }.getOrNull()
-        val address = field("https://你的伺服器", saved?.address ?: prefs.getString("sync_address", "").orEmpty(),
+        val activeAddress = prefs.getString("sync_address", null) ?: saved?.address.orEmpty()
+        val activeLogin = saved?.takeIf { it.address == activeAddress }
+        val address = field("https://你的伺服器", activeAddress,
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-        val user = field("登入帳號", saved?.username.orEmpty())
-        val password = field(if (saved == null) "APP_PASSWORD" else "已記住密碼，可留空", "",
+        val user = field("登入帳號", activeLogin?.username.orEmpty())
+        val password = field(if (activeLogin == null) "APP_PASSWORD" else "已記住密碼，可留空", "",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             isSaveEnabled = false
         }
         val remember = CheckBox(this).apply {
             text = "在這台手機記住帳密"
-            isChecked = saved != null
+            isChecked = activeLogin != null
         }
         card("與 self-hosted 同步") {
             addView(label("上傳本機變更並下載最新持股與股息。其他資料由手機本機保管。", 15, muted))
@@ -405,6 +412,54 @@ class MainActivity : Activity() {
                 "已清除手機保存的同步登入資料。"
             }
         }
+        action("匯入此伺服器的 CA 憑證") {
+            val entered = address.text.toString().trim().trimEnd('/')
+            if (runCatching { SnapshotSync.endpoint(entered) }.isFailure) {
+                showStatus("請先輸入伺服器的 HTTPS 網址。")
+                return@action
+            }
+            certificateAddress = entered
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }, CERTIFICATE_REQUEST)
+        }
+        if (runCatching { savedSyncTrust.contains(SnapshotSync.endpoint(address.text.toString())) }.getOrDefault(false)) {
+            action("移除此伺服器的 CA 憑證") {
+                runTask("正在移除憑證…") {
+                    savedSyncTrust.forget(SnapshotSync.endpoint(activeAddress))
+                    "已移除這個伺服器的自訂 CA 憑證。"
+                }
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != CERTIFICATE_REQUEST) return
+        val entered = certificateAddress
+        certificateAddress = null
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK || entered == null) return
+        runTask("正在讀取憑證…") {
+            val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(65_537)
+                var length = 0
+                while (length < buffer.size) {
+                    val count = input.read(buffer, length, buffer.size - length)
+                    if (count < 0) break
+                    length += count
+                }
+                buffer.copyOf(length)
+            } ?: error("無法讀取憑證檔。")
+            savedSyncTrust.save(SnapshotSync.endpoint(entered), bytes)
+            prefs.edit().putString("sync_address", entered).apply()
+            "已匯入此伺服器專用的 CA 憑證。"
+        }
+    }
+
+    private companion object {
+        const val CERTIFICATE_REQUEST = 19
     }
 
     private fun refresh() = runTask("正在更新公開行情…") {
