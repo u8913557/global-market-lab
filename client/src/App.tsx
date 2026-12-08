@@ -404,42 +404,45 @@ function TodayPage({
     : "待更新";
 
   return (
-    <div className="wrap">
-      <p className="dateline">
-        <span>
-          <b>
-            {index.tradeDate
-              ? (() => {
-                  const [y = "", m = "", d = ""] = index.tradeDate.split("-");
-                  return `${y} 年 ${Number(m)} 月 ${Number(d)} 日（${weekdayLabel(index.tradeDate)}）`;
-                })()
-              : "日期待更新"}
-          </b>
-          {live ? "行情資料" : "行情待更新"}
-        </span>
-        <span className={`live-badge ${live ? "live" : "snap"}`}>
-          {live
-            ? `資料時間：${index.tradeDate} ${index.tradeTime}・證交所即時行情`
-            : "即時行情連線未取得・數字待更新"}
-        </span>
-        {refreshing && (
-          <span className="live-badge snap" role="status">
-            更新中…（目前數字保留，新資料回來後直接換上）
+    <div className="wrap today-dashboard">
+      <div className="today-status">
+        <div className="dateline today-session">
+          <span>
+            <b>
+              {index.tradeDate
+                ? (() => {
+                    const [y = "", m = "", d = ""] = index.tradeDate.split("-");
+                    return `${y} 年 ${Number(m)} 月 ${Number(d)} 日（${weekdayLabel(index.tradeDate)}）`;
+                  })()
+                : "日期待更新"}
+            </b>
           </span>
-        )}
-        <span>
-          各區最後更新：全市場快照{" "}
-          {dataStatus?.market.tradeDate
-            ? `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤`
-            : "待更新"}
-          （{fmtFetchedAt(dataStatus?.market.fetchedAt)} 更新）・行事曆{" "}
-          {fmtFetchedAt(dataStatus?.calendar.updatedAt)} 更新・國際指數{" "}
-          {fmtFetchedAt(dataStatus?.intl.fetchedAt)} 取得
-        </span>
-        <span>
-          漲跌慣例：<span className="up">紅漲</span>／<span className="down">綠跌</span>
-        </span>
-      </p>
+          <span className={`live-badge ${live ? "live" : "snap"}`}>
+            {live
+              ? `${index.tradeTime}・證交所行情`
+              : "行情待更新"}
+          </span>
+          {refreshing && (
+            <span className="live-badge snap" role="status">
+              更新中…
+            </span>
+          )}
+          <span>
+            <span className="up">紅漲</span>／<span className="down">綠跌</span>
+          </span>
+        </div>
+        <dl className="today-freshness" aria-label="資料更新時間">
+          <div>
+            <dt>全市場快照</dt>
+            <dd>
+              {dataStatus?.market.tradeDate && `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤・`}
+              {fmtFetchedAt(dataStatus?.market.fetchedAt)}
+            </dd>
+          </div>
+          <div><dt>行事曆</dt><dd>{fmtFetchedAt(dataStatus?.calendar.updatedAt)}</dd></div>
+          <div><dt>國際指數</dt><dd>{fmtFetchedAt(dataStatus?.intl.fetchedAt)}</dd></div>
+        </dl>
+      </div>
 
       {/* ======= Market summary ======= */}
       <section
@@ -625,7 +628,7 @@ function TodayPage({
       </section>
 
       <div
-        className="cols"
+        className="today-grid"
         aria-busy={refreshing}
         style={
           refreshing
@@ -633,8 +636,7 @@ function TodayPage({
             : { transition: "opacity .2s" }
         }
       >
-        {/* ======= Left column ======= */}
-        <div>
+        <div className="today-stack">
           {/* 大盤預測 — Prediction Hub headline only: the selected
               method's newest call (direction + probability + ProbBar)
               on a dark hero card. Default method is gp （方法一）; the
@@ -779,47 +781,43 @@ function TodayPage({
             </p>
           </section>
 
-          {/* 國際指數 — US majors overnight + KOSPI/Nikkei early
-              reference; also feeds the prediction model. */}
-          <IntlIndicesCard onGoScores={onGoScores} preview={preview} />
-
-          {/* 最新日報 — the daily summary lives only on the 日報 page;
-              here just the newest report's date + headline + link. */}
           <LatestReportLink onGoReport={onGoReport} />
+        </div>
+        <IntlIndicesCard onGoScores={onGoScores} preview={preview} />
 
-          {/* Events — driven by the live calendar (getCalendar) */}
-          <section className="card" aria-label="近期大事">
-            <h3>近期大事</h3>
-            <p className="sub">
-              行事曆即時資料・除權息、法說會、國際事件與公司事件（完整清單見行事曆頁）
+        <section className="card today-calendar" aria-label="近期大事">
+          <h3>近期大事</h3>
+          <p className="sub">
+            除權息、法說會與市場事件
+          </p>
+          {shownEvents.length === 0 ? (
+            <p style={{ fontSize: 14 }}>
+              行事曆資料載入中或尚無事件；開啟行事曆頁可手動更新。
             </p>
-            {shownEvents.length === 0 ? (
-              <p style={{ fontSize: 14 }}>
-                行事曆資料載入中或尚無事件；開啟行事曆頁可手動更新。
-              </p>
-            ) : (
-              <ul className="plain">
-                {shownEvents.map((e) => (
-                  <li key={e.id}>
-                    <span className="ev-date">
-                      {e.date.slice(5).replace("-", "/")}
-                    </span>
-                    {e.title}
-                    {e.detail ? (
-                      <span className="div-note">{e.detail}</span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p style={{ marginTop: 6 }}>
-              <PageLink
-                label="配息日、除權息與完整行事曆 → 行事曆頁（金額與日期以行事曆即時資料為準）"
-                onClick={onGoCalendar}
-              />
-            </p>
-          </section>
+          ) : (
+            <ul className="plain">
+              {shownEvents.map((e) => (
+                <li key={e.id}>
+                  <span className="ev-date">
+                    {e.date.slice(5).replace("-", "/")}
+                  </span>
+                  <div>
+                    <span className="today-event-title">{e.title}</span>
+                    {e.detail && <span className="div-note">{e.detail}</span>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p style={{ marginTop: 6 }}>
+            <PageLink
+              label="查看完整行事曆 →"
+              onClick={onGoCalendar}
+            />
+          </p>
+        </section>
 
+        <div className="today-stack">
           {/* Sector strength — summary only: strongest / weakest 3
               from the SAME getSectorRotation payload the 板塊 page
               renders in full (one source, one labeled date). */}
@@ -947,20 +945,13 @@ function TodayPage({
           </section>
         </div>
 
-        {/* ======= Right column ======= */}
-        <div>
-          {/* Whole-market boards live on the 排行 page (their one
-              authoritative home); here just a pointer. */}
-          <section className="card" aria-label="全市場排行與行情">
+        <section className="card today-boards" aria-label="全市場排行與行情">
+          <div>
             <h3>全市場排行・行情</h3>
-            <p className="sub">
-              全市場漲跌幅、成交量／金額、法人連買連賣、融資大增與一年新高新低等事實排行，
-              連漲／連空模型榜，以及上市／上櫃全表行情，都在排行頁呈現；本頁不再重複列出。
-            </p>
-            <PageLink label="前往排行頁 →" onClick={onGoBoards} />
-          </section>
-
-        </div>
+            <p className="sub">上市與上櫃行情、漲跌與成交排行、籌碼和模型榜單</p>
+          </div>
+          <PageLink label="前往排行頁 →" onClick={onGoBoards} />
+        </section>
       </div>
 
       <section className="sources-foot" aria-label="資料來源">
