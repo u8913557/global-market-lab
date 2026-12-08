@@ -34,6 +34,7 @@ Global Market Lab 是一套以台股為核心的市場觀察與策略研究工�
 
 ## Docker 自架
 
+
 在專案目錄執行：
 
 ```sh
@@ -87,3 +88,11 @@ docker compose exec app bun server/src/ai-check.ts
 依 CLI 顯示的網址與一次性代碼完成登入。若裝置登入被停用，在 ChatGPT 安全性設定或工作區權限啟用。Codex 使用量依所登入帳戶的方案及限額。 [Codex 裝置登入](https://developers.openai.com/codex/auth/#login-on-headless-devices) · [Codex 非互動執行](https://developers.openai.com/codex/noninteractive/)
 
 OpenAI、Claude 或 Local LLM 改好 `.env` 後，執行 `docker compose up -d --build` 即可切換。可用 `docker compose exec app bun server/src/ai-check.ts` 測試接入。測試只傳送一段固定的測試字串。
+
+## Android 持股與股息同步
+
+更新 self-hosted 後，用 HTTPS 提供服務並設定 `APP_PASSWORD`。在原生 App 的「同步」頁輸入伺服器 HTTPS 網址、`APP_USERNAME`（預設 `admin`）和密碼，點「同步持股與股息」。持股以帳戶和代號區分，網頁的實際交易會更新可同步持股。持股的同步變更會記錄當下股數及均價，後續交易再依序加計。股息新增與刪除會反映在兩端。
+
+如果本機自訂版本以 `REAL_HOLDINGS_1` 或 `REAL_HOLDINGS_2` 保存期初持股，先在網頁「持股」按「將既有期初持股加入手機同步」。該操作保留伺服器已同步的部位。行情、排程、回測、日報及模擬交易各自留在裝置上。舊版 Android 全庫快照端點已停止寫入，請更新 APK。
+
+[Android 安裝與使用說明](https://github.com/u8913557/global-market-lab/tree/android)

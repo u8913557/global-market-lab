@@ -9,6 +9,7 @@ import { inference } from "./inference";
 import * as schema from "./schema";
 import { startScheduler } from "./scheduler";
 import { z, type Ctx } from "./runtime";
+import { personalSync } from "./personal-sync";
 
 const dbPath = process.env.DATABASE_PATH || "data/app.db";
 mkdirSync(dirname(dbPath), { recursive: true });
@@ -16,21 +17,7 @@ const sqlite = new Database(dbPath);
 sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
 const db = drizzle(sqlite, { schema });
 migrate(db, { migrationsFolder: "drizzle" });
-sqlite.exec(`CREATE TABLE IF NOT EXISTS android_snapshot (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  revision INTEGER NOT NULL,
-  payload TEXT NOT NULL
-)`);
-const readAndroidSnapshot = sqlite.query<{ revision: number; payload: string }, []>(
-  "SELECT revision, payload FROM android_snapshot WHERE id = 1",
-);
-const writeAndroidSnapshot = sqlite.query(
-  "INSERT OR REPLACE INTO android_snapshot (id, revision, payload) VALUES (1, ?, ?)",
-);
-const snapshotUpdate = z.object({
-  revision: z.number().int().nonnegative(),
-  payload: z.object({ version: z.literal(1), tables: z.record(z.string(), z.array(z.array(z.unknown()))), paperSince: z.string().nullable() }),
-});
+const sync = personalSync(sqlite);
 
 const dist = "client/dist/";
 const user = process.env.APP_USERNAME || "admin";
@@ -75,25 +62,22 @@ const server = Bun.serve({
       });
     }
 
-    if (pathname === "/sync/android") {
+    if (pathname === "/sync/android") return error("Update Android to the holdings and dividends sync version", 410);
+    if (pathname === "/sync/personal") {
       if (!credentials) return error("Configure APP_PASSWORD to enable Android sync", 403);
       if (req.method === "GET") {
-        const row = readAndroidSnapshot.get();
-        return Response.json(
-          { revision: row?.revision ?? 0, payload: row ? JSON.parse(row.payload) : null },
-          { headers: { "Cache-Control": "no-store" } },
-        );
+        return Response.json(sync.snapshot(), { headers: { "Cache-Control": "no-store" } });
       }
       if (req.method !== "PUT") return error("Method not allowed", 405);
+      if (req.headers.get("sec-fetch-site") === "cross-site") return error("Forbidden", 403);
       if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
         return error("Expected application/json", 415);
       }
-      const update = snapshotUpdate.safeParse(await req.json().catch(() => null));
-      if (!update.success) return error("Invalid Android snapshot", 400);
-      const revision = readAndroidSnapshot.get()?.revision ?? 0;
-      if (revision !== update.data.revision) return error("Android snapshot changed", 409);
-      writeAndroidSnapshot.run(revision + 1, JSON.stringify(update.data.payload));
-      return Response.json({ revision: revision + 1 });
+      const update = sync.updates.safeParse(await req.json().catch(() => null));
+      if (!update.success) return error("Invalid personal records", 400);
+      const result = sync.write(update.data);
+      if (!result) return error("Holding changed since last sync", 409);
+      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
     }
 
     if (pathname === "/actions") {
