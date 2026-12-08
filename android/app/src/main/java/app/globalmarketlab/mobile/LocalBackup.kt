@@ -33,7 +33,7 @@ internal class LocalBackup(private val store: MarketStore) {
             }
             tables.put(table.name, rows)
         }
-        JSONObject().put("format", FORMAT).put("version", 3)
+        JSONObject().put("format", FORMAT).put("version", 4)
             .put("createdAt", Instant.now().toString()).put("tables", tables)
             .toString().toByteArray(Charsets.UTF_8).also {
                 require(it.size <= MAX_BYTES) { "目前資料超過 16 MB 備份上限。" }
@@ -51,12 +51,13 @@ internal class LocalBackup(private val store: MarketStore) {
         }
         val data = JSONObject(output.toString(Charsets.UTF_8.name()))
         val version = data.getInt("version")
-        require(data.getString("format") == FORMAT && version in 1..3) { "不支援這份備份的格式。" }
+        require(data.getString("format") == FORMAT && version in 1..4) { "不支援這份備份的格式。" }
         Instant.parse(data.getString("createdAt"))
         val tables = data.getJSONObject("tables")
         val unavailable = buildSet {
             if (version == 1) addAll(listOf("watchlist", "market_turnover"))
             if (version < 3) addAll(listOf("sector_closes", "calendar_events"))
+            if (version < 4) addAll(listOf("index_reference", "public_announcements"))
         }
         require(tables.length() == schema.size - unavailable.size) { "備份缺少資料表或包含不支援的資料。" }
         return Prepared(schema.associate { table ->
@@ -67,6 +68,9 @@ internal class LocalBackup(private val store: MarketStore) {
                 if (table.name == "quotes") {
                     if (version == 1 && row.length() == 4) row.put(JSONObject.NULL)
                     if (version < 3 && row.length() == 5) row.put(StockMarket.LISTED.name)
+                }
+                if (version < 4 && table.name == "index_bars" && row.length() == 3) {
+                    row.put(JSONObject.NULL).put(JSONObject.NULL)
                 }
                 require(row.length() == table.types.length)
                 Array(table.types.length) { column -> checked(row.get(column), table.types[column]) }
@@ -146,6 +150,7 @@ internal class LocalBackup(private val store: MarketStore) {
             "market_turnover" -> require(row[1] as Double >= 0)
             "sector_closes" -> require(row[2] as Double > 0)
             "calendar_events" -> require(row[0] in StockMarket.entries.map { it.name })
+            "index_reference" -> require(row[2] as Double > 0)
         }
     }
 
@@ -155,7 +160,7 @@ internal class LocalBackup(private val store: MarketStore) {
         const val FORMAT = "global-market-lab-android-backup"
         const val MAX_BYTES = 16 * 1024 * 1024
         val schema = listOf(
-            Table("index_bars", "day,open,close", "DNN"),
+            Table("index_bars", "day,open,close,high,low", "DNNnn"),
             Table("quotes", "code,name,day,close,change,market", "SSDNnS"),
             Table("holdings", "account,code,name,shares,cost,revision,dirty", "SSSINsI"),
             Table("dividends", "key,data,pending", "SSI"),
@@ -167,6 +172,8 @@ internal class LocalBackup(private val store: MarketStore) {
             Table("market_turnover", "day,value", "DN"),
             Table("sector_closes", "name,day,close,change_pct", "SDNN"),
             Table("calendar_events", "market,day,code,name,kind,cash", "SDSSSn"),
+            Table("index_reference", "id,day,close,change_pct", "SDNN"),
+            Table("public_announcements", "code,day,time,subject", "SDSS"),
         )
     }
 }

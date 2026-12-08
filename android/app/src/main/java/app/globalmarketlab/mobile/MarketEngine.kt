@@ -4,7 +4,7 @@ import java.time.LocalDate
 import kotlin.math.max
 import kotlin.math.min
 
-data class Bar(val date: LocalDate, val open: Double, val close: Double)
+data class Bar(val date: LocalDate, val open: Double, val close: Double, val high: Double? = null, val low: Double? = null)
 enum class StockMarket(val label: String) { LISTED("上市"), OTC("上櫃") }
 
 data class Quote(
@@ -24,6 +24,8 @@ data class CalendarEvent(
     val market: StockMarket, val date: LocalDate, val code: String, val name: String,
     val kind: String, val cash: Double?,
 )
+data class IndexReference(val id: String, val date: LocalDate, val close: Double, val changePct: Double)
+data class MarketAnnouncement(val code: String, val date: LocalDate, val time: String, val subject: String)
 data class Holding(
     val code: String, val name: String, val shares: Long, val averageCost: Double,
     val account: String = "帳號一",

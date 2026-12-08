@@ -130,6 +130,7 @@ object MarketSync {
         } catch (error: Exception) {
             errors.add("上市成交值未更新。")
         }
+        errors.addAll(OverviewFeeds.refresh(store, today))
         return errors
     }
 
@@ -177,7 +178,8 @@ object MarketSync {
                     val close = number(row.optString(4))
                     if (date == null || YearMonth.from(date) != month || date > taipeiToday() ||
                         open == null || open <= 0 || close == null || close <= 0) null
-                    else Bar(date, open, close)
+                    else Bar(date, open, close, number(row.optString(2))?.takeIf { it >= close },
+                        number(row.optString(3))?.takeIf { it in 0.01..close })
                 }
                 store.putBars(bars)
             }
@@ -185,13 +187,14 @@ object MarketSync {
         }
     }
 
-    private fun readPublicJson(url: String): String {
+    internal fun readPublicJson(url: String, userAgent: String? = null): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         return try {
             conn.connectTimeout = 12_000
             conn.readTimeout = 20_000
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("Accept", "application/json")
+            if (userAgent != null) conn.setRequestProperty("User-Agent", userAgent)
             require(conn.responseCode == 200)
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
@@ -199,10 +202,10 @@ object MarketSync {
         }
     }
 
-    private fun number(value: String): Double? =
+    internal fun number(value: String): Double? =
         value.replace(",", "").trim().toDoubleOrNull()?.takeIf { it.isFinite() }
 
-    private fun marketDate(value: String): LocalDate? = runCatching {
+    internal fun marketDate(value: String): LocalDate? = runCatching {
         val text = value.trim()
         val segments = text.split("/", "-")
         if (segments.size == 3) {
@@ -224,7 +227,9 @@ class MarketSyncJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         active = params
         task = worker.submit {
-            val retry = runCatching { MarketSync.refresh(applicationContext).size == 7 }.getOrDefault(true)
+            val retry = runCatching { MarketSync.refresh(applicationContext).containsAll(
+                listOf("加權指數未更新。", "上市收盤行情未更新。"),
+            ) }.getOrDefault(true)
             Handler(Looper.getMainLooper()).post {
                 if (active === params) {
                     active = null

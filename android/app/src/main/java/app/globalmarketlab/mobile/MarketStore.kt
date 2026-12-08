@@ -10,15 +10,16 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 5) {
+    SQLiteOpenHelper(context, name, null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL)")
+        db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
             close REAL NOT NULL, change REAL, market TEXT NOT NULL DEFAULT 'LISTED')""")
         createPersonalTables(db)
         createPaperSettings(db)
         createMarketTables(db)
         createReferenceTables(db)
+        createOverviewTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
     }
@@ -40,6 +41,13 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         db.execSQL("""CREATE TABLE calendar_events (market TEXT NOT NULL, day TEXT NOT NULL,
             code TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, cash REAL,
             PRIMARY KEY(market,day,code,kind))""")
+    }
+
+    private fun createOverviewTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE index_reference (id TEXT PRIMARY KEY, day TEXT NOT NULL,
+            close REAL NOT NULL, change_pct REAL NOT NULL)""")
+        db.execSQL("""CREATE TABLE public_announcements (code TEXT NOT NULL, day TEXT NOT NULL,
+            time TEXT NOT NULL, subject TEXT NOT NULL, PRIMARY KEY(code,day,time,subject))""")
     }
 
     private fun createPersonalTables(db: SQLiteDatabase) {
@@ -67,21 +75,29 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             db.execSQL("ALTER TABLE quotes ADD COLUMN market TEXT NOT NULL DEFAULT 'LISTED'")
             createReferenceTables(db)
         }
+        if (oldVersion < 6) {
+            db.execSQL("ALTER TABLE index_bars ADD COLUMN high REAL")
+            db.execSQL("ALTER TABLE index_bars ADD COLUMN low REAL")
+            createOverviewTables(db)
+        }
     }
 
     fun putBars(bars: List<Bar>) = transaction { db ->
         bars.forEach { bar ->
             db.insertWithOnConflict("index_bars", null, ContentValues().apply {
                 put("day", bar.date.toString()); put("open", bar.open); put("close", bar.close)
+                put("high", bar.high); put("low", bar.low)
             }, SQLiteDatabase.CONFLICT_REPLACE)
         }
     }
 
     fun bars(): List<Bar> = readableDatabase.rawQuery(
-        "SELECT day, open, close FROM index_bars ORDER BY day", null,
+        "SELECT day, open, close, high, low FROM index_bars ORDER BY day", null,
     ).use { cursor ->
         buildList {
-            while (cursor.moveToNext()) add(Bar(LocalDate.parse(cursor.getString(0)), cursor.getDouble(1), cursor.getDouble(2)))
+            while (cursor.moveToNext()) add(Bar(LocalDate.parse(cursor.getString(0)), cursor.getDouble(1),
+                cursor.getDouble(2), if (cursor.isNull(3)) null else cursor.getDouble(3),
+                if (cursor.isNull(4)) null else cursor.getDouble(4)))
         }
     }
 
@@ -157,6 +173,40 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         buildList {
             while (cursor.moveToNext()) add(SectorClose(cursor.getString(0), LocalDate.parse(cursor.getString(1)),
                 cursor.getDouble(2), cursor.getDouble(3)))
+        }
+    }
+
+    fun putIndexReference(rows: List<IndexReference>) = transaction { db ->
+        for (row in rows) db.execSQL(
+            """INSERT OR REPLACE INTO index_reference(id,day,close,change_pct)
+                SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM index_reference WHERE id=? AND day>?)""",
+            arrayOf<Any>(row.id, row.date.toString(), row.close, row.changePct, row.id, row.date.toString()),
+        )
+    }
+
+    fun indexReferences(): List<IndexReference> = readableDatabase.rawQuery(
+        "SELECT id,day,close,change_pct FROM index_reference", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(IndexReference(cursor.getString(0), LocalDate.parse(cursor.getString(1)),
+                cursor.getDouble(2), cursor.getDouble(3)))
+        }
+    }
+
+    fun putAnnouncements(rows: List<MarketAnnouncement>, from: LocalDate) = transaction { db ->
+        db.delete("public_announcements", "day<?", arrayOf(from.toString()))
+        for (row in rows) db.execSQL("INSERT OR IGNORE INTO public_announcements VALUES (?,?,?,?)",
+            arrayOf(row.code, row.date.toString(), row.time, row.subject))
+    }
+
+    fun holdingAnnouncements(): List<MarketAnnouncement> = readableDatabase.rawQuery(
+        """SELECT code,day,time,subject FROM public_announcements
+            WHERE EXISTS(SELECT 1 FROM holdings WHERE holdings.code=public_announcements.code AND shares>0)
+            ORDER BY day DESC,time DESC,code LIMIT 8""", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(MarketAnnouncement(cursor.getString(0), LocalDate.parse(cursor.getString(1)),
+                cursor.getString(2), cursor.getString(3)))
         }
     }
 
