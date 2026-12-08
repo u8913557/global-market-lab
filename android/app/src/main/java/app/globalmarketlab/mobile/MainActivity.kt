@@ -188,41 +188,147 @@ class MainActivity : Activity() {
         val latest = bars.lastOrNull()
         val prior = bars.getOrNull(bars.lastIndex - 1)
         val delta = if (latest != null && prior != null) latest.close - prior.close else null
-        val weekly = latest?.let { last ->
+        val week = latest?.let { last ->
             val monday = last.date.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
             bars.lastOrNull { it.date < monday }?.let { previous -> (last.close - previous.close) / previous.close * 100 }
         }
         val turnover = store.latestTurnover()
         val breadth = store.breadth()
+        val references = store.indexReferences().associateBy { it.id }
+        val otc = references["otc"]
+        val points = latest?.let { index ->
+            listOfNotNull("開 ${fmt(index.open)}", index.high?.let { "高 ${fmt(it)}" },
+                index.low?.let { "低 ${fmt(it)}" }).joinToString(" · ")
+        }
 
         heading("今日", latest?.let { "${it.date} · 證交所收盤" } ?: "下載後可離線查看")
         action("更新行情") { refresh() }
         card("大盤總覽") {
             metricRow(this,
-                metric("加權指數", latest?.let { fmt(it.close) }, latest?.let { "開盤 ${fmt(it.open)}" }),
-                metric("漲跌", delta?.let { signed(it) },
+                metric("加權指數", latest?.let { fmt(it.close) }, points),
+                metric("漲跌", delta?.let(::signed),
                     if (delta != null && prior != null) pct(delta / prior.close * 100) else null,
                     trendColor(delta)),
             )
             metricRow(this,
                 metric("成交值", turnover?.let { "${fmt(it.second / 100_000_000)} 億" }, turnover?.first?.toString()),
-                metric("週線表現", weekly?.let(::pct), if (weekly != null) "較上週最後收盤" else null, trendColor(weekly)),
+                metric("櫃買指數", otc?.let { fmt(it.close) },
+                    otc?.let { "${it.date} · ${pct(it.changePct)}" }, trendColor(otc?.changePct)),
             )
-            addView(label("上市漲跌家數", 14, muted).apply { setPadding(0, dp(8), 0, dp(4)) })
-            if (breadth == null) addView(label("待更新", 15, muted))
-            else {
-                val counts = LinearLayout(this@MainActivity)
-                counts.addView(label("▲ ${fmt(breadth.rising)}", 18, upColor, true),
-                    LinearLayout.LayoutParams(0, -2, 1f))
-                counts.addView(label("▼ ${fmt(breadth.falling)}", 18, downColor, true),
-                    LinearLayout.LayoutParams(0, -2, 1f))
-                counts.addView(label("平 ${fmt(breadth.unchanged)}", 18, primaryText, true))
-                addView(counts)
-                addView(label("${breadth.date} · 已取得收盤行情", 13, muted).apply {
-                    setPadding(0, dp(5), 0, 0)
-                })
+            val breadthText = breadth?.let { "▲ ${it.rising}  ▼ ${it.falling}" }
+            metricRow(this,
+                metric("上市漲跌家數", breadthText, breadth?.let { "${it.date} · 平 ${it.unchanged} 家" }),
+                metric("週線表現", week?.let(::pct), if (week == null) null else "較上週最後收盤", trendColor(week)),
+            )
+        }
+        todayWeekly(bars)
+        todayInternational(references)
+        todayCalendar()
+        todaySectors()
+        todayAnnouncements()
+        if (latest != null) card("收盤日報") {
+            val change = if (prior == null || delta == null) "" else " · ${pct(delta / prior.close * 100)}"
+            addView(label("${latest.date} 收盤 ${fmt(latest.close)}$change", 16, primaryText, true))
+            addView(control("查看日報") { open(Page.REPORT) })
+        }
+    }
+
+    private fun todayWeekly(bars: List<Bar>) {
+        val summary = WeeklyExpectation.summarize(bars)
+        val estimate = summary?.scores?.firstOrNull()?.expectedPct
+        card("大盤預測 · 週期望值") {
+            if (summary != null && estimate != null) {
+                addView(label("${WeeklyExpectation.call(estimate).label} · ${pct(estimate)}", 25, trendColor(estimate), true))
+                addView(label("方法六 · 60 交易日 · 目標週 ${summary.targetFriday}", 14, muted))
+                addView(label("基準收盤 ${summary.asOf}", 13, muted))
+            } else {
+                addView(label("方法六需要 130 個交易日的本機日線。", 15, muted))
+            }
+            addView(control("查看成績與回測") { open(Page.SCORES) })
+        }
+    }
+
+    private fun todayInternational(references: Map<String, IndexReference>) {
+        card("國際指數") {
+            for ((group, indices) in listOf(
+                "美股隔夜" to OverviewFeeds.indices.take(4),
+                "日韓市場" to OverviewFeeds.indices.drop(4),
+            )) {
+                addView(label(group, 14, muted, true).apply { setPadding(0, dp(8), 0, dp(3)) })
+                for (index in indices) {
+                    val quote = references[index.id]
+                    overviewRow(this, index.name, quote?.let { "${it.date} 收盤" }, quote?.let { fmt(it.close) },
+                        quote?.changePct?.let(::pct), trendColor(quote?.changePct))
+                }
             }
         }
+    }
+
+    private fun todayCalendar() {
+        val events = store.calendarEvents().filter { it.date >= taipeiToday() }.take(4)
+        card("近期大事") {
+            if (events.isEmpty()) addView(label("目前沒有已快取的近期除權息預告。", 15, muted))
+            for (event in events) {
+                val cash = event.cash?.takeIf { it > 0 }?.let { "每股 ${fmtFine(it)} 元" }
+                overviewRow(this, "${event.code}  ${event.name}", "${event.date} · ${event.market.label}",
+                    event.kind, cash, muted)
+            }
+            addView(control("查看行事曆") { open(Page.CALENDAR) })
+        }
+    }
+
+    private fun todaySectors() {
+        val sectors = store.latestSectors()
+        card("類股強弱") {
+            if (sectors.isEmpty()) addView(label("待更新", 15, muted))
+            else {
+                addView(label("${sectors.first().date} 類股收盤", 13, muted))
+                for (sector in sectors.filter { it.changePct > 0 }.take(2) +
+                    sectors.asReversed().filter { it.changePct < 0 }.take(2)) {
+                    overviewRow(this, sector.name, null, fmt(sector.close), pct(sector.changePct), trendColor(sector.changePct))
+                }
+            }
+            addView(control("查看板塊") { open(Page.SECTORS) })
+        }
+    }
+
+    private fun todayAnnouncements() {
+        val items = store.holdingAnnouncements().take(4)
+        card("持股公告") {
+            if (items.isEmpty()) addView(label("這台手機目前沒有已快取的持股公告。", 15, muted))
+            for (item in items) {
+                val quote = store.quote(item.code)
+                val symbol = WatchSymbol(item.code, quote?.name ?: store.holdings().firstOrNull { it.code == item.code }
+                    ?.name.orEmpty())
+                val time = item.time.takeIf { it.length == 6 }?.let { "${it.take(2)}:${it.substring(2, 4)}" }
+                    ?: item.time
+                val row = column().apply {
+                    setPadding(0, dp(8), 0, dp(8))
+                    addView(label("${item.code}  ${symbol.name} · ${item.date} $time", 12, muted))
+                    addView(label(item.subject, 15, primaryText))
+                    setOnClickListener { if (!busy) openFocus(symbol) }
+                }
+                addView(row)
+            }
+        }
+    }
+
+    private fun overviewRow(
+        parent: LinearLayout, title: String, detail: String?, value: String?, trend: String?, color: Int,
+    ) {
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(7), 0, dp(7))
+        }
+        val name = column()
+        name.addView(label(title, 15, primaryText))
+        if (detail != null) name.addView(label(detail, 12, muted))
+        row.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+        val numbers = column().apply { gravity = Gravity.END }
+        numbers.addView(label(value ?: "待更新", 15, if (value == null) muted else primaryText, true))
+        if (trend != null) numbers.addView(label(trend, 13, color))
+        row.addView(numbers)
+        parent.addView(row, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun settings() {
