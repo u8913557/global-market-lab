@@ -1,0 +1,4072 @@
+// ---------------------------------------------------------------------------
+// 策略研究引擎・核心 (strategy research core engine)
+//
+// Design adopted from vectorbt (polakowo/vectorbt): a strategy instance
+// is one column of a multi-dimensional array — indicators are computed
+// for a whole column at once, entry/exit signals are boolean arrays,
+// and the portfolio is simulated from the signal arrays in one pass
+// (Portfolio.from_signals). This environment has no NumPy / Numba /
+// Rust, so the same whole-column structure is built on typed arrays
+// (Float64Array for value columns with NaN warmup, Uint8Array for
+// boolean signal columns) plus precomputed, cached indicator columns.
+//
+// Four parts:
+//   1. Indicator factory — an indicator is defined once (inputs,
+//      params, outputs) and can then be computed for any symbol and
+//      any parameter combination; results are cached per
+//      (series, indicator, params). SMA / EMA / RSI / MACD /
+//      Bollinger Bands / KD (stochastic). The method-3 tech votes and
+//      the focus page run on these same implementations (actions.ts
+//      delegates to this module) — there is no second copy.
+//   2. Signal generation — crossed_above / crossed_below over value
+//      columns or scalar thresholds, producing boolean arrays.
+//   3. Portfolio simulation — Portfolio.from_signals equivalent:
+//      price series + entry/exit boolean arrays -> trade list,
+//      position changes and the equity curve. Long only, all-in /
+//      all-out, whole lots for listed/OTC stocks (1 lot = 1,000
+//      shares), fractional units for the index. Signals are computed
+//      on the close and executed at the NEXT session's open — no
+//      look-ahead. Fees default to 0 (paper simulation).
+//   4. Performance metrics — portfolio.stats() equivalent: total
+//      return vs the buy-and-hold benchmark on the same symbol /
+//      period / starting cash, max drawdown and its duration, trade
+//      statistics over closed trades, profit factor, expectancy, and
+//      Sharpe / Sortino / Calmar / Omega ratios (Sharpe and Sortino
+//      annualized with sqrt(252)).
+//
+// This module is deliberately storage- and transport-free: callers
+// hand it bar series and get plain results back, so the later phases
+// (parameter grid search, walk-forward, robustness) reuse it as-is.
+// ---------------------------------------------------------------------------
+
+export type Bars = {
+  dates: string[];
+  open: Float64Array;
+  high: Float64Array;
+  low: Float64Array;
+  close: Float64Array;
+  /** Per-bar traded volume in shares (NaN where the source carries
+   *  no volume — the TAIEX index history has none). Used only by the
+   *  layer-2 real-mode slippage / volume-cap models. */
+  volume?: Float64Array;
+};
+
+export function barsFromRows(
+  rows: Array<{
+    date: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume?: number | null;
+  }>,
+): Bars {
+  const n = rows.length;
+  const open = new Float64Array(n);
+  const high = new Float64Array(n);
+  const low = new Float64Array(n);
+  const close = new Float64Array(n);
+  const volume = new Float64Array(n).fill(NaN);
+  const dates: string[] = new Array(n);
+  rows.forEach((r, i) => {
+    dates[i] = r.date;
+    open[i] = r.open;
+    high[i] = r.high;
+    low[i] = r.low;
+    close[i] = r.close;
+    if (r.volume != null && Number.isFinite(r.volume)) volume[i] = r.volume;
+  });
+  return { dates, open, high, low, close, volume };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Indicator factory
+// ---------------------------------------------------------------------------
+
+/** Simple moving average column; NaN until the first full window. */
+export function smaSeries(
+  values: ArrayLike<number>,
+  period: number,
+): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n).fill(NaN);
+  if (period < 1 || n < period) return out;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    sum += values[i] ?? 0;
+    if (i >= period) sum -= values[i - period] ?? 0;
+    if (i >= period - 1) out[i] = sum / period;
+  }
+  return out;
+}
+
+/** Exponential moving average column, SMA-seeded at index period-1. */
+export function emaSeries(
+  values: ArrayLike<number>,
+  period: number,
+): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n).fill(NaN);
+  if (period < 1 || n < period) return out;
+  let seed = 0;
+  for (let i = 0; i < period; i++) seed += values[i] ?? 0;
+  seed /= period;
+  out[period - 1] = seed;
+  const k = 2 / (period + 1);
+  let prev = seed;
+  for (let i = period; i < n; i++) {
+    prev = (values[i] ?? 0) * k + prev * (1 - k);
+    out[i] = prev;
+  }
+  return out;
+}
+
+/** RSI column, Wilder smoothing; first value at index `period`. */
+export function rsiSeries(
+  values: ArrayLike<number>,
+  period: number,
+): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n).fill(NaN);
+  if (period < 1 || n <= period) return out;
+  let gain = 0;
+  let loss = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = (values[i] ?? 0) - (values[i - 1] ?? 0);
+    if (diff > 0) gain += diff;
+    else loss -= diff;
+  }
+  let avgGain = gain / period;
+  let avgLoss = loss / period;
+  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = period + 1; i < n; i++) {
+    const diff = (values[i] ?? 0) - (values[i - 1] ?? 0);
+    avgGain = (avgGain * (period - 1) + Math.max(diff, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-diff, 0)) / period;
+    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return out;
+}
+
+/** Trailing N-bar return column, in %; NaN until index `period`. */
+export function returnsSeries(
+  values: ArrayLike<number>,
+  period: number,
+): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n).fill(NaN);
+  if (period < 1 || n <= period) return out;
+  for (let i = period; i < n; i++) {
+    const base = values[i - period] ?? NaN;
+    const cur = values[i] ?? NaN;
+    if (Number.isFinite(base) && Number.isFinite(cur) && base !== 0) {
+      out[i] = (cur / base - 1) * 100;
+    }
+  }
+  return out;
+}
+
+export type MacdSeries = {
+  dif: Float64Array;
+  dea: Float64Array;
+  hist: Float64Array;
+};
+
+/**
+ * MACD columns: DIF = EMA(fast) − EMA(slow); DEA = EMA(signal) of DIF
+ * (SMA-seeded over the first `signal` defined DIF values, matching the
+ * seeding the dashboard's method-3 track has always used); HIST =
+ * DIF − DEA.
+ */
+export function macdSeries(
+  values: ArrayLike<number>,
+  fast: number,
+  slow: number,
+  signal: number,
+): MacdSeries {
+  const n = values.length;
+  const emaFast = emaSeries(values, fast);
+  const emaSlow = emaSeries(values, slow);
+  const dif = new Float64Array(n).fill(NaN);
+  const dea = new Float64Array(n).fill(NaN);
+  const hist = new Float64Array(n).fill(NaN);
+  for (let i = 0; i < n; i++) {
+    const a = emaFast[i] ?? NaN;
+    const b = emaSlow[i] ?? NaN;
+    if (Number.isFinite(a) && Number.isFinite(b)) dif[i] = a - b;
+  }
+  const difIdx: number[] = [];
+  const difVals: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const v = dif[i] ?? NaN;
+    if (Number.isFinite(v)) {
+      difIdx.push(i);
+      difVals.push(v);
+    }
+  }
+  if (signal >= 1 && difVals.length >= signal) {
+    let seed = 0;
+    for (let j = 0; j < signal; j++) seed += difVals[j] ?? 0;
+    seed /= signal;
+    let prev = seed;
+    const seedIdx = difIdx[signal - 1];
+    if (seedIdx != null) dea[seedIdx] = seed;
+    const k = 2 / (signal + 1);
+    for (let j = signal; j < difVals.length; j++) {
+      prev = (difVals[j] ?? 0) * k + prev * (1 - k);
+      const idx = difIdx[j];
+      if (idx != null) dea[idx] = prev;
+    }
+    for (let i = 0; i < n; i++) {
+      const d1 = dif[i] ?? NaN;
+      const d2 = dea[i] ?? NaN;
+      if (Number.isFinite(d1) && Number.isFinite(d2)) hist[i] = d1 - d2;
+    }
+  }
+  return { dif, dea, hist };
+}
+
+export type BbandsSeries = {
+  upper: Float64Array;
+  mid: Float64Array;
+  lower: Float64Array;
+  pctB: Float64Array;
+};
+
+/** Bollinger Bands columns (population standard deviation). */
+export function bbandsSeries(
+  values: ArrayLike<number>,
+  period: number,
+  mult: number,
+): BbandsSeries {
+  const n = values.length;
+  const mid = smaSeries(values, period);
+  const upper = new Float64Array(n).fill(NaN);
+  const lower = new Float64Array(n).fill(NaN);
+  const pctB = new Float64Array(n).fill(NaN);
+  for (let i = 0; i < n; i++) {
+    const m = mid[i] ?? NaN;
+    if (!Number.isFinite(m)) continue;
+    let varSum = 0;
+    for (let j = i - period + 1; j <= i; j++) {
+      const dev = (values[j] ?? 0) - m;
+      varSum += dev * dev;
+    }
+    const sd = Math.sqrt(varSum / period);
+    const up = m + mult * sd;
+    const lo = m - mult * sd;
+    upper[i] = up;
+    lower[i] = lo;
+    const c = values[i] ?? 0;
+    pctB[i] = sd > 0 ? (c - lo) / (up - lo) : 0.5;
+  }
+  return { upper, mid, lower, pctB };
+}
+
+export type StochSeries = { k: Float64Array; d: Float64Array };
+
+/**
+ * KD (stochastic) columns. RSV over the trailing `period` high/low
+ * range; K and D smoothed (smooth−1)/smooth + 1/smooth from a 50 seed.
+ * Passing highs = lows = closes reproduces the close-range
+ * approximation used where only closes exist (the index FMTQIK track).
+ */
+export function stochSeries(
+  highs: ArrayLike<number>,
+  lows: ArrayLike<number>,
+  closes: ArrayLike<number>,
+  period: number,
+  kSmooth = 3,
+  dSmooth = 3,
+): StochSeries {
+  const n = closes.length;
+  const k = new Float64Array(n).fill(NaN);
+  const d = new Float64Array(n).fill(NaN);
+  let kPrev = 50;
+  let dPrev = 50;
+  for (let i = 0; i < n; i++) {
+    if (i < period - 1) continue;
+    let hh = -Infinity;
+    let ll = Infinity;
+    for (let j = i - period + 1; j <= i; j++) {
+      const h = highs[j] ?? NaN;
+      const l = lows[j] ?? NaN;
+      if (Number.isFinite(h) && h > hh) hh = h;
+      if (Number.isFinite(l) && l < ll) ll = l;
+    }
+    const c = closes[i] ?? 0;
+    const rsv = hh > ll ? ((c - ll) / (hh - ll)) * 100 : 50;
+    kPrev = ((kSmooth - 1) * kPrev + rsv) / kSmooth;
+    dPrev = ((dSmooth - 1) * dPrev + kPrev) / dSmooth;
+    k[i] = kPrev;
+    d[i] = dPrev;
+  }
+  return { k, d };
+}
+
+/**
+ * The indicator factory: define once, compute for any series and any
+ * parameter combination; every computed column is cached under
+ * (seriesKey, indicator, params) so repeated runs — and later the
+ * parameter grid search — reuse columns instead of recomputing them.
+ * `seriesKey` identifies the input series (e.g. symbol + range); the
+ * caller owns its uniqueness.
+ */
+export class IndicatorFactory {
+  private cache = new Map<string, unknown>();
+
+  private get<T>(key: string, make: () => T): T {
+    const hit = this.cache.get(key);
+    if (hit !== undefined) return hit as T;
+    const value = make();
+    this.cache.set(key, value);
+    return value;
+  }
+
+  sma(seriesKey: string, values: ArrayLike<number>, period: number) {
+    return this.get(`sma|${seriesKey}|${period}`, () =>
+      smaSeries(values, period),
+    );
+  }
+
+  ema(seriesKey: string, values: ArrayLike<number>, period: number) {
+    return this.get(`ema|${seriesKey}|${period}`, () =>
+      emaSeries(values, period),
+    );
+  }
+
+  rsi(seriesKey: string, values: ArrayLike<number>, period: number) {
+    return this.get(`rsi|${seriesKey}|${period}`, () =>
+      rsiSeries(values, period),
+    );
+  }
+
+  returns(seriesKey: string, values: ArrayLike<number>, period: number) {
+    return this.get(`ret|${seriesKey}|${period}`, () =>
+      returnsSeries(values, period),
+    );
+  }
+
+  macd(
+    seriesKey: string,
+    values: ArrayLike<number>,
+    fast: number,
+    slow: number,
+    signal: number,
+  ) {
+    return this.get(`macd|${seriesKey}|${fast},${slow},${signal}`, () =>
+      macdSeries(values, fast, slow, signal),
+    );
+  }
+
+  bbands(
+    seriesKey: string,
+    values: ArrayLike<number>,
+    period: number,
+    mult: number,
+  ) {
+    return this.get(`bbands|${seriesKey}|${period},${mult}`, () =>
+      bbandsSeries(values, period, mult),
+    );
+  }
+
+  stoch(
+    seriesKey: string,
+    highs: ArrayLike<number>,
+    lows: ArrayLike<number>,
+    closes: ArrayLike<number>,
+    period: number,
+    kSmooth = 3,
+    dSmooth = 3,
+  ) {
+    return this.get(
+      `stoch|${seriesKey}|${period},${kSmooth},${dSmooth}`,
+      () => stochSeries(highs, lows, closes, period, kSmooth, dSmooth),
+    );
+  }
+
+  clear(): void {
+    this.cache.clear();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Signal generation — boolean columns (Uint8Array of 0/1)
+// ---------------------------------------------------------------------------
+
+function cross(
+  a: Float64Array,
+  b: Float64Array | number,
+  above: boolean,
+): Uint8Array {
+  const n = a.length;
+  const out = new Uint8Array(n);
+  for (let i = 1; i < n; i++) {
+    const av = a[i] ?? NaN;
+    const ap = a[i - 1] ?? NaN;
+    const bv = typeof b === "number" ? b : (b[i] ?? NaN);
+    const bp = typeof b === "number" ? b : (b[i - 1] ?? NaN);
+    if (
+      !Number.isFinite(av) ||
+      !Number.isFinite(ap) ||
+      !Number.isFinite(bv) ||
+      !Number.isFinite(bp)
+    ) {
+      continue;
+    }
+    if (above ? ap <= bp && av > bv : ap >= bp && av < bv) out[i] = 1;
+  }
+  return out;
+}
+
+/** 1 where column `a` crosses above column/scalar `b` at that bar. */
+export function crossedAbove(
+  a: Float64Array,
+  b: Float64Array | number,
+): Uint8Array {
+  return cross(a, b, true);
+}
+
+/** 1 where column `a` crosses below column/scalar `b` at that bar. */
+export function crossedBelow(
+  a: Float64Array,
+  b: Float64Array | number,
+): Uint8Array {
+  return cross(a, b, false);
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Taiwan market rules — tick sizes, price limits, trading calendar
+// (zipline-style market-rules layer, kept storage-free like the rest
+// of this module: the caller supplies the calendar's date list.)
+//
+// Tick sizes follow the TWSE Operating Rules （營業細則） Article 62
+// for stocks — the currently effective six bands (the NT$1,000+ band
+// stays at NT$5 until the amended NT$1 band takes effect on
+// 2027-07-05) — and the TWSE trading-system guide's two bands for
+// beneficiary certificates (ETFs). Validated against real closes:
+// 006208 (an ETF) closed at 217.35, which is a multiple of the ETF
+// band's 0.05 but NOT of the stock band's 0.5; 00878 closed at
+// 29.84, a multiple of the ETF 0.01 but not of the stock 0.05.
+// ---------------------------------------------------------------------------
+
+export type TickKind = "stock" | "etf";
+
+export type TickBand = {
+  /** Band label, e.g. "10 元至未滿 50 元". */
+  label: string;
+  /** First price (inclusive) of the band. */
+  min: number;
+  /** First price (exclusive) of the next band; Infinity for the top. */
+  maxExclusive: number;
+  tick: number;
+};
+
+export const TICK_TABLE_STOCK: TickBand[] = [
+  { label: "未滿 10 元", min: 0, maxExclusive: 10, tick: 0.01 },
+  { label: "10 元至未滿 50 元", min: 10, maxExclusive: 50, tick: 0.05 },
+  { label: "50 元至未滿 100 元", min: 50, maxExclusive: 100, tick: 0.1 },
+  { label: "100 元至未滿 500 元", min: 100, maxExclusive: 500, tick: 0.5 },
+  { label: "500 元至未滿 1,000 元", min: 500, maxExclusive: 1000, tick: 1 },
+  { label: "1,000 元以上", min: 1000, maxExclusive: Infinity, tick: 5 },
+];
+
+export const TICK_TABLE_ETF: TickBand[] = [
+  { label: "未滿 50 元", min: 0, maxExclusive: 50, tick: 0.01 },
+  { label: "50 元以上", min: 50, maxExclusive: Infinity, tick: 0.05 },
+];
+
+/** The legal tick size for a price under the stock or ETF table. */
+export function tickSizeFor(price: number, kind: TickKind): number {
+  const table = kind === "etf" ? TICK_TABLE_ETF : TICK_TABLE_STOCK;
+  for (const band of table) {
+    if (price >= band.min && price < band.maxExclusive) return band.tick;
+  }
+  return table[table.length - 1]?.tick ?? 0.01;
+}
+
+/** True when `price` sits exactly on the tick grid for its band. */
+export function isValidTickPrice(price: number, kind: TickKind): boolean {
+  if (!Number.isFinite(price) || price <= 0) return false;
+  const tickCents = Math.round(tickSizeFor(price, kind) * 100);
+  const cents = Math.round(price * 100);
+  if (Math.abs(price * 100 - cents) > 1e-6) return false;
+  return tickCents > 0 && cents % tickCents === 0;
+}
+
+/** Nearest legal tick price (ties round up). */
+export function roundToTickPrice(price: number, kind: TickKind): number {
+  const tick = tickSizeFor(price, kind);
+  const units = Math.round(price / tick + 1e-9);
+  return Math.round(units * tick * 100000) / 100000;
+}
+
+/**
+ * Daily limit-up price: previous close × 1.10, taken DOWN to the
+ * tick grid (the exchange's convention — the limit price never
+ * exceeds the computed 10% bound). Computed in cents to avoid
+ * binary float drift.
+ */
+export function limitUpPrice(prevClose: number, kind: TickKind): number {
+  const raw = prevClose * 1.1;
+  const tickCents = Math.round(tickSizeFor(raw, kind) * 100);
+  const cents = Math.floor((raw * 100) / tickCents + 1e-9) * tickCents;
+  return cents / 100;
+}
+
+/** Daily limit-down price: previous close × 0.90, taken UP to the
+ *  tick grid (never below the computed −10% bound). */
+export function limitDownPrice(prevClose: number, kind: TickKind): number {
+  const raw = prevClose * 0.9;
+  const tickCents = Math.round(tickSizeFor(raw, kind) * 100);
+  const cents = Math.ceil((raw * 100) / tickCents - 1e-9) * tickCents;
+  return cents / 100;
+}
+
+// --- Trading calendar over a sorted session-date list ---------------
+
+/** True when `date` is one of the calendar's sessions. */
+export function isTradingDay(calendar: string[], date: string): boolean {
+  let lo = 0;
+  let hi = calendar.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const v = calendar[mid] ?? "";
+    if (v === date) return true;
+    if (v < date) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return false;
+}
+
+/** First session strictly after `date`, or null past the end. */
+export function nextTradingDay(calendar: string[], date: string): string | null {
+  let lo = 0;
+  let hi = calendar.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((calendar[mid] ?? "") <= date) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < calendar.length ? (calendar[lo] ?? null) : null;
+}
+
+/** Last session strictly before `date`, or null before the start. */
+export function prevTradingDay(calendar: string[], date: string): string | null {
+  let lo = 0;
+  let hi = calendar.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((calendar[mid] ?? "") < date) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 ? (calendar[lo - 1] ?? null) : null;
+}
+
+/** Number of sessions inside [from, to] (inclusive). */
+export function countTradingDays(
+  calendar: string[],
+  from: string,
+  to: string,
+): number {
+  let n = 0;
+  for (const d of calendar) {
+    if (d >= from && d <= to) n += 1;
+  }
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Portfolio simulation (Portfolio.from_signals equivalent)
+// ---------------------------------------------------------------------------
+
+export type SimOptions = {
+  /** Starting cash, NT$. */
+  initCash: number;
+  /** Shares per lot for stocks (1,000); 0 = fractional units (index). */
+  lotSize: number;
+  /** Fee rate applied to both sides (0.001425 = 0.1425%); 0 = paper. */
+  feeRate: number;
+  /** Phase-4 stop-loss: exit when a bar's low reaches entry price ×
+   *  (1 − stopLossPct/100). 0 / undefined = disabled. */
+  stopLossPct?: number;
+  /** Phase-4 take-profit: exit when a bar's high reaches entry price
+   *  × (1 + takeProfitPct/100). 0 / undefined = disabled. */
+  takeProfitPct?: number;
+  /** Trading rules: allow odd-lot buys (any whole number of shares,
+   *  floored — Taiwan has no fractional shares) instead of whole
+   *  lots. Default false — whole lots, as before. Only affects buys
+   *  when lotSize > 0 (the index already trades fractionally). */
+  allowOddLot?: boolean;
+  /** Trading rules: when set ("stock" / "etf"), execution prices are
+   *  taken to the legal tick grid and the ±10% daily price limit is
+   *  enforced on signal execution — a buy signal whose signal-day
+   *  close is at the limit-up price cannot fill the next session,
+   *  and a sell signal at the limit-down price cannot fill either;
+   *  both are recorded in SimResult.blocked instead of trading.
+   *  Null / undefined = no tick or limit rules (the index). */
+  tickKind?: TickKind | null;
+  /** Close of the bar immediately before bars[0], used only for the
+   *  price-limit check on a signal set at bar 0. */
+  firstPrevClose?: number;
+  /** Layer 2 (real mode): commission / slippage / partial-fill /
+   *  T+2 settlement models, zipline-style. Null / undefined = off,
+   *  and every simulator then behaves exactly as before (feeRate
+   *  path, no orders recorded). When set, feeRate is ignored — the
+   *  commission model replaces it. */
+  realMode?: RealModeOptions | null;
+};
+
+// ---------------------------------------------------------------------------
+// 3b. Layer 2 — real-mode cost & execution models (zipline-style:
+// Commission Model, VolumeShareSlippage, Order Management with
+// partial fills, cash settlement rules — loose by default, strict
+// T+2 optional). Everything in this section is inert unless
+// SimOptions.realMode is set.
+// ---------------------------------------------------------------------------
+
+export type RealModeOptions = {
+  /** Commission discount multiplier: 0.6 = 六折 (0.1425% × 0.6). */
+  feeDiscount: number;
+  /** Fixed slippage component, basis points (5 = 0.05%). */
+  slippageBps: number;
+  /** Volume-share cap: one order may fill at most this % of the
+   *  execution session's traded volume (2.5 = 2.5%). */
+  volumeLimitPct: number;
+  /** Settlement rule for sale proceeds. "loose" （寬鬆， the
+   *  default): proceeds are usable for buys immediately, matching
+   *  common Taiwan broker practice (the buy also settles T+2, so
+   *  the money arrives in time). "strict" （嚴格 T+2): proceeds
+   *  become usable only two sessions after the sale — the original
+   *  conservative rule, kept for comparison. Undefined = loose. */
+  settlementRule?: "loose" | "strict";
+};
+
+/** The effective settlement rule of a real-mode run (default loose). */
+export function settlementRuleOf(
+  cfg: RealModeOptions,
+): "loose" | "strict" {
+  return cfg.settlementRule === "strict" ? "strict" : "loose";
+}
+
+/** One order's lifecycle record (the real-mode order table). */
+export type SimOrder = {
+  /** Date of the bar whose close produced the signal (or the
+   *  scheduled purchase date for DCA / dividend reinvestment). */
+  signalDate: string;
+  /** Execution session; "" while the order is still pending (a
+   *  signal set on the window's last bar has no next session). */
+  date: string;
+  /** Basket strategies only: the member symbol. */
+  symbol: string | null;
+  side: "buy" | "sell";
+  status: "filled" | "partial" | "unfilled" | "pending";
+  orderedShares: number;
+  filledShares: number;
+  /** Reference price: the session open (or stop price), tick-aligned
+   *  — the layer-1 execution price before slippage. */
+  refPrice: number | null;
+  /** Actual execution price after slippage, tick-aligned. */
+  price: number | null;
+  /** filledShares × price. */
+  amount: number;
+  commission: number;
+  /** Sells only; 0 for buys. */
+  tax: number;
+  /** |price − refPrice| × filledShares, the slippage cost. */
+  slippageCost: number;
+  /** "" when filled; otherwise "limit_up" | "limit_down" |
+   *  "volume" | "cash_settlement" | "cash". */
+  reason: string;
+  /** Human-readable note (partial-fill / T+2 shrink explanations). */
+  note: string;
+};
+
+export type CostSummary = {
+  totalCommission: number;
+  totalTax: number;
+  totalSlippage: number;
+  totalCosts: number;
+  /** netProfit + totalCosts (the brief's identity: 淨報酬 =
+   *  毛報酬 − 全部成本）. */
+  grossProfit: number;
+  netProfit: number;
+  grossReturnPct: number;
+  netReturnPct: number;
+  /** totalCosts / grossProfit × 100; null when grossProfit ≤ 0. */
+  costSharePct: number | null;
+  /** Cash split at the window's end (under the loose settlement
+   *  rule everything is settled, so unsettledCashEnd is 0). */
+  settledCashEnd: number;
+  unsettledCashEnd: number;
+};
+
+function roundMoney(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+/** Transaction tax rate on sells, by the dashboard's own ETF/stock
+ *  classification: stocks 0.3%, ETFs (incl. bond ETFs) 0.1%, the
+ *  index itself is not a traded security → 0. */
+export function taxRateForKind(kind: TickKind | null): number {
+  return kind === "stock" ? 0.003 : kind === "etf" ? 0.001 : 0;
+}
+
+/** Commission model: 0.1425% × discount, minimum NT$20 per order. */
+export function realCommission(amount: number, discount: number): number {
+  if (!(amount > 0)) return 0;
+  return Math.max(20, roundMoney(amount * 0.001425 * discount));
+}
+
+/** Transaction tax on a sell fill (buys are never taxed). */
+export function realTax(amount: number, kind: TickKind | null): number {
+  const rate = taxRateForKind(kind);
+  if (!(amount > 0) || rate <= 0) return 0;
+  return roundMoney(amount * rate);
+}
+
+/**
+ * Slippage fraction for a fill (VolumeShareSlippage concept): the
+ * fixed basis points plus a volume-share impact that grows with the
+ * square of the fill's share of the session's volume — at a share
+ * equal to the volume cap the impact is +25 bps, capped at +500 bps.
+ * Without volume data (the index) only the fixed part applies.
+ */
+export function slippageFraction(
+  filledShares: number,
+  dayVolume: number | null | undefined,
+  cfg: RealModeOptions,
+): number {
+  let frac = Math.max(0, cfg.slippageBps) / 10000;
+  if (
+    dayVolume != null &&
+    Number.isFinite(dayVolume) &&
+    dayVolume > 0 &&
+    filledShares > 0
+  ) {
+    const share = filledShares / dayVolume;
+    const cap = Math.max(cfg.volumeLimitPct, 0.0001) / 100;
+    const impactBps = Math.min(500, 25 * (share / cap) * (share / cap));
+    frac += impactBps / 10000;
+  }
+  return frac;
+}
+
+export type FillResult = {
+  filled: number;
+  /** Execution price (slippage + tick applied). */
+  price: number;
+  /** Tick-aligned reference price before slippage. */
+  refPrice: number;
+  amount: number;
+  commission: number;
+  tax: number;
+  slippageCost: number;
+  volumeCapped: boolean;
+  cashCapped: boolean;
+  /** The volume cap in shares (Infinity when no volume data). */
+  volumeCapQty: number;
+};
+
+/**
+ * Computes one order's fill under the layer-2 models: volume-share
+ * cap (partial fill), slippage price, commission / tax, and — for
+ * buys — the available-cash cap. Pure arithmetic; the caller owns
+ * the cash book and records the order.
+ */
+export function computeFill(args: {
+  side: "buy" | "sell";
+  rawPrice: number;
+  desired: number;
+  dayVolume: number | null | undefined;
+  /** Buys only: cash available for buys — the settled bucket
+   *  (under the loose settlement rule that is all cash, since sale
+   *  proceeds settle immediately; under strict T+2 it excludes
+   *  proceeds still waiting to settle). */
+  settledCash: number;
+  lotSize: number;
+  allowOddLot: boolean;
+  tickKind: TickKind | null;
+  cfg: RealModeOptions;
+}): FillResult {
+  const { cfg, tickKind } = args;
+  const refPrice =
+    tickKind != null && Number.isFinite(args.rawPrice)
+      ? roundToTickPrice(args.rawPrice, tickKind)
+      : args.rawPrice;
+  const step =
+    args.lotSize > 0 && !args.allowOddLot
+      ? args.lotSize
+      : args.lotSize > 0
+        ? 1
+        : 0;
+  const quantize = (q: number): number =>
+    step > 0 ? Math.floor(q / step) * step : q;
+  const empty: FillResult = {
+    filled: 0,
+    price: refPrice,
+    refPrice,
+    amount: 0,
+    commission: 0,
+    tax: 0,
+    slippageCost: 0,
+    volumeCapped: false,
+    cashCapped: false,
+    volumeCapQty: Infinity,
+  };
+  if (
+    !Number.isFinite(args.rawPrice) ||
+    args.rawPrice <= 0 ||
+    !(args.desired > 0)
+  ) {
+    return empty;
+  }
+  let filled = quantize(args.desired);
+  let volumeCapQty = Infinity;
+  let volumeCapped = false;
+  const vol = args.dayVolume;
+  if (vol != null && Number.isFinite(vol) && vol > 0) {
+    volumeCapQty = quantize((vol * cfg.volumeLimitPct) / 100);
+    if (filled > volumeCapQty) {
+      filled = volumeCapQty;
+      volumeCapped = true;
+    }
+  }
+  const frac = slippageFraction(filled, vol, cfg);
+  const rawExec =
+    args.side === "buy"
+      ? args.rawPrice * (1 + frac)
+      : args.rawPrice * (1 - frac);
+  const price =
+    tickKind != null ? roundToTickPrice(rawExec, tickKind) : rawExec;
+  if (!(price > 0)) return { ...empty, price, refPrice };
+  let cashCapped = false;
+  if (args.side === "buy" && filled > 0) {
+    const afford = (q: number): boolean =>
+      q * price + realCommission(q * price, cfg.feeDiscount) <=
+      args.settledCash + 1e-9;
+    if (!afford(filled)) {
+      cashCapped = true;
+      const rate = 0.001425 * cfg.feeDiscount;
+      let q = Math.min(
+        filled,
+        args.settledCash / (price * (1 + rate)),
+        (args.settledCash - 20) / price,
+      );
+      q = quantize(Math.max(0, q));
+      // Final correction: at most a couple of granularity steps.
+      let guard = 0;
+      while (q > 0 && !afford(q) && guard < 4) {
+        q = step > 0 ? q - step : q * 0.999;
+        guard += 1;
+      }
+      if (q > 0 && !afford(q)) q = 0;
+      filled = q;
+    }
+  }
+  const amount = filled * price;
+  const commission =
+    filled > 0 ? realCommission(amount, cfg.feeDiscount) : 0;
+  const tax =
+    args.side === "sell" && filled > 0 ? realTax(amount, tickKind) : 0;
+  const slippageCost =
+    filled > 0
+      ? Math.max(
+          0,
+          (args.side === "buy" ? price - refPrice : refPrice - price) *
+            filled,
+        )
+      : 0;
+  return {
+    filled,
+    price,
+    refPrice,
+    amount,
+    commission,
+    tax,
+    slippageCost: roundMoney(slippageCost),
+    volumeCapped,
+    cashCapped,
+    volumeCapQty,
+  };
+}
+
+/**
+ * The real-mode cash book: settled vs unsettled cash, the order
+ * log, and running cost totals. Under the strict T+2 rule sale
+ * proceeds land in the unsettled queue and become available two
+ * sessions later; under the loose rule (default) they are settled
+ * — and therefore usable for buys — immediately, so the queue
+ * stays empty and settled == total throughout.
+ */
+export class OrderBook {
+  settled: number;
+  readonly settlementRule: "loose" | "strict";
+  private queue: Array<{ bar: number; amount: number }> = [];
+  orders: SimOrder[] = [];
+  totalCommission = 0;
+  totalTax = 0;
+  totalSlippage = 0;
+
+  constructor(
+    initCash: number,
+    settlementRule: "loose" | "strict" = "loose",
+  ) {
+    this.settled = initCash;
+    this.settlementRule = settlementRule;
+  }
+
+  /** Moves matured sale proceeds into settled cash at bar `bar`. */
+  settle(bar: number): void {
+    if (this.queue.length === 0) return;
+    const keep: Array<{ bar: number; amount: number }> = [];
+    for (const q of this.queue) {
+      if (q.bar <= bar) this.settled += q.amount;
+      else keep.push(q);
+    }
+    this.queue = keep;
+  }
+
+  unsettled(): number {
+    return this.queue.reduce((s, q) => s + q.amount, 0);
+  }
+
+  total(): number {
+    return this.settled + this.unsettled();
+  }
+
+  /** Sale proceeds: under the loose rule they are usable for buys
+   *  immediately (settled at once); under strict T+2 they settle
+   *  two sessions after the sale bar. */
+  creditSale(bar: number, amount: number): void {
+    if (!(amount > 0)) return;
+    if (this.settlementRule === "loose") this.settled += amount;
+    else this.queue.push({ bar: bar + 2, amount });
+  }
+
+  record(order: SimOrder): void {
+    this.orders.push(order);
+    this.totalCommission += order.commission;
+    this.totalTax += order.tax;
+    this.totalSlippage += order.slippageCost;
+  }
+
+  costs(initCash: number, endValue: number): CostSummary {
+    const totalCosts =
+      this.totalCommission + this.totalTax + this.totalSlippage;
+    const netProfit = endValue - initCash;
+    const grossProfit = netProfit + totalCosts;
+    return {
+      totalCommission: roundMoney(this.totalCommission),
+      totalTax: roundMoney(this.totalTax),
+      totalSlippage: roundMoney(this.totalSlippage),
+      totalCosts: roundMoney(totalCosts),
+      grossProfit: roundMoney(grossProfit),
+      netProfit: roundMoney(netProfit),
+      grossReturnPct: initCash > 0 ? (grossProfit / initCash) * 100 : 0,
+      netReturnPct: initCash > 0 ? (netProfit / initCash) * 100 : 0,
+      costSharePct:
+        grossProfit > 0 ? (totalCosts / grossProfit) * 100 : null,
+      settledCashEnd: roundMoney(this.settled),
+      unsettledCashEnd: roundMoney(this.unsettled()),
+    };
+  }
+}
+
+/** Chinese explanation for a partial / unfilled order, composed from
+ *  the fill outcome. */
+export function fillNote(args: {
+  side: "buy" | "sell";
+  desired: number;
+  fill: FillResult;
+  dayVolume: number | null | undefined;
+  cfg: RealModeOptions;
+}): { reason: string; note: string } {
+  const { fill, cfg } = args;
+  const volText =
+    args.dayVolume != null && Number.isFinite(args.dayVolume)
+      ? `當日成交量 ${Math.round(args.dayVolume).toLocaleString("en-US")} 股`
+      : "當日成交量待更新";
+  const strict = settlementRuleOf(cfg) === "strict";
+  if (fill.filled <= 0) {
+    if (fill.volumeCapped || fill.volumeCapQty <= 0) {
+      return {
+        reason: "volume",
+        note: `成交量佔比上限 ${cfg.volumeLimitPct}%：${volText}，上限內可成交股數為 0，本筆未成交`,
+      };
+    }
+    if (args.side === "buy") {
+      // The cash_settlement reason exists only under strict T+2;
+      // under the loose rule a cash-short buy is plain cash.
+      return strict
+        ? {
+            reason: "cash_settlement",
+            note: "已交割現金不足（賣出款項 T+2 尚未交割或現金不足），本筆未成交",
+          }
+        : { reason: "cash", note: "可用現金不足，本筆未成交" };
+    }
+    return { reason: "cash", note: "本筆未成交" };
+  }
+  if (fill.filled < args.desired) {
+    const parts: string[] = [];
+    if (fill.volumeCapped) {
+      parts.push(
+        `成交量佔比上限 ${cfg.volumeLimitPct}%（${volText}），只成交上限內股數，其餘未成交部分於當日收盤後取消`,
+      );
+    }
+    if (fill.cashCapped) {
+      parts.push(
+        strict
+          ? "已交割現金不足（賣出款項 T+2 尚未交割），依可用資金縮小買進股數"
+          : "可用現金不足，依可用資金縮小買進股數",
+      );
+    }
+    return {
+      reason: fill.volumeCapped
+        ? "volume"
+        : strict
+          ? "cash_settlement"
+          : "cash",
+      note: parts.join("；"),
+    };
+  }
+  return { reason: "", note: "" };
+}
+
+/** A signal that the price-limit rule kept from executing. */
+export type BlockedSignal = {
+  /** Date of the bar whose close produced the signal. */
+  signalDate: string;
+  /** Session the order would have executed at (the next session). */
+  executeDate: string;
+  side: "buy" | "sell";
+  /** "limit_up" for an unfilled buy, "limit_down" for a sell. */
+  reason: "limit_up" | "limit_down";
+  /** The signal day's limit price (tick-aligned). */
+  limitPrice: number;
+  /** The signal day's close (equal to the limit price). */
+  signalClose: number;
+};
+
+export type SimTrade = {
+  entryIndex: number;
+  entryDate: string;
+  entryPrice: number;
+  exitIndex: number | null;
+  exitDate: string | null;
+  exitPrice: number | null;
+  shares: number;
+  /** Realized P/L for closed trades; marked at the final close for
+   *  a still-open trade (flagged by `open`). */
+  pnl: number | null;
+  returnPct: number | null;
+  open: boolean;
+  /** Basket strategies only: the symbol this trade belongs to. */
+  symbol?: string;
+  /** "stop_loss" / "take_profit" when a phase-4 stop rule closed
+   *  the trade; null for ordinary signal exits. */
+  exitReason?: "stop_loss" | "take_profit" | null;
+};
+
+export type SimResult = {
+  trades: SimTrade[];
+  /** End-of-day equity (cash + shares × close) per bar. */
+  equity: Float64Array;
+  endCash: number;
+  endShares: number;
+  /** Signals the price-limit rule kept from executing (empty unless
+   *  SimOptions.tickKind was set). */
+  blocked: BlockedSignal[];
+  /** Layer 2: the order log (empty unless real mode was on). */
+  orders: SimOrder[];
+  /** Layer 2: the cost summary (null unless real mode was on). */
+  costs: CostSummary | null;
+};
+
+/**
+ * Real-mode twin of simulateFromSignals: same signals, same layer-1
+ * rules (next-open execution, tick grid, ±10% limits, lot sizing),
+ * but every execution goes through the layer-2 order machinery —
+ * commission model, volume-share slippage, partial fills, and the
+ * settlement rule (loose: sale proceeds fund buys immediately;
+ * strict T+2: buys are sized by settled cash only and proceeds
+ * settle two sessions later). Trades are recorded per sell fill, so
+ * a partially sold position produces one closed record per fill
+ * plus a residual open record.
+ */
+function simulateFromSignalsReal(
+  bars: Bars,
+  entries: Uint8Array,
+  exits: Uint8Array,
+  opts: SimOptions,
+): SimResult {
+  const cfg = opts.realMode as RealModeOptions;
+  const n = bars.dates.length;
+  const equity = new Float64Array(n);
+  const trades: SimTrade[] = [];
+  const blocked: BlockedSignal[] = [];
+  const book = new OrderBook(opts.initCash, settlementRuleOf(cfg));
+  const tickKind = opts.tickKind ?? null;
+  let shares = 0;
+  // Open-position cost basis (entry fills incl. commission).
+  let posEntryIndex = -1;
+  let posEntryDate = "";
+  let posEntryPrice = 0; // effective per-share cost incl. commission
+  let posTotalCost = 0;
+  let posShares = 0;
+
+  const limitBlock = (
+    j: number,
+    side: "buy" | "sell",
+  ): BlockedSignal | null => {
+    if (tickKind == null) return null;
+    const prevClose =
+      j > 0 ? (bars.close[j - 1] ?? NaN) : (opts.firstPrevClose ?? NaN);
+    const sigClose = bars.close[j] ?? NaN;
+    if (
+      !Number.isFinite(prevClose) ||
+      prevClose <= 0 ||
+      !Number.isFinite(sigClose)
+    ) {
+      return null;
+    }
+    if (side === "buy") {
+      const limit = limitUpPrice(prevClose, tickKind);
+      if (sigClose >= limit - 1e-9) {
+        return {
+          signalDate: bars.dates[j] ?? "",
+          executeDate: bars.dates[j + 1] ?? "",
+          side,
+          reason: "limit_up",
+          limitPrice: limit,
+          signalClose: sigClose,
+        };
+      }
+    } else {
+      const limit = limitDownPrice(prevClose, tickKind);
+      if (sigClose <= limit + 1e-9) {
+        return {
+          signalDate: bars.dates[j] ?? "",
+          executeDate: bars.dates[j + 1] ?? "",
+          side,
+          reason: "limit_down",
+          limitPrice: limit,
+          signalClose: sigClose,
+        };
+      }
+    }
+    return null;
+  };
+
+  const desiredBuyQty = (refPrice: number): number => {
+    const total = book.total();
+    if (!(refPrice > 0) || total <= 0) return 0;
+    return opts.lotSize > 0 && !opts.allowOddLot
+      ? Math.floor(total / refPrice / opts.lotSize) * opts.lotSize
+      : opts.lotSize > 0
+        ? Math.floor(total / refPrice)
+        : total / refPrice;
+  };
+
+  const execBuy = (i: number, signalIdx: number): void => {
+    const rawOpen = bars.open[i] ?? NaN;
+    const signalDate = bars.dates[signalIdx] ?? "";
+    const date = bars.dates[i] ?? "";
+    const block = limitBlock(signalIdx, "buy");
+    const refGuess =
+      tickKind != null && Number.isFinite(rawOpen)
+        ? roundToTickPrice(rawOpen, tickKind)
+        : rawOpen;
+    const desired = desiredBuyQty(refGuess);
+    if (block) {
+      blocked.push(block);
+      book.record({
+        signalDate,
+        date,
+        symbol: null,
+        side: "buy",
+        status: "unfilled",
+        orderedShares: desired,
+        filledShares: 0,
+        refPrice: Number.isFinite(refGuess) ? refGuess : null,
+        price: null,
+        amount: 0,
+        commission: 0,
+        tax: 0,
+        slippageCost: 0,
+        reason: "limit_up",
+        note: `訊號日收盤達漲停價 ${block.limitPrice}，次一交易日買進未成交`,
+      });
+      return;
+    }
+    if (!Number.isFinite(rawOpen) || rawOpen <= 0) return;
+    const dayVolume = bars.volume?.[i];
+    const fill = computeFill({
+      side: "buy",
+      rawPrice: rawOpen,
+      desired,
+      dayVolume,
+      settledCash: book.settled,
+      lotSize: opts.lotSize,
+      allowOddLot: opts.allowOddLot ?? false,
+      tickKind,
+      cfg,
+    });
+    const { reason, note } = fillNote({
+      side: "buy",
+      desired,
+      fill,
+      dayVolume,
+      cfg,
+    });
+    book.record({
+      signalDate,
+      date,
+      symbol: null,
+      side: "buy",
+      status:
+        fill.filled <= 0
+          ? "unfilled"
+          : fill.filled < desired
+            ? "partial"
+            : "filled",
+      orderedShares: desired,
+      filledShares: fill.filled,
+      refPrice: fill.refPrice,
+      price: fill.filled > 0 ? fill.price : null,
+      amount: fill.amount,
+      commission: fill.commission,
+      tax: 0,
+      slippageCost: fill.slippageCost,
+      reason,
+      note,
+    });
+    if (fill.filled <= 0) return;
+    book.settled -= fill.amount + fill.commission;
+    shares = fill.filled;
+    posEntryIndex = i;
+    posEntryDate = date;
+    posTotalCost = fill.amount + fill.commission;
+    posShares = fill.filled;
+    posEntryPrice = posShares > 0 ? posTotalCost / posShares : fill.price;
+  };
+
+  const execSell = (
+    i: number,
+    signalIdx: number,
+    rawPrice: number,
+    stopReason: "stop_loss" | "take_profit" | null,
+  ): void => {
+    if (shares <= 0) return;
+    const signalDate =
+      stopReason != null
+        ? (bars.dates[i] ?? "")
+        : (bars.dates[signalIdx] ?? "");
+    const date = bars.dates[i] ?? "";
+    const desired = shares;
+    if (stopReason == null) {
+      const block = limitBlock(signalIdx, "sell");
+      if (block) {
+        blocked.push(block);
+        book.record({
+          signalDate,
+          date,
+          symbol: null,
+          side: "sell",
+          status: "unfilled",
+          orderedShares: desired,
+          filledShares: 0,
+          refPrice:
+            tickKind != null && Number.isFinite(rawPrice)
+              ? roundToTickPrice(rawPrice, tickKind)
+              : Number.isFinite(rawPrice)
+                ? rawPrice
+                : null,
+          price: null,
+          amount: 0,
+          commission: 0,
+          tax: 0,
+          slippageCost: 0,
+          reason: "limit_down",
+          note: `訊號日收盤達跌停價 ${block.limitPrice}，次一交易日賣出未成交`,
+        });
+        return;
+      }
+    }
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+    const dayVolume = bars.volume?.[i];
+    const fill = computeFill({
+      side: "sell",
+      rawPrice,
+      desired,
+      dayVolume,
+      settledCash: book.settled,
+      lotSize: opts.lotSize,
+      allowOddLot: opts.allowOddLot ?? false,
+      tickKind,
+      cfg,
+    });
+    const base = fillNote({ side: "sell", desired, fill, dayVolume, cfg });
+    const note =
+      stopReason != null
+        ? `${stopReason === "stop_loss" ? "停損" : "停利"}觸發${base.note ? `；${base.note}` : ""}`
+        : base.note;
+    book.record({
+      signalDate,
+      date,
+      symbol: null,
+      side: "sell",
+      status:
+        fill.filled <= 0
+          ? "unfilled"
+          : fill.filled < desired
+            ? "partial"
+            : "filled",
+      orderedShares: desired,
+      filledShares: fill.filled,
+      refPrice: fill.refPrice,
+      price: fill.filled > 0 ? fill.price : null,
+      amount: fill.amount,
+      commission: fill.commission,
+      tax: fill.tax,
+      slippageCost: fill.slippageCost,
+      reason: base.reason,
+      note,
+    });
+    if (fill.filled <= 0) return;
+    const net = fill.amount - fill.commission - fill.tax;
+    book.creditSale(i, net);
+    const costPortion =
+      posShares > 0 ? posTotalCost * (fill.filled / posShares) : 0;
+    trades.push({
+      entryIndex: posEntryIndex,
+      entryDate: posEntryDate,
+      entryPrice: posEntryPrice,
+      exitIndex: i,
+      exitDate: date,
+      exitPrice: fill.price,
+      shares: fill.filled,
+      pnl: net - costPortion,
+      returnPct: costPortion > 0 ? ((net - costPortion) / costPortion) * 100 : null,
+      open: false,
+      exitReason: stopReason,
+    });
+    shares -= fill.filled;
+    posTotalCost -= costPortion;
+    posShares -= fill.filled;
+    if (shares <= 0) {
+      shares = 0;
+      posShares = 0;
+      posTotalCost = 0;
+    }
+  };
+
+  const stopLossPct = opts.stopLossPct ?? 0;
+  const takeProfitPct = opts.takeProfitPct ?? 0;
+
+  for (let i = 0; i < n; i++) {
+    book.settle(i);
+    if (i > 0) {
+      if (shares > 0 && exits[i - 1] === 1) {
+        execSell(i, i - 1, bars.open[i] ?? NaN, null);
+      } else if (shares === 0 && entries[i - 1] === 1) {
+        execBuy(i, i - 1);
+      }
+    }
+    // Stop-loss / take-profit overlay, same intraday rule as the
+    // base simulator; the exit goes through the order machinery.
+    if (shares > 0 && (stopLossPct > 0 || takeProfitPct > 0)) {
+      const entry = posEntryPrice;
+      const op = bars.open[i] ?? NaN;
+      const hi = bars.high[i] ?? NaN;
+      const lo = bars.low[i] ?? NaN;
+      let exitPrice: number | null = null;
+      let reason: "stop_loss" | "take_profit" | null = null;
+      if (stopLossPct > 0 && Number.isFinite(lo)) {
+        const stopPrice = entry * (1 - stopLossPct / 100);
+        if (lo <= stopPrice) {
+          exitPrice = Number.isFinite(op) ? Math.min(op, stopPrice) : stopPrice;
+          reason = "stop_loss";
+        }
+      }
+      if (exitPrice == null && takeProfitPct > 0 && Number.isFinite(hi)) {
+        const takePrice = entry * (1 + takeProfitPct / 100);
+        if (hi >= takePrice) {
+          exitPrice = Number.isFinite(op) ? Math.max(op, takePrice) : takePrice;
+          reason = "take_profit";
+        }
+      }
+      if (exitPrice != null && reason != null) {
+        execSell(i, i, exitPrice, reason);
+      }
+    }
+    equity[i] = book.total() + shares * (bars.close[i] ?? 0);
+  }
+
+  // A signal set on the last bar never gets a next session: the
+  // order stays pending.
+  if (n > 0) {
+    const j = n - 1;
+    if (shares === 0 && entries[j] === 1) {
+      const lastClose = bars.close[j] ?? NaN;
+      const ref =
+        tickKind != null && Number.isFinite(lastClose)
+          ? roundToTickPrice(lastClose, tickKind)
+          : lastClose;
+      book.record({
+        signalDate: bars.dates[j] ?? "",
+        date: "",
+        symbol: null,
+        side: "buy",
+        status: "pending",
+        orderedShares: desiredBuyQty(ref),
+        filledShares: 0,
+        refPrice: Number.isFinite(ref) ? ref : null,
+        price: null,
+        amount: 0,
+        commission: 0,
+        tax: 0,
+        slippageCost: 0,
+        reason: "",
+        note: "訊號於區間最後一個交易日收盤產生，尚待次一交易日執行",
+      });
+    } else if (shares > 0 && exits[j] === 1) {
+      book.record({
+        signalDate: bars.dates[j] ?? "",
+        date: "",
+        symbol: null,
+        side: "sell",
+        status: "pending",
+        orderedShares: shares,
+        filledShares: 0,
+        refPrice: null,
+        price: null,
+        amount: 0,
+        commission: 0,
+        tax: 0,
+        slippageCost: 0,
+        reason: "",
+        note: "訊號於區間最後一個交易日收盤產生，尚待次一交易日執行",
+      });
+    }
+  }
+
+  if (shares > 0 && posShares > 0) {
+    const lastClose = bars.close[n - 1] ?? 0;
+    const markValue = shares * lastClose;
+    trades.push({
+      entryIndex: posEntryIndex,
+      entryDate: posEntryDate,
+      entryPrice: posEntryPrice,
+      exitIndex: null,
+      exitDate: null,
+      exitPrice: null,
+      shares,
+      pnl: markValue - posTotalCost,
+      returnPct:
+        posTotalCost > 0
+          ? ((markValue - posTotalCost) / posTotalCost) * 100
+          : null,
+      open: true,
+    });
+  }
+
+  const endValue = n > 0 ? (equity[n - 1] ?? opts.initCash) : opts.initCash;
+  return {
+    trades,
+    equity,
+    endCash: book.total(),
+    endShares: shares,
+    blocked,
+    orders: book.orders,
+    costs: book.costs(opts.initCash, endValue),
+  };
+}
+
+/**
+ * Simulates a long-only, all-in/all-out portfolio from entry/exit
+ * signal columns. A signal set at the close of bar i executes at the
+ * open of bar i+1 — signals never trade on their own bar's prices.
+ */
+export function simulateFromSignals(
+  bars: Bars,
+  entries: Uint8Array,
+  exits: Uint8Array,
+  opts: SimOptions,
+): SimResult {
+  if (opts.realMode) return simulateFromSignalsReal(bars, entries, exits, opts);
+  const n = bars.dates.length;
+  const equity = new Float64Array(n);
+  const trades: SimTrade[] = [];
+  const blocked: BlockedSignal[] = [];
+  let cash = opts.initCash;
+  let shares = 0;
+  let openTrade: SimTrade | null = null;
+
+  const tickKind = opts.tickKind ?? null;
+  const execPrice = (raw: number): number =>
+    tickKind != null && Number.isFinite(raw)
+      ? roundToTickPrice(raw, tickKind)
+      : raw;
+
+  const buyAll = (i: number): void => {
+    const price = execPrice(bars.open[i] ?? NaN);
+    if (!Number.isFinite(price) || price <= 0 || cash <= 0) return;
+    const costPerShare = price * (1 + opts.feeRate);
+    const qty =
+      opts.lotSize > 0 && !opts.allowOddLot
+        ? Math.floor(cash / costPerShare / opts.lotSize) * opts.lotSize
+        : opts.lotSize > 0
+          ? Math.floor(cash / costPerShare)
+          : cash / costPerShare;
+    if (qty <= 0) return;
+    cash -= qty * costPerShare;
+    if (Math.abs(cash) < 0.01) cash = 0;
+    shares = qty;
+    openTrade = {
+      entryIndex: i,
+      entryDate: bars.dates[i] ?? "",
+      entryPrice: price,
+      exitIndex: null,
+      exitDate: null,
+      exitPrice: null,
+      shares: qty,
+      pnl: null,
+      returnPct: null,
+      open: true,
+    };
+    trades.push(openTrade);
+  };
+
+  const sellAll = (i: number): void => {
+    const price = execPrice(bars.open[i] ?? NaN);
+    if (!Number.isFinite(price) || price <= 0 || shares <= 0 || !openTrade) {
+      return;
+    }
+    closeAt(i, price, null);
+  };
+
+  const closeAt = (
+    i: number,
+    price: number,
+    reason: "stop_loss" | "take_profit" | null,
+  ): void => {
+    if (!openTrade) return;
+    const proceeds = shares * price * (1 - opts.feeRate);
+    const cost = openTrade.shares * openTrade.entryPrice * (1 + opts.feeRate);
+    openTrade.exitIndex = i;
+    openTrade.exitDate = bars.dates[i] ?? "";
+    openTrade.exitPrice = price;
+    openTrade.pnl = proceeds - cost;
+    openTrade.returnPct =
+      cost > 0 ? ((proceeds - cost) / cost) * 100 : null;
+    openTrade.open = false;
+    openTrade.exitReason = reason;
+    cash += proceeds;
+    shares = 0;
+    openTrade = null;
+  };
+
+  const stopLossPct = opts.stopLossPct ?? 0;
+  const takeProfitPct = opts.takeProfitPct ?? 0;
+
+  // Price-limit check for a signal set at bar j (executing at bar
+  // j+1): the signal day's close is compared with that day's limit
+  // price, computed from the previous session's close (for bar 0,
+  // the caller-supplied close of the bar before the window).
+  const limitBlock = (
+    j: number,
+    side: "buy" | "sell",
+  ): BlockedSignal | null => {
+    if (tickKind == null) return null;
+    const prevClose =
+      j > 0 ? (bars.close[j - 1] ?? NaN) : (opts.firstPrevClose ?? NaN);
+    const sigClose = bars.close[j] ?? NaN;
+    if (
+      !Number.isFinite(prevClose) ||
+      prevClose <= 0 ||
+      !Number.isFinite(sigClose)
+    ) {
+      return null;
+    }
+    if (side === "buy") {
+      const limit = limitUpPrice(prevClose, tickKind);
+      if (sigClose >= limit - 1e-9) {
+        return {
+          signalDate: bars.dates[j] ?? "",
+          executeDate: bars.dates[j + 1] ?? "",
+          side,
+          reason: "limit_up",
+          limitPrice: limit,
+          signalClose: sigClose,
+        };
+      }
+    } else {
+      const limit = limitDownPrice(prevClose, tickKind);
+      if (sigClose <= limit + 1e-9) {
+        return {
+          signalDate: bars.dates[j] ?? "",
+          executeDate: bars.dates[j + 1] ?? "",
+          side,
+          reason: "limit_down",
+          limitPrice: limit,
+          signalClose: sigClose,
+        };
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < n; i++) {
+    if (i > 0) {
+      if (shares > 0 && exits[i - 1] === 1) {
+        const block = limitBlock(i - 1, "sell");
+        if (block) blocked.push(block);
+        else sellAll(i);
+      } else if (shares === 0 && entries[i - 1] === 1) {
+        const block = limitBlock(i - 1, "buy");
+        if (block) blocked.push(block);
+        else buyAll(i);
+      }
+    }
+    // Stop-loss / take-profit (phase 4): evaluated on bar i's own
+    // range against the entry price, executed at the stop / take
+    // price — or at the open when the bar gaps straight past it.
+    // When both levels are inside one bar's range the stop-loss
+    // wins (the conservative reading). This is the one deliberate
+    // exception to next-open execution: a stop is an intraday rule.
+    // (The open trade is read back through the trades array, like
+    // the mark-to-market below: `openTrade` is mutated inside the
+    // buy/sell closures, which TS cannot track.)
+    const openNow = trades[trades.length - 1];
+    if (
+      shares > 0 &&
+      openNow &&
+      openNow.open &&
+      (stopLossPct > 0 || takeProfitPct > 0)
+    ) {
+      const entry = openNow.entryPrice;
+      const op = bars.open[i] ?? NaN;
+      const hi = bars.high[i] ?? NaN;
+      const lo = bars.low[i] ?? NaN;
+      let exitPrice: number | null = null;
+      let reason: "stop_loss" | "take_profit" | null = null;
+      if (stopLossPct > 0 && Number.isFinite(lo)) {
+        const stopPrice = entry * (1 - stopLossPct / 100);
+        if (lo <= stopPrice) {
+          exitPrice = Number.isFinite(op) ? Math.min(op, stopPrice) : stopPrice;
+          reason = "stop_loss";
+        }
+      }
+      if (exitPrice == null && takeProfitPct > 0 && Number.isFinite(hi)) {
+        const takePrice = entry * (1 + takeProfitPct / 100);
+        if (hi >= takePrice) {
+          exitPrice = Number.isFinite(op) ? Math.max(op, takePrice) : takePrice;
+          reason = "take_profit";
+        }
+      }
+      if (exitPrice != null && reason != null) closeAt(i, exitPrice, reason);
+    }
+    equity[i] = cash + shares * (bars.close[i] ?? 0);
+  }
+
+  // Mark a still-open trade at the final close (unrealized; the
+  // stats layer excludes open trades from win-rate etc.). Read it
+  // back through the trades array: `openTrade` itself is mutated
+  // inside the buy/sell closures, which TS cannot track.
+  const lastTrade = trades[trades.length - 1];
+  if (lastTrade && lastTrade.open) {
+    const lastClose = bars.close[n - 1] ?? 0;
+    const markValue = lastTrade.shares * lastClose * (1 - opts.feeRate);
+    const cost = lastTrade.shares * lastTrade.entryPrice * (1 + opts.feeRate);
+    lastTrade.pnl = markValue - cost;
+    lastTrade.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
+  }
+
+  return {
+    trades,
+    equity,
+    endCash: cash,
+    endShares: shares,
+    blocked,
+    orders: [],
+    costs: null,
+  };
+}
+
+/** Real-mode buy-and-hold: the single opening purchase goes
+ *  through the order machinery (commission, slippage, volume cap,
+ *  settled-cash sizing); the position is then held to the end. */
+function simulateBuyHoldReal(bars: Bars, opts: SimOptions): SimResult {
+  const cfg = opts.realMode as RealModeOptions;
+  const n = bars.dates.length;
+  const equity = new Float64Array(n).fill(opts.initCash);
+  const book = new OrderBook(opts.initCash, settlementRuleOf(cfg));
+  const tickKind = opts.tickKind ?? null;
+  if (n === 0) {
+    return {
+      trades: [],
+      equity,
+      endCash: opts.initCash,
+      endShares: 0,
+      blocked: [],
+      orders: [],
+      costs: book.costs(opts.initCash, opts.initCash),
+    };
+  }
+  const rawOpen = bars.open[0] ?? NaN;
+  let shares = 0;
+  let entryCost = 0;
+  let trade: SimTrade | null = null;
+  if (Number.isFinite(rawOpen) && rawOpen > 0) {
+    const ref =
+      tickKind != null ? roundToTickPrice(rawOpen, tickKind) : rawOpen;
+    const desired =
+      opts.lotSize > 0 && !opts.allowOddLot
+        ? Math.floor(opts.initCash / ref / opts.lotSize) * opts.lotSize
+        : opts.lotSize > 0
+          ? Math.floor(opts.initCash / ref)
+          : opts.initCash / ref;
+    const dayVolume = bars.volume?.[0];
+    const fill = computeFill({
+      side: "buy",
+      rawPrice: rawOpen,
+      desired,
+      dayVolume,
+      settledCash: book.settled,
+      lotSize: opts.lotSize,
+      allowOddLot: opts.allowOddLot ?? false,
+      tickKind,
+      cfg,
+    });
+    const { reason, note } = fillNote({
+      side: "buy",
+      desired,
+      fill,
+      dayVolume,
+      cfg,
+    });
+    book.record({
+      signalDate: bars.dates[0] ?? "",
+      date: bars.dates[0] ?? "",
+      symbol: null,
+      side: "buy",
+      status:
+        fill.filled <= 0
+          ? "unfilled"
+          : fill.filled < desired
+            ? "partial"
+            : "filled",
+      orderedShares: desired,
+      filledShares: fill.filled,
+      refPrice: fill.refPrice,
+      price: fill.filled > 0 ? fill.price : null,
+      amount: fill.amount,
+      commission: fill.commission,
+      tax: 0,
+      slippageCost: fill.slippageCost,
+      reason,
+      note,
+    });
+    if (fill.filled > 0) {
+      book.settled -= fill.amount + fill.commission;
+      shares = fill.filled;
+      entryCost = fill.amount + fill.commission;
+      trade = {
+        entryIndex: 0,
+        entryDate: bars.dates[0] ?? "",
+        entryPrice: fill.price,
+        exitIndex: null,
+        exitDate: null,
+        exitPrice: null,
+        shares,
+        pnl: null,
+        returnPct: null,
+        open: true,
+      };
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    equity[i] = book.total() + shares * (bars.close[i] ?? 0);
+  }
+  if (trade) {
+    const lastClose = bars.close[n - 1] ?? 0;
+    const markValue = trade.shares * lastClose;
+    trade.pnl = markValue - entryCost;
+    trade.returnPct =
+      entryCost > 0 ? ((markValue - entryCost) / entryCost) * 100 : null;
+  }
+  const endValue = equity[n - 1] ?? opts.initCash;
+  return {
+    trades: trade ? [trade] : [],
+    equity,
+    endCash: book.total(),
+    endShares: shares,
+    blocked: [],
+    orders: book.orders,
+    costs: book.costs(opts.initCash, endValue),
+  };
+}
+
+/** Buy at the first bar's open with all cash and hold to the end. */
+export function simulateBuyHold(bars: Bars, opts: SimOptions): SimResult {
+  if (opts.realMode) return simulateBuyHoldReal(bars, opts);
+  const n = bars.dates.length;
+  const flat: SimResult = {
+    trades: [],
+    equity: new Float64Array(n).fill(opts.initCash),
+    endCash: opts.initCash,
+    endShares: 0,
+    blocked: [],
+    orders: [],
+    costs: null,
+  };
+  // simulateFromSignals cannot execute on bar 0 (there is no prior
+  // close inside the window), so the buy-and-hold purchase at the
+  // first bar's open is done directly here.
+  const rawPrice = bars.open[0] ?? NaN;
+  const price =
+    opts.tickKind != null && Number.isFinite(rawPrice)
+      ? roundToTickPrice(rawPrice, opts.tickKind)
+      : rawPrice;
+  if (n === 0 || !Number.isFinite(price) || price <= 0) return flat;
+  const costPerShare = price * (1 + opts.feeRate);
+  const qty =
+    opts.lotSize > 0 && !opts.allowOddLot
+      ? Math.floor(opts.initCash / costPerShare / opts.lotSize) *
+        opts.lotSize
+      : opts.lotSize > 0
+        ? Math.floor(opts.initCash / costPerShare)
+        : opts.initCash / costPerShare;
+  if (qty <= 0) return flat;
+  let cash = opts.initCash - qty * costPerShare;
+  if (Math.abs(cash) < 0.01) cash = 0;
+  const equity = new Float64Array(n);
+  for (let i = 0; i < n; i++) equity[i] = cash + qty * (bars.close[i] ?? 0);
+  const lastClose = bars.close[n - 1] ?? 0;
+  const markValue = qty * lastClose * (1 - opts.feeRate);
+  const cost = qty * costPerShare;
+  const trade: SimTrade = {
+    entryIndex: 0,
+    entryDate: bars.dates[0] ?? "",
+    entryPrice: price,
+    exitIndex: null,
+    exitDate: null,
+    exitPrice: null,
+    shares: qty,
+    pnl: markValue - cost,
+    returnPct: cost > 0 ? ((markValue - cost) / cost) * 100 : null,
+    open: true,
+  };
+  return {
+    trades: [trade],
+    equity,
+    endCash: cash,
+    endShares: qty,
+    blocked: [],
+    orders: [],
+    costs: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Phase-4 simulators: scheduled purchases (DCA), dividend reinvestment,
+// and multi-asset portfolios (ETF rotation / fixed-weight rebalancing).
+// These are Portfolio.from_orders equivalents: instead of signal
+// columns they execute a schedule of dated orders. Buys that model
+// real-world scheduled investing （定期定額 / 配息再投入） use odd
+// lots in WHOLE shares (Taiwan has no fractional shares; the
+// unspent remainder stays in cash) — only the index uses fractional
+// units — while rotation / rebalance keep the whole-lot rule.
+// ---------------------------------------------------------------------------
+
+export type DcaResult = SimResult & {
+  /** Total cash actually spent on scheduled purchases. */
+  totalInvested: number;
+  purchaseCount: number;
+};
+
+function isoWeekKey(iso: string): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(d.getTime())) return iso.slice(0, 7);
+  // Thursday-based ISO week number.
+  const day = (d.getUTCDay() + 6) % 7;
+  d.setUTCDate(d.getUTCDate() - day + 3);
+  const firstThursday = new Date(Date.UTC(d.getUTCFullYear(), 0, 4));
+  const fday = (firstThursday.getUTCDay() + 6) % 7;
+  firstThursday.setUTCDate(firstThursday.getUTCDate() - fday + 3);
+  const week =
+    1 + Math.round((d.getTime() - firstThursday.getTime()) / (7 * 86_400_000));
+  return `${d.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+
+/**
+ * Dollar-cost averaging: a fixed NT$ amount is invested at the open
+ * of the first session of every month (or ISO week), drawn from the
+ * starting cash; purchases are never sold. Each purchase is recorded
+ * as an open trade, marked at the final close like the other
+ * simulators' open trades.
+ */
+export function simulateDca(
+  bars: Bars,
+  opts: SimOptions & { amount: number; freq: "monthly" | "weekly" },
+): DcaResult {
+  const n = bars.dates.length;
+  const equity = new Float64Array(n);
+  const trades: SimTrade[] = [];
+  const tradeCommissions: number[] = [];
+  const cfg = opts.realMode ?? null;
+  const book = cfg
+    ? new OrderBook(opts.initCash, settlementRuleOf(cfg))
+    : null;
+  const tickKind = opts.tickKind ?? null;
+  let cash = opts.initCash;
+  let shares = 0;
+  let totalInvested = 0;
+  let lastKey = "";
+  for (let i = 0; i < n; i++) {
+    const date = bars.dates[i] ?? "";
+    const key =
+      opts.freq === "weekly" ? isoWeekKey(date) : date.slice(0, 7);
+    if (key !== lastKey) {
+      lastKey = key;
+      const price = bars.open[i] ?? NaN;
+      if (Number.isFinite(price) && price > 0 && cash > 0) {
+        const spend = Math.min(opts.amount, cash);
+        if (cfg && book) {
+          // Real mode: the scheduled purchase is an order — integer
+          // shares for stocks/ETFs (odd-lot program), commission
+          // model, slippage and the volume cap apply.
+          book.settled = cash;
+          const ref =
+            tickKind != null ? roundToTickPrice(price, tickKind) : price;
+          const desired =
+            opts.lotSize > 0 ? Math.floor(spend / ref) : spend / ref;
+          const dayVolume = bars.volume?.[i];
+          const fill = computeFill({
+            side: "buy",
+            rawPrice: price,
+            desired,
+            dayVolume,
+            settledCash: book.settled,
+            lotSize: opts.lotSize,
+            allowOddLot: true,
+            tickKind,
+            cfg,
+          });
+          const { reason, note } = fillNote({
+            side: "buy",
+            desired,
+            fill,
+            dayVolume,
+            cfg,
+          });
+          book.record({
+            signalDate: date,
+            date,
+            symbol: null,
+            side: "buy",
+            status:
+              fill.filled <= 0
+                ? "unfilled"
+                : fill.filled < desired
+                  ? "partial"
+                  : "filled",
+            orderedShares: desired,
+            filledShares: fill.filled,
+            refPrice: fill.refPrice,
+            price: fill.filled > 0 ? fill.price : null,
+            amount: fill.amount,
+            commission: fill.commission,
+            tax: 0,
+            slippageCost: fill.slippageCost,
+            reason,
+            note: note || "定期定額排程買進",
+          });
+          if (fill.filled > 0) {
+            cash -= fill.amount + fill.commission;
+            if (Math.abs(cash) < 0.01) cash = 0;
+            book.settled = cash;
+            shares += fill.filled;
+            totalInvested += fill.amount + fill.commission;
+            tradeCommissions.push(fill.commission);
+            trades.push({
+              entryIndex: i,
+              entryDate: date,
+              entryPrice: fill.price,
+              exitIndex: null,
+              exitDate: null,
+              exitPrice: null,
+              shares: fill.filled,
+              pnl: null,
+              returnPct: null,
+              open: true,
+            });
+          }
+        } else {
+          // Stocks/ETFs buy whole shares only (odd-lot program):
+          // floor to an integer share count; the unspent remainder
+          // stays in cash. Only the index uses fractional units.
+          const costPerShare = price * (1 + opts.feeRate);
+          const qty =
+            opts.lotSize > 0
+              ? Math.floor(spend / costPerShare)
+              : spend / costPerShare;
+          if (qty > 0) {
+            const actualSpend = qty * costPerShare;
+            cash -= actualSpend;
+            if (Math.abs(cash) < 0.01) cash = 0;
+            shares += qty;
+            totalInvested += actualSpend;
+            trades.push({
+              entryIndex: i,
+              entryDate: date,
+              entryPrice: price,
+              exitIndex: null,
+              exitDate: null,
+              exitPrice: null,
+              shares: qty,
+              pnl: null,
+              returnPct: null,
+              open: true,
+            });
+          }
+        }
+      }
+    }
+    equity[i] = cash + shares * (bars.close[i] ?? 0);
+  }
+  const lastClose = n > 0 ? (bars.close[n - 1] ?? 0) : 0;
+  for (const t of trades) {
+    if (cfg) {
+      // Real mode: the entry price already carries slippage; the
+      // mark is the plain market value (costs live in the orders).
+      const markValue = t.shares * lastClose;
+      const cost = t.shares * t.entryPrice;
+      t.pnl = markValue - cost;
+      t.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
+    } else {
+      const markValue = t.shares * lastClose * (1 - opts.feeRate);
+      const cost = t.shares * t.entryPrice * (1 + opts.feeRate);
+      t.pnl = markValue - cost;
+      t.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
+    }
+  }
+  if (cfg) {
+    // Fold each purchase's commission into its trade P/L so the
+    // trade list and the cost card tell the same story.
+    for (let k = 0; k < trades.length; k++) {
+      const commission = tradeCommissions[k] ?? 0;
+      const t = trades[k];
+      if (t && commission > 0) {
+        t.pnl = (t.pnl ?? 0) - commission;
+        const cost = t.shares * t.entryPrice + commission;
+        t.returnPct = cost > 0 ? ((t.pnl ?? 0) / cost) * 100 : t.returnPct;
+      }
+    }
+  }
+  const endValue = n > 0 ? (equity[n - 1] ?? opts.initCash) : opts.initCash;
+  return {
+    trades,
+    equity,
+    endCash: cash,
+    endShares: shares,
+    blocked: [],
+    orders: book?.orders ?? [],
+    costs: book ? book.costs(opts.initCash, endValue) : null,
+    totalInvested,
+    purchaseCount: trades.length,
+  };
+}
+
+export type DividendRecord = { date: string; amountPerShare: number };
+
+export type DividendEvent = {
+  /** Ex-dividend date (the first session on/after the record date
+   *  inside the window). */
+  date: string;
+  amountPerShare: number;
+  sharesHeld: number;
+  cashAmount: number;
+  /** Session whose open reinvested the cash; null when the window
+   *  ended first (the cash then simply stays in the account). */
+  reinvestDate: string | null;
+  reinvestPrice: number | null;
+  reinvestShares: number;
+};
+
+export type DividendResult = SimResult & {
+  events: DividendEvent[];
+  totalDividends: number;
+};
+
+/**
+ * Buy-and-hold with dividend reinvestment: the initial purchase
+ * follows simulateBuyHold's rules; each dividend record inside the
+ * window credits shares-held × amount-per-share in cash on the
+ * ex-date session and reinvests that cash at the NEXT session's open
+ * in whole odd-lot shares (as with DCA; fractional only for the
+ * index). Only records the caller supplies are used — the caller
+ * owns the coverage disclosure.
+ */
+export function simulateDividendReinvest(
+  bars: Bars,
+  dividends: DividendRecord[],
+  opts: SimOptions,
+): DividendResult {
+  const base = simulateBuyHold(bars, opts);
+  const n = bars.dates.length;
+  const events: DividendEvent[] = [];
+  let totalDividends = 0;
+  const firstTrade = base.trades[0];
+  if (!firstTrade || n === 0) {
+    return { ...base, events, totalDividends };
+  }
+  const cfg = opts.realMode ?? null;
+  const tickKind = opts.tickKind ?? null;
+  const reinvestOrders: SimOrder[] = [];
+  const tradeCommissions: number[] = [base.costs?.totalCommission ?? 0];
+  let shares = firstTrade.shares;
+  let cash = base.endCash;
+  let divCash = 0;
+  const trades: SimTrade[] = [firstTrade];
+  const pending = [...dividends]
+    .filter((d) => d.amountPerShare > 0)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  let di = 0;
+  // Reinvestments scheduled for a session: cash amounts credited on
+  // earlier ex-dates, executed at that session's open.
+  let reinvestDue = 0;
+  const equity = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const date = bars.dates[i] ?? "";
+    if (reinvestDue > 0) {
+      const price = bars.open[i] ?? NaN;
+      if (Number.isFinite(price) && price > 0) {
+        // Stocks/ETFs reinvest in whole shares only: floor the
+        // share count and leave the unspent remainder in cash (it
+        // is NOT carried into the next reinvestment). Only the
+        // index uses fractional units. When the floored count is 0
+        // the cash stays due and retries at the next session.
+        const dueTotal = reinvestDue;
+        let qty = 0;
+        let execPrice = price;
+        let spent = 0;
+        let commission = 0;
+        if (cfg) {
+          const ref =
+            tickKind != null ? roundToTickPrice(price, tickKind) : price;
+          const desired =
+            opts.lotSize > 0 ? Math.floor(divCash / ref) : divCash / ref;
+          const dayVolume = bars.volume?.[i];
+          const fill = computeFill({
+            side: "buy",
+            rawPrice: price,
+            desired,
+            dayVolume,
+            settledCash: divCash,
+            lotSize: opts.lotSize,
+            allowOddLot: true,
+            tickKind,
+            cfg,
+          });
+          if (fill.filled > 0) {
+            qty = fill.filled;
+            execPrice = fill.price;
+            commission = fill.commission;
+            spent = fill.amount + fill.commission;
+            const { reason, note } = fillNote({
+              side: "buy",
+              desired,
+              fill,
+              dayVolume,
+              cfg,
+            });
+            reinvestOrders.push({
+              signalDate: date,
+              date,
+              symbol: null,
+              side: "buy",
+              status: fill.filled < desired ? "partial" : "filled",
+              orderedShares: desired,
+              filledShares: fill.filled,
+              refPrice: fill.refPrice,
+              price: fill.price,
+              amount: fill.amount,
+              commission: fill.commission,
+              tax: 0,
+              slippageCost: fill.slippageCost,
+              reason,
+              note: note || "配息再投入買進",
+            });
+          }
+        } else {
+          const costPerShare = price * (1 + opts.feeRate);
+          qty =
+            opts.lotSize > 0
+              ? Math.floor(dueTotal / costPerShare)
+              : dueTotal / costPerShare;
+          spent = qty * costPerShare;
+        }
+        if (qty > 0) {
+          shares += qty;
+          // Attribute the filled shares to the pending dividend
+          // events in order (whole shares; the last event takes
+          // the remainder so the parts sum to the fill exactly).
+          const pendingEvs = events.filter(
+            (ev) => ev.reinvestDate == null && ev.cashAmount > 0,
+          );
+          let allocated = 0;
+          pendingEvs.forEach((ev, idx) => {
+            ev.reinvestDate = date;
+            ev.reinvestPrice = execPrice;
+            if (idx === pendingEvs.length - 1) {
+              ev.reinvestShares = qty - allocated;
+            } else {
+              ev.reinvestShares =
+                opts.lotSize > 0
+                  ? Math.floor((qty * ev.cashAmount) / dueTotal)
+                  : (qty * ev.cashAmount) / dueTotal;
+              allocated += ev.reinvestShares;
+            }
+          });
+          tradeCommissions.push(commission);
+          trades.push({
+            entryIndex: i,
+            entryDate: date,
+            entryPrice: execPrice,
+            exitIndex: null,
+            exitDate: null,
+            exitPrice: null,
+            shares: qty,
+            pnl: null,
+            returnPct: null,
+            open: true,
+          });
+          divCash -= spent;
+          reinvestDue = 0;
+        }
+      }
+    }
+    while (di < pending.length && (pending[di]?.date ?? "") <= date) {
+      const rec = pending[di];
+      di += 1;
+      if (!rec || rec.date < (bars.dates[0] ?? "")) continue;
+      const cashAmount = shares * rec.amountPerShare;
+      if (cashAmount <= 0) continue;
+      divCash += cashAmount;
+      reinvestDue += cashAmount;
+      totalDividends += cashAmount;
+      events.push({
+        date,
+        amountPerShare: rec.amountPerShare,
+        sharesHeld: shares,
+        cashAmount,
+        reinvestDate: null,
+        reinvestPrice: null,
+        reinvestShares: 0,
+      });
+    }
+    equity[i] = cash + divCash + shares * (bars.close[i] ?? 0);
+  }
+  const lastClose = bars.close[n - 1] ?? 0;
+  trades.forEach((t, k) => {
+    if (cfg) {
+      const commission = tradeCommissions[k] ?? 0;
+      const markValue = t.shares * lastClose;
+      const cost = t.shares * t.entryPrice + commission;
+      t.pnl = markValue - cost;
+      t.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
+    } else {
+      const markValue = t.shares * lastClose * (1 - opts.feeRate);
+      const cost = t.shares * t.entryPrice * (1 + opts.feeRate);
+      t.pnl = markValue - cost;
+      t.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
+    }
+  });
+  let orders: SimOrder[] = [];
+  let costs: CostSummary | null = null;
+  if (cfg) {
+    orders = [...base.orders, ...reinvestOrders];
+    const merged = new OrderBook(opts.initCash, settlementRuleOf(cfg));
+    merged.totalCommission =
+      (base.costs?.totalCommission ?? 0) +
+      reinvestOrders.reduce((s, o) => s + o.commission, 0);
+    merged.totalTax = base.costs?.totalTax ?? 0;
+    merged.totalSlippage =
+      (base.costs?.totalSlippage ?? 0) +
+      reinvestOrders.reduce((s, o) => s + o.slippageCost, 0);
+    merged.settled = cash + divCash;
+    costs = merged.costs(opts.initCash, equity[n - 1] ?? opts.initCash);
+  }
+  return {
+    trades,
+    equity,
+    endCash: cash + divCash,
+    endShares: shares,
+    events,
+    totalDividends,
+    blocked: base.blocked,
+    orders,
+    costs,
+  };
+}
+
+// --- Multi-asset portfolios (rotation / rebalancing) ----------------------
+
+export type BasketSeries = {
+  symbol: string;
+  bars: Bars;
+  /** Layer 1/2: the member's tick table kind (drives tick rounding
+   *  and the transaction-tax rate in real mode). */
+  tickKind?: TickKind | null;
+};
+
+export type PortfolioLeg = {
+  /** Index into the axis (window dates). */
+  dateIndex: number;
+  date: string;
+  symbol: string;
+  side: "buy" | "sell";
+  shares: number;
+  price: number;
+  amount: number;
+  reason: string;
+};
+
+export type MultiSimResult = {
+  /** Holding-period trades (rotation stints; empty for rebalancing,
+   *  whose record is the leg list). */
+  trades: SimTrade[];
+  legs: PortfolioLeg[];
+  /** Closed sell records for stats (rebalancing sell legs valued
+   *  against the position's average cost). */
+  closedTrades: SimTrade[];
+  equity: Float64Array;
+  endCash: number;
+  /** Layer 2: the order log (empty unless real mode was on). */
+  orders: SimOrder[];
+  /** Layer 2: the cost summary (null unless real mode was on). */
+  costs: CostSummary | null;
+};
+
+type AlignedSeries = {
+  symbol: string;
+  bars: Bars;
+  /** Per axis index: this symbol's close, forward-filled (NaN
+   *  before its first bar). */
+  closeFill: Float64Array;
+  /** Per axis index: this symbol's open that day, NaN when it has
+   *  no bar on that axis date. */
+  openAt: Float64Array;
+  /** Per axis index: this symbol's traded volume (shares) that
+   *  day, NaN when it has no bar on that axis date or the source
+   *  carries no volume. */
+  volAt: Float64Array;
+  /** Per axis index: index of this symbol's last bar on/before the
+   *  axis date, −1 when none. */
+  barIdxAt: Int32Array;
+};
+
+function alignSeries(series: BasketSeries[], axis: string[]): AlignedSeries[] {
+  return series.map((s) => {
+    const m = axis.length;
+    const closeFill = new Float64Array(m).fill(NaN);
+    const openAt = new Float64Array(m).fill(NaN);
+    const volAt = new Float64Array(m).fill(NaN);
+    const barIdxAt = new Int32Array(m).fill(-1);
+    let b = -1;
+    for (let j = 0; j < m; j++) {
+      const date = axis[j] ?? "";
+      while (
+        b + 1 < s.bars.dates.length &&
+        (s.bars.dates[b + 1] ?? "") <= date
+      ) {
+        b += 1;
+      }
+      barIdxAt[j] = b;
+      if (b >= 0) {
+        closeFill[j] = s.bars.close[b] ?? NaN;
+        if ((s.bars.dates[b] ?? "") === date) {
+          openAt[j] = s.bars.open[b] ?? NaN;
+          volAt[j] = s.bars.volume?.[b] ?? NaN;
+        }
+      }
+    }
+    return { symbol: s.symbol, bars: s.bars, closeFill, openAt, volAt, barIdxAt };
+  });
+}
+
+/** Buy-and-hold of a fixed-weight basket over the axis (no trades
+ *  after the first session's open) — the benchmark for rotation
+ *  (equal weights) and rebalancing (target weights, never adjusted). */
+export function simulateBasketBuyHold(
+  series: BasketSeries[],
+  axis: string[],
+  weights: Map<string, number> | null,
+  opts: SimOptions,
+): { equity: Float64Array } {
+  const aligned = alignSeries(series, axis);
+  const m = axis.length;
+  const equity = new Float64Array(m).fill(opts.initCash);
+  if (m === 0 || aligned.length === 0) return { equity };
+  let totalWeight = 0;
+  for (const a of aligned) {
+    totalWeight += weights?.get(a.symbol) ?? 1 / aligned.length;
+  }
+  let cash = opts.initCash;
+  const sharesBy = new Map<string, number>();
+  const cfg = opts.realMode ?? null;
+  for (const a of aligned) {
+    const w =
+      totalWeight > 0
+        ? (weights?.get(a.symbol) ?? 1 / aligned.length) / totalWeight
+        : 0;
+    const price = a.openAt[0] ?? NaN;
+    if (!Number.isFinite(price) || price <= 0 || w <= 0) continue;
+    const budget = opts.initCash * w;
+    if (cfg) {
+      // Real mode: the benchmark's opening buys pay the same
+      // commission / slippage as the strategy's (each member capped
+      // at its own budget slice of the starting cash).
+      const member = series.find((s) => s.symbol === a.symbol);
+      const kind = member?.tickKind ?? null;
+      const ref = kind != null ? roundToTickPrice(price, kind) : price;
+      const desired =
+        opts.lotSize > 0
+          ? Math.floor(budget / ref / opts.lotSize) * opts.lotSize
+          : budget / ref;
+      const fill = computeFill({
+        side: "buy",
+        rawPrice: price,
+        desired,
+        dayVolume: a.volAt[0],
+        settledCash: budget,
+        lotSize: opts.lotSize,
+        allowOddLot: false,
+        tickKind: kind,
+        cfg,
+      });
+      if (fill.filled <= 0) continue;
+      cash -= fill.amount + fill.commission;
+      sharesBy.set(a.symbol, fill.filled);
+      continue;
+    }
+    const costPerShare = price * (1 + opts.feeRate);
+    const qty =
+      opts.lotSize > 0
+        ? Math.floor(budget / costPerShare / opts.lotSize) * opts.lotSize
+        : budget / costPerShare;
+    if (qty <= 0) continue;
+    cash -= qty * costPerShare;
+    sharesBy.set(a.symbol, qty);
+  }
+  if (Math.abs(cash) < 0.01) cash = 0;
+  for (let j = 0; j < m; j++) {
+    let v = cash;
+    for (const a of aligned) {
+      const q = sharesBy.get(a.symbol) ?? 0;
+      const c = a.closeFill[j] ?? NaN;
+      if (q > 0 && Number.isFinite(c)) v += q * c;
+    }
+    equity[j] = v;
+  }
+  return { equity };
+}
+
+/** Real-mode ETF rotation: same selection rule as simulateRotation,
+ *  but every switch goes through the order machinery — per-member
+ *  tick / tax kind, commission, slippage, volume cap, and the
+ *  settlement rule (under strict T+2 a switch's buy can only use
+ *  cash already settled, so it typically shrinks to the leftover
+ *  settled cash and the rest waits in unsettled cash until it
+ *  settles; under the loose rule the sale proceeds fund the switch
+ *  buy immediately). */
+function simulateRotationReal(
+  series: BasketSeries[],
+  axis: string[],
+  opts: SimOptions & { lookback: number },
+): MultiSimResult {
+  const cfg = opts.realMode as RealModeOptions;
+  const aligned = alignSeries(series, axis);
+  const m = axis.length;
+  const equity = new Float64Array(m).fill(opts.initCash);
+  const trades: SimTrade[] = [];
+  const legs: PortfolioLeg[] = [];
+  const book = new OrderBook(opts.initCash, settlementRuleOf(cfg));
+  const holdBox: {
+    current: {
+      symbol: string;
+      shares: number;
+      trade: SimTrade;
+      totalCost: number;
+    } | null;
+  } = { current: null };
+
+  const kindOf = (symbol: string): TickKind | null =>
+    series.find((s) => s.symbol === symbol)?.tickKind ?? null;
+  const alignedOf = (symbol: string): AlignedSeries | undefined =>
+    aligned.find((a) => a.symbol === symbol);
+
+  const bestByReturn = (barDate: string): string | null => {
+    let best: string | null = null;
+    let bestRet = -Infinity;
+    for (const a of aligned) {
+      let b = -1;
+      for (let i = 0; i < a.bars.dates.length; i++) {
+        if ((a.bars.dates[i] ?? "") <= barDate) b = i;
+        else break;
+      }
+      if (b < opts.lookback) continue;
+      const cur = a.bars.close[b] ?? NaN;
+      const base = a.bars.close[b - opts.lookback] ?? NaN;
+      if (!Number.isFinite(cur) || !Number.isFinite(base) || base <= 0) {
+        continue;
+      }
+      const ret = cur / base - 1;
+      if (ret > bestRet) {
+        bestRet = ret;
+        best = a.symbol;
+      }
+    }
+    return best;
+  };
+
+  const buyWinner = (j: number, symbol: string, reason: string): void => {
+    const a = alignedOf(symbol);
+    if (!a) return;
+    const rawPrice = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+    const kind = kindOf(symbol);
+    const ref = kind != null ? roundToTickPrice(rawPrice, kind) : rawPrice;
+    const total = book.total();
+    const desired =
+      opts.lotSize > 0
+        ? Math.floor(total / ref / opts.lotSize) * opts.lotSize
+        : total / ref;
+    const dayVolume = a.volAt[j];
+    const fill = computeFill({
+      side: "buy",
+      rawPrice,
+      desired,
+      dayVolume,
+      settledCash: book.settled,
+      lotSize: opts.lotSize,
+      allowOddLot: false,
+      tickKind: kind,
+      cfg,
+    });
+    const { reason: oReason, note } = fillNote({
+      side: "buy",
+      desired,
+      fill,
+      dayVolume,
+      cfg,
+    });
+    book.record({
+      signalDate: axis[j] ?? "",
+      date: axis[j] ?? "",
+      symbol,
+      side: "buy",
+      status:
+        fill.filled <= 0
+          ? "unfilled"
+          : fill.filled < desired
+            ? "partial"
+            : "filled",
+      orderedShares: desired,
+      filledShares: fill.filled,
+      refPrice: fill.refPrice,
+      price: fill.filled > 0 ? fill.price : null,
+      amount: fill.amount,
+      commission: fill.commission,
+      tax: 0,
+      slippageCost: fill.slippageCost,
+      reason: oReason,
+      note: note || reason,
+    });
+    if (fill.filled <= 0) return;
+    book.settled -= fill.amount + fill.commission;
+    const trade: SimTrade = {
+      entryIndex: j,
+      entryDate: axis[j] ?? "",
+      entryPrice: fill.price,
+      exitIndex: null,
+      exitDate: null,
+      exitPrice: null,
+      shares: fill.filled,
+      pnl: null,
+      returnPct: null,
+      open: true,
+      symbol,
+    };
+    trades.push(trade);
+    legs.push({
+      dateIndex: j,
+      date: axis[j] ?? "",
+      symbol,
+      side: "buy",
+      shares: fill.filled,
+      price: fill.price,
+      amount: fill.amount,
+      reason,
+    });
+    holdBox.current = {
+      symbol,
+      shares: fill.filled,
+      trade,
+      totalCost: fill.amount + fill.commission,
+    };
+  };
+
+  const sellHolding = (j: number, reason: string): boolean => {
+    const holding = holdBox.current;
+    if (!holding) return true;
+    const a = alignedOf(holding.symbol);
+    if (!a) return false;
+    const rawPrice = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return false;
+    const kind = kindOf(holding.symbol);
+    const desired = holding.shares;
+    const dayVolume = a.volAt[j];
+    const fill = computeFill({
+      side: "sell",
+      rawPrice,
+      desired,
+      dayVolume,
+      settledCash: book.settled,
+      lotSize: opts.lotSize,
+      allowOddLot: false,
+      tickKind: kind,
+      cfg,
+    });
+    const { reason: oReason, note } = fillNote({
+      side: "sell",
+      desired,
+      fill,
+      dayVolume,
+      cfg,
+    });
+    book.record({
+      signalDate: axis[j] ?? "",
+      date: axis[j] ?? "",
+      symbol: holding.symbol,
+      side: "sell",
+      status:
+        fill.filled <= 0
+          ? "unfilled"
+          : fill.filled < desired
+            ? "partial"
+            : "filled",
+      orderedShares: desired,
+      filledShares: fill.filled,
+      refPrice: fill.refPrice,
+      price: fill.filled > 0 ? fill.price : null,
+      amount: fill.amount,
+      commission: fill.commission,
+      tax: fill.tax,
+      slippageCost: fill.slippageCost,
+      reason: oReason,
+      note: note || reason,
+    });
+    if (fill.filled <= 0) return false;
+    const net = fill.amount - fill.commission - fill.tax;
+    book.creditSale(j, net);
+    const costPortion =
+      holding.shares > 0
+        ? holding.totalCost * (fill.filled / holding.shares)
+        : 0;
+    if (fill.filled >= holding.shares) {
+      holding.trade.exitIndex = j;
+      holding.trade.exitDate = axis[j] ?? "";
+      holding.trade.exitPrice = fill.price;
+      holding.trade.pnl = net - costPortion;
+      holding.trade.returnPct =
+        costPortion > 0 ? ((net - costPortion) / costPortion) * 100 : null;
+      holding.trade.open = false;
+      holdBox.current = null;
+    } else {
+      trades.push({
+        entryIndex: holding.trade.entryIndex,
+        entryDate: holding.trade.entryDate,
+        entryPrice: holding.trade.entryPrice,
+        exitIndex: j,
+        exitDate: axis[j] ?? "",
+        exitPrice: fill.price,
+        shares: fill.filled,
+        pnl: net - costPortion,
+        returnPct:
+          costPortion > 0 ? ((net - costPortion) / costPortion) * 100 : null,
+        open: false,
+        symbol: holding.symbol,
+      });
+      holding.shares -= fill.filled;
+      holding.totalCost -= costPortion;
+      holding.trade.shares = holding.shares;
+    }
+    legs.push({
+      dateIndex: j,
+      date: axis[j] ?? "",
+      symbol: holding.symbol,
+      side: "sell",
+      shares: fill.filled,
+      price: fill.price,
+      amount: fill.amount,
+      reason,
+    });
+    return true;
+  };
+
+  if (m > 0) {
+    const firstDate = axis[0] ?? "";
+    let winner: string | null = null;
+    let bestRet = -Infinity;
+    for (const a of aligned) {
+      let b = -1;
+      for (let i = 0; i < a.bars.dates.length; i++) {
+        if ((a.bars.dates[i] ?? "") < firstDate) b = i;
+        else break;
+      }
+      if (b < opts.lookback) continue;
+      const cur = a.bars.close[b] ?? NaN;
+      const base = a.bars.close[b - opts.lookback] ?? NaN;
+      if (!Number.isFinite(cur) || !Number.isFinite(base) || base <= 0) {
+        continue;
+      }
+      const ret = cur / base - 1;
+      if (ret > bestRet) {
+        bestRet = ret;
+        winner = a.symbol;
+      }
+    }
+    if (winner) buyWinner(0, winner, "首次買進（期初評比）");
+  }
+
+  for (let j = 0; j < m; j++) {
+    book.settle(j);
+    const date = axis[j] ?? "";
+    const next = axis[j + 1];
+    const isMonthEnd =
+      next != null && next.slice(0, 7) !== date.slice(0, 7);
+    if (isMonthEnd) {
+      const winner = bestByReturn(date);
+      const current = holdBox.current;
+      if (winner && (!current || current.symbol !== winner)) {
+        // The switch executes at the next session's open: settle
+        // proceeds due by that session before sizing its buy.
+        book.settle(j + 1);
+        if (sellHolding(j + 1, "輪動換股")) {
+          buyWinner(j + 1, winner, "輪動換股");
+        }
+      }
+    }
+    let v = book.total();
+    const heldNow = holdBox.current;
+    if (heldNow) {
+      const a = alignedOf(heldNow.symbol);
+      const c = a?.closeFill[j] ?? NaN;
+      if (Number.isFinite(c)) v += heldNow.shares * c;
+    }
+    equity[j] = v;
+  }
+
+  const heldFinal = holdBox.current;
+  if (heldFinal) {
+    const a = alignedOf(heldFinal.symbol);
+    const lastClose = a?.closeFill[m - 1] ?? 0;
+    const markValue = heldFinal.shares * lastClose;
+    heldFinal.trade.pnl = markValue - heldFinal.totalCost;
+    heldFinal.trade.returnPct =
+      heldFinal.totalCost > 0
+        ? ((markValue - heldFinal.totalCost) / heldFinal.totalCost) * 100
+        : null;
+  }
+  const endValue = m > 0 ? (equity[m - 1] ?? opts.initCash) : opts.initCash;
+  return {
+    trades,
+    legs,
+    closedTrades: trades.filter((t) => !t.open),
+    equity,
+    endCash: book.total(),
+    orders: book.orders,
+    costs: book.costs(opts.initCash, endValue),
+  };
+}
+
+/**
+ * ETF rotation: at the close of every month-end session (and once
+ * before the window opens, from warmup bars) the basket member with
+ * the highest trailing `lookback`-session return is selected; the
+ * switch executes at the next session's open — sell the whole
+ * current holding, buy the winner with all cash (whole lots).
+ */
+export function simulateRotation(
+  series: BasketSeries[],
+  axis: string[],
+  opts: SimOptions & { lookback: number },
+): MultiSimResult {
+  if (opts.realMode) return simulateRotationReal(series, axis, opts);
+  const aligned = alignSeries(series, axis);
+  const m = axis.length;
+  const equity = new Float64Array(m).fill(opts.initCash);
+  const trades: SimTrade[] = [];
+  const legs: PortfolioLeg[] = [];
+  let cash = opts.initCash;
+  // The current holding lives in a box: it is assigned inside the
+  // buy/sell closures below, which TS narrowing cannot track.
+  const holdBox: {
+    current: { symbol: string; shares: number; trade: SimTrade } | null;
+  } = { current: null };
+
+  const bestByReturn = (barDate: string): string | null => {
+    let best: string | null = null;
+    let bestRet = -Infinity;
+    for (const a of aligned) {
+      // Last bar on/before barDate — the decision is made at that
+      // session's close and executed at the next session's open.
+      let b = -1;
+      for (let i = 0; i < a.bars.dates.length; i++) {
+        if ((a.bars.dates[i] ?? "") <= barDate) b = i;
+        else break;
+      }
+      if (b < opts.lookback) continue;
+      const cur = a.bars.close[b] ?? NaN;
+      const base = a.bars.close[b - opts.lookback] ?? NaN;
+      if (!Number.isFinite(cur) || !Number.isFinite(base) || base <= 0) {
+        continue;
+      }
+      const ret = cur / base - 1;
+      if (ret > bestRet) {
+        bestRet = ret;
+        best = a.symbol;
+      }
+    }
+    return best;
+  };
+
+  const alignedOf = (symbol: string): AlignedSeries | undefined =>
+    aligned.find((a) => a.symbol === symbol);
+
+  const buyWinner = (j: number, symbol: string, reason: string): void => {
+    const a = alignedOf(symbol);
+    if (!a) return;
+    const price = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(price) || price <= 0 || cash <= 0) return;
+    const costPerShare = price * (1 + opts.feeRate);
+    const qty =
+      opts.lotSize > 0
+        ? Math.floor(cash / costPerShare / opts.lotSize) * opts.lotSize
+        : cash / costPerShare;
+    if (qty <= 0) return;
+    cash -= qty * costPerShare;
+    if (Math.abs(cash) < 0.01) cash = 0;
+    const trade: SimTrade = {
+      entryIndex: j,
+      entryDate: axis[j] ?? "",
+      entryPrice: price,
+      exitIndex: null,
+      exitDate: null,
+      exitPrice: null,
+      shares: qty,
+      pnl: null,
+      returnPct: null,
+      open: true,
+      symbol,
+    };
+    trades.push(trade);
+    legs.push({
+      dateIndex: j,
+      date: axis[j] ?? "",
+      symbol,
+      side: "buy",
+      shares: qty,
+      price,
+      amount: qty * price,
+      reason,
+    });
+    holdBox.current = { symbol, shares: qty, trade };
+  };
+
+  const sellHolding = (j: number, reason: string): boolean => {
+    const holding = holdBox.current;
+    if (!holding) return true;
+    const a = alignedOf(holding.symbol);
+    if (!a) return false;
+    const price = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(price) || price <= 0) return false;
+    const proceeds = holding.shares * price * (1 - opts.feeRate);
+    const cost =
+      holding.trade.shares * holding.trade.entryPrice * (1 + opts.feeRate);
+    holding.trade.exitIndex = j;
+    holding.trade.exitDate = axis[j] ?? "";
+    holding.trade.exitPrice = price;
+    holding.trade.pnl = proceeds - cost;
+    holding.trade.returnPct = cost > 0 ? ((proceeds - cost) / cost) * 100 : null;
+    holding.trade.open = false;
+    legs.push({
+      dateIndex: j,
+      date: axis[j] ?? "",
+      symbol: holding.symbol,
+      side: "sell",
+      shares: holding.shares,
+      price,
+      amount: holding.shares * price,
+      reason,
+    });
+    cash += proceeds;
+    holdBox.current = null;
+    return true;
+  };
+
+  // Initial pick from warmup data (bars before the window), executed
+  // at the first axis session's open.
+  if (m > 0) {
+    const firstDate = axis[0] ?? "";
+    let winner: string | null = null;
+    let bestRet = -Infinity;
+    for (const a of aligned) {
+      let b = -1;
+      for (let i = 0; i < a.bars.dates.length; i++) {
+        if ((a.bars.dates[i] ?? "") < firstDate) b = i;
+        else break;
+      }
+      if (b < opts.lookback) continue;
+      const cur = a.bars.close[b] ?? NaN;
+      const base = a.bars.close[b - opts.lookback] ?? NaN;
+      if (!Number.isFinite(cur) || !Number.isFinite(base) || base <= 0) {
+        continue;
+      }
+      const ret = cur / base - 1;
+      if (ret > bestRet) {
+        bestRet = ret;
+        winner = a.symbol;
+      }
+    }
+    if (winner) buyWinner(0, winner, "首次買進（期初評比）");
+  }
+
+  for (let j = 0; j < m; j++) {
+    const date = axis[j] ?? "";
+    const next = axis[j + 1];
+    const isMonthEnd =
+      next != null && next.slice(0, 7) !== date.slice(0, 7);
+    if (isMonthEnd) {
+      const winner = bestByReturn(date);
+      const current = holdBox.current;
+      if (winner && (!current || current.symbol !== winner)) {
+        if (sellHolding(j + 1, "輪動換股")) {
+          buyWinner(j + 1, winner, "輪動換股");
+        }
+      }
+    }
+    let v = cash;
+    const heldNow = holdBox.current;
+    if (heldNow) {
+      const a = alignedOf(heldNow.symbol);
+      const c = a?.closeFill[j] ?? NaN;
+      if (Number.isFinite(c)) v += heldNow.shares * c;
+    }
+    equity[j] = v;
+  }
+
+  const lastTrade = trades[trades.length - 1];
+  const heldFinal = holdBox.current;
+  if (lastTrade && lastTrade.open && heldFinal) {
+    const a = alignedOf(heldFinal.symbol);
+    const lastClose = a?.closeFill[m - 1] ?? 0;
+    const markValue = lastTrade.shares * lastClose * (1 - opts.feeRate);
+    const cost = lastTrade.shares * lastTrade.entryPrice * (1 + opts.feeRate);
+    lastTrade.pnl = markValue - cost;
+    lastTrade.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
+  }
+  return {
+    trades,
+    legs,
+    closedTrades: trades.filter((t) => !t.open),
+    equity,
+    endCash: cash,
+    orders: [],
+    costs: null,
+  };
+}
+
+/** Real-mode fixed-weight rebalancing: same target-weight rule as
+ *  simulateRebalance, but every adjustment goes through the order
+ *  machinery — per-member tick / tax kind, commission, slippage,
+ *  volume cap, and the settlement rule (under strict T+2 rebalance
+ *  buys can only use cash already settled, so a same-day sell does
+ *  not fund them; under the loose rule it does). */
+function simulateRebalanceReal(
+  series: BasketSeries[],
+  axis: string[],
+  weights: Map<string, number>,
+  freq: "monthly" | "quarterly",
+  opts: SimOptions,
+): MultiSimResult {
+  const cfg = opts.realMode as RealModeOptions;
+  const aligned = alignSeries(series, axis);
+  const m = axis.length;
+  const equity = new Float64Array(m).fill(opts.initCash);
+  const legs: PortfolioLeg[] = [];
+  const closedTrades: SimTrade[] = [];
+  const book = new OrderBook(opts.initCash, settlementRuleOf(cfg));
+  let totalWeight = 0;
+  for (const a of aligned) totalWeight += weights.get(a.symbol) ?? 0;
+  const weightOf = (symbol: string): number =>
+    totalWeight > 0 ? (weights.get(symbol) ?? 0) / totalWeight : 0;
+  const sharesBy = new Map<string, number>();
+  const avgCostBy = new Map<string, number>();
+
+  const kindOf = (symbol: string): TickKind | null =>
+    series.find((s) => s.symbol === symbol)?.tickKind ?? null;
+  const alignedOf = (symbol: string): AlignedSeries | undefined =>
+    aligned.find((a) => a.symbol === symbol);
+
+  const buyQty = (
+    j: number,
+    symbol: string,
+    qty: number,
+    reason: string,
+  ): void => {
+    const a = alignedOf(symbol);
+    if (!a || qty <= 0) return;
+    const rawPrice = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+    const kind = kindOf(symbol);
+    const dayVolume = a.volAt[j];
+    const fill = computeFill({
+      side: "buy",
+      rawPrice,
+      desired: qty,
+      dayVolume,
+      settledCash: book.settled,
+      lotSize: opts.lotSize,
+      allowOddLot: false,
+      tickKind: kind,
+      cfg,
+    });
+    const { reason: oReason, note } = fillNote({
+      side: "buy",
+      desired: qty,
+      fill,
+      dayVolume,
+      cfg,
+    });
+    book.record({
+      signalDate: axis[j] ?? "",
+      date: axis[j] ?? "",
+      symbol,
+      side: "buy",
+      status:
+        fill.filled <= 0
+          ? "unfilled"
+          : fill.filled < qty
+            ? "partial"
+            : "filled",
+      orderedShares: qty,
+      filledShares: fill.filled,
+      refPrice: fill.refPrice,
+      price: fill.filled > 0 ? fill.price : null,
+      amount: fill.amount,
+      commission: fill.commission,
+      tax: 0,
+      slippageCost: fill.slippageCost,
+      reason: oReason,
+      note: note || reason,
+    });
+    if (fill.filled <= 0) return;
+    const spend = fill.amount + fill.commission;
+    const prevShares = sharesBy.get(symbol) ?? 0;
+    const prevCost = avgCostBy.get(symbol) ?? 0;
+    avgCostBy.set(
+      symbol,
+      prevShares + fill.filled > 0
+        ? (prevShares * prevCost + spend) / (prevShares + fill.filled)
+        : 0,
+    );
+    sharesBy.set(symbol, prevShares + fill.filled);
+    book.settled -= spend;
+    legs.push({
+      dateIndex: j,
+      date: axis[j] ?? "",
+      symbol,
+      side: "buy",
+      shares: fill.filled,
+      price: fill.price,
+      amount: fill.amount,
+      reason,
+    });
+  };
+
+  const sellQty = (
+    j: number,
+    symbol: string,
+    qty: number,
+    reason: string,
+  ): void => {
+    const a = alignedOf(symbol);
+    if (!a || qty <= 0) return;
+    const rawPrice = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+    const kind = kindOf(symbol);
+    const dayVolume = a.volAt[j];
+    const fill = computeFill({
+      side: "sell",
+      rawPrice,
+      desired: qty,
+      dayVolume,
+      settledCash: book.settled,
+      lotSize: opts.lotSize,
+      allowOddLot: false,
+      tickKind: kind,
+      cfg,
+    });
+    const { reason: oReason, note } = fillNote({
+      side: "sell",
+      desired: qty,
+      fill,
+      dayVolume,
+      cfg,
+    });
+    book.record({
+      signalDate: axis[j] ?? "",
+      date: axis[j] ?? "",
+      symbol,
+      side: "sell",
+      status:
+        fill.filled <= 0
+          ? "unfilled"
+          : fill.filled < qty
+            ? "partial"
+            : "filled",
+      orderedShares: qty,
+      filledShares: fill.filled,
+      refPrice: fill.refPrice,
+      price: fill.filled > 0 ? fill.price : null,
+      amount: fill.amount,
+      commission: fill.commission,
+      tax: fill.tax,
+      slippageCost: fill.slippageCost,
+      reason: oReason,
+      note: note || reason,
+    });
+    if (fill.filled <= 0) return;
+    const net = fill.amount - fill.commission - fill.tax;
+    const avgCost = avgCostBy.get(symbol) ?? 0;
+    const pnl = net - fill.filled * avgCost;
+    closedTrades.push({
+      entryIndex: j,
+      entryDate: axis[j] ?? "",
+      entryPrice: avgCost,
+      exitIndex: j,
+      exitDate: axis[j] ?? "",
+      exitPrice: fill.price,
+      shares: fill.filled,
+      pnl,
+      returnPct: avgCost > 0 ? (pnl / (fill.filled * avgCost)) * 100 : null,
+      open: false,
+      symbol,
+    });
+    sharesBy.set(symbol, (sharesBy.get(symbol) ?? 0) - fill.filled);
+    book.creditSale(j, net);
+    legs.push({
+      dateIndex: j,
+      date: axis[j] ?? "",
+      symbol,
+      side: "sell",
+      shares: fill.filled,
+      price: fill.price,
+      amount: fill.amount,
+      reason,
+    });
+  };
+
+  const desiredShares = (
+    j: number,
+    symbol: string,
+    equityRef: number,
+  ): number | null => {
+    const a = alignedOf(symbol);
+    if (!a) return null;
+    const price = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(price) || price <= 0) return null;
+    const target = weightOf(symbol) * equityRef;
+    return opts.lotSize > 0
+      ? Math.floor(target / price / opts.lotSize) * opts.lotSize
+      : target / price;
+  };
+
+  if (m > 0) {
+    for (const a of aligned) {
+      const want = desiredShares(0, a.symbol, opts.initCash);
+      if (want != null && want > 0) buyQty(0, a.symbol, want, "建立部位");
+    }
+  }
+
+  for (let j = 0; j < m; j++) {
+    book.settle(j);
+    const date = axis[j] ?? "";
+    const prev = axis[j - 1];
+    const isRebalanceDay =
+      j > 0 &&
+      prev != null &&
+      date.slice(0, 7) !== prev.slice(0, 7) &&
+      (freq === "monthly" || ["01", "04", "07", "10"].includes(date.slice(5, 7)));
+    if (isRebalanceDay) {
+      let equityRef = book.total();
+      for (const a of aligned) {
+        const q = sharesBy.get(a.symbol) ?? 0;
+        const c = a.closeFill[j - 1] ?? NaN;
+        if (q > 0 && Number.isFinite(c)) equityRef += q * c;
+      }
+      const wants = new Map<string, number>();
+      for (const a of aligned) {
+        const want = desiredShares(j, a.symbol, equityRef);
+        if (want != null) wants.set(a.symbol, want);
+      }
+      for (const a of aligned) {
+        const want = wants.get(a.symbol);
+        if (want == null) continue;
+        const cur = sharesBy.get(a.symbol) ?? 0;
+        if (cur > want) sellQty(j, a.symbol, cur - want, "再平衡");
+      }
+      for (const a of aligned) {
+        const want = wants.get(a.symbol);
+        if (want == null) continue;
+        const cur = sharesBy.get(a.symbol) ?? 0;
+        if (want > cur) buyQty(j, a.symbol, want - cur, "再平衡");
+      }
+    }
+    let v = book.total();
+    for (const a of aligned) {
+      const q = sharesBy.get(a.symbol) ?? 0;
+      const c = a.closeFill[j] ?? NaN;
+      if (q > 0 && Number.isFinite(c)) v += q * c;
+    }
+    equity[j] = v;
+  }
+  const endValue = m > 0 ? (equity[m - 1] ?? opts.initCash) : opts.initCash;
+  return {
+    trades: [],
+    legs,
+    closedTrades,
+    equity,
+    endCash: book.total(),
+    orders: book.orders,
+    costs: book.costs(opts.initCash, endValue),
+  };
+}
+
+/**
+ * Fixed-weight rebalancing: the basket is bought at target weights
+ * on the first session, then adjusted back to target at the open of
+ * the first session of every month (or quarter). Adjustments are
+ * whole lots; sells execute before buys so the proceeds fund them.
+ * Every adjustment is a leg; sell legs also produce a closed-trade
+ * record valued against the position's average cost, for stats.
+ */
+export function simulateRebalance(
+  series: BasketSeries[],
+  axis: string[],
+  weights: Map<string, number>,
+  freq: "monthly" | "quarterly",
+  opts: SimOptions,
+): MultiSimResult {
+  if (opts.realMode) {
+    return simulateRebalanceReal(series, axis, weights, freq, opts);
+  }
+  const aligned = alignSeries(series, axis);
+  const m = axis.length;
+  const equity = new Float64Array(m).fill(opts.initCash);
+  const legs: PortfolioLeg[] = [];
+  const closedTrades: SimTrade[] = [];
+  let totalWeight = 0;
+  for (const a of aligned) totalWeight += weights.get(a.symbol) ?? 0;
+  const weightOf = (symbol: string): number =>
+    totalWeight > 0 ? (weights.get(symbol) ?? 0) / totalWeight : 0;
+  let cash = opts.initCash;
+  const sharesBy = new Map<string, number>();
+  const avgCostBy = new Map<string, number>();
+
+  const alignedOf = (symbol: string): AlignedSeries | undefined =>
+    aligned.find((a) => a.symbol === symbol);
+
+  const buyQty = (
+    j: number,
+    symbol: string,
+    qty: number,
+    reason: string,
+  ): void => {
+    const a = alignedOf(symbol);
+    if (!a || qty <= 0) return;
+    const price = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(price) || price <= 0) return;
+    const cost = qty * price * (1 + opts.feeRate);
+    if (cost > cash) {
+      qty =
+        opts.lotSize > 0
+          ? Math.floor(cash / (price * (1 + opts.feeRate)) / opts.lotSize) *
+            opts.lotSize
+          : cash / (price * (1 + opts.feeRate));
+      if (qty <= 0) return;
+    }
+    const spend = qty * price * (1 + opts.feeRate);
+    const prevShares = sharesBy.get(symbol) ?? 0;
+    const prevCost = avgCostBy.get(symbol) ?? 0;
+    avgCostBy.set(
+      symbol,
+      prevShares + qty > 0
+        ? (prevShares * prevCost + qty * price * (1 + opts.feeRate)) /
+            (prevShares + qty)
+        : 0,
+    );
+    sharesBy.set(symbol, prevShares + qty);
+    cash -= spend;
+    if (Math.abs(cash) < 0.01) cash = 0;
+    legs.push({
+      dateIndex: j,
+      date: axis[j] ?? "",
+      symbol,
+      side: "buy",
+      shares: qty,
+      price,
+      amount: qty * price,
+      reason,
+    });
+  };
+
+  const sellQty = (
+    j: number,
+    symbol: string,
+    qty: number,
+    reason: string,
+  ): void => {
+    const a = alignedOf(symbol);
+    if (!a || qty <= 0) return;
+    const price = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(price) || price <= 0) return;
+    const proceeds = qty * price * (1 - opts.feeRate);
+    const avgCost = avgCostBy.get(symbol) ?? 0;
+    const pnl = proceeds - qty * avgCost;
+    closedTrades.push({
+      entryIndex: j,
+      entryDate: axis[j] ?? "",
+      entryPrice: avgCost,
+      exitIndex: j,
+      exitDate: axis[j] ?? "",
+      exitPrice: price,
+      shares: qty,
+      pnl,
+      returnPct: avgCost > 0 ? (pnl / (qty * avgCost)) * 100 : null,
+      open: false,
+      symbol,
+    });
+    sharesBy.set(symbol, (sharesBy.get(symbol) ?? 0) - qty);
+    cash += proceeds;
+    legs.push({
+      dateIndex: j,
+      date: axis[j] ?? "",
+      symbol,
+      side: "sell",
+      shares: qty,
+      price,
+      amount: qty * price,
+      reason,
+    });
+  };
+
+  const desiredShares = (
+    j: number,
+    symbol: string,
+    equityRef: number,
+  ): number | null => {
+    const a = alignedOf(symbol);
+    if (!a) return null;
+    const price = a.openAt[j] ?? NaN;
+    if (!Number.isFinite(price) || price <= 0) return null;
+    const target = weightOf(symbol) * equityRef;
+    return opts.lotSize > 0
+      ? Math.floor(target / (price * (1 + opts.feeRate)) / opts.lotSize) *
+          opts.lotSize
+      : target / (price * (1 + opts.feeRate));
+  };
+
+  // Initial allocation at the first session's open.
+  if (m > 0) {
+    for (const a of aligned) {
+      const want = desiredShares(0, a.symbol, opts.initCash);
+      if (want != null && want > 0) buyQty(0, a.symbol, want, "建立部位");
+    }
+  }
+
+  for (let j = 0; j < m; j++) {
+    const date = axis[j] ?? "";
+    const prev = axis[j - 1];
+    const isRebalanceDay =
+      j > 0 &&
+      prev != null &&
+      date.slice(0, 7) !== prev.slice(0, 7) &&
+      (freq === "monthly" || ["01", "04", "07", "10"].includes(date.slice(5, 7)));
+    if (isRebalanceDay) {
+      // Reference equity: previous session's closing marks.
+      let equityRef = cash;
+      for (const a of aligned) {
+        const q = sharesBy.get(a.symbol) ?? 0;
+        const c = a.closeFill[j - 1] ?? NaN;
+        if (q > 0 && Number.isFinite(c)) equityRef += q * c;
+      }
+      const wants = new Map<string, number>();
+      for (const a of aligned) {
+        const want = desiredShares(j, a.symbol, equityRef);
+        if (want != null) wants.set(a.symbol, want);
+      }
+      for (const a of aligned) {
+        const want = wants.get(a.symbol);
+        if (want == null) continue;
+        const cur = sharesBy.get(a.symbol) ?? 0;
+        if (cur > want) sellQty(j, a.symbol, cur - want, "再平衡");
+      }
+      for (const a of aligned) {
+        const want = wants.get(a.symbol);
+        if (want == null) continue;
+        const cur = sharesBy.get(a.symbol) ?? 0;
+        if (want > cur) buyQty(j, a.symbol, want - cur, "再平衡");
+      }
+    }
+    let v = cash;
+    for (const a of aligned) {
+      const q = sharesBy.get(a.symbol) ?? 0;
+      const c = a.closeFill[j] ?? NaN;
+      if (q > 0 && Number.isFinite(c)) v += q * c;
+    }
+    equity[j] = v;
+  }
+  return {
+    trades: [],
+    legs,
+    closedTrades,
+    equity,
+    endCash: cash,
+    orders: [],
+    costs: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4. Performance metrics (portfolio.stats() equivalent)
+// ---------------------------------------------------------------------------
+
+export type PerfStats = {
+  startDate: string;
+  endDate: string;
+  /** Calendar days between the first and last session. */
+  periodDays: number;
+  tradingDays: number;
+  startValue: number;
+  endValue: number;
+  totalReturnPct: number;
+  /** Buy-and-hold return over the same window, when supplied. */
+  benchmarkReturnPct: number | null;
+  maxDrawdownPct: number;
+  /** Longest underwater span, in calendar days. */
+  maxDrawdownDays: number;
+  /** Closed trades only. */
+  totalTrades: number;
+  winRatePct: number | null;
+  bestTradePct: number | null;
+  worstTradePct: number | null;
+  avgWinPct: number | null;
+  avgLossPct: number | null;
+  profitFactor: number | null;
+  /** Mean P/L per closed trade, NT$. */
+  expectancy: number | null;
+  sharpe: number | null;
+  sortino: number | null;
+  calmar: number | null;
+  omega: number | null;
+};
+
+function isoDayDiff(a: string, b: string): number {
+  const ta = Date.parse(`${a}T00:00:00Z`);
+  const tb = Date.parse(`${b}T00:00:00Z`);
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return 0;
+  return Math.round((tb - ta) / 86_400_000);
+}
+
+export function computeStats(args: {
+  dates: string[];
+  equity: Float64Array;
+  initCash: number;
+  closedTrades: SimTrade[];
+  benchmarkEquity?: Float64Array;
+}): PerfStats {
+  const { dates, equity, initCash, closedTrades } = args;
+  const n = equity.length;
+  const startDate = dates[0] ?? "";
+  const endDate = dates[n - 1] ?? "";
+  const startValue = initCash;
+  const endValue = n > 0 ? (equity[n - 1] ?? initCash) : initCash;
+  const totalReturnPct =
+    startValue > 0 ? (endValue / startValue - 1) * 100 : 0;
+
+  let benchmarkReturnPct: number | null = null;
+  if (args.benchmarkEquity && args.benchmarkEquity.length > 0) {
+    const bEnd = args.benchmarkEquity[args.benchmarkEquity.length - 1] ?? 0;
+    benchmarkReturnPct =
+      startValue > 0 ? (bEnd / startValue - 1) * 100 : null;
+  }
+
+  // Daily returns, with day 0 measured against the starting cash.
+  const rets: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = i === 0 ? initCash : (equity[i - 1] ?? initCash);
+    const cur = equity[i] ?? initCash;
+    rets.push(prev > 0 ? cur / prev - 1 : 0);
+  }
+
+  // Max drawdown + longest underwater duration (calendar days). The
+  // running peak starts at the starting cash, dated at the first bar.
+  let peak = initCash;
+  let peakDate = startDate;
+  let maxDd = 0;
+  let maxDdDays = 0;
+  let underwaterFrom: string | null = null;
+  for (let i = 0; i < n; i++) {
+    const v = equity[i] ?? initCash;
+    const date = dates[i] ?? endDate;
+    if (v >= peak) {
+      if (underwaterFrom != null) {
+        maxDdDays = Math.max(maxDdDays, isoDayDiff(underwaterFrom, date));
+        underwaterFrom = null;
+      }
+      peak = v;
+      peakDate = date;
+    } else {
+      if (underwaterFrom == null) underwaterFrom = peakDate;
+      const dd = peak > 0 ? (v / peak - 1) * 100 : 0;
+      if (dd < maxDd) maxDd = dd;
+    }
+  }
+  if (underwaterFrom != null) {
+    maxDdDays = Math.max(maxDdDays, isoDayDiff(underwaterFrom, endDate));
+  }
+
+  // Trade statistics over closed trades only.
+  const pnls = closedTrades
+    .map((t) => t.pnl)
+    .filter((v): v is number => v != null && Number.isFinite(v));
+  const retPcts = closedTrades
+    .map((t) => t.returnPct)
+    .filter((v): v is number => v != null && Number.isFinite(v));
+  const wins = closedTrades.filter((t) => (t.pnl ?? 0) > 0);
+  const losses = closedTrades.filter((t) => (t.pnl ?? 0) < 0);
+  const grossWin = wins.reduce((s, t) => s + (t.pnl ?? 0), 0);
+  const grossLoss = Math.abs(losses.reduce((s, t) => s + (t.pnl ?? 0), 0));
+  const meanOf = (xs: number[]): number | null =>
+    xs.length > 0 ? xs.reduce((s, x) => s + x, 0) / xs.length : null;
+
+  // Ratio statistics on the daily return column.
+  let sharpe: number | null = null;
+  let sortino: number | null = null;
+  let omega: number | null = null;
+  if (rets.length >= 2) {
+    const mean = rets.reduce((s, r) => s + r, 0) / rets.length;
+    const variance =
+      rets.reduce((s, r) => s + (r - mean) * (r - mean), 0) /
+      (rets.length - 1);
+    const sd = Math.sqrt(variance);
+    if (sd > 0) sharpe = (mean / sd) * Math.sqrt(252);
+    const downsideSq =
+      rets.reduce((s, r) => s + Math.min(r, 0) * Math.min(r, 0), 0) /
+      rets.length;
+    const downside = Math.sqrt(downsideSq);
+    if (downside > 0) sortino = (mean / downside) * Math.sqrt(252);
+    const gainSum = rets.reduce((s, r) => s + Math.max(r, 0), 0);
+    const lossSum = rets.reduce((s, r) => s + Math.max(-r, 0), 0);
+    if (lossSum > 0) omega = gainSum / lossSum;
+  }
+  let calmar: number | null = null;
+  if (maxDd < 0 && rets.length > 0 && startValue > 0 && endValue > 0) {
+    const annReturn =
+      Math.pow(endValue / startValue, 252 / rets.length) - 1;
+    calmar = annReturn / Math.abs(maxDd / 100);
+  }
+
+  return {
+    startDate,
+    endDate,
+    periodDays: isoDayDiff(startDate, endDate),
+    tradingDays: n,
+    startValue,
+    endValue,
+    totalReturnPct,
+    benchmarkReturnPct,
+    maxDrawdownPct: maxDd,
+    maxDrawdownDays: maxDdDays,
+    totalTrades: closedTrades.length,
+    winRatePct:
+      closedTrades.length > 0
+        ? (wins.length / closedTrades.length) * 100
+        : null,
+    bestTradePct: retPcts.length > 0 ? Math.max(...retPcts) : null,
+    worstTradePct: retPcts.length > 0 ? Math.min(...retPcts) : null,
+    avgWinPct: meanOf(
+      wins
+        .map((t) => t.returnPct)
+        .filter((v): v is number => v != null && Number.isFinite(v)),
+    ),
+    avgLossPct: meanOf(
+      losses
+        .map((t) => t.returnPct)
+        .filter((v): v is number => v != null && Number.isFinite(v)),
+    ),
+    profitFactor: grossLoss > 0 ? grossWin / grossLoss : null,
+    expectancy: pnls.length > 0 ? meanOf(pnls) : null,
+    sharpe,
+    sortino,
+    calmar,
+    omega,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Drawdown analysis (phase 3) — the full drawdown record behind the
+// headline max-drawdown figure: the per-bar drawdown series, every
+// drawdown episode (peak date, trough date, recovery date, depth,
+// calendar duration, trading days underwater), the longest underwater
+// span and the share of time spent underwater. Uses the same peak
+// convention as computeStats (the running peak starts at the
+// starting cash, dated at the first bar), so the deepest episode's
+// depth always equals PerfStats.maxDrawdownPct and the longest
+// episode's duration always equals PerfStats.maxDrawdownDays.
+// ---------------------------------------------------------------------------
+
+export type DrawdownEvent = {
+  /** Date the running peak was set (the episode's start). */
+  startDate: string;
+  /** Date of the episode's lowest equity. */
+  troughDate: string;
+  /** Date equity first reached the peak again; null = still open. */
+  recoveryDate: string | null;
+  /** Trough depth vs the peak, % (negative). */
+  depthPct: number;
+  /** Calendar days from the peak date to recovery (or to the last
+   *  bar when the episode never recovered). */
+  durationDays: number;
+  /** Trading days spent below the peak inside the episode. */
+  underwaterDays: number;
+};
+
+export type DrawdownAnalysis = {
+  /** Per-bar drawdown vs the running peak, % (0 at a new peak). */
+  series: Float64Array;
+  /** Every episode, in chronological order. */
+  events: DrawdownEvent[];
+  maxDrawdownPct: number;
+  /** Longest episode duration, calendar days. */
+  longestUnderwaterDays: number;
+  /** Share of bars spent below the running peak, %. */
+  underwaterPct: number;
+};
+
+export function computeDrawdowns(args: {
+  dates: string[];
+  equity: Float64Array;
+  initCash: number;
+}): DrawdownAnalysis {
+  const { dates, equity, initCash } = args;
+  const n = equity.length;
+  const series = new Float64Array(n);
+  const events: DrawdownEvent[] = [];
+  let peak = initCash;
+  let peakDate = dates[0] ?? "";
+  let open: {
+    startDate: string;
+    peakValue: number;
+    troughValue: number;
+    troughDate: string;
+    underwaterDays: number;
+  } | null = null;
+  let underwaterBars = 0;
+  for (let i = 0; i < n; i++) {
+    const v = equity[i] ?? initCash;
+    const date = dates[i] ?? "";
+    if (v >= peak) {
+      if (open) {
+        events.push({
+          startDate: open.startDate,
+          troughDate: open.troughDate,
+          recoveryDate: date,
+          depthPct:
+            open.peakValue > 0
+              ? (open.troughValue / open.peakValue - 1) * 100
+              : 0,
+          durationDays: isoDayDiff(open.startDate, date),
+          underwaterDays: open.underwaterDays,
+        });
+        open = null;
+      }
+      peak = v;
+      peakDate = date;
+      series[i] = 0;
+    } else {
+      if (!open) {
+        open = {
+          startDate: peakDate,
+          peakValue: peak,
+          troughValue: v,
+          troughDate: date,
+          underwaterDays: 0,
+        };
+      }
+      if (v < open.troughValue) {
+        open.troughValue = v;
+        open.troughDate = date;
+      }
+      open.underwaterDays += 1;
+      underwaterBars += 1;
+      series[i] = peak > 0 ? (v / peak - 1) * 100 : 0;
+    }
+  }
+  if (open) {
+    const lastDate = dates[n - 1] ?? "";
+    events.push({
+      startDate: open.startDate,
+      troughDate: open.troughDate,
+      recoveryDate: null,
+      depthPct:
+        open.peakValue > 0 ? (open.troughValue / open.peakValue - 1) * 100 : 0,
+      durationDays: isoDayDiff(open.startDate, lastDate),
+      underwaterDays: open.underwaterDays,
+    });
+  }
+  let maxDd = 0;
+  let longest = 0;
+  for (const e of events) {
+    if (e.depthPct < maxDd) maxDd = e.depthPct;
+    if (e.durationDays > longest) longest = e.durationDays;
+  }
+  return {
+    series,
+    events,
+    maxDrawdownPct: maxDd,
+    longestUnderwaterDays: longest,
+    underwaterPct: n > 0 ? (underwaterBars / n) * 100 : 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Strategy templates (phases 1 + 4: twelve templates on the engine —
+// five signal templates from phase 1, momentum + mean reversion added
+// in phase 4, plus buy & hold; gp_model （方法一's technical sub-model
+// as a trading rule) added 2026-12-01. DCA / dividend / rotation /
+// rebalance are order-schedule strategies served by their own
+// simulators above and never reach buildStrategySignals. Stop-loss /
+// take-profit is not a template: it is an exit overlay inside
+// simulateFromSignals.)
+// ---------------------------------------------------------------------------
+
+export type StrategyId =
+  | "ma_cross"
+  | "rsi"
+  | "macd"
+  | "bbands"
+  | "buyhold"
+  | "dca"
+  | "momentum"
+  | "mean_rev"
+  | "rotation"
+  | "rebalance"
+  | "dividend"
+  | "gp_model";
+
+export type StrategyParams = {
+  fastPeriod: number;
+  slowPeriod: number;
+  rsiPeriod: number;
+  rsiEntry: number;
+  rsiExit: number;
+  macdFast: number;
+  macdSlow: number;
+  macdSignal: number;
+  bbPeriod: number;
+  bbMult: number;
+  /** DCA: NT$ invested per scheduled purchase. */
+  dcaAmount: number;
+  /** Momentum: trailing return window, sessions. */
+  momentumPeriod: number;
+  /** Mean reversion: moving-average window, sessions. */
+  mrPeriod: number;
+  /** Mean reversion: entry threshold, % below the moving average. */
+  mrThreshold: number;
+  /** Stop overlay: stop-loss distance from entry, %. */
+  stopLossPct: number;
+  /** Stop overlay: take-profit distance from entry, %. */
+  takeProfitPct: number;
+  /** ETF rotation: trailing return lookback, sessions. */
+  rotationPeriod: number;
+  /** gp_model: enter (hold) when the model's up-probability reaches
+   *  this level, %. Mirrors 方法一's 偏漲 call threshold. */
+  gpEntry: number;
+  /** gp_model: exit to cash when the up-probability falls to this
+   *  level, %. Mirrors 方法一's 偏跌 call threshold. */
+  gpExit: number;
+};
+
+export const DEFAULT_STRATEGY_PARAMS: StrategyParams = {
+  fastPeriod: 10,
+  slowPeriod: 50,
+  rsiPeriod: 14,
+  rsiEntry: 30,
+  rsiExit: 70,
+  macdFast: 12,
+  macdSlow: 26,
+  macdSignal: 9,
+  bbPeriod: 20,
+  bbMult: 2,
+  dcaAmount: 10000,
+  momentumPeriod: 20,
+  mrPeriod: 20,
+  mrThreshold: 5,
+  stopLossPct: 8,
+  takeProfitPct: 15,
+  rotationPeriod: 60,
+  gpEntry: 55,
+  gpExit: 45,
+};
+
+export type OverlaySeries = {
+  key: string;
+  label: string;
+  panel: "price" | "osc";
+  values: Float64Array;
+};
+
+export type StrategySignals = {
+  entries: Uint8Array;
+  exits: Uint8Array;
+  overlays: OverlaySeries[];
+};
+
+/**
+ * Builds the entry/exit boolean columns and chart overlays for one
+ * strategy over one bar series, through the indicator factory — the
+ * single entry point the backtest action (and later the grid search)
+ * calls per (symbol, strategy, params) combination.
+ */
+export function buildStrategySignals(
+  factory: IndicatorFactory,
+  seriesKey: string,
+  bars: Bars,
+  strategy: StrategyId,
+  params: StrategyParams,
+): StrategySignals {
+  const n = bars.dates.length;
+  const empty = {
+    entries: new Uint8Array(n),
+    exits: new Uint8Array(n),
+    overlays: [] as OverlaySeries[],
+  };
+  switch (strategy) {
+    case "ma_cross": {
+      const fast = factory.sma(seriesKey, bars.close, params.fastPeriod);
+      const slow = factory.sma(seriesKey, bars.close, params.slowPeriod);
+      return {
+        entries: crossedAbove(fast, slow),
+        exits: crossedBelow(fast, slow),
+        overlays: [
+          {
+            key: "fast",
+            label: `SMA ${params.fastPeriod}`,
+            panel: "price",
+            values: fast,
+          },
+          {
+            key: "slow",
+            label: `SMA ${params.slowPeriod}`,
+            panel: "price",
+            values: slow,
+          },
+        ],
+      };
+    }
+    case "rsi": {
+      const rsi = factory.rsi(seriesKey, bars.close, params.rsiPeriod);
+      return {
+        entries: crossedBelow(rsi, params.rsiEntry),
+        exits: crossedAbove(rsi, params.rsiExit),
+        overlays: [
+          {
+            key: "rsi",
+            label: `RSI ${params.rsiPeriod}`,
+            panel: "osc",
+            values: rsi,
+          },
+        ],
+      };
+    }
+    case "macd": {
+      const { dif, dea } = factory.macd(
+        seriesKey,
+        bars.close,
+        params.macdFast,
+        params.macdSlow,
+        params.macdSignal,
+      );
+      return {
+        entries: crossedAbove(dif, dea),
+        exits: crossedBelow(dif, dea),
+        overlays: [
+          { key: "dif", label: "MACD 線（DIF）", panel: "osc", values: dif },
+          { key: "dea", label: "訊號線（DEA）", panel: "osc", values: dea },
+        ],
+      };
+    }
+    case "bbands": {
+      const bb = factory.bbands(
+        seriesKey,
+        bars.close,
+        params.bbPeriod,
+        params.bbMult,
+      );
+      return {
+        entries: crossedBelow(bars.close, bb.lower),
+        exits: crossedAbove(bars.close, bb.upper),
+        overlays: [
+          { key: "upper", label: "上軌", panel: "price", values: bb.upper },
+          { key: "mid", label: "中軌", panel: "price", values: bb.mid },
+          { key: "lower", label: "下軌", panel: "price", values: bb.lower },
+        ],
+      };
+    }
+    case "momentum": {
+      const ret = factory.returns(seriesKey, bars.close, params.momentumPeriod);
+      return {
+        entries: crossedAbove(ret, 0),
+        exits: crossedBelow(ret, 0),
+        overlays: [
+          {
+            key: "momentum",
+            label: `${params.momentumPeriod} 日報酬率（%）`,
+            panel: "osc",
+            values: ret,
+          },
+        ],
+      };
+    }
+    case "mean_rev": {
+      const ma = factory.sma(seriesKey, bars.close, params.mrPeriod);
+      const dev = new Float64Array(n).fill(NaN);
+      for (let i = 0; i < n; i++) {
+        const m = ma[i] ?? NaN;
+        const c = bars.close[i] ?? NaN;
+        if (Number.isFinite(m) && Number.isFinite(c) && m !== 0) {
+          dev[i] = (c / m - 1) * 100;
+        }
+      }
+      return {
+        entries: crossedBelow(dev, -params.mrThreshold),
+        exits: crossedAbove(dev, 0),
+        overlays: [
+          {
+            key: "mrMa",
+            label: `SMA ${params.mrPeriod}`,
+            panel: "price",
+            values: ma,
+          },
+          {
+            key: "mrDev",
+            label: `收盤價偏離均線（%）`,
+            panel: "osc",
+            values: dev,
+          },
+        ],
+      };
+    }
+    case "gp_model": {
+      // 方法一 (the gp-style index prediction model) as a trading
+      // rule. Only the model's TECHNICAL sub-model is replayed here —
+      // the exact computation the scores page's 60-session backtest
+      // replays (techProbability in actions.ts): base = up-share of
+      // the last 100 sessions, + 5-session momentum x1.5 (cap +/-6),
+      // + MA20 deviation x1.0 (cap +/-5), clamped to [5, 95]. The
+      // live model's other signals （籌碼 / 融資 / 選擇權 P/C / 台指期
+      // 夜盤 / 國際指數） have no historical daily series to replay,
+      // so they are NOT part of this backtest — the same boundary
+      // the scores page discloses for its own backtest. Rule: hold
+      // while the probability is at/above gpEntry, exit to cash at/
+      // below gpExit, keep the prior state in between (the model's
+      // own 偏漲 / 偏跌 / 持平 call rule turned into positions).
+      const prob = new Float64Array(n).fill(NaN);
+      const ma20 = factory.sma(seriesKey, bars.close, 20);
+      const entries = new Uint8Array(n);
+      const exits = new Uint8Array(n);
+      let winUp = 0;
+      let winN = 0;
+      let holding = false;
+      for (let i = 0; i < n; i++) {
+        const c = bars.close[i] ?? NaN;
+        const prev = i >= 1 ? (bars.close[i - 1] ?? NaN) : NaN;
+        if (
+          Number.isFinite(c) &&
+          Number.isFinite(prev) &&
+          prev !== 0
+        ) {
+          winN++;
+          if (c > prev) winUp++;
+        }
+        const drop = i - 100;
+        if (drop >= 1) {
+          const dc = bars.close[drop] ?? NaN;
+          const dp = bars.close[drop - 1] ?? NaN;
+          if (Number.isFinite(dc) && Number.isFinite(dp) && dp !== 0) {
+            winN--;
+            if (dc > dp) winUp--;
+          }
+        }
+        const base = winN > 0 ? (winUp / winN) * 100 : 50;
+        let adj = 0;
+        if (i >= 5) {
+          const ref = bars.close[i - 5] ?? NaN;
+          if (Number.isFinite(c) && Number.isFinite(ref) && ref !== 0) {
+            const mom5 = (c / ref - 1) * 100;
+            adj += Math.min(6, Math.max(-6, mom5 * 1.5));
+          }
+        }
+        const m = ma20[i] ?? NaN;
+        if (Number.isFinite(c) && Number.isFinite(m) && m !== 0) {
+          const dev = (c / m - 1) * 100;
+          adj += Math.min(5, Math.max(-5, dev * 1.0));
+        }
+        const p = Math.min(95, Math.max(5, base + adj));
+        prob[i] = p;
+        if (!holding && p >= params.gpEntry) {
+          entries[i] = 1;
+          holding = true;
+        } else if (holding && p <= params.gpExit) {
+          exits[i] = 1;
+          holding = false;
+        }
+      }
+      return {
+        entries,
+        exits,
+        overlays: [
+          {
+            key: "gpProb",
+            label: "模型上漲機率（%）",
+            panel: "osc",
+            values: prob,
+          },
+        ],
+      };
+    }
+    case "buyhold":
+    case "dca":
+    case "rotation":
+    case "rebalance":
+    case "dividend":
+      // Not signal-driven: served by the dedicated simulators.
+      return empty;
+  }
+}

@@ -1,0 +1,892 @@
+// 我的台股 Live schema — dashboard + 口訣模擬交易 data layer.
+//
+// days: one row per trading day — the day's TAIEX context (OHLC +
+// change), the matched mantra scenario (that day's prediction: which
+// mantras matched + the hypothetical operation), and the closing
+// verdict (the backtest result). The prediction/backtest UI reads
+// ONLY these rows. The trades shown for a day are the cash portfolio's
+// actual executions for that date (portfolio_trades).
+// mantra_stats: structured per-mantra outcome per day
+// (right / wrong / unclear), the basis of the win-rate section. The
+// matched/verdict free text cannot be parsed reliably (it also names
+// mantras that had NO signal), so outcomes are stored structured.
+// quote_snapshots: cached quotes from the TWSE MIS API (the 32-stock
+// watchlist — 21 tradable + 11 watch-only added 2026-12-03 — plus
+// the t00 index), written by refreshQuote.
+// market_snapshots: cached whole-market snapshot from TWSE OpenAPI
+// (STOCK_DAY_ALL + MI_INDEX) and TPEx OpenAPI daily quotes, written
+// by refreshMarketData: sector indices + listed/OTC top movers.
+// intl_snapshots: durable copy of the international-index fetch
+// (Yahoo Finance daily bars), written by computeUsMarket, read by
+// getDataStatus for the intl freshness timestamp.
+//
+// The paper portfolio uses 21 sample symbols. Opening state: 1 lot of each of the 16
+// holdings granted as starting holdings (opening value removed in this
+// snapshot) at the 2026-11-26
+// opening prices, NOT deducted from cash) plus NT$1,000,000 cash.
+// Each of the 16 must always keep at least 1 lot; a pick sell
+// liquidates the pick's whole holding; at most 5 pick stocks at once.
+// Whole lots only, zero fees, long-only, no day trading (shares
+// bought on a day cannot be sold that day, enforced server-side).
+
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+
+export const days = sqliteTable("days", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Trading day, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull().unique(),
+  prevClose: real("prev_close"),
+  open: real("open"),
+  high: real("high"),
+  low: real("low"),
+  close: real("close"),
+  changePoints: real("change_points"),
+  changePct: real("change_pct"),
+  // The day's prediction: matched mantra scenario + hypothetical ops.
+  matched: text("matched").notNull().default(""),
+  // The backtest result: closing verdict text.
+  verdict: text("verdict").notNull().default(""),
+  note: text("note"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const mantraStats = sqliteTable("mantra_stats", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Trading day, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  // Mantra number, e.g. "01", "07".
+  mantra: text("mantra").notNull(),
+  outcome: text("outcome", { enum: ["right", "wrong", "unclear"] }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const portfolioState = sqliteTable("portfolio_state", {
+  id: integer("id").primaryKey(),
+  cash: real("cash").notNull().default(1000000),
+  startingCash: real("starting_cash").notNull().default(1000000),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const positions = sqliteTable("positions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  symbol: text("symbol").notNull().unique(),
+  name: text("name").notNull().default(""),
+  shares: integer("shares").notNull().default(0),
+  // Weighted average buy cost per share.
+  avgCost: real("avg_cost").notNull().default(0),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const portfolioTrades = sqliteTable("portfolio_trades", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Trading day, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull().default(""),
+  side: text("side", { enum: ["buy", "sell"] }).notNull(),
+  shares: integer("shares").notNull(),
+  price: real("price").notNull(),
+  // shares x price (zero fees by rule).
+  amount: real("amount").notNull(),
+  // Mantra number that triggered the trade, e.g. "01"; "" for the opening buys.
+  mantra: text("mantra").notNull().default(""),
+  note: text("note"),
+  // Cash balance right after this trade.
+  cashAfter: real("cash_after").notNull(),
+  // Sells only: (price - avg cost) x shares at the time of the sale.
+  realizedPnl: real("realized_pnl"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// improved_mantras: after a few weeks of simulation data, the
+// assistant induces improved mantras from each mantra's hit rate and
+// per-signal paper P/L and records them here via recordImprovedMantra.
+// Empty = still accumulating data.
+export const improvedMantras = sqliteTable("improved_mantras", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  text: text("text").notNull(),
+  // Basis for the induction, e.g. the hit rates / P/L window used.
+  note: text("note"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const quoteSnapshots = sqliteTable("quote_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // "t00" for the TAIEX index, otherwise a stock symbol.
+  symbol: text("symbol").notNull().default("0050"),
+  name: text("name").notNull().default(""),
+  // The exchange's own trade date (YYYY-MM-DD) and time (HH:MM:SS).
+  tradeDate: text("trade_date").notNull(),
+  tradeTime: text("trade_time").notNull().default(""),
+  open: real("open"),
+  high: real("high"),
+  low: real("low"),
+  latest: real("latest"),
+  prevClose: real("prev_close"),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// market_predictions: the INDEPENDENT index-prediction track (separate
+// from the mantra simulation). One row per day the prediction model
+// runs: its direction call, the stated basis, and — once the close is
+// known — the backtest outcome. The model's rules are still being
+// defined; until they land this table stays empty and the UI shows
+// the section as 規則待補 with no fabricated predictions.
+export const marketPredictions = sqliteTable("market_predictions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Prediction date, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  // "preliminary" (初估, locked 21:30 the prior trading day) or
+  // "final" (定案, locked 07:30 before the open, includes the TX
+  // futures night session). One row per (date, kind).
+  kind: text("kind", { enum: ["preliminary", "final"] })
+    .notNull()
+    .default("final"),
+  // The model's up-probability for the next session, 0-100.
+  probability: real("probability"),
+  // "up" | "down" | "flat" once the model produces a call
+  // (>=55% up -> 偏漲, <=45% -> 偏跌, otherwise 持平).
+  direction: text("direction").notNull().default(""),
+  // The model's stated basis for the call.
+  basis: text("basis").notNull().default(""),
+  // Backtest fields, filled after the close.
+  actualClose: real("actual_close"),
+  actualChangePct: real("actual_change_pct"),
+  outcome: text("outcome", { enum: ["right", "wrong", "unclear"] }),
+  note: text("note"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// calendar_events: the 行事曆 page's rows. Two origins:
+//   - "known": verified events recorded once (user-confirmed dividend
+//     payment days and announcement windows, the 006208 split vote /
+//     beneficiaries' meeting, and international events taken from the
+//     official published schedules of the Fed, BLS, ECB and BoJ).
+//     Inserted if missing by refreshCalendar; never overwritten.
+//   - "auto": rows fetched live from public sources by
+//     refreshCalendar — TWSE TWT48U_ALL + TPEx ex-right forecast
+//     tables (ex-dividend / ex-rights) and MOPS daily major-news
+//     feed t187ap04_L (investor conferences, parsed for date/time/
+//     venue). Auto rows are replaced wholesale on each refresh.
+export const calendarEvents = sqliteTable("calendar_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Event date, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  // Last day for multi-day events (FOMC / ECB / BoJ meetings).
+  endDate: text("end_date"),
+  // Display time, e.g. "14:30" or "21:30（台北時間）"; "" when none.
+  timeLabel: text("time_label").notNull().default(""),
+  title: text("title").notNull(),
+  detail: text("detail").notNull().default(""),
+  // exdiv | conference | intl | domestic | announce | company
+  kind: text("kind").notNull().default("company"),
+  // Related stock code when the event belongs to one security.
+  symbol: text("symbol"),
+  name: text("name"),
+  source: text("source").notNull().default(""),
+  sourceUrl: text("source_url"),
+  origin: text("origin", { enum: ["known", "auto"] })
+    .notNull()
+    .default("known"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// method_predictions: the three added comparison tracks — 技術指標
+// 投票 (tech; 5 TAIEX technical votes + 3 international index votes
+// since 2026-11-30), ARIMAX 統計基準 (arima; US + KOSPI/Nikkei mean
+// changes as exogenous regressors since 2026-11-30, plain ARIMA
+// before) and LSTM 深度學習 (lstm, an AI
+// sequence forecast produced via ctx.inference at lock time). One row
+// per (date, method, kind): date is the TARGET session being
+// predicted; kind is preliminary (21:30 the prior trading day) or
+// final (07:30 before the open), mirroring the gp model's lock times.
+// Each track is scored separately against the actual close; rows are
+// written by lockMethodPredictions and graded by the same action once
+// the target session's close exists in the TWSE FMTQIK history. This
+// table never mixes with market_predictions (the gp model) or the
+// mantra daily records.
+export const methodPredictions = sqliteTable("method_predictions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Target session being predicted, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  method: text("method", { enum: ["tech", "arima", "lstm", "hht"] }).notNull(),
+  kind: text("kind", { enum: ["preliminary", "final"] })
+    .notNull()
+    .default("final"),
+  // Up-probability for the target session, 0-100.
+  probability: real("probability"),
+  // "up" | "down" | "flat" under the shared call rule
+  // (>=55% up, <=45% down, otherwise flat).
+  direction: text("direction").notNull().default(""),
+  // Human-readable basis for the call.
+  basis: text("basis").notNull().default(""),
+  // JSON detail: indicator votes (tech), model order / forecast /
+  // sigma (arima), or the AI input summary (lstm).
+  detail: text("detail").notNull().default(""),
+  // Grading fields, filled after the target session closes.
+  actualClose: real("actual_close"),
+  actualChangePct: real("actual_change_pct"),
+  outcome: text("outcome", { enum: ["right", "wrong", "unclear"] }),
+  // Data-quality flag: non-null when the row was locked from inputs
+  // later proven invalid (e.g. "stale_input" for the 2026-12-01
+  // preliminary tech/arima rows, which were computed from a TAIEX
+  // series truncated at 2026-10-30 and that date's international
+  // closes). Flagged rows are kept verbatim as records but are never
+  // graded and never counted in any hit-rate tally.
+  dataQuality: text("data_quality"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// weekly_predictions: 方法六・週期望值預測 (added 2026-12-08) — the
+// WEEKLY track, separate from every daily track above. One row per
+// (target week, window): the mean weekly change of the TAIEX over
+// the trailing ~60 sessions (3 months) or ~120 sessions (6 months)
+// is the expected value for the next week; the call uses the shared
+// ±0.3% flat band (up / down / flat). Locked after Friday's close
+// for the following week and graded against that week's actual
+// change (last session close vs the prior week's last session
+// close) at the next weekly lock. The two windows are scored
+// separately and never combined with the five daily methods.
+export const weeklyPredictions = sqliteTable("weekly_predictions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Friday of the target week, YYYY-MM-DD (Asia/Taipei) — the week
+  // being predicted (Mon–Fri ending on this date).
+  targetWeekEnd: text("target_week_end").notNull(),
+  // Trailing window in sessions: 60 (≈3 months) or 120 (≈6 months).
+  windowDays: integer("window_days").notNull(),
+  // Mean weekly change over the window, in percent.
+  expectedPct: real("expected_pct").notNull(),
+  // "up" | "down" | "flat" under the ±0.3% band on expectedPct.
+  direction: text("direction").notNull().default(""),
+  // The stated basis (window, weeks used, mean weekly change).
+  basis: text("basis").notNull().default(""),
+  // Grading fields, filled once the target week has ended.
+  actualChangePct: real("actual_change_pct"),
+  outcome: text("outcome", { enum: ["right", "wrong", "unclear"] }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const marketSnapshots = sqliteTable("market_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Exchange trade date of the payload, YYYY-MM-DD.
+  tradeDate: text("trade_date").notNull(),
+  // JSON: { sectors, listedUp, listedDown, otcUp, otcDown,
+  //         listedCount, otcCount, sources }
+  payload: text("payload").notNull(),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// intl_snapshots: durable copy of the international-index fetch
+// (Yahoo Finance daily bars for the 5 indices in INTL_INDICES),
+// written by computeUsMarket whenever it runs with a filled cache,
+// so the international-index freshness survives a server-process or
+// VM restart. The in-memory intlCache (10-minute TTL) stays the fast
+// path for reads; this table is the durable record getDataStatus
+// reports. getUsMarket and the warm step 9 write the same row
+// getDataStatus reads. Payload is JSON: IntlIndexData[].
+export const intlSnapshots = sqliteTable("intl_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // JSON: IntlIndexData[] — the 5 indices' full 1y daily series.
+  payload: text("payload").notNull(),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// mantra_backtest_snapshots: the 方法二 historical backtest of the 8
+// mantras. refreshMantraBacktest fetches the TAIEX daily OHLC history
+// (TWSE 發行量加權股價指數歷史資料, monthly tables back to 1999-01-05,
+// the exchange's stated floor), replays each mantra's disclosed
+// daily-OHLC approximation rule day by day, and stores the aggregate
+// counts (appear / right / wrong / unclear per mantra) as one JSON
+// payload row. getMantraBacktest only reads the latest row; the live
+// mantra_stats records are never touched by the backtest.
+export const mantraBacktestSnapshots = sqliteTable(
+  "mantra_backtest_snapshots",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // First / last session covered by the backtest, YYYY-MM-DD.
+    fromDate: text("from_date").notNull(),
+    toDate: text("to_date").notNull(),
+    // Number of sessions in the fetched history.
+    sessions: integer("sessions").notNull(),
+    // JSON: { monthsLoaded, monthsRequested, rows: [...] }
+    payload: text("payload").notNull(),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+);
+
+// focus_state: the 專注 (focus mode) page's currently selected stock —
+// a single row (id = 1). The stock must be one of the 32 watchlist
+// symbols; validated in the action.
+export const focusState = sqliteTable("focus_state", {
+  id: integer("id").primaryKey(),
+  symbol: text("symbol").notNull().default("0050"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// focus_targets: per-symbol profit target price set on the 專注 page.
+// One row per symbol; deleting the row clears the target. Prices are
+// user-entered goals only — never seeded or fabricated.
+export const focusTargets = sqliteTable("focus_targets", {
+  symbol: text("symbol").primaryKey(),
+  targetPrice: real("target_price").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// daily_reports: the AI 日報 (daily market report). One row per
+// report date — the target session the report is written for (the
+// morning it is generated, after the 07:30 final prediction locks).
+// payload is the full report as one JSON document: market overview
+// (TAIEX last close, TX night session, TSMC futures CDF day/night),
+// the five methods' latest calls for the target date, the previous
+// session's graded verification, sector-rotation highlights,
+// holdings-news sentiment (AI-scored per item at generation time),
+// the latest mantra daily record, and the AI-written headline +
+// summary. headline/summary are denormalized into columns for the
+// history list. Rows are written only by generateDailyReport (the
+// 07:45 weekday cron and the page's manual regenerate button);
+// regenerating the same date replaces that date's row. No other
+// table is read for writing or modified by the report.
+export const dailyReports = sqliteTable("daily_reports", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Report date (target session), YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull().unique(),
+  headline: text("headline").notNull().default(""),
+  summary: text("summary").notNull().default(""),
+  payload: text("payload").notNull(),
+  generatedAt: integer("generated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// index_history: durable cache of the TAIEX daily OHLC series (TWSE
+// MI_5MINS_HIST monthly tables, 1999-01-05 -> now) for the strategy
+// backtest engine. Public exchange data only — no user records.
+// Months are filled incrementally by runStrategyBacktest's loader:
+// a past month with rows present is complete and never refetched;
+// the current month is refreshed on use. This table is a cache, not
+// a record: wiping it only costs refetch time.
+export const indexHistory = sqliteTable("index_history", {
+  // Trading day, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").primaryKey(),
+  open: real("open").notNull(),
+  high: real("high").notNull(),
+  low: real("low").notNull(),
+  close: real("close").notNull(),
+});
+
+// corporate_actions: the trading-rules layer's company-action table
+// (splits and cash dividends used for historical price adjustment).
+// This table IS the adjuster's only source (loadAdjustedBars /
+// getCorporateActions read it directly — there is no engine
+// constant). Rows come from two writers, both idempotent:
+// migration 0012 seeds the user-confirmed 00662 1-for-5 split
+// (effective 2026-11-17) so the table is never empty on a database
+// that has not run a strategy action yet, and ensureCorporateActions
+// in actions.ts syncs the same split row plus one cash-dividend row
+// per calendar_events ex-dividend record that carries a per-share
+// amount (the same records the dividend strategy uses). The
+// proposed 006208 1-for-7 split is NOT here — it is not effective
+// yet (beneficiaries' meeting 2026-12-18).
+// Backtests adjust pre-action prices by these rows (split: divide
+// by ratio; cash dividend: subtract the amount) unless the caller
+// asks for raw prices.
+export const corporateActions = sqliteTable("corporate_actions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  symbol: text("symbol").notNull(),
+  // Ex-date / effective date, YYYY-MM-DD (Asia/Taipei). Prices on
+  // sessions BEFORE this date are adjusted.
+  actionDate: text("action_date").notNull(),
+  // "split" | "cash_dividend"
+  kind: text("kind").notNull(),
+  // Split only: new shares per 1 old share (5 = 1 拆 5).
+  ratio: real("ratio"),
+  // Cash dividend only: NT$ per share.
+  cashAmount: real("cash_amount"),
+  // Provenance label shown on the strategy page.
+  source: text("source").notNull().default(""),
+  note: text("note"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// strategy_orders / strategy_positions / strategy_latest_runs:
+// layer 4 (order & position management, zipline-style). Every run of
+// the four strategy research tools (single backtest, strategy
+// comparison, grid search, walk-forward) records its executions as
+// orders — single backtests and comparisons record all of them;
+// grid search and walk-forward record only the best / most-stable
+// parameter combination's, to keep the book bounded. The book keeps
+// the newest 1,000 orders (older ones are deleted on write).
+// strategy_positions holds each strategy's LATEST recorded run's
+// end-of-window holdings (replaced wholesale per strategy on every
+// recorded run); latest prices / market value / unrealized P/L are
+// computed at read time from quote_snapshots, never stored.
+// strategy_latest_runs is the per-strategy header for that latest
+// run (source tool, target, range, parameter note, order count) so
+// the positions view can also show strategies whose latest run ended
+// flat. These are paper-simulation records only — entirely separate
+// from the user's real holdings and from the mantra paper ledger
+// (positions / portfolio_trades above).
+export const strategyOrders = sqliteTable("strategy_orders", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Strategy template id, e.g. "ma_cross", "dca".
+  strategy: text("strategy").notNull(),
+  strategyLabel: text("strategy_label").notNull().default(""),
+  // Traded symbol ("t00" for the TAIEX index, otherwise a watchlist
+  // code; basket strategies record one order per member symbol).
+  symbol: text("symbol").notNull(),
+  symbolName: text("symbol_name").notNull().default(""),
+  side: text("side", { enum: ["buy", "sell"] }).notNull(),
+  // filled | partial | unfilled | pending (layer-2 lifecycle).
+  status: text("status", {
+    enum: ["filled", "partial", "unfilled", "pending"],
+  }).notNull(),
+  // "" when filled; otherwise limit_up | limit_down | volume |
+  // cash_settlement | cash (the engine's reason codes).
+  reason: text("reason").notNull().default(""),
+  orderedShares: real("ordered_shares").notNull().default(0),
+  filledShares: real("filled_shares").notNull().default(0),
+  // Order (signal / schedule) date, YYYY-MM-DD (Asia/Taipei).
+  orderDate: text("order_date").notNull(),
+  // Execution session; null while pending / when unfilled.
+  fillDate: text("fill_date"),
+  // Execution price per share (after slippage in real mode).
+  price: real("price"),
+  // filledShares x price.
+  amount: real("amount").notNull().default(0),
+  commission: real("commission").notNull().default(0),
+  // Sells only in real mode; 0 otherwise.
+  tax: real("tax").notNull().default(0),
+  slippageCost: real("slippage_cost").notNull().default(0),
+  // single | compare | grid | walk_forward
+  source: text("source", {
+    enum: ["single", "compare", "grid", "walk_forward"],
+  }).notNull(),
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const strategyPositions = sqliteTable("strategy_positions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  strategy: text("strategy").notNull(),
+  strategyLabel: text("strategy_label").notNull().default(""),
+  symbol: text("symbol").notNull(),
+  symbolName: text("symbol_name").notNull().default(""),
+  // Shares held at the end of the strategy's latest recorded run
+  // (fractional units only for the t00 index).
+  shares: real("shares").notNull().default(0),
+  // Weighted average cost per share, buy fees included — the same
+  // cost basis the backtest's own P/L uses.
+  avgCost: real("avg_cost").notNull().default(0),
+  source: text("source", {
+    enum: ["single", "compare", "grid", "walk_forward"],
+  }).notNull(),
+  // The run's target: a symbol, or "basket" for portfolio runs.
+  runSymbol: text("run_symbol").notNull().default(""),
+  runFrom: text("run_from"),
+  runTo: text("run_to"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const strategyLatestRuns = sqliteTable("strategy_latest_runs", {
+  // One row per strategy template: its latest recorded run.
+  strategy: text("strategy").primaryKey(),
+  strategyLabel: text("strategy_label").notNull().default(""),
+  source: text("source", {
+    enum: ["single", "compare", "grid", "walk_forward"],
+  }).notNull(),
+  runSymbol: text("run_symbol").notNull().default(""),
+  runFrom: text("run_from"),
+  runTo: text("run_to"),
+  paramsNote: text("params_note").notNull().default(""),
+  orderCount: integer("order_count").notNull().default(0),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// dividend_records: the user's REAL dividend receipts — one row per
+// distribution actually received, transcribed from the fund's 收益
+// 分配通知書 (distribution notice). This is the user's own money
+// record, fully separate from the calendar's ex-dividend forecasts
+// (calendar_events) and from the mantra paper ledger. Rows are added
+// from the dividend entry form or configured seed records. Amounts are stored exactly as printed on
+// the notice — never estimated from holdings or calendar forecasts.
+export const dividendRecords = sqliteTable("dividend_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Fund / stock code, e.g. "00878".
+  symbol: text("symbol").notNull(),
+  // Broker account the holding sits in: "主要帳戶" (main) or
+  // "第二帳戶" (second account). "" when the notice does not say —
+  // Records are listed per
+  // account; the card's headline total always combines ALL accounts.
+  account: text("account").notNull().default(""),
+  // Display name as printed on the notice, e.g. "永續高股息".
+  name: text("name").notNull().default(""),
+  currency: text("currency").notNull().default("台幣"),
+  // Ex-dividend date and payment date, YYYY-MM-DD (Asia/Taipei).
+  exDate: text("ex_date").notNull(),
+  payDate: text("pay_date").notNull(),
+  // Units held on the ex-date (A) and amount per unit (B).
+  units: real("units").notNull(),
+  perUnit: real("per_unit").notNull(),
+  // Gross distribution (C) = A x B, as printed.
+  grossAmount: real("gross_amount").notNull(),
+  // Deductions as printed: withholding/supplementary tax (D),
+  // NHI supplementary premium (E), previously unclaimed (F, added
+  // back), remittance/postage fee (G).
+  taxWithheld: real("tax_withheld").notNull().default(0),
+  nhiPremium: real("nhi_premium").notNull().default(0),
+  unclaimed: real("unclaimed").notNull().default(0),
+  fee: real("fee").notNull().default(0),
+  // Net amount actually paid (H) = C - D - E + F - G, as printed.
+  netAmount: real("net_amount").notNull(),
+  // 給付方式, e.g. "匯款".
+  paymentMethod: text("payment_method").notNull().default(""),
+  // 入帳銀行－入帳帳號 as printed on the notice (account masked
+  // there); "" when not stated.
+  bankAccount: text("bank_account").notNull().default(""),
+  // JSON: [{ code, label, amount }] — the notice's 所得類別明細
+  // (e.g. 54C 境內股利所得 / 71 海外股利所得 / 76W 財產交易所得).
+  breakdown: text("breakdown").notNull().default("[]"),
+  // Source of the dividend record.
+  source: text("source").notNull().default(""),
+  note: text("note"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// sim_accounts / sim_positions / sim_trades / sim_snapshots: the
+// 模擬交易 page's strategy-comparison paper ledgers (added
+// 2026-12-01 in the three-layer restructure: 回測 / 預測成績 /
+// 模擬交易； opening design revised the same day at the user's
+// direction). The four comparison accounts (gp_model / ma_cross
+// (DMAC) / dca / buyhold) all open on 2026-12-02 with NT$1,000,000
+// cash and ZERO shares — deliberately NOT the mantra account's
+// 16 x 1 lot opening, whose granted holdings (~42% of its opening
+// value, unsellable below 1 lot each) would compress every
+// strategy's differences. They share the same 21-symbol pool, the
+// same three daily checkpoints (09:05 / 12:10 / 13:20) and the same
+// cost rules as the backtest's real mode (commission 0.1425% x 0.6,
+// min NT$20; sell tax 0.3% stocks / 0.1% ETFs) so backtest and sim
+// numbers reconcile; capital allocation follows each template's own
+// definition (DCA fixed monthly amount, DMAC signal in/out,
+// gp_model all-in/all-out on 0050, buy-and-hold fully into 0050 at
+// the open and never trades again). Integer shares, no day trading.
+// Two method accounts joined on 2026-12-08 under the same rules
+// (weekly = 方法六・週期望值， hht = 方法七・HHT): each opened with
+// NT$1,000,000 cash on the day it was first seeded (never
+// backdated), shares the same checkpoints and cost rules, and
+// trades only 0050 — both methods predict the TAIEX itself. The
+// weekly account follows the Friday-locked next-week call (the
+// direction is the mean of the two windows' expected changes
+// against the flat band), rebalancing from the next session's
+// checkpoints; the hht account follows each day's locked HHT call
+// (final lock preferred, preliminary fallback,
+// data-quality-flagged locks ignored). A strategy-library template
+// account (bbands = 布林帶均值回歸， 20-session 2σ on 0050 closes)
+// joined the same day under the same opening / checkpoint / cost
+// rules, also trading only 0050. No schema change was needed:
+// sim_accounts.key is free text.
+// The mantra ledger stays in positions / portfolio_trades /
+// portfolio_state (opened 2026-11-26, 16 core x 1 lot + cash,
+// zero-fee, history untouched) and is shown separately as the
+// 實盤對照 (口訣策略） — a different question, never ranked with
+// the four. sim_snapshots carries one row per day for every account
+// including "mantra" (written by runSimCheckpoint from
+// loadPortfolio); the mantra 2026-12-01 baseline row is
+// reconstructed by seedSimAccounts from portfolio_trades priced at
+// 2026-12-01 closes. Backtest results (strategy_orders etc.) never
+// write here, and these ledgers never write to the backtest tables.
+export const simAccounts = sqliteTable("sim_accounts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Strategy template key: "gp_model" | "ma_cross" | "dca" |
+  // "buyhold" | "weekly" | "hht".
+  key: text("key").notNull().unique(),
+  // Display label, e.g. "DMAC 雙均線策略".
+  label: text("label").notNull().default(""),
+  // Trading day the account opened, YYYY-MM-DD (Asia/Taipei).
+  startDate: text("start_date").notNull(),
+  startingCash: real("starting_cash").notNull().default(1000000),
+  // Granted opening positions' value at the prior session's closes.
+  openingValue: real("opening_value").notNull().default(0),
+  // startingCash + openingValue — the return baseline.
+  openingTotal: real("opening_total").notNull().default(0),
+  cash: real("cash").notNull().default(1000000),
+  // The account's decision rule, stated on the 模擬交易 page.
+  ruleNote: text("rule_note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const simPositions = sqliteTable("sim_positions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  accountKey: text("account_key").notNull(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull().default(""),
+  shares: integer("shares").notNull().default(0),
+  avgCost: real("avg_cost").notNull().default(0),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const simTrades = sqliteTable("sim_trades", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  accountKey: text("account_key").notNull(),
+  // Trading day, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  // "09:05" | "12:10" | "13:20" | "開局".
+  checkpoint: text("checkpoint").notNull().default(""),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull().default(""),
+  side: text("side", { enum: ["buy", "sell"] }).notNull(),
+  shares: integer("shares").notNull(),
+  price: real("price").notNull(),
+  amount: real("amount").notNull(),
+  // Real-mode costs, same model as the backtest engine: commission
+  // 0.1425% x 0.6 (min NT$20) on buys and sells; sell tax 0.3%
+  // (stocks) / 0.1% (ETFs). Buy cost basis includes the commission.
+  commission: real("commission").notNull().default(0),
+  tax: real("tax").notNull().default(0),
+  cashAfter: real("cash_after").notNull(),
+  realizedPnl: real("realized_pnl"),
+  // The decision rule's stated basis for this trade.
+  signal: text("signal").notNull().default(""),
+  note: text("note"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// sim_snapshots: one row per (account, trading day) with the
+// account's end-of-checkpoint totals — the equity curve and max
+// drawdown source for every 模擬交易 account, mantra included
+// (account_key "mantra"). Written by runSimCheckpoint (upserted per
+// day, so the 13:20 run leaves the day's final values) and by
+// seedSimAccounts for the opening / baseline rows.
+export const simSnapshots = sqliteTable("sim_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  accountKey: text("account_key").notNull(),
+  date: text("date").notNull(),
+  cash: real("cash").notNull(),
+  positionsValue: real("positions_value").notNull(),
+  totalAssets: real("total_assets").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// real_trades: the user's own REAL buy/sell trades, entered by hand
+// on the 持股 page (added 2026-12-08). The holdings overview starts
+// from the opening portfolio positions (client constants) and applies
+// these trades on top — buys add shares and re-weight the average
+// cost, sells remove shares at the running average — per broker
+// account, never blended across accounts. Entirely separate from
+// the mantra paper ledger (portfolio_trades) and the sim accounts.
+export const realTrades = sqliteTable("real_trades", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Trade date, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  // Broker account: "主要帳戶" (main) or "第二帳戶" (second account).
+  account: text("account").notNull().default("主要帳戶"),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull().default(""),
+  side: text("side", { enum: ["buy", "sell"] }).notNull(),
+  shares: integer("shares").notNull(),
+  price: real("price").notNull(),
+  // shares x price, as entered (fees are the user's own concern and
+  // are not modelled here).
+  amount: real("amount").notNull(),
+  note: text("note"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// method_params / method_param_log: the 成績 page's per-method
+// tunable parameters (added 2026-12-08). method_params holds one row
+// per prediction method (gp / mantra / tech / arima / lstm /
+// weekly): the active parameter set as JSON ({} = the built-in
+// defaults declared in actions.ts), a pending optimizer proposal
+// (large parameter moves wait for the user's approval on the 成績
+// page instead of applying), and the latest optimizer run's note.
+// method_param_log is the append-only change history: every manual
+// edit, small auto-applied optimization, pending proposal, approval
+// and rejection lands here with before/after JSON and the evidence
+// note. The six methods' scoring tables are never touched by this
+// layer — parameters only steer future trials, locks and backtest
+// replays.
+export const methodParams = sqliteTable("method_params", {
+  // Method key: "gp" | "mantra" | "tech" | "arima" | "lstm" | "weekly".
+  method: text("method").primaryKey(),
+  // Active parameters as JSON { key: number }; merged over defaults.
+  params: text("params").notNull().default("{}"),
+  // Optimizer proposal awaiting approval (JSON), null when none.
+  pendingParams: text("pending_params"),
+  pendingNote: text("pending_note").notNull().default(""),
+  pendingAt: integer("pending_at", { mode: "timestamp_ms" }),
+  // Latest optimizer run's one-line outcome for this method.
+  lastRunNote: text("last_run_note").notNull().default(""),
+  lastRunAt: integer("last_run_at", { mode: "timestamp_ms" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const methodParamLog = sqliteTable("method_param_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  method: text("method").notNull(),
+  // manual | auto | pending | approve | reject
+  source: text("source").notNull(),
+  // Parameter JSON before / after the change.
+  before: text("before").notNull().default("{}"),
+  after: text("after").notNull().default("{}"),
+  // Evidence / reason note (walk-forward rates for optimizer rows).
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// prediction_snapshots: the LOCK-TIME INPUT SNAPSHOTS (added
+// 2026-12-08, user request: 鎖定輸入快照）. Every time a prediction
+// is locked, the COMPLETE inputs that produced it are stored here
+// alongside the result, so the lock can later be replayed honestly
+// (optimizer replays, long-horizon AI prediction) instead of only
+// the summary basis text surviving. One row per lock event, keyed
+// by (method, targetDate, kind, windowDays) and upserted on
+// re-lock, mirroring the lock rows' own idempotency:
+//   - gp     （方法一）: every signal's raw value + adjustment and
+//     the index close series the technical sub-model read.
+//   - mantra （方法二）: the day record's index OHLC context, the
+//     matched scenario text and the structured per-mantra outcomes,
+//     captured when recordDay writes the day.
+//   - tech   （方法三）: all eight votes' raw values, the raw
+//     indicator set (K/D/RSI/MACD/MA/%B) and the close series.
+//   - arima  （方法四）: the fitted order, exogenous inputs and
+//     coefficients, and the close series the fit read.
+//   - lstm   （方法五）: the full 30-session indicator series sent
+//     to the AI (close/change/K/D/RSI/MACD hist/MA5/MA20 per day),
+//     institutional net buy/sell, margin change, TX night-session
+//     move and the US / Nikkei / KOSPI latest closes.
+//   - weekly （方法六）: per window, the week-end closes and weekly
+//     change series the expectation was averaged over.
+//   - hht    （方法七）: the input close window, the EMD component
+//     series (each IMF + the residue/trend) and their summaries.
+// payload is one JSON document per method (shape documented in
+// actions.ts at savePredictionSnapshot). Locks made BEFORE this
+// table existed keep only their summary rows in the prediction
+// tables — no snapshot is backfilled or fabricated for them; the
+// long-term record accumulates from the first lock after this
+// change. Snapshot rows are never graded and never feed scoring.
+export const predictionSnapshots = sqliteTable("prediction_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // "gp" | "mantra" | "tech" | "arima" | "lstm" | "hht" | "weekly".
+  method: text("method").notNull(),
+  // Target session being predicted, YYYY-MM-DD (Asia/Taipei);
+  // weekly: the target week's Friday; mantra: the record's own date.
+  targetDate: text("target_date").notNull(),
+  // "preliminary" | "final" for the daily tracks; "" for weekly and
+  // mantra (they have a single lock per target).
+  kind: text("kind").notNull().default(""),
+  // Weekly only: the trailing window in sessions (60 / 120).
+  windowDays: integer("window_days"),
+  // Latest completed session the inputs were computed from.
+  asOf: text("as_of").notNull().default(""),
+  // The locked result, denormalized for the list view: up-probability
+  // (weekly: the expected weekly change %), null for mantra.
+  probability: real("probability"),
+  // "up" | "down" | "flat"; "" for mantra (no direction call).
+  direction: text("direction").notNull().default(""),
+  // JSON: the complete lock-time inputs + result (per-method shape).
+  payload: text("payload").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// daily_report_ai_failures: append-only log of every ctx.inference
+// failure (or empty AI response) inside buildDailyReport — one row
+// per failed attempt with the attempt time and the error message.
+// A failed regeneration never overwrites a same-day report row that
+// already holds a successful AI headline/summary; the failure is
+// recorded here instead so the page can show when and why the AI
+// did not respond. Rows are never deleted by report regeneration.
+export const dailyReportAiFailures = sqliteTable(
+  "daily_report_ai_failures",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // Report date the failed generation targeted, YYYY-MM-DD.
+    reportDate: text("report_date").notNull(),
+    attemptedAt: integer("attempted_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    // The inference error's message (truncated server-side).
+    error: text("error").notNull().default(""),
+  },
+);

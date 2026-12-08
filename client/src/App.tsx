@@ -1,0 +1,1569 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+keepPreviousData,
+useMutation,
+useQuery,
+useQueryClient,
+} from "@tanstack/react-query";
+import { api, type ApiResponse } from "./api";
+import {
+PAGES,
+WATCHLIST,
+type PageKey,
+} from "./data";
+import {
+InfoTip,
+IntlIndicesCard,
+PageLink,
+ProbBar,
+arrow,
+chgCls,
+fmtInt,
+fmtPct,
+fmtPrice,
+isTwMarketOpen,
+useFavorites
+} from "./shared";
+import { HoldingsPage, WatchlistPage } from "./pages-personal";
+import {
+BoardsPage,
+CalendarPage,
+ScoresPage,
+type BoardTabKey,
+} from "./pages";
+import { LatestReportLink, ReportPage } from "./report";
+// Heavy pages are lazy-loaded so the first paint only pays for the
+// Today page; each chunk loads on first navigation to that page.
+const FocusPage = lazy(() =>
+  import("./focus").then((m) => ({ default: m.FocusPage })),
+);
+const SectorsPage = lazy(() =>
+  import("./sectors").then((m) => ({ default: m.SectorsPage })),
+);
+const BacktestPage = lazy(() =>
+  import("./strategy").then((m) => ({ default: m.BacktestPage })),
+);
+const SimTradingPage = lazy(() =>
+  import("./sim-trading").then((m) => ({ default: m.SimTradingPage })),
+);
+
+type Ledger = ApiResponse<typeof api, "getLedger">;
+type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
+type NewsItem = ApiResponse<typeof api, "getHoldingsNews">["items"][number];
+
+// "2026-12-01T06:10:05.000Z" -> "12/1 14:10"（Asia/Taipei) — the
+// per-section last-updated labels in the Today page dateline.
+function fmtFetchedAt(iso: string | null | undefined): string {
+  if (!iso) return "待更新";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "待更新";
+  const parts = new Intl.DateTimeFormat("zh-TW", {
+    timeZone: "Asia/Taipei",
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("month")}/${get("day")} ${get("hour")}:${get("minute")}`;
+}
+
+// Today's date in Asia/Taipei as YYYY-MM-DD — the yardstick for
+// the prediction card's 今日已驗證 badge.
+function taipeiTodayIso(): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+function weekdayLabel(iso: string): string {
+  const d = new Date(`${iso}T00:00:00`);
+  const names = ["日", "一", "二", "三", "四", "五", "六"];
+  return `星期${names[d.getDay()] ?? ""}`;
+}
+
+// Next weekday (Mon–Fri) after an ISO date — the estimated target
+// session of a preview computed from that day's close. Exchange
+// holidays are not accounted for; the label says 預估.
+function nextSessionLabel(iso: string): string {
+  const d = new Date(`${iso}T00:00:00`);
+  do {
+    d.setDate(d.getDate() + 1);
+  } while (d.getDay() === 0 || d.getDay() === 6);
+  const names = ["日", "一", "二", "三", "四", "五", "六"];
+  return `${d.getMonth() + 1}/${d.getDate()}（星期${names[d.getDay()] ?? ""}）`;
+}
+
+function dirLabel(direction: string): string {
+  return direction === "up"
+    ? "偏漲"
+    : direction === "down"
+      ? "偏跌"
+      : direction === "flat"
+        ? "持平"
+        : "—";
+}
+
+// Switchable methods for the Today page's 大盤預測 hero. Only tracks
+// that issue a next-session direction call under the shared
+// >=55% / <=45% rule are listed: gp (方法一, the default), tech
+// （方法三）, arima （方法四） and lstm （方法五）. 方法二・口訣 is a
+// same-day scenario record, not a next-session forecast, so it is
+// deliberately NOT offered here.
+const PRED_METHODS = [
+  {
+    key: "gp",
+    label: "方法一・gp 式大盤預測模型",
+    note: "方法一・gp 式大盤預測模型（公開訊號加權；其技術子模型已列入回測頁範本，也是模擬交易頁 gp_model 策略帳本的訊號來源）",
+  },
+  {
+    key: "tech",
+    label: "方法三・技術指標投票",
+    note: "方法三・技術指標投票（KD／RSI／MACD／均線／布林帶五票＋美股／日經／韓股三票，多數決）",
+  },
+  {
+    key: "arima",
+    label: "方法四・ARIMAX 統計基準",
+    note: "方法四・ARIMAX 統計基準（指數序列自我迴歸，美股與日韓漲跌為外生變數）",
+  },
+  {
+    key: "lstm",
+    label: "方法五・LSTM 深度學習",
+    note: "方法五・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
+  },
+] as const;
+type PredMethodKey = (typeof PRED_METHODS)[number]["key"];
+
+
+
+// ---------------------------------------------------------------------------
+// Today page
+// ---------------------------------------------------------------------------
+
+function TodayPage({
+  ledger,
+  preview,
+  dataStatus,
+  events,
+  news,
+  refreshing,
+  onGoScores,
+  onGoBoards,
+  onGoSectors,
+  onGoCalendar,
+  onGoReport,
+}: {
+  ledger: Ledger | undefined;
+  preview: ApiResponse<typeof api, "getPredictionPreview"> | undefined;
+  dataStatus: ApiResponse<typeof api, "getDataStatus"> | undefined;
+  events: CalEvent[];
+  news: NewsItem[];
+  /** True while a manual quote refresh is in flight: sections keep
+   *  their current values and only carry a 更新中 badge. */
+  refreshing: boolean;
+  onGoScores: () => void;
+  onGoBoards: () => void;
+  onGoSectors: () => void;
+  onGoCalendar: () => void;
+  onGoReport: () => void;
+}) {
+  // All figures come from the live MIS quotes / market snapshot /
+  // FMTQIK history — no fixed snapshot constants. Missing data shows
+  // as — (待更新） rather than a frozen value.
+  const idx = ledger?.indexQuote ?? null;
+  const live = idx != null;
+  const index = {
+    close: idx?.latest ?? null,
+    change: idx?.change ?? null,
+    changePct: idx?.changePct ?? null,
+    open: idx?.open ?? null,
+    high: idx?.high ?? null,
+    low: idx?.low ?? null,
+    prevClose: idx?.prevClose ?? null,
+    tradeDate: idx?.tradeDate ?? "",
+    tradeTime: idx?.tradeTime ?? "",
+  };
+  const otcIdx = ledger?.otcIndexQuote ?? null;
+  const mstats = preview?.marketStats ?? null;
+
+  const upcomingEvents = events.filter(
+    (e) => !index.tradeDate || e.date >= index.tradeDate,
+  );
+  const shownEvents = (upcomingEvents.length > 0 ? upcomingEvents : events).slice(0, 7);
+
+  // 持股相關公告：預設只顯示最新 7 筆，其餘收合（配息季／法說會旺季
+  // 同日多筆時清單不會無限拉長）；展開狀態只影響顯示，資料不變。
+  const [newsOpen, setNewsOpen] = useState(false);
+  const shownNews = newsOpen ? news : news.slice(0, 7);
+
+  const market = ledger?.market ?? null;
+  // Sector summary reads the SAME getSectorRotation payload as the
+  // 板塊 page (one source, one labeled date) — top / bottom 3 by the
+  // latest session's change.
+  const rotation = useQuery({
+    queryKey: ["sector-rotation"],
+    queryFn: () => api.getSectorRotation({}),
+    staleTime: 5 * 60 * 1000,
+    // Refetches keep the previous sectors on screen until the new
+    // payload lands — never blank the card mid-refresh.
+    placeholderData: keepPreviousData,
+  });
+
+  // 大盤預測 hero 的方法切換（預設 gp＝方法一）。方法三／四／五的
+  // 鎖定紀錄與即時試算取自 getMethodForecasts（與成績頁同一支
+  // action、同一 queryKey 共用快取），只在切到非 gp 方法時才抓，
+  // 今日頁預設開啟不增加任何負擔。
+  const [predMethod, setPredMethod] = useState<PredMethodKey>("gp");
+  const methodForecasts = useQuery({
+    queryKey: ["method-forecasts"],
+    queryFn: () => api.getMethodForecasts({}),
+    staleTime: 5 * 60 * 1000,
+    enabled: predMethod !== "gp",
+    placeholderData: keepPreviousData,
+  });
+
+  // Sector card keeps only the day's strongest / weakest three; the
+  // full 37-sector rotation table lives on the 板塊 page.
+  const rotationOk = rotation.data?.ok ? rotation.data : null;
+  const sectorsSorted = (rotationOk?.sectors ?? [])
+    .filter((s) => s.chg1d != null)
+    .slice()
+    .sort((a, b) => (b.chg1d ?? 0) - (a.chg1d ?? 0));
+  const sectorTop = sectorsSorted.slice(0, 3);
+  const sectorBottom = sectorsSorted.slice(-3).reverse();
+
+  const predictions = ledger?.predictions ?? [];
+  const finalPredictions = predictions.filter((p) => p.kind === "final");
+  const latestFinal = finalPredictions[0] ?? null;
+  const pv = preview ?? null;
+
+  // ----- 大盤預測 hero: the selected method's headline -----
+  // gp keeps its long-standing behavior (latest final lock, else the
+  // live preview). The other methods read ONLY their own track:
+  // newest final lock from method_predictions (data-quality-flagged
+  // rows excluded), else their live trial (tech / arima) or latest
+  // lock of either kind (lstm, which has no live trial). No method
+  // ever borrows another method's numbers; a method with nothing to
+  // show gets an honest empty note.
+  type PredHead = {
+    direction: string;
+    probability: number | null;
+    status: string;
+  };
+  type PredLock = {
+    date: string;
+    direction: string;
+    outcome: "right" | "wrong" | "unclear" | null;
+    actualChangePct: number | null;
+  };
+  const mf = methodForecasts.data ?? null;
+  const methodLocks = (mf?.locks ?? [])
+    .filter((l) => l.method === predMethod && l.dataQuality == null)
+    .slice()
+    .sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      if (a.kind === b.kind) return 0;
+      return a.kind === "final" ? -1 : 1;
+    });
+  const methodFinal = methodLocks.find((l) => l.kind === "final") ?? null;
+  let selHead: PredHead | null = null;
+  let selLock: PredLock | null = null;
+  let selEmpty: string | null = null;
+  if (predMethod === "gp") {
+    selLock = latestFinal;
+    selHead = latestFinal
+      ? {
+          direction: latestFinal.direction,
+          probability: latestFinal.probability,
+          status: `定案鎖定・目標日 ${latestFinal.date}（07:30 開盤前鎖定）`,
+        }
+      : pv?.ok && pv.probability != null && pv.direction != null && pv.asOf != null
+        ? {
+            direction: pv.direction,
+            probability: pv.probability,
+            status: `即時試算・以 ${pv.asOf} 收盤資料推估下一個交易日（預估 ${nextSessionLabel(pv.asOf)}）；定案於開盤前 07:30 鎖定`,
+          }
+        : null;
+    if (!selHead) {
+      selEmpty =
+        pv?.ok === false
+          ? `大盤預測試算暫時無法取得（${pv.message}）。`
+          : "大盤預測試算中…（彙整大盤歷史、法人籌碼與期權訊號）";
+    }
+  } else if (methodFinal) {
+    selLock = methodFinal;
+    selHead = {
+      direction: methodFinal.direction,
+      probability: methodFinal.probability,
+      status: `定案鎖定・目標日 ${methodFinal.date}（07:30 開盤前鎖定）`,
+    };
+  } else if (predMethod === "lstm" && mf?.lstm) {
+    const l = mf.lstm;
+    selLock = methodLocks.find((x) => x.date === l.targetDate) ?? null;
+    selHead = {
+      direction: l.direction,
+      probability: l.probability,
+      status:
+        l.kind === "final"
+          ? `定案鎖定・目標日 ${l.targetDate}（07:30 開盤前鎖定）`
+          : `初估鎖定・目標日 ${l.targetDate}（21:30 鎖定；定案於開盤前 07:30 更新）`,
+    };
+  } else if (predMethod !== "lstm" && mf?.asOf) {
+    const t = predMethod === "tech" ? mf.tech : mf.arima;
+    if (t) {
+      selHead = {
+        direction: t.direction,
+        probability: t.probability,
+        status: `即時試算・以 ${mf.asOf} 收盤資料推估下一個交易日（預估 ${nextSessionLabel(mf.asOf)}）；定案於開盤前 07:30 鎖定`,
+      };
+    }
+  }
+  if (predMethod !== "gp" && !selHead) {
+    selEmpty = methodForecasts.isError
+      ? "此方法的預測資料暫時無法取得，請稍後再試。"
+      : mf == null
+        ? "載入此方法的預測中…"
+        : "此方法尚無可顯示的預測（定案鎖定與即時試算皆待更新）。";
+  }
+  const headLock = selLock;
+
+  // 今日已驗證 badge for the SELECTED method's lock: once its target
+  // session has closed, grade its direction against the actual close
+  // with the site's shared rule (±0.3% flat band; flat on either side
+  // = unclear). The stored outcome (graded server-side at the next
+  // lock) wins; before that grading runs, the same rule is applied
+  // to the live index quote's closing change so the badge appears
+  // right after the close instead of the next morning.
+  const todayIso = taipeiTodayIso();
+  let verify: {
+    outcome: "right" | "wrong" | "unclear";
+    actualChangePct: number;
+    isToday: boolean;
+  } | null = null;
+  if (
+    headLock &&
+    (headLock.direction === "up" ||
+      headLock.direction === "down" ||
+      headLock.direction === "flat")
+  ) {
+    if (headLock.outcome != null && headLock.actualChangePct != null) {
+      verify = {
+        outcome: headLock.outcome,
+        actualChangePct: headLock.actualChangePct,
+        isToday: headLock.date === todayIso,
+      };
+    } else if (
+      headLock.date === index.tradeDate &&
+      index.changePct != null &&
+      (index.tradeDate < todayIso || index.tradeTime >= "13:30")
+    ) {
+      const actual =
+        index.changePct > 0.3 ? "up" : index.changePct < -0.3 ? "down" : "flat";
+      verify = {
+        outcome:
+          headLock.direction === actual
+            ? "right"
+            : headLock.direction === "flat" || actual === "flat"
+              ? "unclear"
+              : "wrong",
+        actualChangePct: index.changePct,
+        isToday: headLock.date === todayIso,
+      };
+    }
+  }
+  const verifyPending =
+    headLock != null && verify == null && headLock.date === todayIso;
+
+  // Per-source freshness labels for the page-end 資料來源 block,
+  // built from the same getDataStatus timestamps as the dateline.
+  // Sources with no stored snapshot (fetched live on each open)
+  // honestly read 開啟時即時取得 instead of inventing a time.
+  const srcTimeQuote = live
+    ? `${index.tradeDate.slice(5).replace("-", "/")} ${index.tradeTime}`
+    : dataStatus?.quote.fetchedAt
+      ? `${fmtFetchedAt(dataStatus.quote.fetchedAt)} 更新`
+      : "待更新";
+  const srcTimeMarket = dataStatus?.market.fetchedAt
+    ? `${
+        dataStatus.market.tradeDate
+          ? `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤・`
+          : ""
+      }${fmtFetchedAt(dataStatus.market.fetchedAt)} 更新`
+    : "待更新";
+  const srcTimeIntl = dataStatus?.intl.fetchedAt
+    ? `${fmtFetchedAt(dataStatus.intl.fetchedAt)} 取得`
+    : "待更新";
+  const srcTimeCal = dataStatus?.calendar.updatedAt
+    ? `${fmtFetchedAt(dataStatus.calendar.updatedAt)} 更新`
+    : "待更新";
+
+  return (
+    <div className="wrap">
+      <p className="dateline">
+        <span>
+          <b>
+            {index.tradeDate
+              ? (() => {
+                  const [y = "", m = "", d = ""] = index.tradeDate.split("-");
+                  return `${y} 年 ${Number(m)} 月 ${Number(d)} 日（${weekdayLabel(index.tradeDate)}）`;
+                })()
+              : "日期待更新"}
+          </b>
+          {live ? "行情資料" : "行情待更新"}
+        </span>
+        <span className={`live-badge ${live ? "live" : "snap"}`}>
+          {live
+            ? `資料時間：${index.tradeDate} ${index.tradeTime}・證交所即時行情`
+            : "即時行情連線未取得・數字待更新"}
+        </span>
+        {refreshing && (
+          <span className="live-badge snap" role="status">
+            更新中…（目前數字保留，新資料回來後直接換上）
+          </span>
+        )}
+        <span>
+          各區最後更新：全市場快照{" "}
+          {dataStatus?.market.tradeDate
+            ? `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤`
+            : "待更新"}
+          （{fmtFetchedAt(dataStatus?.market.fetchedAt)} 更新）・行事曆{" "}
+          {fmtFetchedAt(dataStatus?.calendar.updatedAt)} 更新・國際指數{" "}
+          {fmtFetchedAt(dataStatus?.intl.fetchedAt)} 取得
+        </span>
+        <span>
+          漲跌慣例：<span className="up">紅漲</span>／<span className="down">綠跌</span>
+        </span>
+      </p>
+
+      {/* ======= Market summary ======= */}
+      <section
+        className="card"
+        id="summary"
+        aria-label="大盤總覽"
+        aria-busy={refreshing}
+        style={
+          refreshing
+            ? { opacity: 0.72, transition: "opacity .2s" }
+            : { transition: "opacity .2s" }
+        }
+      >
+        <h2>
+          大盤總覽
+          <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；取不到的格子恆顯示「—・待更新」，不放佔位數字，格子不會因缺值消失。" />
+        </h2>
+        {/* Six tiles only: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 /
+            週線. Open/high/low and the intraday range fold into the
+            index tile's secondary line. Every tile always renders —
+            a tile whose source has no value yet shows "—・待更新"
+            instead of vanishing, so a refresh never collapses the
+            grid or shifts the layout; each tile carries its own
+            data date. */}
+        <div className="tiles">
+          <div className="tile">
+            {index.tradeDate && (
+              <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
+            )}
+            <div className="lab">加權指數{live ? "・最新" : "・待更新"}</div>
+            <div className="val num">
+              {index.close != null ? fmtPrice(index.close) : "—"}
+            </div>
+            <div className="note">
+              開 {index.open != null ? fmtPrice(index.open) : "—"}・高{" "}
+              {index.high != null ? fmtPrice(index.high) : "—"}・低{" "}
+              {index.low != null ? fmtPrice(index.low) : "—"}
+              {index.high != null && index.low != null
+                ? `・震盪 ${fmtInt(index.high - index.low)} 點`
+                : ""}
+              ・昨收 {index.prevClose != null ? fmtPrice(index.prevClose) : "—"}
+            </div>
+          </div>
+          <div className="tile">
+            {index.tradeDate && (
+              <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
+            )}
+            <div className="lab">漲跌</div>
+            {index.change != null ? (
+              <>
+                <div className={`val num ${chgCls(index.change)}`}>
+                  {arrow(index.change)}
+                  {(index.change > 0 ? "+" : index.change < 0 ? "−" : "") +
+                    fmtPrice(Math.abs(index.change))}
+                </div>
+                <div className="note">
+                  <span className={`num ${chgCls(index.changePct)}`}>
+                    {fmtPct(index.changePct)}
+                  </span>
+                  ・{live ? "最新成交" : "收盤"}對昨收
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="val num">—</div>
+                <div className="note">待更新</div>
+              </>
+            )}
+          </div>
+          <div className="tile">
+            {preview?.asOf && (
+              <span className="tdate">{preview.asOf.slice(5).replace("-", "/")}</span>
+            )}
+            <div className="lab">成交值</div>
+            {mstats?.tradeValueYi != null ? (
+              <>
+                <div className="val num">
+                  {mstats.tradeValueYi.toLocaleString("en-US", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                  <span style={{ fontSize: 14 }}> 億</span>
+                </div>
+                <div className="note">
+                  資料日期 {preview?.asOf ?? "—"} 收盤・上市市場・新台幣・
+                  證交所市場成交資訊
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="val num">—</div>
+                <div className="note">待更新・上市市場・新台幣</div>
+              </>
+            )}
+          </div>
+          <div className="tile">
+            {otcIdx?.latest != null && (
+              <span className="tdate">{otcIdx.tradeDate.slice(5).replace("-", "/")}</span>
+            )}
+            <div className="lab">櫃買指數</div>
+            {otcIdx?.latest != null ? (
+              <>
+                <div className="val num">{fmtPrice(otcIdx.latest)}</div>
+                <div className="note">
+                  <span className={`num ${chgCls(otcIdx.changePct)}`}>
+                    {arrow(otcIdx.changePct)}
+                    {fmtPct(otcIdx.changePct)}
+                  </span>
+                  ・上櫃市場・資料日期 {otcIdx.tradeDate}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="val num">—</div>
+                <div className="note">待更新・上櫃市場</div>
+              </>
+            )}
+          </div>
+          <div className="tile">
+            {market != null && (
+              <span className="tdate">{market.tradeDate.slice(5).replace("-", "/")}</span>
+            )}
+            <div className="lab">漲跌家數（上市）</div>
+            {market != null && market.breadth.listedUp != null ? (
+              <>
+                <div
+                  className="val num"
+                  style={{
+                    fontSize: 19,
+                    whiteSpace: "normal",
+                    overflow: "visible",
+                    textOverflow: "clip",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    columnGap: 10,
+                  }}
+                >
+                  <span className="up" style={{ whiteSpace: "nowrap" }}>
+                    ▲ {market.breadth.listedUp}
+                  </span>
+                  <span className="down" style={{ whiteSpace: "nowrap" }}>
+                    ▼ {market.breadth.listedDown ?? "—"}
+                  </span>
+                </div>
+                <div className="note">
+                  資料日期 {market.tradeDate} 收盤・平盤{" "}
+                  {market.breadth.listedFlat ?? "—"} 家・證交所收盤統計
+                  {idx?.tradeDate && market.tradeDate !== idx.tradeDate
+                    ? `・家數為收盤統計快照，彙整較即時指數晚，故日期較早（指數 ${idx.tradeDate.slice(5).replace("-", "/")}、家數 ${market.tradeDate.slice(5).replace("-", "/")}）`
+                    : ""}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="val num">—</div>
+                <div className="note">待更新・證交所收盤統計</div>
+              </>
+            )}
+          </div>
+          <div className="tile">
+            {mstats?.weekBaseDate && (
+              <span className="tdate">自 {mstats.weekBaseDate.slice(5).replace("-", "/")}</span>
+            )}
+            <div className="lab">週線表現</div>
+            {mstats?.weekChangePoints != null ? (
+              <>
+                <div className={`val num ${chgCls(mstats.weekChangePoints)}`}>
+                  {`${mstats.weekChangePoints > 0 ? "+" : mstats.weekChangePoints < 0 ? "−" : ""}${fmtInt(Math.abs(mstats.weekChangePoints))}`}
+                  <span style={{ fontSize: 14 }}> 點</span>
+                </div>
+                <div className="note">
+                  本週自上週最後交易日收盤起算・{fmtPct(mstats.weekChangePct)}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="val num">—</div>
+                <div className="note">待更新・本週自上週最後交易日收盤起算</div>
+              </>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <div
+        className="cols"
+        aria-busy={refreshing}
+        style={
+          refreshing
+            ? { opacity: 0.72, transition: "opacity .2s" }
+            : { transition: "opacity .2s" }
+        }
+      >
+        {/* ======= Left column ======= */}
+        <div>
+          {/* 大盤預測 — Prediction Hub headline only: the selected
+              method's newest call (direction + probability + ProbBar)
+              on a dark hero card. Default method is gp （方法一）; the
+              dropdown switches to the other next-session forecast
+              tracks （方法三／四／五）. Signal detail, lock tables and
+              backtests live once on the 成績 page hub. */}
+          <section className="hero" aria-label="大盤預測">
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "6px 14px",
+              }}
+            >
+              <div className="lab">
+                大盤預測・下一個交易日（≥55% 偏漲、≤45% 偏跌、其餘持平）
+              </div>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 7,
+                }}
+              >
+                <span className="note">預測方法</span>
+                <select
+                  className="hero-select"
+                  aria-label="大盤預測方法"
+                  value={predMethod}
+                  onChange={(e) =>
+                    setPredMethod(e.target.value as PredMethodKey)
+                  }
+                >
+                  {PRED_METHODS.map((m) => (
+                    <option key={m.key} value={m.key}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="note" style={{ marginTop: 4 }}>
+              {PRED_METHODS.find((m) => m.key === predMethod)?.note ?? ""}
+            </div>
+            <div className="note" style={{ marginTop: 2 }}>
+              方法二・口訣是當日情境對照、不是次日預測，故不列入切換（完整五法見成績頁）。
+            </div>
+            {selHead ? (
+              <>
+                <div className="note" style={{ marginTop: 4 }}>
+                  {selHead.status}
+                </div>
+                <div className="big" style={{ margin: "2px 0 4px" }}>
+                  <span
+                    className={
+                      selHead.direction === "up"
+                        ? "up"
+                        : selHead.direction === "down"
+                          ? "down"
+                          : ""
+                    }
+                  >
+                    {dirLabel(selHead.direction)}
+                  </span>
+                  ・上漲機率{" "}
+                  {selHead.probability != null
+                    ? `${selHead.probability.toFixed(1)}%`
+                    : "—"}
+                </div>
+                {selHead.probability != null && (
+                  <ProbBar
+                    probability={selHead.probability}
+                    direction={selHead.direction}
+                  />
+                )}
+                {headLock != null && verify != null && (
+                  <div style={{ marginTop: 10 }}>
+                    <span
+                      style={{
+                        display: "inline-block",
+                        fontSize: 13.5,
+                        fontWeight: 700,
+                        padding: "3px 12px",
+                        borderRadius: 20,
+                        border: "1px solid",
+                        color:
+                          verify.outcome === "right"
+                            ? "#ffd97a"
+                            : verify.outcome === "wrong"
+                              ? "#ff9d97"
+                              : "var(--navy-dim)",
+                      }}
+                    >
+                      {verify.outcome === "right"
+                        ? "✓ "
+                        : verify.outcome === "wrong"
+                          ? "✗ "
+                          : ""}
+                      {verify.isToday
+                        ? "今日已驗證"
+                        : `已驗證（目標日 ${headLock.date.slice(5).replace("-", "/")}）`}
+                      ：
+                      {verify.outcome === "right"
+                        ? "方向對"
+                        : verify.outcome === "wrong"
+                          ? "方向錯"
+                          : "落在持平帶・未明確判定"}
+                      （實際收盤 {fmtPct(verify.actualChangePct)}）
+                    </span>
+                  </div>
+                )}
+                {verifyPending && (
+                  <div className="note" style={{ marginTop: 8 }}>
+                    尚未驗收・今日收盤後對照實際漲跌驗證
+                  </div>
+                )}
+              </>
+            ) : (
+              <p style={{ fontSize: 14, marginTop: 6 }}>{selEmpty}</p>
+            )}
+            <p style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="linklike"
+                onClick={onGoScores}
+                style={{
+                  background: "none",
+                  border: "none",
+                  cursor: "pointer",
+                  fontSize: 13.5,
+                  padding: 0,
+                  minHeight: 32,
+                  fontFamily: "inherit",
+                  fontWeight: 700,
+                  textAlign: "left",
+                }}
+              >
+                看完整成績：訊號明細、回測、實際鎖定紀錄與七種方法 → 成績頁
+              </button>
+            </p>
+          </section>
+
+          {/* 國際指數 — US majors overnight + KOSPI/Nikkei early
+              reference; also feeds the prediction model. */}
+          <IntlIndicesCard onGoScores={onGoScores} preview={preview} />
+
+          {/* 最新日報 — the daily summary lives only on the 日報 page;
+              here just the newest report's date + headline + link. */}
+          <LatestReportLink onGoReport={onGoReport} />
+
+          {/* Events — driven by the live calendar (getCalendar) */}
+          <section className="card" aria-label="近期大事">
+            <h3>近期大事</h3>
+            <p className="sub">
+              行事曆即時資料・除權息、法說會、國際事件與公司事件（完整清單見行事曆頁）
+            </p>
+            {shownEvents.length === 0 ? (
+              <p style={{ fontSize: 14 }}>
+                行事曆資料載入中或尚無事件；開啟行事曆頁可手動更新。
+              </p>
+            ) : (
+              <ul className="plain">
+                {shownEvents.map((e) => (
+                  <li key={e.id}>
+                    <span className="ev-date">
+                      {e.date.slice(5).replace("-", "/")}
+                    </span>
+                    {e.title}
+                    {e.detail ? (
+                      <span className="div-note">{e.detail}</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p style={{ marginTop: 6 }}>
+              <PageLink
+                label="配息日、除權息與完整行事曆 → 行事曆頁（金額與日期以行事曆即時資料為準）"
+                onClick={onGoCalendar}
+              />
+            </p>
+          </section>
+
+          {/* Sector strength — summary only: strongest / weakest 3
+              from the SAME getSectorRotation payload the 板塊 page
+              renders in full (one source, one labeled date). */}
+          <section
+            className={rotationOk ? "card" : "card compact-card"}
+            aria-label="類股強弱"
+          >
+            <h3>類股強弱</h3>
+            <p className="sub">
+              {rotationOk
+                ? `${rotationOk.tradeDate} 收盤・與板塊頁同一份類股輪動資料・當日最強／最弱各 3 檔`
+                : "類股輪動資料（尚待更新）"}
+            </p>
+            {rotationOk ? (
+              <>
+                <h4 className="sim-h" style={{ marginTop: 2 }}>當日最強</h4>
+                {sectorTop.map((s) => (
+                  <div
+                    key={s.name}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "baseline",
+                      padding: "3px 0",
+                      fontSize: 14,
+                    }}
+                  >
+                    <span className="stk-name">{s.name}</span>
+                    <span className={`num ${chgCls(s.chg1d)}`}>
+                      {arrow(s.chg1d)}
+                      {fmtPct(s.chg1d)}
+                    </span>
+                  </div>
+                ))}
+                <h4 className="sim-h">當日最弱</h4>
+                {sectorBottom.map((s) => (
+                  <div
+                    key={s.name}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "baseline",
+                      padding: "3px 0",
+                      fontSize: 14,
+                    }}
+                  >
+                    <span className="stk-name">{s.name}</span>
+                    <span className={`num ${chgCls(s.chg1d)}`}>
+                      {arrow(s.chg1d)}
+                      {fmtPct(s.chg1d)}
+                    </span>
+                  </div>
+                ))}
+              </>
+            ) : null}
+            <p style={{ marginTop: 6 }}>
+              <PageLink label="看完整輪動 → 板塊頁" onClick={onGoSectors} />
+            </p>
+          </section>
+
+          {/* News — MOPS major announcements for the research universe.
+              Layout mirrors 近期大事 above: date first (ev-date),
+              company code + name bold on the same line, the subject
+              on its own second line; only the newest 7 show until
+              expanded. Same data, same source, same empty state. */}
+          <section className="card" aria-label="持股相關公告">
+            <h3>持股相關公告</h3>
+            <p className="sub">
+              公開資訊觀測站重大訊息・研究清單（開啟時即時抓取）
+            </p>
+            {news.length === 0 ? (
+              <p style={{ fontSize: 14 }}>
+                最近一期公開資訊觀測站重大訊息清單中，尚無 16
+                檔持股的公告；有新的法說會、配息或公司公告時會出現在這裡。
+              </p>
+            ) : (
+              <>
+                <ul className="plain news">
+                  {shownNews.map((n, i) => (
+                    <li key={`${n.code}-${n.date}-${i}`}>
+                      <span className="ev-date">
+                        {/^\d{4}-\d{2}-\d{2}$/.test(n.date)
+                          ? n.date.slice(5).replace("-", "/")
+                          : n.date}
+                      </span>
+                      <span className="stk-name">
+                        {n.code} {n.name}
+                      </span>
+                      {n.time ? (
+                        <span className="news-time">
+                          {n.time.slice(0, 2)}:{n.time.slice(2, 4)}
+                        </span>
+                      ) : null}
+                      <span className="news-subj">{n.subject}</span>
+                    </li>
+                  ))}
+                </ul>
+                {news.length > 7 ? (
+                  <p style={{ marginTop: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => setNewsOpen((v) => !v)}
+                      aria-expanded={newsOpen}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "var(--accent)",
+                        cursor: "pointer",
+                        fontSize: 13.5,
+                        padding: 0,
+                        minHeight: 32,
+                        fontFamily: "inherit",
+                        fontWeight: 700,
+                        textAlign: "left",
+                      }}
+                    >
+                      {newsOpen
+                        ? "收合公告"
+                        : `顯示全部 ${news.length} 筆公告（還有 ${news.length - 7} 筆）`}
+                    </button>
+                  </p>
+                ) : null}
+              </>
+            )}
+          </section>
+        </div>
+
+        {/* ======= Right column ======= */}
+        <div>
+          {/* Whole-market boards live on the 排行 page (their one
+              authoritative home); here just a pointer. */}
+          <section className="card" aria-label="全市場排行與行情">
+            <h3>全市場排行・行情</h3>
+            <p className="sub">
+              全市場漲跌幅、成交量／金額、法人連買連賣、融資大增與一年新高新低等事實排行，
+              連漲／連空模型榜，以及上市／上櫃全表行情，都在排行頁呈現；本頁不再重複列出。
+            </p>
+            <PageLink label="前往排行頁 →" onClick={onGoBoards} />
+          </section>
+
+        </div>
+      </div>
+
+      <section className="sources-foot" aria-label="資料來源">
+        <h3>資料來源</h3>
+
+        <div className="src-group">
+          <p className="src-glabel">行情與指數</p>
+          <div className="src-row">
+            <span className="src-name">台灣證券交易所 MIS 即時行情</span>
+            <span className="src-data">即時行情與加權／櫃買指數</span>
+            <span className="src-time">{srcTimeQuote}</span>
+          </div>
+          <div className="src-row">
+            <span className="src-name">證交所／櫃買中心公開資料</span>
+            <span className="src-data">全市場收盤、類股指數與漲跌家數</span>
+            <span className="src-time">{srcTimeMarket}</span>
+          </div>
+          <div className="src-row">
+            <span className="src-name">證交所加權指數歷史（FMTQIK）</span>
+            <span className="src-data">成交值與週線</span>
+            <span className="src-time">開啟時即時取得</span>
+          </div>
+          <div className="src-row">
+            <span className="src-name">Yahoo Finance 日線</span>
+            <span className="src-data">國際指數</span>
+            <span className="src-time">{srcTimeIntl}</span>
+          </div>
+        </div>
+
+        <div className="src-group">
+          <p className="src-glabel">類股・公告・行事曆</p>
+          <div className="src-row">
+            <span className="src-name">證交所逐日指數行情</span>
+            <span className="src-data">
+              類股強弱（與板塊頁同一份類股輪動彙整）
+            </span>
+            <span className="src-time">開啟時即時取得</span>
+          </div>
+          <div className="src-row">
+            <span className="src-name">公開資訊觀測站</span>
+            <span className="src-data">持股相關重大訊息</span>
+            <span className="src-time">開啟時即時取得</span>
+          </div>
+          <div className="src-row">
+            <span className="src-name">本站行事曆</span>
+            <span className="src-data">
+              近期大事：除權息預告、法說會公告與國際官方行事曆
+            </span>
+            <span className="src-time">{srcTimeCal}</span>
+          </div>
+        </div>
+
+        <div className="src-group">
+          <p className="src-glabel">使用者提供</p>
+          <div className="src-row">
+            <span className="src-name">收益分配通知書</span>
+            <span className="src-data">股息入帳紀錄，逐筆標示來源</span>
+            <span className="src-time">使用者提供</span>
+          </div>
+        </div>
+
+        <p className="src-note">
+          所有數字開啟時自動連線更新，連線未取得時顯示待更新，不放固定快照值。
+        </p>
+      </section>
+
+      <footer className="pagefoot">
+        研究聲明：本頁為個人投資研究與口訣觀察紀錄，所有內容（包含大盤預測模型與口訣模擬交易）皆為假設性推演，
+        不構成任何投資建議或買賣邀約。模擬交易頁的各策略帳本為現金紙上交易，未涉及真實資金。
+      </footer>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Global search — covers the 32-stock watchlist, all listed ETFs and
+// every listed / OTC code (via the same whole-market tables the 行情
+// and ETF views use). A hit routes to its page: watchlist → 專注，
+// ETF → 排行頁的 ETF 分頁， any other stock → 排行頁的行情分頁.
+// ---------------------------------------------------------------------------
+
+type SearchItem = {
+  code: string;
+  name: string;
+  kind: "watch" | "etf" | "listed" | "otc";
+};
+
+const SEARCH_KIND_LABEL: Record<SearchItem["kind"], string> = {
+  watch: "觀察名單",
+  etf: "ETF",
+  listed: "上市",
+  otc: "上櫃",
+};
+
+function GlobalSearch({
+  onPick,
+}: {
+  onPick: (item: SearchItem) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  // Mobile: the search box stays collapsed behind a 🔍 toggle so the
+  // top bar keeps a single row; tapping the toggle expands it.
+  const [expanded, setExpanded] = useState(false);
+  const kw = query.trim().toLowerCase();
+  const listed = useQuery({
+    queryKey: ["market-table", "listed"],
+    queryFn: () => api.getMarketTable({ market: "listed" }),
+    enabled: kw.length > 0,
+    staleTime: 5 * 60 * 1000,
+  });
+  const otc = useQuery({
+    queryKey: ["market-table", "otc"],
+    queryFn: () => api.getMarketTable({ market: "otc" }),
+    enabled: kw.length > 0,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const items = useMemo<SearchItem[]>(() => {
+    if (!kw) return [];
+    const match = (code: string, name: string) =>
+      code.toLowerCase().includes(kw) || name.toLowerCase().includes(kw);
+    const out: SearchItem[] = [];
+    const seen = new Set<string>();
+    for (const w of WATCHLIST) {
+      if (match(w.code, w.name)) {
+        out.push({ code: w.code, name: w.name, kind: "watch" });
+        seen.add(w.code);
+      }
+    }
+    const pushRows = (
+      rows: Array<{ code: string; name: string }> | undefined,
+      market: "listed" | "otc",
+    ) => {
+      for (const r of rows ?? []) {
+        if (out.length >= 12) return;
+        if (seen.has(r.code) || !match(r.code, r.name)) continue;
+        seen.add(r.code);
+        out.push({
+          code: r.code,
+          name: r.name,
+          kind:
+            market === "listed" && r.code.startsWith("00") ? "etf" : market,
+        });
+      }
+    };
+    pushRows(listed.data?.rows, "listed");
+    pushRows(otc.data?.rows, "otc");
+    return out.slice(0, 12);
+  }, [kw, listed.data, otc.data]);
+
+  const pick = (item: SearchItem) => {
+    setOpen(false);
+    setExpanded(false);
+    setQuery("");
+    onPick(item);
+  };
+  const loading = listed.isPending || otc.isPending;
+
+  return (
+    <div className={`search-wrap${expanded ? " open" : ""}`}>
+      <button
+        type="button"
+        className="search-toggle"
+        aria-label={expanded ? "收合搜尋" : "開啟搜尋"}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((e) => !e)}
+      >
+        🔍
+      </button>
+      <form
+        className="searchbox"
+        role="search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const first = items[0];
+          if (first) pick(first);
+        }}
+      >
+        <input
+          type="search"
+          inputMode="search"
+          placeholder="搜尋代號或名稱（觀察名單／ETF／全市場）"
+          aria-label="全站搜尋股票代號或名稱"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        />
+        <button type="submit">搜尋</button>
+      </form>
+      {open && kw && (
+        <div className="search-results" role="listbox" aria-label="搜尋結果">
+          {items.length === 0 ? (
+            <p className="search-empty">
+              {loading
+                ? "搜尋中…（載入全市場代號表）"
+                : "查無符合的股票，請確認代號或名稱。"}
+            </p>
+          ) : (
+            items.map((it) => (
+              <button
+                key={`${it.kind}-${it.code}`}
+                type="button"
+                className="search-item"
+                role="option"
+                aria-selected="false"
+                aria-label={`${it.code} ${it.name}（${SEARCH_KIND_LABEL[it.kind]}）`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pick(it);
+                }}
+              >
+                <span className="num">{it.code}</span>
+                <span>{it.name}</span>
+                <span className="tag">{SEARCH_KIND_LABEL[it.kind]}</span>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// App shell
+// ---------------------------------------------------------------------------
+
+export function App() {
+  const [page, setPage] = useState<PageKey>("today");
+  const [boardTab, setBoardTab] = useState<BoardTabKey>("up");
+  const [stockFocus, setStockFocus] = useState("");
+  const [stockMarket, setStockMarket] = useState<"listed" | "otc">("listed");
+  const [etfFocus, setEtfFocus] = useState("");
+  const queryClient = useQueryClient();
+  const { favs, toggle: toggleFav } = useFavorites();
+
+  const focusMut = useMutation({
+    mutationFn: async (symbol: string) =>
+      await api.setFocusSymbol({ symbol }),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: ["focus-state"] }),
+  });
+
+  const goStock = (code: string, market: "listed" | "otc") => {
+    setStockFocus(code);
+    setStockMarket(market);
+    setBoardTab("quotes");
+    setPage("boards");
+    window.scrollTo({ top: 0 });
+  };
+
+  const onSearchPick = (item: SearchItem) => {
+    if (item.kind === "watch") {
+      focusMut.mutate(item.code);
+      setPage("focus");
+      window.scrollTo({ top: 0 });
+    } else if (item.kind === "etf") {
+      setEtfFocus(item.code);
+      setBoardTab("etf");
+      setPage("boards");
+      window.scrollTo({ top: 0 });
+    } else {
+      goStock(item.code, item.kind);
+    }
+  };
+
+  const ledger = useQuery({
+    queryKey: ["ledger"],
+    queryFn: () => api.getLedger({}),
+    // A refetch never blanks the page: the previous ledger stays on
+    // screen until the new one lands, then values swap in place.
+    placeholderData: keepPreviousData,
+  });
+  const preview = useQuery({
+    queryKey: ["prediction-preview"],
+    queryFn: () => api.getPredictionPreview({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+  });
+  const calendar = useQuery({
+    queryKey: ["calendar"],
+    queryFn: () => api.getCalendar({}),
+  });
+  const holdingsNews = useQuery({
+    queryKey: ["holdings-news"],
+    queryFn: () => api.getHoldingsNews({}),
+  });
+  const dataStatus = useQuery({
+    queryKey: ["data-status"],
+    queryFn: () => api.getDataStatus({}),
+    staleTime: 60 * 1000,
+    placeholderData: keepPreviousData,
+  });
+
+  // 分批更新：報價（快）與全市場快照（慢）分開觸發、分開完成。按鈕的
+  // 「更新中…」只跟報價走 — 報價一回來就先顯示；全市場快照在背景
+  // 完成後自行 invalidate ledger 更新畫面，不再綁住按鈕。慢資料平時
+  // 由背景預熱排程（平日 14:10）維護，這裡的手動觸發是備援。
+  // Invalidation happens ONLY on success (onSuccess, not
+  // onSettled): a failed refresh leaves every cached value exactly
+  // as it was — nothing is cleared or refetched on failure. The
+  // quote refresh also re-runs the sector rotation and the
+  // prediction preview (both keep their previous data on screen via
+  // keepPreviousData until the new payload lands) and the
+  // international indices; holdings news and the calendar are
+  // deliberately NOT invalidated by the refresh button.
+  // Last quote-refresh failure, shown as an alert bar under the
+  // header until the next successful refresh. A failed refresh
+  // (the action's { ok: false } or a thrown transport error) never
+  // invalidates anything, so the on-screen prices stay exactly as
+  // they were — the alert is what keeps that from looking like a
+  // successful update that changed nothing.
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const refreshQuoteMut = useMutation({
+    // No vars = automatic refresh (page open / intraday poll): the
+    // server reuses stored data when it already holds the latest
+    // completed session's close. { force: true } = the manual
+    // 更新行情 button: always fetch fresh.
+    mutationFn: (vars?: { force?: boolean }) =>
+      api.refreshQuote({ force: vars?.force }),
+    onSuccess: (res) => {
+      // The action reports failure as { ok: false } rather than
+      // throwing; only a genuinely successful refresh invalidates.
+      if (!res.ok) {
+        setRefreshError(res.message);
+        return;
+      }
+      setRefreshError(null);
+      queryClient.invalidateQueries({ queryKey: ["ledger"] });
+      queryClient.invalidateQueries({ queryKey: ["data-status"] });
+      queryClient.invalidateQueries({ queryKey: ["sector-rotation"] });
+      queryClient.invalidateQueries({ queryKey: ["prediction-preview"] });
+      queryClient.invalidateQueries({ queryKey: ["usMarket"] });
+    },
+    onError: (err) => {
+      setRefreshError(
+        `報價更新失敗：${err instanceof Error ? err.message : String(err)}`,
+      );
+    },
+  });
+  const refreshMarketMut = useMutation({
+    mutationFn: (vars?: { force?: boolean }) =>
+      api.refreshMarketData({ force: vars?.force }),
+    onSuccess: (res) => {
+      if (!res.ok) return;
+      queryClient.invalidateQueries({ queryKey: ["ledger"] });
+      queryClient.invalidateQueries({ queryKey: ["data-status"] });
+    },
+  });
+  const refreshedOnce = useRef(false);
+  useEffect(() => {
+    if (refreshedOnce.current) return;
+    refreshedOnce.current = true;
+    refreshQuoteMut.mutate(undefined);
+    refreshMarketMut.mutate(undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 盤中自動更新 (user request 2026-12-03): while the 持股 or
+  // 觀察名單 page is open during the TWSE session (Mon–Fri
+  // 09:00–13:30 Asia/Taipei), re-run the quote refresh every 60
+  // seconds so prices move without a manual press. Only the quote
+  // refresh runs (not the slow whole-market snapshot). A failed
+  // poll lands in the same refreshError alert as a failed manual
+  // press and leaves the displayed prices untouched. nowTick
+  // re-renders the pages' "上次更新・N 分鐘前" label every 30 s.
+  const refreshQuoteRef = useRef(refreshQuoteMut);
+  refreshQuoteRef.current = refreshQuoteMut;
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (page !== "holdings" && page !== "watchlist") return;
+    const tick = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    const poll = window.setInterval(() => {
+      if (document.hidden) return;
+      if (!isTwMarketOpen(new Date())) return;
+      if (refreshQuoteRef.current.isPending) return;
+      refreshQuoteRef.current.mutate(undefined);
+    }, 60_000);
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(poll);
+    };
+  }, [page]);
+
+  // Bottom nav is a single horizontally scrolling row: keep the
+  // active tab scrolled into view whenever the page changes.
+  const bottomNavRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const container = bottomNavRef.current;
+    const active = container?.querySelector<HTMLElement>(
+      "[aria-current='page']",
+    );
+    if (!container || !active) return;
+    const left =
+      active.offsetLeft - (container.clientWidth - active.offsetWidth) / 2;
+    container.scrollTo({ left, behavior: "smooth" });
+  }, [page]);
+
+  const refreshing = refreshQuoteMut.isPending;
+
+  return (
+    <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
+      <header className="topbar">
+        <div className="topbar-in">
+          <div className="brand">
+            我的台股<small>TAIWAN MARKET</small>
+          </div>
+          <nav className="topnav" aria-label="主要頁面">
+            {PAGES.map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                className={page === p.key ? "on" : ""}
+                aria-current={page === p.key ? "page" : undefined}
+                onClick={() => {
+                  setPage(p.key);
+                  window.scrollTo({ top: 0 });
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </nav>
+          <div className="top-right">
+            <GlobalSearch onPick={onSearchPick} />
+            <button
+              type="button"
+              className="refresh-btn"
+              disabled={refreshing}
+              onClick={() => {
+                refreshQuoteMut.mutate({ force: true });
+                refreshMarketMut.mutate({ force: true });
+              }}
+              aria-label="更新行情"
+            >
+              {refreshing ? "更新中…" : "更新行情"}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {refreshError && (
+        <div className="wrap" style={{ paddingTop: 10, paddingBottom: 0 }}>
+          <p
+            className="disclaimer"
+            role="alert"
+            style={{ marginBottom: 0 }}
+          >
+            {refreshError}・畫面保留上次成功取得的價格，未以舊資料冒充更新。
+          </p>
+        </div>
+      )}
+
+      <main>
+        <Suspense
+          fallback={
+            <div className="wrap">
+              <p className="sub">頁面載入中…</p>
+            </div>
+          }
+        >
+        {page === "today" && (
+          <TodayPage
+            ledger={ledger.data}
+            preview={preview.data}
+            dataStatus={dataStatus.data}
+            events={calendar.data?.events ?? []}
+            news={holdingsNews.data?.items ?? []}
+            refreshing={refreshing}
+            onGoScores={() => setPage("scores")}
+            onGoBoards={() => {
+              setBoardTab("facts");
+              setPage("boards");
+              window.scrollTo({ top: 0 });
+            }}
+            onGoSectors={() => {
+              setPage("sectors");
+              window.scrollTo({ top: 0 });
+            }}
+            onGoCalendar={() => {
+              setPage("calendar");
+              window.scrollTo({ top: 0 });
+            }}
+            onGoReport={() => {
+              setPage("report");
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+        {page === "holdings" && (
+          <HoldingsPage
+            ledger={ledger.data}
+            refreshing={refreshing}
+            quoteFetchedAt={dataStatus.data?.quote.fetchedAt ?? null}
+            nowMs={nowTick}
+            onRefresh={() => refreshQuoteMut.mutate({ force: true })}
+            onGoFocus={(code) => {
+              focusMut.mutate(code);
+              setPage("focus");
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+        {page === "watchlist" && (
+          <WatchlistPage
+            ledger={ledger.data}
+            refreshing={refreshing}
+            quoteFetchedAt={dataStatus.data?.quote.fetchedAt ?? null}
+            nowMs={nowTick}
+            onRefresh={() => refreshQuoteMut.mutate({ force: true })}
+            onGoFocus={(code) => {
+              focusMut.mutate(code);
+              setPage("focus");
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+        {page === "focus" && (
+          <FocusPage
+            ledger={ledger.data}
+            onGoGuide={() => {
+              setBoardTab("up");
+              setPage("boards");
+              window.setTimeout(() => {
+                document
+                  .getElementById("board-guide")
+                  ?.scrollIntoView({ behavior: "smooth" });
+              }, 350);
+            }}
+          />
+        )}
+        {page === "boards" && (
+          <BoardsPage
+            ledger={ledger.data}
+            favs={favs}
+            toggleFav={toggleFav}
+            tab={boardTab}
+            onTabChange={setBoardTab}
+            focusCode={stockFocus}
+            focusMarket={stockMarket}
+            etfFocusCode={etfFocus}
+            onGoFocus={(code) => {
+              focusMut.mutate(code);
+              setPage("focus");
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+        {page === "sectors" && <SectorsPage />}
+        {page === "calendar" && (
+          <CalendarPage
+            onGoStock={(code) => goStock(code, "listed")}
+          />
+        )}
+        {page === "scores" && (
+          <ScoresPage
+            ledger={ledger.data}
+            preview={preview.data}
+            onGoReport={() => {
+              setPage("report");
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+        {page === "report" && (
+          <ReportPage
+            onGoToday={() => {
+              setPage("today");
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+        {page === "backtest" && <BacktestPage />}
+        {page === "sim" && <SimTradingPage ledger={ledger.data} />}
+        </Suspense>
+      </main>
+
+      <nav className="bottomnav" aria-label="主要頁面">
+        <div className="bottomnav-in" ref={bottomNavRef}>
+          {PAGES.map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              className={page === p.key ? "on" : ""}
+              aria-current={page === p.key ? "page" : undefined}
+              onClick={() => {
+                setPage(p.key);
+                window.scrollTo({ top: 0 });
+              }}
+            >
+              <span className="ic" aria-hidden="true">
+                {p.icon}
+              </span>
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </nav>
+    </div>
+  );
+}

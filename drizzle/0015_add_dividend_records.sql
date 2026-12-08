@@ -1,0 +1,23 @@
+CREATE TABLE `dividend_records` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`symbol` text NOT NULL,
+	`name` text DEFAULT '' NOT NULL,
+	`currency` text DEFAULT '台幣' NOT NULL,
+	`ex_date` text NOT NULL,
+	`pay_date` text NOT NULL,
+	`units` real NOT NULL,
+	`per_unit` real NOT NULL,
+	`gross_amount` real NOT NULL,
+	`tax_withheld` real DEFAULT 0 NOT NULL,
+	`nhi_premium` real DEFAULT 0 NOT NULL,
+	`unclaimed` real DEFAULT 0 NOT NULL,
+	`fee` real DEFAULT 0 NOT NULL,
+	`net_amount` real NOT NULL,
+	`payment_method` text DEFAULT '' NOT NULL,
+	`bank_account` text DEFAULT '' NOT NULL,
+	`breakdown` text DEFAULT '[]' NOT NULL,
+	`source` text DEFAULT '' NOT NULL,
+	`note` text,
+	`created_at` integer NOT NULL,
+	`updated_at` integer NOT NULL
+);

@@ -1,0 +1,807 @@
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, type ApiResponse } from "./api";
+import { REAL_HOLDINGS, WATCHLIST } from "./data";
+import {
+PageLink,
+ProbBar,
+VotesTable,
+arrow,
+chgCls,
+fmtInt,
+fmtPct,
+fmtPrice,
+fmtSigned,
+} from "./shared";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
+
+const FIELDS = actionFields<typeof Actions>();
+
+type Ledger = ApiResponse<typeof api, "getLedger">;
+type FocusDetail = ApiResponse<typeof api, "getFocusDetail">;
+type Bar = FocusDetail["bars"][number];
+
+const UP = "#c62828";
+const DOWN = "#1e7d32";
+const GRID = "var(--line-soft)";
+const DIM = "var(--dim)";
+
+/** Candlestick (or close-line for OTC) chart drawn from the real bars. */
+function KlineChart({ bars, ohlc }: { bars: Bar[]; ohlc: boolean }) {
+  const W = 720;
+  const PRICE_H = 218;
+  const VOL_H = 46;
+  const H = PRICE_H + VOL_H + 22;
+  const PAD = 6;
+  const n = bars.length;
+  const { min, max, maxVol } = useMemo(() => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    let mv = 0;
+    for (const b of bars) {
+      const l = ohlc && b.low != null ? b.low : b.close;
+      const h = ohlc && b.high != null ? b.high : b.close;
+      if (l < lo) lo = l;
+      if (h > hi) hi = h;
+      if (b.ma20 != null) {
+        if (b.ma20 < lo) lo = b.ma20;
+        if (b.ma20 > hi) hi = b.ma20;
+      }
+      if (b.volumeLots != null && b.volumeLots > mv) mv = b.volumeLots;
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
+      lo = 0;
+      hi = 1;
+    }
+    if (hi <= lo) hi = lo + 1;
+    const pad = (hi - lo) * 0.06;
+    return { min: lo - pad, max: hi + pad, maxVol: mv };
+  }, [bars, ohlc]);
+
+  if (n === 0) return null;
+  const step = (W - PAD * 2) / n;
+  const x = (i: number) => PAD + step * (i + 0.5);
+  const y = (v: number) =>
+    8 + (1 - (v - min) / (max - min)) * (PRICE_H - 16);
+  const bodyW = Math.max(1, Math.min(9, step * 0.62));
+  const line = (pick: (b: Bar) => number | null) => {
+    let d = "";
+    let started = false;
+    bars.forEach((b, i) => {
+      const v = pick(b);
+      if (v == null) {
+        started = false;
+        return;
+      }
+      d += `${started ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)} `;
+      started = true;
+    });
+    return d.trim();
+  };
+  const first = bars[0];
+  const last = bars[n - 1];
+  const gridVals = [max - (max - min) * 0.04, (min + max) / 2, min + (max - min) * 0.04];
+
+  return (
+    <div className="kline-wrap">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label={`股價走勢圖：${first?.date ?? ""} 至 ${last?.date ?? ""}，最新收盤 ${last ? fmtPrice(last.close) : "—"}`}
+      >
+        {gridVals.map((v, i) => (
+          <g key={i}>
+            <line
+              x1={PAD}
+              x2={W - PAD}
+              y1={y(v)}
+              y2={y(v)}
+              stroke={GRID}
+              strokeWidth="1"
+              strokeDasharray="3 4"
+            />
+            <text x={W - PAD} y={y(v) - 3} fontSize="10" fill={DIM} textAnchor="end">
+              {fmtPrice(v)}
+            </text>
+          </g>
+        ))}
+        {ohlc
+          ? bars.map((b, i) => {
+              const upDay =
+                b.changePct != null
+                  ? b.changePct >= 0
+                  : b.close >= (b.open ?? b.close);
+              const color = upDay ? UP : DOWN;
+              const o = b.open ?? b.close;
+              const h = b.high ?? b.close;
+              const l = b.low ?? b.close;
+              const top = y(Math.max(o, b.close));
+              const bottom = y(Math.min(o, b.close));
+              return (
+                <g key={b.date}>
+                  <line
+                    x1={x(i)}
+                    x2={x(i)}
+                    y1={y(h)}
+                    y2={y(l)}
+                    stroke={color}
+                    strokeWidth="1"
+                  />
+                  <rect
+                    x={x(i) - bodyW / 2}
+                    y={top}
+                    width={bodyW}
+                    height={Math.max(1, bottom - top)}
+                    fill={color}
+                  />
+                </g>
+              );
+            })
+          : null}
+        {!ohlc && (
+          <path d={line((b) => b.close)} fill="none" stroke="var(--accent)" strokeWidth="1.6" />
+        )}
+        <path d={line((b) => b.ma5)} fill="none" stroke="#e8b13c" strokeWidth="1.1" />
+        <path d={line((b) => b.ma20)} fill="none" stroke="#1565c0" strokeWidth="1.1" />
+        {maxVol > 0 &&
+          bars.map((b, i) =>
+            b.volumeLots != null ? (
+              <rect
+                key={`v-${b.date}`}
+                x={x(i) - bodyW / 2}
+                y={PRICE_H + 6 + (1 - b.volumeLots / maxVol) * (VOL_H - 8)}
+                width={bodyW}
+                height={Math.max(1, (b.volumeLots / maxVol) * (VOL_H - 8))}
+                fill={
+                  (b.changePct ?? 0) >= 0 ? "rgba(198,40,40,0.55)" : "rgba(30,125,50,0.55)"
+                }
+              />
+            ) : null,
+          )}
+        <text x={PAD} y={H - 6} fontSize="10" fill={DIM}>
+          {first?.date ?? ""}
+        </text>
+        <text x={W - PAD} y={H - 6} fontSize="10" fill={DIM} textAnchor="end">
+          {last?.date ?? ""}
+        </text>
+      </svg>
+      <div className="legend" style={{ marginTop: 2 }}>
+        <span>
+          <span style={{ color: "#e8b13c" }}>——</span> MA5
+        </span>
+        <span>
+          <span style={{ color: "#1565c0" }}>——</span> MA20
+        </span>
+        {maxVol > 0 && <span>下方為成交量（張）</span>}
+        <span>
+          區間高 {fmtPrice(Math.max(...bars.map((b) => (ohlc && b.high != null ? b.high : b.close))))}／低{" "}
+          {fmtPrice(Math.min(...bars.map((b) => (ohlc && b.low != null ? b.low : b.close))))}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+export function FocusPage({
+  ledger,
+  onGoGuide,
+}: {
+  ledger: Ledger | undefined;
+  onGoGuide?: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const focusState = useQuery({
+    queryKey: ["focus-state"],
+    queryFn: () => api.getFocus({}),
+  });
+  const [picked, setPicked] = useState<string | null>(null);
+  const symbol = picked ?? focusState.data?.symbol ?? "0050";
+
+  const detail = useQuery({
+    queryKey: ["focus-detail", symbol],
+    queryFn: () => api.getFocusDetail({ symbol }),
+  });
+  const d = detail.data;
+
+  const quotesBySymbol = useMemo(() => {
+    const map = new Map<string, NonNullable<Ledger>["quotes"][number]>();
+    for (const q of ledger?.quotes ?? []) map.set(q.symbol, q);
+    return map;
+  }, [ledger]);
+
+  const symbolMut = useMutation({
+    mutationFn: async (s: string) => await api.setFocusSymbol({ symbol: s }),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["focus-state"] });
+    },
+  });
+
+  const [targetInput, setTargetInput] = useState("");
+  const [targetError, setTargetError] = useState("");
+  useEffect(() => {
+    setTargetInput(d?.targetPrice != null ? String(d.targetPrice) : "");
+    setTargetError("");
+  }, [symbol, d?.targetPrice]);
+
+  const targetMut = useMutation({
+    mutationFn: async (targetPrice: number | null) =>
+      await api.setFocusTarget({ symbol, targetPrice }),
+    onError: (err) =>
+      setTargetError(
+        err instanceof Error ? err.message : "目標價儲存失敗，請再試一次。",
+      ),
+    onSuccess: (res) => {
+      if (!res.ok) {
+        setTargetError(res.message);
+        return;
+      }
+      setTargetError("");
+      queryClient.invalidateQueries({ queryKey: ["focus-detail", symbol] });
+      queryClient.invalidateQueries({ queryKey: ["focus-state"] });
+    },
+  });
+
+  const refreshMut = useMutation({
+    mutationFn: async () => await api.refreshQuote({ force: true }),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["ledger"] });
+      queryClient.invalidateQueries({ queryKey: ["focus-detail"] });
+    },
+  });
+
+  const [range, setRange] = useState<"1M" | "3M" | "6M" | "ALL">("3M");
+  const rangeCount =
+    range === "1M" ? 22 : range === "3M" ? 66 : range === "6M" ? 132 : Infinity;
+  const shownBars = useMemo(() => {
+    const bars = d?.bars ?? [];
+    return rangeCount === Infinity ? bars : bars.slice(-rangeCount);
+  }, [d, rangeCount]);
+
+  const q = d?.quote ?? quotesBySymbol.get(symbol) ?? null;
+  const price = q?.latest ?? null;
+  const real = REAL_HOLDINGS[symbol];
+  const holdingMv = real && price != null ? real.shares * price : null;
+  const holdingCost = real ? real.shares * real.avgCost : null;
+  const holdingPnl =
+    holdingMv != null && holdingCost != null ? holdingMv - holdingCost : null;
+  const holdingPnlPct =
+    holdingPnl != null && holdingCost != null && holdingCost > 0
+      ? (holdingPnl / holdingCost) * 100
+      : null;
+
+  const target = d?.targetPrice ?? null;
+  const gapPct =
+    target != null && price != null && price > 0
+      ? ((target - price) / price) * 100
+      : null;
+
+  const modelDir =
+    d?.model == null
+      ? ""
+      : d.model.probability >= 55
+        ? "up"
+        : d.model.probability <= 45
+          ? "down"
+          : "flat";
+
+  const saveTarget = () => {
+    const v = Number(targetInput);
+    if (!targetInput.trim() || !Number.isFinite(v) || v <= 0) {
+      setTargetError("請輸入大於 0 的目標價，或用「清除目標」移除。");
+      return;
+    }
+    targetMut.mutate(v);
+  };
+
+  return (
+    <div className="wrap">
+      <section className="card" aria-label="選擇專注標的">
+        <h2>專注模式</h2>
+        <p className="sub">
+          從 32 檔觀察名單（研究清單）挑一檔深度追蹤：
+          走勢、技術指標、法人與融資籌碼、模型機率、相關新聞與行事曆事件，全部即時連線更新；
+          選擇會記住，下次開啟直接回到這檔。
+        </p>
+        <div className="focus-select-row">
+          <label className="focus-select-label" htmlFor="focus-symbol-select">
+            專注標的
+          </label>
+          <select
+            id="focus-symbol-select"
+            className="focus-select"
+            aria-label="選擇專注標的"
+            value={symbol}
+            onChange={(e) => {
+              setPicked(e.target.value);
+              symbolMut.mutate(e.target.value);
+            }}
+          >
+            {WATCHLIST.map((s) => (
+              <option key={s.code} value={s.code}>
+                {s.code} {s.name}
+                {REAL_HOLDINGS[s.code] ? "（持有）" : ""}
+              </option>
+            ))}
+          </select>
+          {(() => {
+            const sq = quotesBySymbol.get(symbol);
+            return (
+              <span className="focus-select-price num">
+                {sq?.latest != null ? fmtPrice(sq.latest) : "—"}{" "}
+                <span className={chgCls(sq?.changePct)}>
+                  {fmtPct(sq?.changePct ?? null)}
+                </span>
+              </span>
+            );
+          })()}
+        </div>
+      </section>
+
+      {detail.isPending && (
+        <section className="card">
+          <p style={{ fontSize: 14 }}>
+            專注資料載入中…（逐日行情、法人籌碼與融資餘額即時彙整）
+          </p>
+        </section>
+      )}
+
+      {d && !d.ok && (
+        <section className="card">
+          <h3>
+            {d.name} {d.symbol}
+          </h3>
+          <p style={{ fontSize: 14 }}>{d.message}</p>
+          <button
+            type="button"
+            className="refresh-btn"
+            onClick={() => detail.refetch()}
+          >
+            重新載入
+          </button>
+        </section>
+      )}
+
+      {d && d.ok && (
+        <>
+          {/* ======= Header: quote + holding + target ======= */}
+          <section className="card" aria-label="專注標的總覽">
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "6px 16px",
+                alignItems: "baseline",
+              }}
+            >
+              <h2 style={{ margin: 0 }}>
+                {d.name} <span className="stk-code">{d.symbol}</span>
+              </h2>
+              <span className="tag">{d.market === "otc" ? "上櫃" : "上市"}</span>
+              {d.isRealHolding ? (
+                <span className="tag ok">持有</span>
+              ) : (
+                <span className="tag mid">觀察名單（未持有真實部位）</span>
+              )}
+              <span style={{ marginLeft: "auto" }}>
+                <button
+                  type="button"
+                  className="refresh-btn"
+                  disabled={refreshMut.isPending}
+                  onClick={() => refreshMut.mutate()}
+                >
+                  {refreshMut.isPending ? "更新中…" : "更新行情"}
+                </button>
+              </span>
+            </div>
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "4px 22px",
+                alignItems: "baseline",
+                marginTop: 8,
+              }}
+            >
+              <span className="num" style={{ fontSize: 34, fontWeight: 900 }}>
+                {price != null ? fmtPrice(price) : "—"}
+              </span>
+              <span
+                className={`num ${chgCls(q?.changePct)}`}
+                style={{ fontSize: 17, fontWeight: 700 }}
+              >
+                {arrow(q?.changePct)}
+                {q?.change != null
+                  ? `${q.change > 0 ? "+" : q.change < 0 ? "−" : ""}${fmtPrice(Math.abs(q.change))}`
+                  : "—"}（
+                {fmtPct(q?.changePct ?? null)}）
+              </span>
+              <span style={{ color: "var(--dim)", fontSize: 13 }}>
+                {q
+                  ? `${q.tradeDate} ${q.tradeTime}・證交所即時行情`
+                  : "行情待更新"}
+              </span>
+            </div>
+            <div className="tiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))" }}>
+              <div className="tile">
+                <div className="lab">開盤</div>
+                <div className="val num">{q?.open != null ? fmtPrice(q.open) : "—"}</div>
+                <div className="note">昨收 {q?.prevClose != null ? fmtPrice(q.prevClose) : "—"}</div>
+              </div>
+              <div className="tile">
+                <div className="lab">最高／最低</div>
+                <div className="val num" style={{ fontSize: 17 }}>
+                  {q?.high != null ? fmtPrice(q.high) : "—"}／
+                  {q?.low != null ? fmtPrice(q.low) : "—"}
+                </div>
+                <div className="note">當日盤中區間</div>
+              </div>
+              <div className="tile">
+                <div className="lab">連漲／連跌</div>
+                <div className="val num" style={{ fontSize: 17 }}>
+                  {d.model
+                    ? d.model.streakUp > 0
+                      ? `連漲 ${d.model.streakUp} 日`
+                      : d.model.streakDown > 0
+                        ? `連跌 ${d.model.streakDown} 日`
+                        : "—"
+                    : "—"}
+                </div>
+                <div className="note">以最近完成交易日收盤計算</div>
+              </div>
+              <div className="tile">
+                <div className="lab">次日上漲機率（個股模型）</div>
+                <div className="val num" style={{ fontSize: 17 }}>
+                  {d.model ? `${d.model.probability.toFixed(1)}%` : "—"}
+                </div>
+                <div className="note">與排行頁同一模型・明細見下方</div>
+              </div>
+            </div>
+
+            {real && (
+              <>
+                <h3 className="sim-h">我的持股（真實部位）</h3>
+                <div className="pf-summary">
+                  <div className="pf-box">
+                    <div className="lab">持有股數</div>
+                    <div className="val num" style={{ fontSize: 17 }}>
+                      {fmtInt(real.shares)}
+                    </div>
+                    <div className="note">期初部位</div>
+                  </div>
+                  <div className="pf-box">
+                    <div className="lab">平均成本</div>
+                    <div className="val num" style={{ fontSize: 17 }}>
+                      {fmtPrice(real.avgCost)}
+                    </div>
+                    <div className="note">成本合計 {holdingCost != null ? fmtInt(holdingCost) : "—"} 元</div>
+                  </div>
+                  <div className="pf-box">
+                    <div className="lab">目前市值（元）</div>
+                    <div className="val num" style={{ fontSize: 17 }}>
+                      {holdingMv != null ? fmtInt(holdingMv) : "—"}
+                    </div>
+                    <div className="note">股數 × 最新價，即時計算</div>
+                  </div>
+                  <div className="pf-box">
+                    <div className="lab">未實現損益（元）</div>
+                    <div
+                      className={`val num ${chgCls(holdingPnl)}`}
+                      style={{ fontSize: 17 }}
+                    >
+                      {holdingPnl != null ? fmtSigned(holdingPnl) : "—"}
+                    </div>
+                    <div className="note">{fmtPct(holdingPnlPct)}（相對成本）</div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <h3 className="sim-h">目標價（獲利目標）</h3>
+            {target != null && price != null ? (
+              <p className="kv" style={{ margin: "2px 0 8px" }}>
+                目標 <b>{fmtPrice(target)}</b>・目前 {fmtPrice(price)}・差距{" "}
+                <b className={`num ${chgCls(gapPct)}`}>
+                  {gapPct != null ? fmtPct(gapPct) : "—"}
+                </b>
+                {gapPct != null && gapPct <= 0
+                  ? "（已達或超過目標）"
+                  : gapPct != null
+                    ? `（還差 ${fmtPrice(target - price)} 元）`
+                    : ""}
+              </p>
+            ) : (
+              <p className="kv" style={{ margin: "2px 0 8px" }}>
+                尚未設定目標價。設定後會即時顯示目前價位與目標的差距。
+              </p>
+            )}
+            <div
+              style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}
+            >
+              <label htmlFor="focus-target-input" style={{ fontSize: 13.5 }}>
+                目標價（元）
+              </label>
+              <input
+                id="focus-target-input"
+                className="target-input num"
+                inputMode="decimal"
+                {...FIELDS.setFocusTarget.targetPrice}
+                value={targetInput}
+                onChange={(e) => setTargetInput(e.target.value)}
+                placeholder="例如 100.00"
+              />
+              <button
+                type="button"
+                className="refresh-btn"
+                disabled={targetMut.isPending}
+                onClick={saveTarget}
+              >
+                {targetMut.isPending ? "儲存中…" : "儲存目標價"}
+              </button>
+              {target != null && (
+                <button
+                  type="button"
+                  className="refresh-btn"
+                  disabled={targetMut.isPending}
+                  onClick={() => targetMut.mutate(null)}
+                >
+                  清除目標
+                </button>
+              )}
+            </div>
+            {targetError && (
+              <p style={{ color: "var(--up)", fontSize: 13, margin: "6px 0 0" }} role="alert">
+                {targetError}
+              </p>
+            )}
+          </section>
+
+          {/* ======= Chart ======= */}
+          <section className="card" aria-label="股價走勢">
+            <h3>{d.ohlc ? "K 線圖" : "收盤走勢"}</h3>
+            <p className="sub">{d.historyNote}・今日盤中以即時行情接續</p>
+            <div className="seg" role="group" aria-label="走勢區間">
+              {(
+                [
+                  ["1M", "近 1 月"],
+                  ["3M", "近 3 月"],
+                  ["6M", "近 6 月"],
+                  ["ALL", "全部"],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={range === k ? "on" : ""}
+                  onClick={() => setRange(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {shownBars.length > 0 ? (
+              <KlineChart bars={shownBars} ohlc={d.ohlc} />
+            ) : (
+              <p style={{ fontSize: 14 }}>走勢資料尚未取得。</p>
+            )}
+          </section>
+
+          <div className="cols">
+            <div>
+              {/* ======= Indicators ======= */}
+              <section className="card" aria-label="技術指標">
+                <h3>技術指標</h3>
+                <p className="sub">
+                  {d.indicators
+                    ? `最新數值（${d.indicators.asOf} 收盤）・與成績頁方法三相同的指標與投票規則；KD 以收盤區間近似（無盤中高低來源）`
+                    : "指標資料待更新"}
+                </p>
+                {d.indicators ? (
+                  <>
+                    <VotesTable votes={d.indicators.votes} />
+                    <table className="mini" style={{ marginTop: 10 }}>
+                      <tbody>
+                        <tr>
+                          <th>MA60</th>
+                          <td className="r num">
+                            {d.indicators.ma60 != null ? fmtPrice(d.indicators.ma60) : "—"}
+                          </td>
+                          <th>布林上軌</th>
+                          <td className="r num">{fmtPrice(d.indicators.bbUpper)}</td>
+                        </tr>
+                        <tr>
+                          <th>布林中軌</th>
+                          <td className="r num">{fmtPrice(d.indicators.ma20)}</td>
+                          <th>布林下軌</th>
+                          <td className="r num">{fmtPrice(d.indicators.bbLower)}</td>
+                        </tr>
+                        <tr>
+                          <th>MACD 柱</th>
+                          <td className={`r num ${chgCls(d.indicators.hist)}`}>
+                            {d.indicators.hist >= 0 ? "+" : "−"}
+                            {Math.abs(d.indicators.hist).toFixed(3)}
+                          </td>
+                          <th>股價 vs MA20</th>
+                          <td className={`r num ${chgCls(price != null ? price - d.indicators.ma20 : null)}`}>
+                            {price != null
+                              ? fmtPct(((price - d.indicators.ma20) / d.indicators.ma20) * 100)
+                              : "—"}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <p className="kv" style={{ marginTop: 8 }}>
+                      五指標投票：偏漲{" "}
+                      {d.indicators.votes.filter((v) => v.signal === "up").length} 票・偏跌{" "}
+                      {d.indicators.votes.filter((v) => v.signal === "down").length} 票・中性{" "}
+                      {d.indicators.votes.filter((v) => v.signal === "flat").length} 票
+                    </p>
+                  </>
+                ) : (
+                  <p style={{ fontSize: 14 }}>
+                    歷史收盤不足或來源暫時無法取得，指標待更新。
+                  </p>
+                )}
+              </section>
+
+              {/* ======= Model probability ======= */}
+              <section className="card" aria-label="個股模型機率">
+                <h3>個股模型・次日上漲機率</h3>
+                <p className="sub">
+                  與排行頁連漲／連空榜同一模型；公式與權重只在「榜單與篩選說明」一處公布
+                  {onGoGuide && (
+                    <>
+                      {" "}
+                      <PageLink label="看模型說明 → 排行頁" onClick={onGoGuide} />
+                    </>
+                  )}
+                </p>
+                {d.model ? (
+                  <>
+                    <div
+                      className={`pred-dir ${modelDir === "up" ? "up" : modelDir === "down" ? "down" : ""}`}
+                    >
+                      {modelDir === "up" ? "偏漲" : modelDir === "down" ? "偏跌" : "持平"}
+                      ・上漲機率 {d.model.probability.toFixed(1)}%
+                    </div>
+                    <ProbBar probability={d.model.probability} direction={modelDir} />
+                    <p className="sub" style={{ marginTop: 6 }}>
+                      以近 {d.model.sessionsUsed} 個交易日全市場收盤資料計算・
+                      連漲 {d.model.streakUp} 日／連跌 {d.model.streakDown} 日
+                    </p>
+                  </>
+                ) : (
+                  <p style={{ fontSize: 14 }}>模型機率待更新。</p>
+                )}
+              </section>
+            </div>
+
+            <div>
+              {/* ======= Chips: institutional + margin ======= */}
+              <section className="card" aria-label="法人與融資">
+                <h3>法人動向與融資</h3>
+                <p className="sub">
+                  法人＝外資（含自營）＋投信買賣超（
+                  {d.market === "otc" ? "櫃買中心三大法人" : "證交所 T86"}）・單位：張
+                </p>
+                {d.inst ? (
+                  <>
+                    <p className="kv">
+                      {d.inst.streakBuy > 0 ? (
+                        <>
+                          法人<b>連買 {d.inst.streakBuy} 日</b>
+                        </>
+                      ) : d.inst.streakSell > 0 ? (
+                        <>
+                          法人<b>連賣 {d.inst.streakSell} 日</b>
+                        </>
+                      ) : (
+                        "法人近一日買賣互見"
+                      )}
+                      ・近 {d.inst.daysUsed} 日累計{" "}
+                      <b className={`num ${chgCls(d.inst.totalNetLots)}`}>
+                        {d.inst.totalNetLots > 0 ? "+" : d.inst.totalNetLots < 0 ? "−" : ""}
+                        {fmtInt(Math.abs(d.inst.totalNetLots))} 張
+                      </b>
+                    </p>
+                    <table className="mini">
+                      <thead>
+                        <tr>
+                          <th>日期</th>
+                          <th className="r">法人買賣超（張）</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {d.inst.rows.map((r) => (
+                          <tr key={r.date}>
+                            <td className="num">{r.date}</td>
+                            <td className={`r num ${chgCls(r.netLots)}`}>
+                              {r.netLots != null
+                                ? `${r.netLots > 0 ? "+" : r.netLots < 0 ? "−" : ""}${fmtInt(Math.abs(r.netLots))}`
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </>
+                ) : (
+                  <p style={{ fontSize: 14 }}>法人資料待更新。</p>
+                )}
+                <h4 className="sim-h">融資餘額</h4>
+                {d.margin ? (
+                  <p className="kv">
+                    {d.margin.date} 融資餘額{" "}
+                    <b>{fmtInt(d.margin.todayLots)} 張</b>・較前一交易日{" "}
+                    <span className={`num ${chgCls(d.margin.deltaLots)}`}>
+                      {d.margin.deltaLots > 0 ? "+" : d.margin.deltaLots < 0 ? "−" : ""}
+                      {fmtInt(Math.abs(d.margin.deltaLots))} 張
+                    </span>
+                  </p>
+                ) : (
+                  <p style={{ fontSize: 14 }}>
+                    融資資料待更新（此標的可能無融資交易或來源暫時無法取得）。
+                  </p>
+                )}
+              </section>
+
+              {/* ======= Events ======= */}
+              <section className="card" aria-label="相關行事曆事件">
+                <h3>相關事件</h3>
+                <p className="sub">行事曆上與這檔股票相關的事件（除權息、法說會等）</p>
+                {d.events.length === 0 ? (
+                  <p style={{ fontSize: 14 }}>
+                    行事曆目前沒有這檔股票的事件；有新的除權息或法說會公告時會出現在這裡。
+                  </p>
+                ) : (
+                  <ul className="plain">
+                    {d.events.map((e) => (
+                      <li key={e.id}>
+                        <span className="ev-date">
+                          {e.date.slice(5).replace("-", "/")}
+                        </span>
+                        {e.title}
+                        {e.timeLabel ? `・${e.timeLabel}` : ""}
+                        {e.detail ? <span className="div-note">{e.detail}</span> : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {/* ======= News ======= */}
+              <section className="card" aria-label="近期公告">
+                <h3>近期公告</h3>
+                <p className="sub">公開資訊觀測站重大訊息・這檔股票的最新公告（開啟時即時抓取）</p>
+                {d.news.length === 0 ? (
+                  <p style={{ fontSize: 14 }}>
+                    最近一期重大訊息清單中尚無這檔股票的公告。
+                  </p>
+                ) : (
+                  <ul className="plain news">
+                    {d.news.map((nItem, i) => (
+                      <li key={`${nItem.date}-${nItem.time}-${i}`}>
+                        {nItem.subject}
+                        <span className="src">
+                          {nItem.date}
+                          {nItem.time
+                            ? ` ${nItem.time.slice(0, 2)}:${nItem.time.slice(2, 4)}`
+                            : ""}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+          </div>
+
+          <footer className="pagefoot">
+            專注模式資料來源：證交所／櫃買中心公開資料（即時行情、STOCK_DAY、T86、融資餘額、
+            每日收盤行情）與公開資訊觀測站，開啟時即時彙整；目標價為自行設定的研究紀錄，非投資建議。
+          </footer>
+        </>
+      )}
+    </div>
+  );
+}
