@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -38,7 +39,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private var page = 0
     private var busy = false
-    private val sections = listOf("今日", "持股", "股息", "日報", "回測", "模擬交易", "同步")
+    private val sections = listOf("今日", "持股", "股息", "日報", "回測", "模擬交易", "同步", "備份")
     private val accounts = listOf("帳號一", "帳號二")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,6 +102,7 @@ class MainActivity : Activity() {
             4 -> backtests()
             5 -> paper()
             6 -> sync()
+            7 -> backups()
         }
     }
 
@@ -334,7 +336,7 @@ class MainActivity : Activity() {
     }
 
     private fun paper() {
-        val start = prefs.getString("paper_since", null)
+        val start = store.paperStart()
         val records = store.paper()
         val latest = records.lastOrNull()?.first
         card("雙均線模擬帳本") {
@@ -344,7 +346,7 @@ class MainActivity : Activity() {
             addView(label("依前一交易日收盤訊號模擬，成交以次日開盤價計算。", 15, muted))
         }
         if (start == null) action("開始本機模擬") {
-            prefs.edit().putString("paper_since", taipeiToday().toString()).apply()
+            store.startPaper(taipeiToday())
             render()
         }
         else action("更新行情並檢查模擬交易") { refresh() }
@@ -357,7 +359,8 @@ class MainActivity : Activity() {
 
     private fun sync() {
         val saved = runCatching { savedSyncLogin.read() }.getOrNull()
-        val activeAddress = prefs.getString("sync_address", null) ?: saved?.address.orEmpty()
+        val activeAddress = prefs.getString("sync_address", null) ?: saved?.address
+            ?: store.syncServer()?.removeSuffix("/sync/personal").orEmpty()
         val activeLogin = saved?.takeIf { it.address == activeAddress }
         val address = field("https://你的伺服器", activeAddress,
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
@@ -434,8 +437,71 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun backups() {
+        card("手機本機備份") {
+            addView(label("保存持股、股息、行情、回測與模擬帳本。同步帳密和 CA 憑證不會寫入備份。", 15, muted))
+        }
+        action("建立本機備份") {
+            val picker = localDocument(Intent.ACTION_CREATE_DOCUMENT, "application/json")
+                .putExtra(Intent.EXTRA_TITLE, "global-market-lab-${taipeiToday()}.json")
+            startActivityForResult(picker, BACKUP_WRITE_REQUEST)
+        }
+        action("從本機備份還原") {
+            startActivityForResult(localDocument(Intent.ACTION_OPEN_DOCUMENT, "*/*"), BACKUP_READ_REQUEST)
+        }
+    }
+
+    private fun localDocument(action: String, mime: String) = Intent(action).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = mime
+        putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+    }
+
+    private fun isLocalDocument(uri: Uri) =
+        uri.scheme == "content" && uri.authority in setOf(
+            "com.android.externalstorage.documents",
+            "com.android.providers.downloads.documents",
+            "com.android.providers.media.documents",
+        )
+
+    private fun handleBackupDocument(requestCode: Int, uri: Uri) {
+        if (!isLocalDocument(uri)) {
+            showStatus("請選擇手機、記憶卡或 USB 儲存裝置上的檔案。")
+            return
+        }
+        val backup = LocalBackup(store)
+        if (requestCode == BACKUP_WRITE_REQUEST) {
+            runTask("正在備份…") {
+                val bytes = backup.create()
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                    ?: error("無法寫入選擇的本機位置。")
+                "本機備份已儲存。"
+            }
+            return
+        }
+        runTask("正在檢查備份…", { prepared: LocalBackup.Prepared ->
+            showStatus("備份已檢查。")
+            confirm("還原這份本機備份？", "會替換手機目前的持股、股息、行情、回測與模擬帳本。") {
+                runTask("正在還原…") {
+                    backup.restore(prepared)
+                    store.syncServer()?.removeSuffix("/sync/personal")?.let {
+                        prefs.edit().putString("sync_address", it).apply()
+                    }
+                    "本機資料已還原。"
+                }
+            }
+        }) {
+            contentResolver.openInputStream(uri)?.use { backup.read(it) }
+                ?: error("無法讀取選擇的備份。")
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == BACKUP_WRITE_REQUEST || requestCode == BACKUP_READ_REQUEST) {
+            if (resultCode == RESULT_OK) data?.data?.let { handleBackupDocument(requestCode, it) }
+            return
+        }
         if (requestCode != CERTIFICATE_REQUEST) return
         val entered = certificateAddress
         certificateAddress = null
@@ -460,6 +526,8 @@ class MainActivity : Activity() {
 
     private companion object {
         const val CERTIFICATE_REQUEST = 19
+        const val BACKUP_WRITE_REQUEST = 20
+        const val BACKUP_READ_REQUEST = 21
     }
 
     private fun refresh() = runTask("正在更新公開行情…") {
@@ -467,17 +535,21 @@ class MainActivity : Activity() {
         if (errors.isEmpty()) "行情已更新。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
     }
 
-    private fun runTask(working: String, task: () -> String) {
+    private fun runTask(working: String, task: () -> String) = runTask(working, { message: String ->
+        showStatus(message)
+        if (page != 4 || !message.contains("日線已下載")) render()
+    }, task)
+
+    private fun <T> runTask(working: String, onSuccess: (T) -> Unit, task: () -> T) {
         if (busy) return
         busy = true
         showStatus(working)
         worker.execute {
-            val message = runCatching(task).getOrElse { it.localizedMessage ?: "操作失敗。" }
+            val result = runCatching(task)
             runOnUiThread {
                 if (!isDestroyed) {
                     busy = false
-                    showStatus(message)
-                    if (page != 4 || !message.contains("日線已下載")) render()
+                    result.fold(onSuccess) { showStatus(it.localizedMessage ?: "操作失敗。") }
                 }
             }
         }

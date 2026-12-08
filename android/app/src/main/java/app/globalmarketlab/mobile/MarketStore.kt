@@ -9,13 +9,21 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.YearMonth
 
-class MarketStore(context: Context) : SQLiteOpenHelper(context, "market-lab.db", null, 2) {
+class MarketStore(private val context: Context, name: String = "market-lab.db") :
+    SQLiteOpenHelper(context, name, null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL)")
         db.execSQL("CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL)")
         createPersonalTables(db)
+        createPaperSettings(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
+    }
+
+    private fun createPaperSettings(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE paper_settings (id INTEGER PRIMARY KEY CHECK (id=1), start_day TEXT NOT NULL)")
+        val legacy = MarketSync.preferences(context).getString("paper_since", null)
+        if (legacy != null) db.execSQL("INSERT INTO paper_settings VALUES (1,?)", arrayOf(legacy))
     }
 
     private fun createPersonalTables(db: SQLiteDatabase) {
@@ -34,6 +42,7 @@ class MarketStore(context: Context) : SQLiteOpenHelper(context, "market-lab.db",
                 SELECT '帳號一',code,name,shares,cost FROM old_holdings""")
             db.execSQL("DROP TABLE old_holdings")
         }
+        if (oldVersion < 3) createPaperSettings(db)
     }
 
     fun putBars(bars: List<Bar>) = transaction { db ->
@@ -187,6 +196,14 @@ class MarketStore(context: Context) : SQLiteOpenHelper(context, "market-lab.db",
         }
     }
 
+    fun paperStart(): LocalDate? = readableDatabase.rawQuery(
+        "SELECT start_day FROM paper_settings WHERE id=1", null,
+    ).use { if (it.moveToFirst()) LocalDate.parse(it.getString(0)) else null }
+
+    fun startPaper(date: LocalDate) {
+        writableDatabase.execSQL("INSERT OR IGNORE INTO paper_settings VALUES (1,?)", arrayOf(date.toString()))
+    }
+
     fun advancePaper(start: LocalDate, data: List<Bar>) = transaction { db ->
         var previous = paper().lastOrNull()?.first ?: PaperState(start, 1_000_000.0, 0.0, null)
         val signals = MarketEngine.signals(data)
@@ -201,12 +218,13 @@ class MarketStore(context: Context) : SQLiteOpenHelper(context, "market-lab.db",
         }
     }
 
-    private fun transaction(block: (SQLiteDatabase) -> Unit) {
+    internal fun <T> transaction(block: (SQLiteDatabase) -> T): T {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            block(db)
+            val result = block(db)
             db.setTransactionSuccessful()
+            return result
         } finally {
             db.endTransaction()
         }

@@ -47,7 +47,7 @@ object MarketSync {
     fun refresh(context: Context): List<String> {
         val store = MarketStore.get(context)
         val today = taipeiToday()
-        val paperStart = preferences(context).getString("paper_since", null)?.let(LocalDate::parse)
+        val paperStart = store.paperStart()
         val lastPaper = store.paper().lastOrNull()?.first?.date ?: paperStart
         val month = YearMonth.from(today)
         val errors = mutableListOf<String>()

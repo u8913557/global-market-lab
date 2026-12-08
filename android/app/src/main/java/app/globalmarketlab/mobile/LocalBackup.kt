@@ -1,0 +1,156 @@
+package app.globalmarketlab.mobile
+
+import android.database.Cursor
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.URI
+import java.time.Instant
+import java.time.LocalDate
+
+internal class LocalBackup(private val store: MarketStore) {
+    internal data class Prepared(val tables: Map<String, List<Array<Any?>>>)
+
+    fun create(): ByteArray = store.transaction { db ->
+        val tables = JSONObject()
+        for (table in schema) {
+            val rows = JSONArray()
+            db.rawQuery("SELECT ${table.columns} FROM ${table.name}", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val row = JSONArray()
+                    for (index in table.types.indices) {
+                        row.put(when (cursor.getType(index)) {
+                            Cursor.FIELD_TYPE_NULL -> JSONObject.NULL
+                            Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(index)
+                            Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(index)
+                            Cursor.FIELD_TYPE_STRING -> cursor.getString(index)
+                            else -> error("資料庫含有不支援備份的資料類型。")
+                        })
+                    }
+                    rows.put(row)
+                }
+            }
+            tables.put(table.name, rows)
+        }
+        JSONObject().put("format", FORMAT).put("version", 1)
+            .put("createdAt", Instant.now().toString()).put("tables", tables)
+            .toString().toByteArray(Charsets.UTF_8).also {
+                require(it.size <= MAX_BYTES) { "目前資料超過 16 MB 備份上限。" }
+            }
+    }
+
+    fun read(input: InputStream): Prepared {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            require(output.size() + read <= MAX_BYTES) { "備份檔超過 16 MB。" }
+            output.write(buffer, 0, read)
+        }
+        val data = JSONObject(output.toString(Charsets.UTF_8.name()))
+        require(data.getString("format") == FORMAT && data.getInt("version") == 1) { "不支援這份備份的格式。" }
+        Instant.parse(data.getString("createdAt"))
+        val tables = data.getJSONObject("tables")
+        require(tables.length() == schema.size) { "備份缺少資料表或包含不支援的資料。" }
+        return Prepared(schema.associate { table ->
+            val rows = tables.getJSONArray(table.name)
+            if (table.name == "sync_settings" || table.name == "paper_settings") require(rows.length() <= 1)
+            table.name to List(rows.length()) { index ->
+                val row = rows.getJSONArray(index)
+                require(row.length() == table.types.length)
+                Array(table.types.length) { column -> checked(row.get(column), table.types[column]) }
+                    .also { checkPayload(table.name, it) }
+            }
+        })
+    }
+
+    fun restore(backup: Prepared) = synchronized(MarketSync) {
+        store.transaction { db ->
+            for (table in schema) {
+                db.delete(table.name, null, null)
+                val placeholders = List(table.types.length) { "?" }.joinToString(",")
+                val sql = "INSERT INTO ${table.name} (${table.columns}) VALUES ($placeholders)"
+                for (row in backup.tables.getValue(table.name)) db.execSQL(sql, row)
+            }
+        }
+    }
+
+    private fun checked(value: Any, type: Char): Any? {
+        if (value === JSONObject.NULL && type.isLowerCase()) return null
+        return when (type.uppercaseChar()) {
+            'N' -> (value as Number).toDouble().also { require(it.isFinite()) }
+            'I' -> when (value) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> error("備份中的整數欄位格式不正確。")
+            }
+            'D' -> (value as String).also { LocalDate.parse(it) }
+            'S' -> value as String
+            else -> error("找不到備份欄位格式。")
+        }
+    }
+
+    private fun checkPayload(table: String, row: Array<Any?>) {
+        when (table) {
+            "index_bars" -> require(row[1] as Double > 0 && row[2] as Double > 0)
+            "quotes" -> require(row[3] as Double > 0)
+            "holdings" -> {
+                require(row[0] in setOf("帳號一", "帳號二"))
+                require(row[3] as Long >= 0 && row[4] as Double >= 0 && row[6] in listOf(0L, 1L))
+                require(row[5] == null || (row[5] as String).matches(Regex("[0-9a-f]{64}")))
+            }
+            "dividends" -> {
+                val record = JSONObject(row[1] as String)
+                for (key in listOf("symbol", "name", "account")) record.getString(key)
+                LocalDate.parse(record.getString("exDate"))
+                LocalDate.parse(record.getString("payDate"))
+                for (key in listOf("units", "perUnit", "grossAmount", "netAmount")) {
+                    require(record.getDouble(key).isFinite())
+                }
+                when (row[2]) {
+                    0L, 2L -> require(record.getLong("id") > 0 && row[0] == record.getLong("id").toString())
+                    1L -> require(row[0] == record.getString("key"))
+                    else -> error("備份中的股息同步狀態無效。")
+                }
+            }
+            "backtests" -> {
+                val result = JSONObject(row[1] as String)
+                result.getString("strategy")
+                LocalDate.parse(result.getString("from"))
+                LocalDate.parse(result.getString("to"))
+                for (key in listOf("ending", "return", "drawdown", "benchmark")) {
+                    require(result.getDouble(key).isFinite())
+                }
+                result.getInt("orders")
+                val equity = result.getJSONArray("equity")
+                for (i in 0 until equity.length()) require(equity.getDouble(i).isFinite())
+            }
+            "sync_settings" -> {
+                val endpoint = URI(row[0] as String)
+                require(endpoint.scheme == "https" && endpoint.host != null && endpoint.userInfo == null &&
+                    endpoint.query == null && endpoint.fragment == null && endpoint.path.endsWith("/sync/personal"))
+            }
+            "paper" -> require(row[3] in listOf(null, "buy", "sell"))
+            "paper_settings" -> require(row[0] == 1L)
+        }
+    }
+
+    private data class Table(val name: String, val columns: String, val types: String)
+
+    private companion object {
+        const val FORMAT = "global-market-lab-android-backup"
+        const val MAX_BYTES = 16 * 1024 * 1024
+        val schema = listOf(
+            Table("index_bars", "day,open,close", "DNN"),
+            Table("quotes", "code,name,day,close", "SSDN"),
+            Table("holdings", "account,code,name,shares,cost,revision,dirty", "SSSINsI"),
+            Table("dividends", "key,data,pending", "SSI"),
+            Table("backtests", "id,result", "IS"),
+            Table("paper", "day,cash,units,side,execution_price", "DNNsn"),
+            Table("sync_settings", "server", "S"),
+            Table("paper_settings", "id,start_day", "ID"),
+        )
+    }
+}
