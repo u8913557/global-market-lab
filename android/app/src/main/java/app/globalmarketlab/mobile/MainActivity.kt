@@ -50,11 +50,15 @@ class MainActivity : Activity() {
     private var page = Page.TODAY
     private var focused: WatchSymbol? = null
     private var rankLosers = false
+    private var rankMarket = StockMarket.LISTED
+    private var calendarPersonal = false
+    private var calendarLimit = 30
     private var busy = false
     private val accounts = listOf("帳號一", "帳號二")
 
     private enum class Page(val title: String) {
         TODAY("今日"), HOLDINGS("持股"), WATCH("觀察名單"), FOCUS("專注"), RANK("排行"),
+        SECTORS("板塊"), CALENDAR("行事曆"),
         REPORT("日報"), BACKTEST("回測"), PAPER("模擬交易"), DIVIDENDS("股息"),
         SYNC("同步"), BACKUP("備份"), SETTINGS("設定"),
     }
@@ -68,6 +72,10 @@ class MainActivity : Activity() {
             WatchSymbol(code, savedInstanceState.getString("focusName") ?: code)
         }
         rankLosers = savedInstanceState?.getBoolean("rankLosers") ?: false
+        rankMarket = StockMarket.entries.find { it.name == savedInstanceState?.getString("rankMarket") }
+            ?: StockMarket.LISTED
+        calendarPersonal = savedInstanceState?.getBoolean("calendarPersonal") ?: false
+        calendarLimit = savedInstanceState?.getInt("calendarLimit") ?: 30
         certificateAddress = savedInstanceState?.getString("certificateAddress")
         root = column().apply { setBackgroundColor(baseColor) }
         setContentView(root)
@@ -115,6 +123,9 @@ class MainActivity : Activity() {
         outState.putString("focusCode", focused?.code)
         outState.putString("focusName", focused?.name)
         outState.putBoolean("rankLosers", rankLosers)
+        outState.putString("rankMarket", rankMarket.name)
+        outState.putBoolean("calendarPersonal", calendarPersonal)
+        outState.putInt("calendarLimit", calendarLimit)
         outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)
     }
@@ -141,6 +152,8 @@ class MainActivity : Activity() {
             Page.WATCH -> watchlist()
             Page.FOCUS -> focus()
             Page.RANK -> ranking()
+            Page.SECTORS -> sectors()
+            Page.CALENDAR -> calendar()
             Page.DIVIDENDS -> dividends()
             Page.REPORT -> reports()
             Page.BACKTEST -> backtests()
@@ -273,14 +286,14 @@ class MainActivity : Activity() {
         action("搜尋並新增觀察股") { searchStock(addToWatch = true) }
         val watched = store.watchlist()
         if (watched.isEmpty()) {
-            card("尚無觀察股") { addView(label("下載行情後，可用上市股票代號或名稱搜尋。", 15, muted)) }
+            card("尚無觀察股") { addView(label("下載行情後，可用上市及上櫃股票代號或名稱搜尋。", 15, muted)) }
             return
         }
-        card("上市觀察股 · ${watched.size} 檔") {
+        card("觀察股 · ${watched.size} 檔") {
             watched.forEach { symbol ->
                 val quote = store.quote(symbol.code)
                 stockRow(this, symbol, quote?.let { fmt(it.close) } ?: "—", quote?.changePct?.let(::pct),
-                    trendColor(quote?.changePct), quote?.date?.toString())
+                    trendColor(quote?.changePct), quote?.let { "${it.market.label} · ${it.date}" })
             }
         }
     }
@@ -296,7 +309,7 @@ class MainActivity : Activity() {
         card("${symbol.code}  ${symbol.name}") {
             addView(label(quote?.let { fmt(it.close) } ?: "尚無行情", 32, primaryText, true))
             if (quote != null) {
-                addView(label("${quote.date} 收盤", 14, muted))
+                addView(label("${quote.market.label} · ${quote.date} 收盤", 14, muted))
                 quote.changePct?.let { addView(label(pct(it), 19, trendColor(it), true)) }
             }
         }
@@ -314,12 +327,16 @@ class MainActivity : Activity() {
     }
 
     private fun ranking() {
-        val latest = store.latestQuotes()
+        val latest = store.latestQuotes(rankMarket)
         val sorted = latest.mapNotNull { quote ->
             quote.changePct?.let { quote to it }
         }.filter { (_, change) -> if (rankLosers) change < 0.0 else change > 0.0 }
         val entries = if (rankLosers) sorted.sortedBy { it.second } else sorted.sortedByDescending { it.second }
-        heading("上市漲跌排行", latest.firstOrNull()?.date?.let { "$it · 證交所收盤" })
+        heading("漲跌排行", latest.firstOrNull()?.date?.let { "$it · ${rankMarket.label}收盤" })
+        toggle(StockMarket.LISTED.label, StockMarket.OTC.label, rankMarket == StockMarket.LISTED) {
+            rankMarket = if (it) StockMarket.LISTED else StockMarket.OTC
+            render()
+        }
         val picker = LinearLayout(this)
         picker.addView(control("漲幅榜", !rankLosers) { rankLosers = false; render() },
             LinearLayout.LayoutParams(0, -2, 1f))
@@ -334,15 +351,79 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun sectors() {
+        val sectors = store.latestSectors()
+        heading("板塊", sectors.firstOrNull()?.let { "${it.date} · 證交所類股收盤" })
+        if (sectors.isEmpty()) {
+            card("尚無類股行情") { addView(label("更新行情後可離線查看。", 15, muted)) }
+            action("更新行情") { refresh() }
+            return
+        }
+        for ((title, rows) in listOf(
+            "上漲類股" to sectors.filter { it.changePct > 0 },
+            "下跌與平盤" to sectors.filter { it.changePct <= 0 },
+        )) {
+            if (rows.isEmpty()) continue
+            card("$title · ${rows.size}") {
+                rows.forEach { sector ->
+                    val entry = LinearLayout(this@MainActivity).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(9), 0, dp(9))
+                    }
+                    entry.addView(label(sector.name, 15, primaryText, true), LinearLayout.LayoutParams(0, -2, 1f))
+                    entry.addView(label(fmt(sector.close), 14, muted).apply { setPadding(0, 0, dp(10), 0) })
+                    entry.addView(label(pct(sector.changePct), 15, trendColor(sector.changePct), true))
+                    addView(entry)
+                }
+            }
+        }
+    }
+
+    private fun calendar() {
+        heading("行事曆", "證交所與櫃買中心除權息預告")
+        toggle("全部", "持股與觀察", !calendarPersonal) {
+            calendarPersonal = !it
+            calendarLimit = 30
+            render()
+        }
+        val today = taipeiToday()
+        val personal = (store.holdings().map { it.code } + store.watchlist().map { it.code }).toSet()
+        val events = store.calendarEvents().filter { !calendarPersonal || it.code in personal }
+        if (events.isEmpty()) {
+            card("尚無符合的除權息預告") { addView(label("可以更新行情或切換篩選範圍。", 15, muted)) }
+            action("更新行情") { refresh() }
+            return
+        }
+        val ordered = events.filter { it.date >= today } + events.filter { it.date < today }.asReversed()
+        for ((day, rows) in ordered.take(calendarLimit).groupBy { it.date }) {
+            card(day.toString()) {
+                rows.forEach { event ->
+                    val cash = event.cash?.takeIf { it > 0 }?.let { " · 每股 ${fmtFine(it)} 元" }.orEmpty()
+                    stockRow(this, WatchSymbol(event.code, event.name), event.kind, null, muted,
+                        event.market.label + cash)
+                }
+            }
+        }
+        if (calendarLimit < ordered.size) action("顯示更多日期") { calendarLimit += 30; render() }
+    }
+
+    private fun toggle(first: String, second: String, isFirst: Boolean, select: (Boolean) -> Unit) {
+        val picker = LinearLayout(this)
+        picker.addView(control(first, isFirst) { select(true) }, LinearLayout.LayoutParams(0, -2, 1f))
+        picker.addView(control(second, !isFirst) { select(false) },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        body.addView(picker, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+    }
+
     private fun searchStock(addToWatch: Boolean = false) {
         val panel = column().apply { setPadding(dp(18), 0, dp(18), 0) }
-        val query = field("搜尋上市股票代號或名稱", "")
+        val query = field("搜尋股票代號或名稱", "")
         panel.addView(query)
         val hint = label("輸入代號或名稱", 14, muted)
         panel.addView(hint)
         val matches = ListView(this).apply { divider = null }
         panel.addView(matches, LinearLayout.LayoutParams(-1, dp(260)))
-        val dialog = AlertDialog.Builder(this).setTitle(if (addToWatch) "新增觀察股" else "搜尋上市股票")
+        val dialog = AlertDialog.Builder(this).setTitle(if (addToWatch) "新增觀察股" else "搜尋上市與上櫃股票")
             .setView(panel).setNegativeButton("關閉", null).show()
         var found = emptyList<Quote>()
         query.addTextChangedListener(object : TextWatcher {
@@ -357,7 +438,7 @@ class MainActivity : Activity() {
                     else -> "點選股票查看收盤行情"
                 }
                 matches.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1,
-                    found.map { "${it.code}   ${it.name}" })
+                    found.map { "${it.code}   ${it.name}  ·  ${it.market.label}" })
             }
         })
         matches.setOnItemClickListener { _, _, index, _ ->
@@ -900,6 +981,9 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
     private fun fmt(value: Number) = number.format(value)
+    private fun fmtFine(value: Number) = NumberFormat.getNumberInstance(Locale.TAIWAN).apply {
+        maximumFractionDigits = 6
+    }.format(value)
     private fun signed(value: Double) = if (value > 0) "+${fmt(value)}" else fmt(value)
     private fun trendColor(value: Double?) = when {
         value == null || value == 0.0 -> primaryText
