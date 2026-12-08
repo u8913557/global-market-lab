@@ -28,6 +28,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val store by lazy { MarketStore.get(this) }
     private val prefs by lazy { MarketSync.preferences(this) }
+    private val savedSyncLogin by lazy { SavedSyncLogin(applicationContext) }
     private lateinit var root: LinearLayout
     private lateinit var body: LinearLayout
     private lateinit var tabs: LinearLayout
@@ -350,18 +351,32 @@ class MainActivity : Activity() {
     }
 
     private fun sync() {
-        val address = field("https://你的伺服器", prefs.getString("sync_address", "").orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-        val user = field("登入帳號", "admin")
-        val password = field("APP_PASSWORD", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val saved = runCatching { savedSyncLogin.read() }.getOrNull()
+        val address = field("https://你的伺服器", saved?.address ?: prefs.getString("sync_address", "").orEmpty(),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val user = field("登入帳號", saved?.username ?: "admin")
+        val password = field(if (saved == null) "APP_PASSWORD" else "已記住密碼，可留空", "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            isSaveEnabled = false
+        }
+        val remember = CheckBox(this).apply {
+            text = "在這台手機記住帳密"
+            isChecked = saved != null
+        }
         card("與 self-hosted 同步") {
             addView(label("上傳本機變更並下載最新持股與股息。其他資料由手機本機保管。", 15, muted))
             listOf(address, user, password).forEach { addView(it) }
+            addView(remember)
         }
         for (discard in listOf(false, true)) {
             action(if (discard) "改用伺服器持股" else "同步持股與股息") {
-                val url = address.text.toString().trim()
+                val url = address.text.toString().trim().trimEnd('/')
                 val username = user.text.toString().trim()
-                val secret = password.text.toString()
+                val secret = password.text.toString().ifEmpty {
+                    saved?.takeIf { it.address == url && it.username == username }?.password.orEmpty()
+                }
+                val shouldRemember = remember.isChecked
                 if (url.isBlank() || username.isBlank() || secret.isBlank()) {
                     showStatus("請填寫 HTTPS 網址、帳號和密碼。")
                     return@action
@@ -374,9 +389,20 @@ class MainActivity : Activity() {
                         val sync = SnapshotSync(applicationContext, url, username, secret)
                         sync.synchronize(discard)
                         prefs.edit().putString("sync_address", url).apply()
-                        "持股與股息已同步。"
+                        val savedResult = runCatching {
+                            if (shouldRemember) savedSyncLogin.save(SyncLogin(url, username, secret))
+                            else if (saved != null) savedSyncLogin.forget()
+                        }
+                        if (savedResult.isSuccess) "持股與股息已同步。"
+                        else "持股與股息已同步，但未能更新手機的登入保存設定。"
                     }
                 }
+            }
+        }
+        if (saved != null) action("清除已記住的帳密") {
+            runTask("正在清除…") {
+                savedSyncLogin.forget()
+                "已清除手機保存的同步登入資料。"
             }
         }
     }
