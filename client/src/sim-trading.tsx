@@ -1,24 +1,32 @@
-// 模擬交易 page — two zones (2026-12-01 three-layer restructure,
-// opening design revised the same day at the user's direction).
+// 模擬交易 page (2026-12-01 three-layer restructure, opening design
+// revised the same day at the user's direction; parameter panels
+// and the mantra restart added 2026-12-09).
 //
-// Zone 1 策略比較： seven paper accounts. The original four
-// (gp_model / DMAC / DCA / buy-and-hold) opened 2026-12-02 with
-// NT$1,000,000 cash and zero shares; the two method accounts
-// (weekly = 方法六・週期望值， hht = 方法七・HHT, added 2026-12-08)
-// opened with the same NT$1,000,000 cash on the day they were
-// seeded and trade only 0050, because both methods predict the
-// TAIEX itself. A strategy-library template account (bbands =
-// 布林帶均值回歸， added the same day) opened the same way and
-// also trades only 0050, as the TAIEX proxy. All seven share the
-// same three daily checkpoints (09:05 / 12:10 / 13:20) and the
-// same real-mode costs as the backtest engine — only the strategy
-// differs, so the comparison reflects the strategies themselves.
-// The comparison table ranks all seven by return since each
-// account's own opening.
+// 策略比較： the paper accounts ranked by return since each
+// account's own opening. The original four (gp_model / DMAC / DCA /
+// buy-and-hold) opened 2026-12-02 with NT$1,000,000 cash and zero
+// shares; the two method accounts (weekly = 方法六・週期望值，
+// hht = 方法七・HHT, added 2026-12-08) opened with the same
+// NT$1,000,000 cash on the day they were seeded and trade only
+// 0050, because both methods predict the TAIEX itself. A
+// strategy-library template account (bbands = 布林帶均值回歸，
+// added the same day) opened the same way and also trades only
+// 0050, as the TAIEX proxy. All seven share the same three daily
+// checkpoints (09:05 / 12:10 / 13:20) and the same real-mode costs
+// as the backtest engine — only the strategy differs, so the
+// comparison reflects the strategies themselves. Each of the seven
+// carries a parameter panel in its detail section (updateSim-
+// AccountParams; changes steer future checkpoints only and are
+// logged per account).
 //
-// Zone 2 實盤對照： the mantra account （口訣策略）, opened
-// Uses a sample portfolio and simulated cash.
-// so it is displayed separately and never ranked with the four.
+// The mantra account （口訣策略）: era 1 opened 2026-11-26 with a
+// sample-holdings shape (16 core x 1 lot granted + NT$1,000,000
+// cash, zero fees) and was displayed separately, never ranked.
+// From 2026-12-10 it restarts as era 2 with NT$1,000,000 cash and
+// zero shares and joins the comparison ranking on the same starting
+// line; era 1 is archived (its summary, final positions, trades
+// and curve render from portfolio.archive) and never deleted or
+// recomputed.
 //
 // Backtest results never land here; these accounts never feed the
 // backtest or the prediction tallies on 成績.
@@ -45,8 +53,15 @@ type Ledger = ApiResponse<typeof api, "getLedger">;
 type SimData = ApiResponse<typeof api, "getSimAccounts">;
 type SimAccount = SimData["accounts"][number];
 
-function EquityCurve({ account }: { account: SimAccount }) {
-  const curve = account.curve;
+function EquityCurve({
+  label,
+  curve,
+  maxDrawdownPct,
+}: {
+  label: string;
+  curve: SimAccount["curve"];
+  maxDrawdownPct: number | null;
+}) {
   if (curve.length < 2) {
     return (
       <p className="sub" style={{ margin: 0 }}>
@@ -76,7 +91,7 @@ function EquityCurve({ account }: { account: SimAccount }) {
         viewBox={`0 0 ${w} ${h}`}
         style={{ width: "100%", height: "auto", display: "block" }}
         role="img"
-        aria-label={`${account.label}總值曲線：${first?.date ?? ""} ${fmtInt(first?.total ?? 0)} 至 ${last?.date ?? ""} ${fmtInt(last?.total ?? 0)}`}
+        aria-label={`${label}總值曲線：${first?.date ?? ""} ${fmtInt(first?.total ?? 0)} 至 ${last?.date ?? ""} ${fmtInt(last?.total ?? 0)}`}
       >
         <polyline
           points={pts}
@@ -89,9 +104,7 @@ function EquityCurve({ account }: { account: SimAccount }) {
       <p className="sub" style={{ margin: "4px 0 0" }}>
         {first?.date} 總值 {fmtInt(first?.total ?? 0)} → {last?.date} 總值{" "}
         {fmtInt(last?.total ?? 0)}・區間高 {fmtInt(max)}・低 {fmtInt(min)}・最大回撤{" "}
-        {account.maxDrawdownPct != null
-          ? fmtPct(account.maxDrawdownPct)
-          : "—"}
+        {maxDrawdownPct != null ? fmtPct(maxDrawdownPct) : "—"}
       </p>
     </div>
   );
@@ -419,13 +432,15 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
     },
   });
   const accounts = sim.data?.accounts ?? [];
-  const compare = accounts.filter((a) => a.key !== "mantra");
+  const compare = accounts.filter((a) => a.inComparison);
   const ranked = [...compare].sort(
     (a, b) =>
       (b.returnSinceStartPct ?? -Infinity) -
       (a.returnSinceStartPct ?? -Infinity),
   );
   const mantra = accounts.find((a) => a.key === "mantra") ?? null;
+  const mantraInComparison = mantra?.inComparison ?? false;
+  const archive = ledger?.portfolio.archive ?? null;
   const showAccount = (key: string): boolean =>
     view === "all" || view === key;
 
@@ -434,7 +449,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       <section className="card" aria-label="模擬交易說明">
         <h2>模擬交易・事後實盤演練</h2>
         <p className="sub">
-          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。本頁分兩區，題目不同、不互相排名：<b>策略比較</b>用同一套規則（現金 NT$1,000,000 開局、同三個檢查點、同一套真實成本），只比策略本身；七本策略帳的關鍵參數可在各自帳本明細的參數面板調整，存檔後只影響之後的檢查點。<b>實盤對照</b>是用口訣操作範例部位的帳本。這裡的數字與「回測」頁的回測結果、「成績」頁的命中率分開計算、永不混算。
+          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。<b>策略比較</b>用同一套起跑規則（現金 NT$1,000,000 開局・持股 0、同三個檢查點），只比策略本身；七本策略帳的關鍵參數可在各自帳本明細的參數面板調整，存檔後只影響之後的檢查點。口訣策略自 2026-12-10 起改以現金 NT$1,000,000、零持股重新開局並加入策略比較（在此之前獨立展示、不列入排名），舊帳本封存保留。這裡的數字與「回測」頁的回測結果、「成績」頁的命中率分開計算、永不混算。
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {sim.data && !sim.data.seeded && (
@@ -484,15 +499,19 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       <section className="card" aria-label="策略比較總表">
         <h2>策略比較</h2>
         <p className="sub">
-          七本帳<b>同一套規則</b>：現金 NT$1,000,000
+          {mantraInComparison ? "八" : "七"}本帳<b>同一起跑點</b>：現金 NT$1,000,000
           開局・持股 0（gp_model／DMAC／DCA／買進持有於
-          2026-12-02 開局；週期望值／HHT／布林帶均值回歸於加入時開局，日期見各帳本明細）、同三個交易時點（09:05／12:10／13:20）、成本照回測真實模式（手續費
+          2026-12-02 開局；週期望值／HHT／布林帶均值回歸於加入時開局；口訣策略於
+          2026-12-10 重新開局，日期見各帳本明細）、同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。七本策略帳的成本照回測真實模式（手續費
           0.1425%×6 折、最低 NT$20；賣出稅股票 0.3%／ETF
-          0.1%）、整數股數、不可當沖——<b>只差策略</b>，所以報酬差異只反映策略本身。DMAC
-          用 21 檔標的池，其餘帳戶交易
+          0.1%）；口訣策略費用為 0（其規則本就如此）。DMAC
+          用 21 檔標的池，口訣策略交易 21 檔，其餘帳戶交易
           0050；週期望值（方法六）與 HHT（方法七）預測的對象是加權指數、布林帶均值回歸以
           0050 為指數代理，故都只交易
-          0050。下表依各帳自開局報酬率排名，點任一列看該帳本明細。
+          0050。
+          {!mantraInComparison &&
+            "口訣策略目前仍以 2026-11-26 的舊開局獨立展示、不列入排名；2026-12-10 重新開局後自動加入本表，舊帳本轉為封存紀錄。"}
+          下表依各帳自開局報酬率排名，點任一列看該帳本明細。
         </p>
         {sim.isLoading ? (
           <p className="sub">帳本載入中…</p>
@@ -544,17 +563,21 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         )}
         <p className="sub" style={{ marginTop: 8 }}>
           報酬率為各帳自其開局日起算（原四帳同為 2026-12-02
-          起點；週期望值、HHT 與布林帶均值回歸開局較晚，累積期間較短，排名僅供對照）。最大回撤與總值曲線依每日快照計算，快照自開局日起累積；總值以即時行情重算，與快照曲線可能略有差異。
+          起點；週期望值、HHT、布林帶均值回歸與口訣策略開局較晚，累積期間較短，排名僅供對照）。最大回撤與總值曲線依每日快照計算，快照自開局日起累積；總值以即時行情重算，與快照曲線可能略有差異。
         </p>
       </section>
 
       {compare
-        .filter((a) => showAccount(a.key))
+        .filter((a) => a.key !== "mantra" && showAccount(a.key))
         .map((a) => (
           <Fragment key={a.key}>
             <section className="card" aria-label={`${a.label}總值曲線`}>
               <h2 style={{ fontSize: 19 }}>{a.label}・總值曲線</h2>
-              <EquityCurve account={a} />
+              <EquityCurve
+                label={a.label}
+                curve={a.curve}
+                maxDrawdownPct={a.maxDrawdownPct}
+              />
             </section>
             <TemplateAccountDetail account={a} />
           </Fragment>
@@ -562,38 +585,84 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
 
       {showAccount("mantra") && (
         <>
-      <section className="card" aria-label="實盤對照說明">
-        <h2>實盤對照・口訣策略</h2>
-        <p className="sub" style={{ marginBottom: 0 }}>
-          這本帳的題目不同：<b>「照口訣操作我的持有會怎樣」</b>。它照持有的形狀開局（2026-11-26：16
-          檔各 1 張＋現金 NT$1,000,000、開局總值
-          已移除）、費用為 0、核心各至少保留 1
-          張，開局與規則都和策略比較區不同，所以<b>獨立展示、不參與策略比較排名</b>。
-          {mantra && (
-            <>
-              目前總值 NT${fmtInt(mantra.totalAssets)}，自開局{" "}
-              <b className={chgCls(mantra.returnSinceStartPct)}>
-                {fmtPct(mantra.returnSinceStartPct)}
-              </b>
-              {mantra.commonReturnPct != null && (
-                <>
-                  ；以 2026-12-01 收盤為共同基準則為{" "}
-                  {fmtPct(mantra.commonReturnPct)}（僅供對照，不列入排名）
-                </>
-              )}
-              。
-            </>
-          )}
-        </p>
+      <section className="card" aria-label="口訣策略說明">
+        <h2>口訣策略</h2>
+        {mantraInComparison ? (
+          <p className="sub" style={{ marginBottom: 0 }}>
+            這本帳已於 <b>2026-12-10</b> 以現金 NT$1,000,000、零持股<b>重新開局</b>，與其他七本帳同一起跑點，列入上方策略比較排名。交易規則維持原樣：整張買賣、不買零股、當日買進當日不可賣、費用
+            0、任選最多 5 檔、換股須全賣；16
+            檔核心改為<b>建立部位後</b>每檔至少保留 1 張（賣出只賣超出 1 張的部分）。
+            {mantra && (
+              <>
+                目前總值 NT${fmtInt(mantra.totalAssets)}，自重新開局{" "}
+                <b className={chgCls(mantra.returnSinceStartPct)}>
+                  {fmtPct(mantra.returnSinceStartPct)}
+                </b>
+                。
+              </>
+            )}
+            舊帳本（2026-11-26 開局）已封存，完整紀錄見下方帳本明細的封存紀錄與封存曲線。
+          </p>
+        ) : (
+          <p className="sub" style={{ marginBottom: 0 }}>
+            這本帳的題目不同：<b>「照口訣操作我的持有會怎樣」</b>。它照持有的形狀開局（2026-11-26：16
+            檔各 1 張＋現金 NT$1,000,000、開局總值
+            NT${mantra ? fmtInt(mantra.openingTotal) : "—"}）、費用為 0、核心各至少保留 1
+            張，開局與規則都和策略比較區不同，所以<b>獨立展示、不參與策略比較排名</b>。
+            {mantra && (
+              <>
+                目前總值 NT${fmtInt(mantra.totalAssets)}，自開局{" "}
+                <b className={chgCls(mantra.returnSinceStartPct)}>
+                  {fmtPct(mantra.returnSinceStartPct)}
+                </b>
+                {mantra.commonReturnPct != null && (
+                  <>
+                    ；以 2026-12-01 收盤為共同基準則為{" "}
+                    {fmtPct(mantra.commonReturnPct)}（僅供對照，不列入排名）
+                  </>
+                )}
+                。
+              </>
+            )}
+            <b>
+              2026-12-10
+              起，本帳改以現金 NT$1,000,000、零持股重新開局並加入策略比較排名；目前這本帳屆時封存，開局與歷史交易紀錄保留不刪。
+            </b>
+          </p>
+        )}
       </section>
 
       {mantra && (
         <section className="card" aria-label="口訣策略總值曲線">
           <h2 style={{ fontSize: 19 }}>口訣策略・總值曲線</h2>
-          <EquityCurve account={mantra} />
+          <EquityCurve
+            label="口訣策略"
+            curve={mantra.curve}
+            maxDrawdownPct={mantra.maxDrawdownPct}
+          />
         </section>
       )}
       <MantraLedgerDetail ledger={ledger} />
+      {archive && (
+        <section className="card" aria-label="封存紀錄總值曲線">
+          <h2 style={{ fontSize: 19 }}>
+            封存紀錄・舊口訣帳戶總值曲線（{archive.startDate} – {archive.endDate}）
+          </h2>
+          <EquityCurve
+            label="封存・舊口訣帳戶"
+            curve={archive.curve}
+            maxDrawdownPct={archive.maxDrawdownPct}
+          />
+          <p className="sub" style={{ margin: "6px 0 0" }}>
+            舊帳本封存結算：開局總值 NT${fmtInt(archive.openingTotal)} → 封存總值
+            NT${fmtInt(archive.finalTotalAssets)}（
+            <b className={chgCls(archive.returnPct)}>
+              {fmtPct(archive.returnPct)}
+            </b>
+            ）；最終持股與全部交易紀錄見上方帳本明細的「封存紀錄」。
+          </p>
+        </section>
+      )}
         </>
       )}
     </div>

@@ -1362,14 +1362,43 @@ export function MantraLedgerDetail({
                 <div className="val num">{mantraTrades.length}</div>
               </div>
             </div>
-            <p className="kv" style={{ margin: "4px 0" }}>
-              開局（2026-11-26）：現金 NT$1,000,000 ＋ 16 檔各 1
-              張（成本合計已移除），開局總值已移除。目前較開局{" "}
-              <b>（已移除）</b>
-              ，尚無任何口訣觸發交易時，全數來自持股漲跌。
-            </p>
+            {pf.era >= 2 ? (
+              <p className="kv" style={{ margin: "4px 0" }}>
+                重新開局（{pf.openDate}）：現金 NT$1,000,000、持股
+                0，開局總值 NT$1,000,000。目前較開局{" "}
+                <b className={chgCls(pf.totalAssets - pf.openingTotal)}>
+                  {fmtSigned(pf.totalAssets - pf.openingTotal)}（
+                  {fmtPct(
+                    ((pf.totalAssets - pf.openingTotal) / pf.openingTotal) *
+                      100,
+                  )}
+                  ）
+                </b>
+                。交易全由口訣觸發（費用 0、整張買賣）；2026-11-26
+                的舊帳本已封存，見下方封存紀錄。
+              </p>
+            ) : (
+              <p className="kv" style={{ margin: "4px 0" }}>
+                開局（2026-11-26）：現金 NT$1,000,000 ＋ 16 檔各 1
+                張，開局總值 NT${fmtInt(pf.openingTotal)}。目前較開局{" "}
+                <b className={chgCls(pf.totalAssets - pf.openingTotal)}>
+                  {fmtSigned(pf.totalAssets - pf.openingTotal)}（
+                  {pf.openingTotal > 0
+                    ? fmtPct(
+                        ((pf.totalAssets - pf.openingTotal) /
+                          pf.openingTotal) *
+                          100,
+                      )
+                    : "—"}
+                  ）
+                </b>
+                ，尚無任何口訣觸發交易時，全數來自持股漲跌。
+              </p>
+            )}
 
-            <h4 className="sim-h">模擬持股（16 檔）</h4>
+            <h4 className="sim-h">
+              {pf.era >= 2 ? "模擬持股" : "模擬持股（16 檔）"}
+            </h4>
             <HoldingsTable
               mode="sim"
               priceLabel="最新價"
@@ -1425,8 +1454,14 @@ export function MantraLedgerDetail({
             <h4 className="sim-h">交易紀錄</h4>
             <p className="kv" style={{ margin: "4px 0" }}>
               口訣觸發交易：<b>{mantraTrades.length} 筆</b>
-              。檢查點（09:05／12:10／13:20）無訊號就不交易；帳本另有開局起始持有{" "}
-              {openingTrades.length} 筆，不扣現金。
+              。檢查點（09:05／12:10／13:20）無訊號就不交易
+              {openingTrades.length > 0 && (
+                <>
+                  ；帳本另有開局起始持有 {openingTrades.length}{" "}
+                  筆，不扣現金
+                </>
+              )}
+              。
             </p>
             {mantraTrades.length > 0 && (
               <table className="mini">
@@ -1480,9 +1515,106 @@ export function MantraLedgerDetail({
                 </tbody>
               </table>
               <p className="sub" style={{ marginTop: 6 }}>
-                開局起始持有不扣現金，金額合計（已移除）。
+                開局起始持有不扣現金，金額合計 NT$
+                {fmtInt(
+                  openingTrades.reduce((s, t) => s + t.amount, 0),
+                )}
+                。
               </p>
             </XRow>
+
+            {pf.archive && (
+              <XRow
+                head={
+                  <span>
+                    封存紀錄・舊口訣帳戶（{pf.archive.startDate} –{" "}
+                    {pf.archive.endDate}・{pf.archive.trades.length} 筆交易）
+                  </span>
+                }
+              >
+                <p className="kv" style={{ margin: "4px 0" }}>
+                  舊帳本於 {pf.archive.endDate} 封存：開局（
+                  {pf.archive.startDate}）現金 NT$
+                  {fmtInt(pf.archive.startingCash)} ＋ 16 檔各 1
+                  張，開局總值 NT${fmtInt(pf.archive.openingTotal)}；封存時現金
+                  NT${fmtInt(pf.archive.finalCash)}、持股市值 NT$
+                  {fmtInt(pf.archive.finalPositionsValue)}、總值 NT$
+                  {fmtInt(pf.archive.finalTotalAssets)}，較開局{" "}
+                  <b className={chgCls(pf.archive.returnPct)}>
+                    {fmtPct(pf.archive.returnPct)}
+                  </b>
+                  。2026-12-10
+                  起新帳本以現金 NT$1,000,000、零持股重新開局；本封存紀錄不刪除、不重算。
+                </p>
+                <h4 className="sim-h">封存時持股</h4>
+                {pf.archive.positions.length > 0 ? (
+                  <table className="mini">
+                    <thead>
+                      <tr>
+                        <th>代號</th>
+                        <th>名稱</th>
+                        <th className="r">股數</th>
+                        <th className="r">平均成本</th>
+                        <th className="r">成本合計</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pf.archive.positions.map((p) => (
+                        <tr key={p.symbol}>
+                          <td className="num">{p.symbol}</td>
+                          <td>{p.name}</td>
+                          <td className="r num">{fmtInt(p.shares)}</td>
+                          <td className="r num">{fmtPrice(p.avgCost)}</td>
+                          <td className="r num">
+                            {fmtInt(p.shares * p.avgCost)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p className="kv" style={{ margin: "4px 0" }}>
+                    封存時無持股。
+                  </p>
+                )}
+                <h4 className="sim-h">封存交易紀錄</h4>
+                {pf.archive.trades.length > 0 ? (
+                  <table className="mini">
+                    <thead>
+                      <tr>
+                        <th>日期</th>
+                        <th>代號</th>
+                        <th>方向</th>
+                        <th className="r">股數</th>
+                        <th className="r">價格</th>
+                        <th>口訣</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pf.archive.trades.map((t) => (
+                        <tr key={t.id}>
+                          <td>{t.date}</td>
+                          <td className="num">{t.symbol}</td>
+                          <td>{t.side === "buy" ? "買進" : "賣出"}</td>
+                          <td className="r num">{fmtInt(t.shares)}</td>
+                          <td className="r num">{fmtPrice(t.price)}</td>
+                          <td>
+                            {t.mantra ||
+                              ((t.note ?? "").includes("開局")
+                                ? "開局起始持有"
+                                : "—")}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p className="kv" style={{ margin: "4px 0" }}>
+                    舊帳本沒有交易紀錄。
+                  </p>
+                )}
+              </XRow>
+            )}
 
             {(ledger?.improvedMantras ?? []).length > 0 && (
               <>

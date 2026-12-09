@@ -305,6 +305,29 @@ const positionOut = z.object({
   unrealizedPct: z.number().nullable(),
 });
 
+const mantraArchiveOut = z.object({
+  era: z.number(),
+  startDate: z.string(),
+  endDate: z.string(),
+  startingCash: z.number(),
+  openingTotal: z.number(),
+  finalCash: z.number(),
+  finalPositionsValue: z.number(),
+  finalTotalAssets: z.number(),
+  returnPct: z.number().nullable(),
+  maxDrawdownPct: z.number().nullable(),
+  positions: z.array(
+    z.object({
+      symbol: z.string(),
+      name: z.string(),
+      shares: z.number(),
+      avgCost: z.number(),
+    }),
+  ),
+  trades: z.array(portfolioTradeOut),
+  curve: z.array(z.object({ date: z.string(), total: z.number() })),
+});
+
 const portfolioOut = z.object({
   startingCash: z.number(),
   cash: z.number(),
@@ -314,6 +337,14 @@ const portfolioOut = z.object({
   realizedPnl: z.number(),
   positions: z.array(positionOut),
   trades: z.array(portfolioTradeOut),
+  // Which generation of the mantra ledger this is (1 = the 2026-11-26
+  // opening, 2 = the 2026-12-10 restart). openDate / openingTotal
+  // describe this generation's starting point; archive (when present)
+  // carries the sealed era-1 ledger.
+  era: z.number(),
+  openDate: z.string(),
+  openingTotal: z.number(),
+  archive: mantraArchiveOut.nullable(),
 });
 
 const improvedMantraOut = z.object({
@@ -530,9 +561,84 @@ async function latestQuoteBySymbol(
   return map;
 }
 
+async function loadMantraArchive(
+  ctx: Ctx,
+  currentEra: number,
+): Promise<z.infer<typeof mantraArchiveOut> | null> {
+  if (currentEra < 2) return null;
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.mantraArchives)
+    .where(eq(schema.mantraArchives.era, currentEra - 1))
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  const tradeRows = await db
+    .select()
+    .from(schema.portfolioTrades)
+    .where(eq(schema.portfolioTrades.era, row.era))
+    .orderBy(desc(schema.portfolioTrades.id));
+  const snaps = await db
+    .select()
+    .from(schema.simSnapshots)
+    .where(eq(schema.simSnapshots.accountKey, "mantra"))
+    .orderBy(asc(schema.simSnapshots.date));
+  const curve = snaps
+    .filter((s) => s.date <= row.endDate)
+    .map((s) => ({ date: s.date, total: s.totalAssets }));
+  let positions: z.infer<typeof mantraArchiveOut>["positions"] = [];
+  try {
+    const parsed = JSON.parse(row.positionsJson) as unknown;
+    if (Array.isArray(parsed)) {
+      positions = parsed
+        .filter(
+          (p): p is { symbol: string; name: string; shares: number; avgCost: number } =>
+            typeof p === "object" &&
+            p !== null &&
+            typeof (p as { symbol?: unknown }).symbol === "string" &&
+            typeof (p as { shares?: unknown }).shares === "number",
+        )
+        .map((p) => ({
+          symbol: p.symbol,
+          name: typeof p.name === "string" ? p.name : p.symbol,
+          shares: p.shares,
+          avgCost: typeof p.avgCost === "number" ? p.avgCost : 0,
+        }));
+    }
+  } catch {
+    positions = [];
+  }
+  return {
+    era: row.era,
+    startDate: row.startDate,
+    endDate: row.endDate,
+    startingCash: row.startingCash,
+    openingTotal: row.openingTotal,
+    finalCash: row.finalCash,
+    finalPositionsValue: row.finalPositionsValue,
+    finalTotalAssets: row.finalTotalAssets,
+    returnPct:
+      row.openingTotal > 0
+        ? Math.round(
+            ((row.finalTotalAssets - row.openingTotal) / row.openingTotal) *
+              10000,
+          ) / 100
+        : null,
+    maxDrawdownPct: maxDrawdownPctOf(curve.map((c) => c.total)),
+    positions,
+    trades: tradeRows.map(toPortfolioTradeOut),
+    curve,
+  };
+}
+
 async function loadPortfolio(ctx: Ctx): Promise<z.infer<typeof portfolioOut>> {
+  // Any read of the live ledger first completes the restart when it
+  // is due, so the era-2 ledger is what every page sees from 12/10.
+  await applyMantraRestartIfDue(ctx);
   const db = ctx.db<typeof schema>();
   const state = await ensurePortfolioState(ctx);
+  const era = state.era ?? 1;
   const positionRows = await db
     .select()
     .from(schema.positions)
@@ -540,6 +646,7 @@ async function loadPortfolio(ctx: Ctx): Promise<z.infer<typeof portfolioOut>> {
   const tradeRows = await db
     .select()
     .from(schema.portfolioTrades)
+    .where(eq(schema.portfolioTrades.era, era))
     .orderBy(desc(schema.portfolioTrades.id));
   const quotes = await latestQuoteBySymbol(ctx);
 
@@ -574,6 +681,15 @@ async function loadPortfolio(ctx: Ctx): Promise<z.infer<typeof portfolioOut>> {
     0,
   );
 
+  // This generation's opening value: era 1 reads the live ledger's
+  // 2026-11-26 snapshot (see applyMantraRestartIfDue); era 2 is
+  // cash-only at restart, so its opening value is its cash.
+  const openingTotal =
+    era === 1
+      ? ((await mantraTotalsOn(ctx, MANTRA_ERA1_START))?.total ??
+        MANTRA_OPEN_TOTAL)
+      : state.startingCash;
+
   return {
     startingCash: state.startingCash,
     cash: state.cash,
@@ -583,6 +699,10 @@ async function loadPortfolio(ctx: Ctx): Promise<z.infer<typeof portfolioOut>> {
     realizedPnl: round2(realizedPnl),
     positions,
     trades: tradeRows.map(toPortfolioTradeOut),
+    era,
+    openDate: era === 1 ? MANTRA_ERA1_START : MANTRA_RESTART_DATE,
+    openingTotal: round2(openingTotal),
+    archive: await loadMantraArchive(ctx, era),
   };
 }
 
@@ -1272,6 +1392,7 @@ async function executeBuy(
       note: args.note ?? null,
       cashAfter,
       realizedPnl: null,
+      era: state.era ?? 1,
     })
     .returning();
   const row = inserted[0];
@@ -1333,7 +1454,7 @@ async function executeSell(
     }
     return {
       ok: false,
-      message: `${args.symbol} 目前只持有 ${pos.shares.toLocaleString("zh-TW")} 股，範例核心標的每檔最少保留 1 張（1,000 股），本次不賣出。`,
+      message: `${args.symbol} 目前只持有 ${pos.shares.toLocaleString("zh-TW")} 股，16 檔核心持股建立部位後每檔最少保留 1 張（1,000 股），本次不賣出。`,
       trade: null,
     };
   }
@@ -1369,6 +1490,7 @@ async function executeSell(
       note: args.note ?? null,
       cashAfter,
       realizedPnl,
+      era: state.era ?? 1,
     })
     .returning();
   const row = inserted[0];
@@ -14460,6 +14582,10 @@ const SIM_OPEN_DATE = "2026-12-02";
 const SIM_PRICE_DATE = "2026-12-01";
 // Published defaults omit user records.
 const MANTRA_OPEN_TOTAL = 0;
+// Era 1 of the mantra ledger opened 2026-11-26; era 2 (the restart)
+// starts 2026-12-10 with cash only and joins the comparison.
+const MANTRA_ERA1_START = "2026-11-26";
+const MANTRA_RESTART_DATE = "2026-12-10";
 
 const SIM_TEMPLATE_ACCOUNTS: Array<{
   key: string;
@@ -14737,6 +14863,11 @@ const simAccountOut = z.object({
   params: z.record(z.string(), z.number()),
   paramNote: z.string(),
   paramLog: z.array(methodParamLogOut),
+  // Comparison-table membership: the seven template accounts are
+  // always in; the mantra account joins from its 2026-12-10
+  // restart (era 2) and is excluded before (restartDate set).
+  inComparison: z.boolean(),
+  restartDate: z.string().nullable(),
 });
 
 const simAccountsResponse = z.object({
@@ -14863,6 +14994,93 @@ async function mantraTotalsOn(
     positionsValue: round2(positionsValue),
     total: round2(cash + positionsValue),
   };
+}
+
+/** The 2026-12-10 mantra restart. Date-gated and idempotent: from
+ * 2026-12-10, the first load of the live ledger seals era 1 into
+ * mantra_archives (final cash / holdings value / total from era
+ * 1's last snapshot before the restart, opening total read from
+ * the 2026-11-26 snapshot, final positions as JSON; the era-1
+ * trades stay in portfolio_trades and its curve in sim_snapshots)
+ * and resets the live ledger to cash NT$1,000,000 with zero
+ * holdings (era 2). Called from loadPortfolio /
+ * recordPortfolioTrade, so any page load or trade after the restart
+ * date completes the transition; before the date, or once era 2 is
+ * live, it is a no-op. */
+async function applyMantraRestartIfDue(ctx: Ctx): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const state = await ensurePortfolioState(ctx);
+  if ((state.era ?? 1) >= 2) return;
+  if (toIsoLocal(new Date()) < MANTRA_RESTART_DATE) return;
+
+  const snaps = await db
+    .select()
+    .from(schema.simSnapshots)
+    .where(eq(schema.simSnapshots.accountKey, "mantra"))
+    .orderBy(asc(schema.simSnapshots.date));
+  const lastSnap =
+    [...snaps].reverse().find((s) => s.date < MANTRA_RESTART_DATE) ?? null;
+  let endDate = lastSnap?.date ?? "2026-12-09";
+  let finalCash = lastSnap?.cash ?? state.cash;
+  let finalPositionsValue = lastSnap?.positionsValue ?? 0;
+  let finalTotal = lastSnap?.totalAssets ?? state.cash;
+  if (!lastSnap) {
+    // No snapshot was ever written for era 1: reconstruct its final
+    // totals from its own trades at the restart eve's closes.
+    const recon = await mantraTotalsOn(ctx, endDate);
+    if (recon) {
+      finalCash = recon.cash;
+      finalPositionsValue = recon.positionsValue;
+      finalTotal = recon.total;
+    } else {
+      endDate = MANTRA_ERA1_START;
+    }
+  }
+  const posRows = await db.select().from(schema.positions);
+  const finalPositions = posRows
+    .filter((p) => p.shares > 0)
+    .map((p) => ({
+      symbol: p.symbol,
+      name: p.name,
+      shares: p.shares,
+      avgCost: p.avgCost,
+    }));
+  // Era 1's opening total comes from its 2026-11-26 snapshot (the
+  // published default omits user records, so it is never hard-coded
+  // here).
+  const era1Opening = await mantraTotalsOn(ctx, MANTRA_ERA1_START);
+  const existingArchive = await db
+    .select()
+    .from(schema.mantraArchives)
+    .where(eq(schema.mantraArchives.era, 1))
+    .limit(1);
+  if (!existingArchive[0]) {
+    await db.insert(schema.mantraArchives).values({
+      era: 1,
+      startDate: MANTRA_ERA1_START,
+      endDate,
+      startingCash: STARTING_CASH,
+      openingTotal: era1Opening ? era1Opening.total : MANTRA_OPEN_TOTAL,
+      finalCash,
+      finalPositionsValue,
+      finalTotalAssets: finalTotal,
+      positionsJson: JSON.stringify(finalPositions),
+      note: "2026-12-10 起口訣帳戶以現金 NT$1,000,000、零持股重新開局（era 2）並加入策略比較排名；本列為 era 1 的封存結算，交易紀錄保留於 portfolio_trades（era 1）、總值曲線保留於 sim_snapshots（2026-12-10 之前）。",
+    });
+  }
+  await db.delete(schema.positions);
+  await db
+    .update(schema.portfolioState)
+    .set({ cash: STARTING_CASH, era: 2, updatedAt: new Date() })
+    .where(eq(schema.portfolioState.id, 1));
+  await upsertSimSnapshot(
+    ctx,
+    "mantra",
+    MANTRA_RESTART_DATE,
+    STARTING_CASH,
+    0,
+    STARTING_CASH,
+  );
 }
 
 /** Idempotent seeding of the 模擬交易 layer: the comparison
@@ -15891,13 +16109,16 @@ export const Actions = {
 
   recordPortfolioTrade: defineAction({
     description:
-      "Executes one paper trade against the cash portfolio (any of the 21 tradable stocks). Buys are paid from cash, whole lots only — no odd-lot buys: shares default to 1,000 (1 lot); a whole-lot count is rounded down to whole lots and to what the cash affords; if cash cannot afford 1 lot the buy is 0 shares (ok=false); a non-lot count is rejected (ok=false). Zero fees; long-only. No day trading: shares bought on the trade date cannot be sold that same day (server-enforced). Sells: for the 16 core holdings only shares above the mandatory 1-lot minimum are sold; for the 5 picks a sell liquidates the pick's sellable holding and frees its slot when nothing remains. At most 5 pick stocks at once. Returns ok=false with a message when the trade cannot execute.",
+      "Executes one paper trade against the cash portfolio (any of the 21 tradable stocks). Buys are paid from cash, whole lots only — no odd-lot buys: shares default to 1,000 (1 lot); a whole-lot count is rounded down to whole lots and to what the cash affords; if cash cannot afford 1 lot the buy is 0 shares (ok=false); a non-lot count is rejected (ok=false). Zero fees; long-only. No day trading: shares bought on the trade date cannot be sold that same day (server-enforced). Sells: for the 16 core holdings, once a position is established each must keep at least 1 lot, so only shares above that minimum are sold; for the 5 picks a sell liquidates the pick's sellable holding and frees its slot when nothing remains. At most 5 pick stocks at once. From 2026-12-10 the ledger restarts (cash NT$1,000,000, zero holdings) before the first trade; the previous ledger is archived, never deleted. Returns ok=false with a message when the trade cannot execute.",
     request: portfolioTradeRequest,
     response: portfolioTradeResponse,
     async handler(
       ctx,
       args,
     ): Promise<z.infer<typeof portfolioTradeResponse>> {
+      // The restart is date-gated: any trade on or after 2026-12-10
+      // first seals era 1 and resets the ledger (idempotent).
+      await applyMantraRestartIfDue(ctx);
       const result =
         args.side === "buy"
           ? await executeBuy(ctx, args)
@@ -15978,6 +16199,7 @@ export const Actions = {
             note: args.note,
             cashAfter: state.cash,
             realizedPnl: null,
+            era: state.era ?? 1,
           })
           .returning();
         const row = inserted[0];
@@ -21493,7 +21715,7 @@ export const Actions = {
 
   getSimAccounts: defineAction({
     description:
-      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法六・週期望值 and hht = 方法七・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs, and each carries its tunable parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions, never ranked with the comparison accounts). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
+      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法六・週期望值 and hht = 方法七・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs, and each carries its tunable parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions; ranked with the comparison accounts from its 2026-12-10 restart — before that it is shown separately and never ranked). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
     request: z.object({}),
     response: simAccountsResponse,
     async handler(ctx): Promise<z.infer<typeof simAccountsResponse>> {
@@ -21509,58 +21731,111 @@ export const Actions = {
         .from(schema.simSnapshots)
         .where(eq(schema.simSnapshots.accountKey, "mantra"))
         .orderBy(asc(schema.simSnapshots.date));
-      const mantraBase =
-        mantraSnaps.find((s) => s.date === SIM_PRICE_DATE)?.totalAssets ??
-        null;
       const mantraCurve = mantraSnaps.map((s) => ({
         date: s.date,
         total: s.totalAssets,
       }));
-      accounts.push({
-        key: "mantra",
-        label: "口訣策略",
-        ruleNote:
-          "八條口訣的盤中情境判斷，維持原有方式：每日 09:05／12:10／13:20 三個時點，依口訣觀察決定買賣並記錄到這一本帳。16 檔核心各至少保留 1 張、換股規則維持原樣。",
-        startDate: "2026-11-26",
-        startingCash: STARTING_CASH,
-        openingTotal: MANTRA_OPEN_TOTAL,
-        commonBase: mantraBase,
-        cash: pf.cash,
-        positionsValue: pf.positionsValue,
-        totalAssets: pf.totalAssets,
-        returnSinceStartPct: pctOf(pf.totalAssets, MANTRA_OPEN_TOTAL),
-        commonReturnPct:
-          mantraBase != null ? pctOf(pf.totalAssets, mantraBase) : null,
-        maxDrawdownPct: maxDrawdownPctOf(mantraCurve.map((c) => c.total)),
-        tradeCount: pf.trades.filter((t) => t.mantra !== "").length,
-        positions: pf.positions,
-        trades: pf.trades.map((t) => ({
-          id: t.id,
-          date: t.date,
-          checkpoint: (t.note ?? "").includes("開局") ? "開局" : "",
-          symbol: t.symbol,
-          name: t.name,
-          side: t.side,
-          shares: t.shares,
-          price: t.price,
-          amount: t.amount,
-          commission: 0,
-          tax: 0,
-          cashAfter: t.cashAfter,
-          realizedPnl: t.realizedPnl,
-          signal: t.mantra
-            ? `口訣 ${t.mantra}`
-            : (t.note ?? "").includes("開局")
-              ? "開局起始持有"
-              : "",
-          note: t.note,
-        })),
-        curve: mantraCurve,
-        paramDefs: [],
-        params: {},
-        paramNote: "",
-        paramLog: [],
-      });
+      if (pf.era === 1) {
+        // Era 1 (2026-11-26 opening): shown separately, never
+        // ranked; the restart is announced in its rule note.
+        accounts.push({
+          key: "mantra",
+          label: "口訣策略",
+          ruleNote:
+            "八條口訣的盤中情境判斷，維持原有方式：每日 09:05／12:10／13:20 三個時點，依口訣觀察決定買賣並記錄到這一本帳。16 檔核心建立部位後每檔最少保留 1 張、換股規則維持原樣。2026-12-10 起改以現金 NT$1,000,000、零持股重新開局並加入策略比較（與七本帳同一起跑點）；這本舊帳屆時封存保留，不刪除。",
+          startDate: MANTRA_ERA1_START,
+          startingCash: STARTING_CASH,
+          openingTotal: pf.openingTotal,
+          commonBase: null,
+          cash: pf.cash,
+          positionsValue: pf.positionsValue,
+          totalAssets: pf.totalAssets,
+          returnSinceStartPct: pctOf(pf.totalAssets, pf.openingTotal),
+          commonReturnPct: null,
+          maxDrawdownPct: maxDrawdownPctOf(mantraCurve.map((c) => c.total)),
+          tradeCount: pf.trades.filter((t) => t.mantra !== "").length,
+          positions: pf.positions,
+          trades: pf.trades.map((t) => ({
+            id: t.id,
+            date: t.date,
+            checkpoint: (t.note ?? "").includes("開局") ? "開局" : "",
+            symbol: t.symbol,
+            name: t.name,
+            side: t.side,
+            shares: t.shares,
+            price: t.price,
+            amount: t.amount,
+            commission: 0,
+            tax: 0,
+            cashAfter: t.cashAfter,
+            realizedPnl: t.realizedPnl,
+            signal: t.mantra
+              ? `口訣 ${t.mantra}`
+              : (t.note ?? "").includes("開局")
+                ? "開局起始持有"
+                : "",
+            note: t.note,
+          })),
+          curve: mantraCurve,
+          paramDefs: [],
+          params: {},
+          paramNote: "",
+          paramLog: [],
+          inComparison: false,
+          restartDate: MANTRA_RESTART_DATE,
+        });
+      } else {
+        // Era 2 (restart, 2026-12-10): cash-only opening, ranked
+        // with the seven comparison accounts on the same starting
+        // line. Its curve starts at the restart date; the sealed
+        // era-1 curve is not rewritten into it (the era-1 ledger is
+        // readable in the archive instead).
+        const era2Curve = mantraSnaps
+          .filter((s) => s.date >= MANTRA_RESTART_DATE)
+          .map((s) => ({ date: s.date, total: s.totalAssets }));
+        accounts.push({
+          key: "mantra",
+          label: "口訣策略",
+          ruleNote:
+            "八條口訣的盤中情境判斷，維持原有方式：每日 09:05／12:10／13:20 三個時點，依口訣觀察決定買賣並記錄到這一本帳。16 檔核心建立部位後每檔最少保留 1 張、換股規則維持原樣。自 2026-12-10 以現金 NT$1,000,000、零持股重新開局，與七本策略帳同一起跑點、列入策略比較排名。",
+          startDate: MANTRA_RESTART_DATE,
+          startingCash: STARTING_CASH,
+          openingTotal: STARTING_CASH,
+          commonBase: STARTING_CASH,
+          cash: pf.cash,
+          positionsValue: pf.positionsValue,
+          totalAssets: pf.totalAssets,
+          returnSinceStartPct: pctOf(pf.totalAssets, STARTING_CASH),
+          commonReturnPct: pctOf(pf.totalAssets, STARTING_CASH),
+          maxDrawdownPct: maxDrawdownPctOf(era2Curve.map((c) => c.total)),
+          tradeCount: pf.trades.filter((t) => t.mantra !== "").length,
+          positions: pf.positions,
+          trades: pf.trades.map((t) => ({
+            id: t.id,
+            date: t.date,
+            checkpoint: "",
+            symbol: t.symbol,
+            name: t.name,
+            side: t.side,
+            shares: t.shares,
+            price: t.price,
+            amount: t.amount,
+            commission: 0,
+            tax: 0,
+            cashAfter: t.cashAfter,
+            realizedPnl: t.realizedPnl,
+            signal: t.mantra ? `口訣 ${t.mantra}` : "",
+            note: t.note,
+          })),
+          curve: era2Curve,
+          paramDefs: [],
+          params: {},
+          paramNote: "",
+          paramLog: [],
+          inComparison: true,
+          restartDate: null,
+        });
+      }
 
       const accountRows = await db.select().from(schema.simAccounts);
       const simParams = await loadSimAccountParams(ctx);
@@ -21688,6 +21963,8 @@ export const Actions = {
               ),
               createdAt: l.createdAt.toISOString(),
             })),
+          inComparison: true,
+          restartDate: null,
         });
       }
       return {
@@ -21766,7 +22043,7 @@ export const Actions = {
 
   runSimCheckpoint: defineAction({
     description:
-      "Run one 模擬交易 checkpoint (09:05 / 12:10 / 13:20) for the seven strategy-comparison paper accounts: refresh quotes, evaluate each account's own strategy with its active panel parameters (gp_model all-in/all-out on 0050 by the technical sub-model probability against its entry/exit thresholds, DMAC per-stock fast/slow crosses to equal-weight targets, DCA its monthly amount into 0050 on the month's first session, buy-and-hold fully into 0050 at its first checkpoint then never, weekly all-in/all-out on 0050 by the Friday-locked 方法六 weekly call — the mean of the two windows' expected changes against the account's flat band, hht all-in/all-out on 0050 by today's locked 方法七 HHT call gated by the account's follow thresholds — final lock preferred, preliminary as fallback, data-quality-flagged locks ignored, bbands all-in/all-out on 0050 by the Bollinger mean-reversion rule — its period/multiplier bands on 0050 closes, buy on a cross below the lower band, sell on a cross above the upper band), execute integer-share trades at live prices under the backtest's real-mode costs, and upsert today's equity snapshot for every account including 口訣策略. The mantra account's own trades are NOT made here — they stay with the assistant's mantra checkpoints. No-ops outside a live trading session.",
+      "Run one 模擬交易 checkpoint (09:05 / 12:10 / 13:20) for the strategy-comparison paper accounts: refresh quotes, evaluate each account's own strategy with its active panel parameters (gp_model all-in/all-out on 0050 by the technical sub-model probability against its entry/exit thresholds, DMAC per-stock fast/slow crosses to equal-weight targets, DCA its monthly amount into 0050 on the month's first session, buy-and-hold fully into 0050 at its first checkpoint then never, weekly all-in/all-out on 0050 by the Friday-locked 方法六 weekly call — the mean of the two windows' expected changes against the account's flat band, hht all-in/all-out on 0050 by today's locked 方法七 HHT call gated by the account's follow thresholds — final lock preferred, preliminary as fallback, data-quality-flagged locks ignored, bbands all-in/all-out on 0050 by the Bollinger mean-reversion rule — its period/multiplier bands on 0050 closes, buy on a cross below the lower band, sell on a cross above the upper band), execute integer-share trades at live prices under the backtest's real-mode costs, and upsert today's equity snapshot for every account including 口訣策略 (whose era-2 restart is applied first when due). The mantra account's own trades are NOT made here — they stay with the assistant's mantra checkpoints. No-ops outside a live trading session.",
     request: z.object({
       checkpoint: z.enum(["09:05", "12:10", "13:20"]).optional(),
     }),

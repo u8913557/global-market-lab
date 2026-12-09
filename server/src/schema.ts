@@ -20,11 +20,16 @@
 // (Yahoo Finance daily bars), written by computeUsMarket, read by
 // getDataStatus for the intl freshness timestamp.
 //
-// The paper portfolio uses 21 sample symbols. Opening state: 1 lot of each of the 16
-// holdings granted as starting holdings (opening value removed in this
-// snapshot) at the 2026-11-26
-// opening prices, NOT deducted from cash) plus NT$1,000,000 cash.
-// Each of the 16 must always keep at least 1 lot; a pick sell
+// The paper portfolio uses 21 sample symbols. Era 1 (2026-11-26
+// opening, opening value removed in this snapshot): 1 lot of each
+// of the 16 holdings granted as starting holdings (at the opening
+// prices, NOT deducted from cash) plus NT$1,000,000 cash. Era 2
+// (2026-12-10 restart): cash NT$1,000,000, zero holdings, joining
+// the simulation-account comparison on the same starting line. Era
+// 1 is archived (final holdings, all trades and the curve preserved
+// in mantra_archives); rows carry an era column so each generation's
+// trades are read in isolation. Each of the 16 must always keep at
+// least 1 lot once a position is established; a pick sell
 // liquidates the pick's whole holding; at most 5 pick stocks at once.
 // Whole lots only, zero fees, long-only, no day trading (shares
 // bought on a day cannot be sold that day, enforced server-side).
@@ -71,6 +76,12 @@ export const portfolioState = sqliteTable("portfolio_state", {
   id: integer("id").primaryKey(),
   cash: real("cash").notNull().default(1000000),
   startingCash: real("starting_cash").notNull().default(1000000),
+  // Which generation of the paper portfolio this row belongs to:
+  // 1 = the 2026-11-26 opening (16 lots granted + cash), 2 = the
+  // 2026-12-10 restart (cash only, zero holdings, ranked in the
+  // simulation-account comparison). Archived generations live in
+  // mantra_archives; only the current generation stays live here.
+  era: integer("era").notNull().default(1),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -106,6 +117,9 @@ export const portfolioTrades = sqliteTable("portfolio_trades", {
   cashAfter: real("cash_after").notNull(),
   // Sells only: (price - avg cost) x shares at the time of the sale.
   realizedPnl: real("realized_pnl"),
+  // Which generation of the paper portfolio this trade belongs to
+  // (1 = 2026-11-26 opening, 2 = 2026-12-10 restart).
+  era: integer("era").notNull().default(1),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -771,6 +785,35 @@ export const simAccountParamLog = sqliteTable("sim_account_param_log", {
   // Parameter JSON before / after the change.
   before: text("before").notNull().default("{}"),
   after: text("after").notNull().default("{}"),
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// mantra_archives: a frozen record of a finished generation of the
+// paper portfolio (era 1, 2026-11-26 opening, archived when the
+// 2026-12-10 restart took effect). Final cash / holdings value /
+// total and the final positions are kept here; the generation's
+// trades stay in portfolio_trades (era column) and its curve in
+// sim_snapshots, so the old ledger stays readable after the live
+// tables are reset for the next generation.
+export const mantraArchives = sqliteTable("mantra_archives", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Generation number: 1 for the 2026-11-26 opening.
+  era: integer("era").notNull(),
+  startDate: text("start_date").notNull(),
+  // Last day of the closed era (its final snapshot date).
+  endDate: text("end_date").notNull(),
+  startingCash: real("starting_cash").notNull(),
+  // startingCash + granted opening positions' value; read from the
+  // generation's opening snapshot, never hard-coded.
+  openingTotal: real("opening_total").notNull(),
+  finalCash: real("final_cash").notNull(),
+  finalPositionsValue: real("final_positions_value").notNull(),
+  finalTotalAssets: real("final_total_assets").notNull(),
+  // Final positions as JSON [{symbol, name, shares, avgCost}].
+  positionsJson: text("positions_json").notNull().default("[]"),
   note: text("note").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
