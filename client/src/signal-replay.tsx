@@ -1,15 +1,20 @@
-// 燈號回放 tab (Phase 1b, added 2026-12-10; self-hosted port of the
-// Space tab, US pool only) — historical replay + walk-forward
+// Self-hosted port: the US tab (Phase 1b) and the Taiwan tab (Phase 3).
+// 燈號回放 tabs (Phase 1b, added 2026-12-10; Phase 3 Taiwan tab
+// added the same day) — historical replay + walk-forward
 // validation of the signal-light rules v1 (computeSignalLight,
 // thresholds in SIGNAL_LIGHT_THRESHOLDS), served by
-// runSignalLightReplay. Scoring follows the research report §3.4;
-// the walk-forward splits each stock's replay days 60/40 by signal
-// date, selects among a small pre-declared %b-cap / RSI-cap variant
-// grid on the in-sample segment only, and compares the winner
-// against the shipped thresholds out-of-sample — the gate verdict at
-// the bottom is the evidence base for opening the Phase 2 account.
-// This tab only VALIDATES the thresholds: nothing here changes them
-// or opens a sim account.
+// runSignalLightReplay (US pool) and runTwSignalLightReplay
+// (Taiwan watchlist pool). Both tabs share this one panel: the
+// scoring, walk-forward and four gate criteria are identical —
+// only the pool, the feed wording and the gate's target differ
+// (Phase 2 美股模擬帳戶 vs 選股帳戶）. These tabs only VALIDATE the
+// thresholds: nothing here changes them or opens a sim account.
+// Scoring follows the research report §3.4; the walk-forward
+// splits each stock's replay days 60/40 by signal date, selects
+// among a small pre-declared %b-cap / RSI-cap variant grid on the
+// in-sample segment only, and compares the winner against the
+// shipped thresholds out-of-sample — the gate verdict at the
+// bottom is the evidence base for opening the account.
 import { useMutation } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtInt, fmtPct, InfoTip } from "./shared";
@@ -121,12 +126,20 @@ function SegmentRows({
 }
 
 export function SignalLightReplay() {
-  return <SignalReplayPanel />;
+  return <SignalReplayPanel variant="us" />;
 }
 
-function SignalReplayPanel() {
+export function TwSignalLightReplay() {
+  return <SignalReplayPanel variant="tw" />;
+}
+
+function SignalReplayPanel({ variant }: { variant: "us" | "tw" }) {
+  const tw = variant === "tw";
   const run = useMutation({
-    mutationFn: async () => await api.runSignalLightReplay({}),
+    mutationFn: async () =>
+      tw
+        ? await api.runTwSignalLightReplay({})
+        : await api.runSignalLightReplay({}),
   });
   const d: Replay | undefined = run.data;
   const wf = d?.walkForward;
@@ -136,18 +149,20 @@ function SignalReplayPanel() {
       : wf?.gate === "fail"
         ? "tag bad"
         : "tag";
-  const poolCount = 13;
-  const gateTarget = "Phase 2";
-  const gateAccount = "美股模擬帳戶";
+  const poolCount = tw ? 32 : 13;
+  const gateTarget = tw ? "選股帳戶" : "Phase 2";
+  const gateAccount = tw ? "選股帳戶" : "美股模擬帳戶";
 
   return (
     <>
       <section className="card" aria-label="燈號回放說明">
         <h2>
-          {"美股燈號回放・Phase 1b 驗證"}
+          {tw ? "台股燈號回放・Phase 3 驗證" : "美股燈號回放・Phase 1b 驗證"}
           <InfoTip
             text={
-              "對觀察名單頁的燈號引擎 v1（computeSignalLight）做歷史回放：美股 13 檔用 Yahoo Finance 近 1 年日線，逐日只用當日以前的資料重算燈號，再照研究報告 3.4 節計分——買進看往後 5／20 個交易日收盤漲跌、避開看往後是否下跌、抄底觀察看 10 個交易日內是否先反彈 +5%（中途未先破 −5%）、觀望不計分。Walk-forward 把每檔的燈號日按日期切成選參段（前 60%）與驗證段（後 40%）：選參段只用來在一組預先宣告的 %b 上限／RSI 上限候選組合中選參，驗證段原封不動地檢驗——用來判斷門檻有沒有過擬合。本頁只驗證：SIGNAL_LIGHT_THRESHOLDS 不更動，勝出的候選組合只列為提案、不自動採用。"
+              tw
+                ? "對觀察名單頁台股區塊的燈號引擎 v1（computeSignalLight，與美股同一套）做歷史回放：選股池就是觀察名單 32 檔（不含名單以外的股票），用 Yahoo Finance 近 1 年日線（.TW／.TWO），逐日只用當日以前的資料重算燈號，再照研究報告 3.4 節計分——買進看往後 5／20 個交易日收盤漲跌、避開看往後是否下跌、抄底觀察看 10 個交易日內是否先反彈 +5%（中途未先破 −5%）、觀望不計分。Walk-forward 把每檔的燈號日按日期切成選參段（前 60%）與驗證段（後 40%）：選參段只用來在一組預先宣告的 %b 上限／RSI 上限候選組合中選參，驗證段原封不動地檢驗——用來判斷門檻有沒有過擬合。本頁只驗證：SIGNAL_LIGHT_THRESHOLDS 不更動，勝出的候選組合只列為提案、不自動採用；本階段不建選股模擬帳戶，回放通過才會另行評估。"
+                : "對觀察名單頁的燈號引擎 v1（computeSignalLight）做歷史回放：美股 13 檔用 Yahoo Finance 近 1 年日線，逐日只用當日以前的資料重算燈號，再照研究報告 3.4 節計分——買進看往後 5／20 個交易日收盤漲跌、避開看往後是否下跌、抄底觀察看 10 個交易日內是否先反彈 +5%（中途未先破 −5%）、觀望不計分。Walk-forward 把每檔的燈號日按日期切成選參段（前 60%）與驗證段（後 40%）：選參段只用來在一組預先宣告的 %b 上限／RSI 上限候選組合中選參，驗證段原封不動地檢驗——用來判斷門檻有沒有過擬合。本頁只驗證：SIGNAL_LIGHT_THRESHOLDS 不更動，勝出的候選組合只列為提案、不自動採用。"
             }
           />
         </h2>
@@ -157,7 +172,9 @@ function SignalReplayPanel() {
           、RSI{" "}
           {d ? `${d.thresholds.rsiBuyMin}–${d.thresholds.rsiBuyMax}` : "50–75"}
           等門檻，全數照附錄 10.2 的預設值，<b>本次不調整任何門檻</b>）。
-          {"資料守門沿用 Phase 1：只用已完成的美股交易日，來源過舊或抓不到的股票顯示「資料不足」並排除在所有統計之外，絕不用舊資料算燈號。"}
+          {tw
+            ? "資料守門沿用 Phase 1 的紀律：只用已完成的台股交易日，來源過舊（最新完成交易日距今逾 14 天，已含春節長假的尺度）或抓不到的股票顯示「資料不足」並排除在所有統計之外，絕不用舊資料算燈號。選股池只限觀察名單 32 檔。"
+            : "資料守門沿用 Phase 1：只用已完成的美股交易日，來源過舊或抓不到的股票顯示「資料不足」並排除在所有統計之外，絕不用舊資料算燈號。"}
         </p>
         <div className="params-btnrow">
           <button
@@ -354,7 +371,9 @@ function SignalReplayPanel() {
               </tbody>
             </table>
             <p className="sub" style={{ marginTop: 8 }}>
-              {"「最新燈號」是回放最後一日（最新完成交易日）的燈號，與觀察名單頁的即時燈號同一套計算，應完全一致（驗證錨點：BIIB 2026-12-08 買進、FTNT 2026-12-08 觀望——FTNT 當日 %b 1.10 只差 %b 上限一條）。"}
+              {tw
+                ? "「最新燈號」是回放最後一日（最新完成交易日）的燈號，與觀察名單頁台股區塊的即時燈號同一套計算，應完全一致。"
+                : "「最新燈號」是回放最後一日（最新完成交易日）的燈號，與觀察名單頁的即時燈號同一套計算，應完全一致（驗證錨點：BIIB 2026-12-08 買進、FTNT 2026-12-08 觀望——FTNT 當日 %b 1.10 只差 %b 上限一條）。"}
             </p>
           </section>
 
@@ -407,7 +426,7 @@ function SignalReplayPanel() {
                 </tbody>
               </table>
               <h3 style={{ marginTop: 16 }}>
-                {"Phase 2 門檻判定"}：
+                {tw ? "選股帳戶門檻判定" : "Phase 2 門檻判定"}：
                 <span className={gateClass}>{wf.gateTitle}</span>
               </h3>
               <p className="sub">

@@ -137,18 +137,21 @@ function signalTagClass(light: SignalStock["light"]): string {
 }
 
 /** The 燈號 cell: the light itself (a toggle button) with its basis
- *  date (美東日期） underneath. 資料不足 renders as plain text —
+ *  date underneath （美東日期 for the US block; the Taiwan trading
+ *  day for the TW block, Phase 3). 資料不足 renders as plain text —
  *  there is nothing to expand. */
 function SignalLightCell({
   entry,
   loading,
   expanded,
   onToggle,
+  market = "us",
 }: {
   entry?: SignalStock | null;
   loading?: boolean;
   expanded: boolean;
   onToggle: () => void;
+  market?: "us" | "tw";
 }) {
   if (!entry) {
     return (
@@ -183,7 +186,8 @@ function SignalLightCell({
       </button>
       {entry.date ? (
         <span style={{ fontSize: 11.5, color: "var(--dim)" }}>
-          基準日 {entry.date.slice(5).replace("-", "/")}（美東）
+          基準日 {entry.date.slice(5).replace("-", "/")}
+          {market === "us" ? "（美東）" : ""}
         </span>
       ) : null}
     </span>
@@ -192,13 +196,20 @@ function SignalLightCell({
 
 /** Expanded 燈號 detail: the indicator snapshot plus every
  *  condition group's pass/fail, in evaluation order. */
-function SignalLightDetail({ entry }: { entry: SignalStock }) {
+function SignalLightDetail({
+  entry,
+  market = "us",
+}: {
+  entry: SignalStock;
+  market?: "us" | "tw";
+}) {
   const ind = entry.indicators;
   return (
     <div style={{ textAlign: "left", fontSize: 13, lineHeight: 1.7 }}>
       {ind ? (
         <p style={{ margin: "0 0 6px" }}>
-          指標快照（基準日 {entry.date ?? "—"}・美東）：收盤 {ind.close.toFixed(2)}／
+          指標快照（基準日 {entry.date ?? "—"}
+          {market === "us" ? "・美東" : ""}）：收盤 {ind.close.toFixed(2)}／
           MA20 {ind.ma20.toFixed(2)}／MA60 {ind.ma60.toFixed(2)}／
           MA20 5 日斜率 {ind.ma20Slope5 >= 0 ? "+" : ""}{ind.ma20Slope5.toFixed(1)}%／
           RSI {ind.rsi.toFixed(1)}／DIF {ind.dif.toFixed(2)}／DEA {ind.dea.toFixed(2)}／
@@ -234,7 +245,11 @@ function SignalLightDetail({ entry }: { entry: SignalStock }) {
         </div>
       ))}
       <p style={{ margin: 0, color: "var(--dim)", fontSize: 12.5 }}>
-        判定順序：抄底觀察 → 避開 → 買進，先符合先贏，其餘為觀望。燈號每天美股收盤後計算一次，當天不變；此為趨勢狀態描述，不是買賣建議。
+        判定順序：抄底觀察 → 避開 → 買進，先符合先贏，其餘為觀望。
+        {market === "us"
+          ? "燈號每天美股收盤後計算一次，當天不變"
+          : "燈號每天台股收盤後計算一次（14:05 更新），當天不變"}
+        ；此為趨勢狀態描述，不是買賣建議。
       </p>
     </div>
   );
@@ -1303,6 +1318,25 @@ export function WatchlistPage({
   }, [signalQ.data]);
   const [expandedLight, setExpandedLight] = useState<string | null>(null);
 
+  // Taiwan signal lights （燈號 Phase 3): the same engine's light
+  // for each of the 32 watchlist stocks, computed server-side from
+  // completed Taiwan sessions only (getTwSignalLights). Its own
+  // query and its own expansion state — the TW rows never share
+  // entries with the US block above.
+  const twSignalQ = useQuery({
+    queryKey: ["twSignalLights"],
+    queryFn: () => api.getTwSignalLights({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15 * 60 * 1000,
+  });
+  const twSignalBySymbol = useMemo(() => {
+    const map = new Map<string, SignalStock>();
+    for (const s of twSignalQ.data?.stocks ?? []) map.set(s.symbol, s);
+    return map;
+  }, [twSignalQ.data]);
+  const [expandedTwLight, setExpandedTwLight] = useState<string | null>(null);
+
   // Same sorting control as the 持股 tables: default watchlist
   // order, or by daily change high→low / low→high.
   const [sort, setSort] = useState<"default" | "desc" | "asc">("default");
@@ -1368,7 +1402,7 @@ export function WatchlistPage({
             <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
           </h2>
           <p className="sub">
-            研究清單・最新價與漲跌幅隨即時行情更新・點股票前往專注頁・下週預測為方法 6週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
+            研究清單・最新價與漲跌幅隨即時行情更新・點股票前往專注頁・下週預測為方法 6週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）・燈號欄（Phase 3）與美股同一套燈號引擎 v1：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。
           </p>
           <div
             className="seg segwrap compact"
@@ -1401,11 +1435,16 @@ export function WatchlistPage({
                 <th className="r">漲跌幅</th>
                 <th className="r">狀態</th>
                 <th className="r">下週預測</th>
+                <th className="r">燈號</th>
               </tr>
             </thead>
             <tbody>
-              {visible.map((r) => (
-                <tr key={r.code}>
+              {visible.map((r) => {
+                const sig = twSignalBySymbol.get(r.code);
+                const expanded = expandedTwLight === r.code;
+                return (
+                <Fragment key={r.code}>
+                <tr>
                   <td>
                     <button
                       type="button"
@@ -1445,8 +1484,28 @@ export function WatchlistPage({
                   <td className="r">
                     <WeeklyExpectCell windows={weekly.byCode.get(r.code)} />
                   </td>
+                  <td className="r">
+                    <SignalLightCell
+                      entry={sig}
+                      loading={twSignalQ.isLoading}
+                      expanded={expanded}
+                      market="tw"
+                      onToggle={() =>
+                        setExpandedTwLight(expanded ? null : r.code)
+                      }
+                    />
+                  </td>
                 </tr>
-              ))}
+                {expanded && sig && sig.light !== "insufficient" ? (
+                  <tr>
+                    <td colSpan={7}>
+                      <SignalLightDetail entry={sig} market="tw" />
+                    </td>
+                  </tr>
+                ) : null}
+                </Fragment>
+                );
+              })}
             </tbody>
           </table>
           {weekly.isError ? (

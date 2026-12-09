@@ -3546,9 +3546,11 @@ function roundSignal(value: SignalLightResult): SignalLightResult {
 /** Persist one computed light when its (date, market, symbol) row
  *  does not exist yet; returns true when a row was inserted. Never
  *  overwrites: a session's light, once computed from its completed
- *  close, does not change that day. */
+ *  close, does not change that day. The market is part of the key:
+ *  US and TW rows live in the same table but never mix. */
 async function storeSignalLightIfMissing(
   ctx: Ctx,
+  market: string,
   symbol: string,
   result: SignalLightResult,
 ): Promise<boolean> {
@@ -3560,7 +3562,7 @@ async function storeSignalLightIfMissing(
     .where(
       and(
         eq(schema.signalLights.date, result.date),
-        eq(schema.signalLights.market, SIGNAL_MARKET),
+        eq(schema.signalLights.market, market),
         eq(schema.signalLights.symbol, symbol),
       ),
     )
@@ -3568,7 +3570,7 @@ async function storeSignalLightIfMissing(
   if (existing.length > 0) return false;
   await db.insert(schema.signalLights).values({
     date: result.date,
-    market: SIGNAL_MARKET,
+    market,
     symbol,
     light: result.light,
     snapshot: JSON.stringify({
@@ -3596,7 +3598,7 @@ async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
     const rounded = roundSignal(entry.result);
     if (!entry.stale) {
       try {
-        await storeSignalLightIfMissing(ctx, entry.symbol, rounded);
+        await storeSignalLightIfMissing(ctx, SIGNAL_MARKET, entry.symbol, rounded);
       } catch {
         // History is best-effort on the read path; the cron action
         // is the durable writer and reports its own failures.
@@ -3621,6 +3623,213 @@ async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
     stocks,
   };
   if (value.ok) signalLightsCache = { at: Date.now(), value };
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// Taiwan signal lights （燈號引擎 Phase 3, added 2026-12-10) — the
+// SAME market-agnostic computeSignalLight engine and the SAME
+// read-only SIGNAL_LIGHT_THRESHOLDS as the US lights, applied to
+// the 32-stock Taiwan watchlist (WATCHLIST_STOCKS) only — the
+// selection pool is the watchlist, nothing outside it. Bars are
+// Yahoo Finance daily OHLCV for the .TW / .TWO tickers (the same
+// source and suffix rule as yahooDailyCloses: TWSE names resolve
+// under .TW, TPEx names — the bond ETFs — under .TWO). Lights rest
+// on COMPLETED Taiwan sessions only: a bar dated today
+// (Asia/Taipei) counts only once the 13:30 close has passed.
+// Freshness guard, same discipline as Phase 1: the newest
+// completed bar may lag the Taipei date by at most 14 calendar
+// days — Taiwan's longest regular closure (the Lunar New Year
+// break) runs about 11 days, so 14 still separates a holiday
+// stretch from a broken feed; anything older, or a failed fetch,
+// reports 資料不足 and never lights a lamp on old data. Rows are
+// stored in signal_lights with market "TW", kept apart from the
+// US rows by the (date, market, symbol) key, and never overwritten
+// once stored. The daily writer is updateTwSignalLights on the
+// 14:05 Asia/Taipei run (after the Taiwan close).
+// ---------------------------------------------------------------------------
+
+const TW_SIGNAL_MARKET = "TW";
+
+/** The 32-stock selection pool: exactly the watchlist. */
+const TW_SIGNAL_STOCKS: Array<{ symbol: string; name: string }> =
+  WATCHLIST_STOCKS.map((s) => ({ symbol: s.symbol, name: s.name }));
+
+/** Yahoo daily OHLCV bars for one Taiwan ticker over the past
+ *  year: TWSE symbols under .TW, TPEx symbols (the bond ETFs)
+ *  under .TWO — the first suffix that returns a series wins, the
+ *  same rule as yahooDailyCloses. Session dates are Asia/Taipei;
+ *  rows with any missing OHLC leg are skipped, exactly like
+ *  fetchUsYearBars. */
+async function fetchTwYearBars(symbol: string): Promise<UsYearBar[]> {
+  for (const suffix of [".TW", ".TWO"]) {
+    try {
+      const payload = (await fetchJson(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}${suffix}?range=1y&interval=1d`,
+        20000,
+      )) as {
+        chart?: {
+          result?: Array<{
+            timestamp?: number[];
+            indicators?: {
+              quote?: Array<{
+                open?: Array<number | null>;
+                high?: Array<number | null>;
+                low?: Array<number | null>;
+                close?: Array<number | null>;
+                volume?: Array<number | null>;
+              }>;
+            };
+          }>;
+        };
+      };
+      const result = payload.chart?.result?.[0];
+      if (!result) continue;
+      const stamps = result.timestamp ?? [];
+      const quote = result.indicators?.quote?.[0];
+      const opens = quote?.open ?? [];
+      const highs = quote?.high ?? [];
+      const lows = quote?.low ?? [];
+      const closes = quote?.close ?? [];
+      const volumes = quote?.volume ?? [];
+      const byDate = new Map<string, UsYearBar>();
+      for (let i = 0; i < stamps.length; i++) {
+        const ts = stamps[i];
+        const open = opens[i];
+        const high = highs[i];
+        const low = lows[i];
+        const close = closes[i];
+        if (
+          ts == null ||
+          open == null || !Number.isFinite(open) ||
+          high == null || !Number.isFinite(high) ||
+          low == null || !Number.isFinite(low) ||
+          close == null || !Number.isFinite(close)
+        ) {
+          continue;
+        }
+        const volume = volumes[i];
+        const date = tzDateIso(ts, "Asia/Taipei");
+        byDate.set(date, {
+          date,
+          open,
+          high,
+          low,
+          close,
+          volume: volume != null && Number.isFinite(volume) ? volume : null,
+        });
+      }
+      const bars = [...byDate.values()].sort((a, b) =>
+        a.date.localeCompare(b.date),
+      );
+      if (bars.length > 0) return bars;
+    } catch {
+      // try the next suffix
+    }
+  }
+  return [];
+}
+
+/** Trim the intraday bar and judge staleness for one Taiwan
+ *  ticker's bars (13:30 Asia/Taipei close; 14-day freshness bound
+ *  sized for the Lunar New Year closure — see the Phase 3 note). */
+function completedTwBars(bars: UsYearBar[]): {
+  bars: UsYearBar[];
+  stale: boolean;
+} {
+  const now = tzNowParts("Asia/Taipei");
+  let usable = bars;
+  const last = bars[bars.length - 1];
+  if (last && last.date === now.date && now.minutes < 13 * 60 + 30) {
+    usable = bars.slice(0, -1);
+  }
+  const lastUsable = usable[usable.length - 1];
+  if (!lastUsable) return { bars: usable, stale: true };
+  const ageDays =
+    (new Date(`${now.date}T00:00:00Z`).getTime() -
+      new Date(`${lastUsable.date}T00:00:00Z`).getTime()) /
+    86_400_000;
+  return { bars: usable, stale: ageDays > 14 };
+}
+
+async function computeTwSignalLights(): Promise<SignalLightStockResult[]> {
+  return Promise.all(
+    TW_SIGNAL_STOCKS.map(async (s) => {
+      let bars: UsYearBar[] = [];
+      try {
+        bars = await fetchTwYearBars(s.symbol);
+      } catch {
+        bars = [];
+      }
+      const { bars: usable, stale } = completedTwBars(bars);
+      if (stale || usable.length === 0) {
+        return {
+          symbol: s.symbol,
+          stale: true,
+          result: {
+            light: "insufficient" as const,
+            date: usable[usable.length - 1]?.date ?? null,
+            barsUsed: usable.length,
+            indicators: null,
+            groups: [],
+          },
+        };
+      }
+      return {
+        symbol: s.symbol,
+        stale: false,
+        result: computeSignalLight(barsFromRows(usable)),
+      };
+    }),
+  );
+}
+
+let twSignalLightsCache: { at: number; value: SignalLightsOut } | null = null;
+
+async function buildTwSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
+  if (
+    twSignalLightsCache &&
+    Date.now() - twSignalLightsCache.at < INTL_CACHE_MS
+  ) {
+    return twSignalLightsCache.value;
+  }
+  const computed = await computeTwSignalLights();
+  const stocks: SignalLightsOut["stocks"] = [];
+  let asOf: string | null = null;
+  for (const entry of computed) {
+    const rounded = roundSignal(entry.result);
+    if (!entry.stale) {
+      try {
+        await storeSignalLightIfMissing(
+          ctx,
+          TW_SIGNAL_MARKET,
+          entry.symbol,
+          rounded,
+        );
+      } catch {
+        // History is best-effort on the read path; the 14:05 cron
+        // action is the durable writer and reports its own failures.
+      }
+      if (rounded.date && (asOf == null || rounded.date > asOf)) {
+        asOf = rounded.date;
+      }
+    }
+    stocks.push({
+      symbol: entry.symbol,
+      date: entry.stale ? null : rounded.date,
+      light: entry.stale ? "insufficient" : rounded.light,
+      barsUsed: rounded.barsUsed,
+      indicators: entry.stale ? null : rounded.indicators,
+      groups: entry.stale ? [] : rounded.groups,
+    });
+  }
+  const value: SignalLightsOut = {
+    ok: stocks.some((s) => s.light !== "insufficient"),
+    message: "台股燈號試算完成",
+    asOf,
+    stocks,
+  };
+  if (value.ok) twSignalLightsCache = { at: Date.now(), value };
   return value;
 }
 
@@ -3665,8 +3874,8 @@ async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
 // all four must pass; a variant that wins BOTH segments is listed
 // as a proposal only.
 //
-// Self-hosted port: US pool only (Phase 1b). The Taiwan pool replay
-// (Phase 3) is ported separately and is not in this file.
+// Self-hosted port: the US pool (Phase 1b) and the Taiwan pool
+// replay (Phase 3) are both ported here.
 // ---------------------------------------------------------------------------
 
 type ReplayDay = {
@@ -4484,6 +4693,30 @@ async function buildSignalReplay(): Promise<SignalReplayOut> {
   }
   const value = await computeSignalReplay(US_REPLAY_CONFIG);
   if (value.ok) signalReplayCache = { at: Date.now(), value };
+  return value;
+}
+
+const TW_REPLAY_CONFIG: SignalReplayConfig = {
+  stocks: TW_SIGNAL_STOCKS,
+  fetchBars: fetchTwYearBars,
+  completed: completedTwBars,
+  gatePassTitle: "通過：可進選股帳戶",
+  gateFailTitle: "未通過：不進選股帳戶",
+  gateTarget: "選股帳戶",
+  gateAccount: "選股帳戶",
+};
+
+let twSignalReplayCache: { at: number; value: SignalReplayOut } | null = null;
+
+async function buildTwSignalReplay(): Promise<SignalReplayOut> {
+  if (
+    twSignalReplayCache &&
+    Date.now() - twSignalReplayCache.at < INTL_CACHE_MS
+  ) {
+    return twSignalReplayCache.value;
+  }
+  const value = await computeSignalReplay(TW_REPLAY_CONFIG);
+  if (value.ok) twSignalReplayCache = { at: Date.now(), value };
   return value;
 }
 
@@ -16948,7 +17181,7 @@ export const Actions = {
         const rounded = roundSignal(entry.result);
         if (!rounded.date) continue;
         computedCount += 1;
-        if (await storeSignalLightIfMissing(ctx, entry.symbol, rounded)) {
+        if (await storeSignalLightIfMissing(ctx, SIGNAL_MARKET, entry.symbol, rounded)) {
           written += 1;
         }
         if (asOf == null || rounded.date > asOf) asOf = rounded.date;
@@ -16997,6 +17230,147 @@ export const Actions = {
           asOf: null,
           stocksOk: 0,
           stocksTotal: US_WATCH_STOCKS.length,
+          totals: {
+            days: 0,
+            distBuy: 0,
+            distWatch: 0,
+            distAvoid: 0,
+            distBottom: 0,
+            flips: 0,
+            buyWatchFlips: 0,
+            pctbEdgeFlips: 0,
+            pctbEdgeDays: 0,
+            buyRuns: 0,
+            avgBuyRunDays: null,
+            scores: segmentOut(emptySegment()),
+          },
+          stocks: [],
+          walkForward: {
+            splitPct: 60,
+            inFrom: null,
+            inTo: null,
+            outFrom: null,
+            outTo: null,
+            inSample: segmentOut(emptySegment()),
+            outSample: segmentOut(emptySegment()),
+            variants: [],
+            gate: "insufficient",
+            gateTitle: "資料不足，無法判定",
+            criteria: [],
+            reasons: ["回放執行失敗，沒有可用的結果。"],
+            proposals: [],
+          },
+          thresholds: {
+            pctbBuyMin: SIGNAL_LIGHT_THRESHOLDS.pctBBuyMin,
+            pctbBuyMax: SIGNAL_LIGHT_THRESHOLDS.pctBBuyMax,
+            rsiBuyMin: SIGNAL_LIGHT_THRESHOLDS.rsiBuyMin,
+            rsiBuyMax: SIGNAL_LIGHT_THRESHOLDS.rsiBuyMax,
+            pctbBottomMax: SIGNAL_LIGHT_THRESHOLDS.pctBBottomMax,
+          },
+        };
+      }
+    },
+  }),
+
+  getTwSignalLights: defineAction({
+    description:
+      "Returns the 燈號 (signal light) for each of the 32 Taiwan watchlist stocks — the Phase 3 selection pool is exactly the watchlist, nothing outside it — computed live by the same market-agnostic computeSignalLight engine and the same read-only SIGNAL_LIGHT_THRESHOLDS as the US lights, from Yahoo Finance 1-year daily OHLCV bars (.TW for TWSE names, .TWO for TPEx names such as the bond ETFs): checks run in the same order — 抄底觀察 bottom_watch (an observation flag, never a buy signal), 避開 avoid, 買進 buy, otherwise 觀望 watch. Only completed Taiwan sessions are used (today's bar counts only after the 13:30 Asia/Taipei close); fewer than 60 completed bars, a failed fetch, or a stale feed (newest completed bar over 14 calendar days behind the Taipei date — the bound is sized for the Lunar New Year closure) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis date (the Taiwan trading day), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes; a freshly computed session's light is also written to signal_lights with market TW (kept apart from the US rows) if no row exists yet. No sim account reads these lights in this phase.",
+    request: z.object({}),
+    response: signalLightsResponse,
+    async handler(ctx): Promise<SignalLightsOut> {
+      try {
+        return await buildTwSignalLights(ctx);
+      } catch {
+        return {
+          ok: false,
+          message: "台股燈號暫時無法取得。",
+          asOf: null,
+          stocks: [],
+        };
+      }
+    },
+  }),
+
+  updateTwSignalLights: defineAction({
+    description:
+      "Daily post-close writer for the Taiwan 燈號 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the daily quote refresh): fetches Yahoo Finance 1-year daily bars for the 32 watchlist stocks (.TW / .TWO), computes each stock's signal light from completed Taiwan sessions only (the intraday bar is dropped before the 13:30 close; stale or missing feeds are skipped, never stored), and inserts one signal_lights row per stock with market TW for its latest completed session when that (date, market, symbol) row does not exist yet — a session's light, once stored, is never rewritten, and TW rows never mix with the US rows. Returns how many rows were written and the basis date (the Taiwan trading day).",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      asOf: z.string().nullable(),
+      written: z.number(),
+      // Total signal_lights rows stored for market TW on the basis
+      // date after this run (newly written + already present from
+      // an earlier same-day computation — the dedupe count).
+      storedRows: z.number(),
+    }),
+    async handler(ctx) {
+      const computed = await computeTwSignalLights();
+      let written = 0;
+      let computedCount = 0;
+      let asOf: string | null = null;
+      for (const entry of computed) {
+        if (entry.stale || entry.result.light === "insufficient") continue;
+        const rounded = roundSignal(entry.result);
+        if (!rounded.date) continue;
+        computedCount += 1;
+        if (
+          await storeSignalLightIfMissing(
+            ctx,
+            TW_SIGNAL_MARKET,
+            entry.symbol,
+            rounded,
+          )
+        ) {
+          written += 1;
+        }
+        if (asOf == null || rounded.date > asOf) asOf = rounded.date;
+      }
+      let storedRows = 0;
+      if (asOf) {
+        const db = ctx.db<typeof schema>();
+        const rows = await db
+          .select({ id: schema.signalLights.id })
+          .from(schema.signalLights)
+          .where(
+            and(
+              eq(schema.signalLights.date, asOf),
+              eq(schema.signalLights.market, TW_SIGNAL_MARKET),
+            ),
+          );
+        storedRows = rows.length;
+      }
+      twSignalLightsCache = null;
+      if (written > 0) ctx.invalidateQueries();
+      return {
+        ok: computedCount > 0,
+        message:
+          computedCount > 0
+            ? `台股燈號已更新：基準日 ${asOf ?? ""}，${computedCount} 檔有燈號，本次新寫入 ${written} 列，歷史表該日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
+            : "台股燈號未寫入：資料不足或來源暫時無回應。",
+        asOf,
+        written,
+        storedRows,
+      };
+    },
+  }),
+
+  runTwSignalLightReplay: defineAction({
+    description:
+      "Phase 3 validation of the Taiwan signal-light rules: the identical replay as runSignalLightReplay (same computeSignalLight v1, same read-only SIGNAL_LIGHT_THRESHOLDS, same research-report §3.4 scoring — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch never scored — and the same 60/40 walk-forward with the pre-declared %b-cap / RSI-cap variant grid selected in-sample and compared untouched out-of-sample), run over Yahoo Finance 1-year daily bars (.TW / .TWO) for the 32 Taiwan watchlist stocks, prefix-recomputed day by day with no look-ahead. The gate verdict applies the same four user-confirmed criteria as Phase 1b (each scored light type >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each reported with its actual numbers and its own pass/fail, and the banner reads 通過：可進選股帳戶 or 未通過：不進選股帳戶 naming the failed criteria. No selection sim account is created by this action either way, and the shipped thresholds are never modified. Stocks whose feed is missing or stale report 資料不足 and are excluded from every aggregate. Read-only; cached 10 minutes like the US replay.",
+    request: z.object({}),
+    response: signalReplayResponse,
+    async handler(): Promise<SignalReplayOut> {
+      try {
+        return await buildTwSignalReplay();
+      } catch {
+        return {
+          ok: false,
+          message: "台股燈號回放暫時無法執行，請稍後再試。",
+          asOf: null,
+          stocksOk: 0,
+          stocksTotal: TW_SIGNAL_STOCKS.length,
           totals: {
             days: 0,
             distBuy: 0,

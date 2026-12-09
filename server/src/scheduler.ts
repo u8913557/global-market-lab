@@ -39,4 +39,9 @@ export function startScheduler(invoke: Invoke) {
   // Asia/Taipei — computes each US ticker's light from completed
   // sessions and stores one signal_lights row per ticker per day.
   schedule("45 5 * * *", [["updateSignalLights", {}]]);
+  // Daily 台股燈號 history writer (Phase 3): after the Taiwan
+  // close, 14:05 Asia/Taipei — computes each watchlist stock's
+  // light from completed Taiwan sessions and stores one
+  // signal_lights row per stock per day (market TW).
+  schedule("5 14 * * *", [["updateTwSignalLights", {}]]);
 }
