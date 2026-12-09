@@ -1,7 +1,12 @@
 package app.globalmarketlab.mobile
 
-import android.app.Activity
 import android.app.AlertDialog
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -17,7 +22,6 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.view.WindowInsets
 import android.widget.*
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -28,7 +32,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private val baseColor = Color.rgb(13, 20, 30)
     private val surface = Color.rgb(18, 30, 45)
     private val tileColor = Color.rgb(23, 37, 53)
@@ -42,7 +46,7 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val liveWorker = Executors.newSingleThreadExecutor()
     private val liveHandler = Handler(Looper.getMainLooper())
-    private var liveQuotes = emptyMap<String, LiveIndex>()
+    internal var liveQuotes by mutableStateOf(emptyMap<String, LiveIndex>())
     private var polling = false
     private var liveRequest = false
     private var closingQuoteRequest = false
@@ -54,36 +58,34 @@ class MainActivity : Activity() {
             liveHandler.postDelayed(this, 60_000)
         }
     }
-    private val store by lazy { MarketStore.get(this) }
-    private val prefs by lazy { MarketSync.preferences(this) }
-    private val savedSyncLogin by lazy { SavedSyncLogin(applicationContext) }
-    private val savedSyncTrust by lazy { SavedSyncTrust(applicationContext) }
-    private var certificateAddress: String? = null
-    private lateinit var root: LinearLayout
-    private lateinit var body: LinearLayout
-    private lateinit var tabs: LinearLayout
-    private lateinit var navigation: HorizontalScrollView
-    private lateinit var contentScroll: ScrollView
-    private lateinit var status: TextView
-    private var page = Page.TODAY
-    private var focused: WatchSymbol? = null
-    private var rankLosers = false
-    private var rankMarket = StockMarket.LISTED
-    private var calendarPersonal = false
-    private var calendarLimit = 30
-    private var scoreMethod = 0
-    private var todayMethod = 0
-    private var expandedSim: String? = null
-    private var multiTargetCode: String = BacktestMulti.INDEX_CODE
-    private var multiCompare: List<BacktestMulti.BtOutcome> = emptyList()
-    private var multiCompareLabel: String? = null
-    private var multiCompareHeading: String = "六策略比較"
-    private var multiHistoryExpanded: Long? = null
-    private var multiGrid: BacktestMulti.GridResult? = null
-    private var multiWf: BacktestMulti.WalkForwardResult? = null
-    private var multiSeason: BacktestMulti.SeasonalityResult? = null
-    private var multiExpanded: String? = null
-    private var busy = false
+    internal val store by lazy { MarketStore.get(this) }
+    internal val prefs by lazy { MarketSync.preferences(this) }
+    internal val savedSyncLogin by lazy { SavedSyncLogin(applicationContext) }
+    internal val savedSyncTrust by lazy { SavedSyncTrust(applicationContext) }
+    internal var certificateAddress: String? = null
+    // 舊版 View 頁面函式共用的容器：legacyPageContent() 每次建新頁時重設。
+    // Compose 頁面不經過這裡。
+    internal lateinit var body: LinearLayout
+    internal val appState by lazy { AppState(this) }
+    internal var page by mutableStateOf(Page.TODAY)
+    internal var focused: WatchSymbol? by mutableStateOf(null)
+    internal var rankLosers by mutableStateOf(false)
+    internal var rankMarket by mutableStateOf(StockMarket.LISTED)
+    internal var calendarPersonal by mutableStateOf(false)
+    internal var calendarLimit by mutableStateOf(30)
+    internal var scoreMethod by mutableStateOf(0)
+    internal var todayMethod by mutableStateOf(0)
+    internal var expandedSim: String? by mutableStateOf(null)
+    internal var multiTargetCode: String by mutableStateOf(BacktestMulti.INDEX_CODE)
+    internal var multiCompare: List<BacktestMulti.BtOutcome> by mutableStateOf(emptyList())
+    internal var multiCompareLabel: String? by mutableStateOf(null)
+    internal var multiCompareHeading: String by mutableStateOf("六策略比較")
+    internal var multiHistoryExpanded: Long? by mutableStateOf(null)
+    internal var multiGrid: BacktestMulti.GridResult? by mutableStateOf(null)
+    internal var multiWf: BacktestMulti.WalkForwardResult? by mutableStateOf(null)
+    internal var multiSeason: BacktestMulti.SeasonalityResult? by mutableStateOf(null)
+    internal var multiExpanded: String? by mutableStateOf(null)
+    internal var busy by mutableStateOf(false)
     private val boardsUi by lazy {
         BoardsUi(
             store = store,
@@ -119,16 +121,9 @@ class MainActivity : Activity() {
             dp = ::dp,
         )
     }
-    private val accounts = listOf("帳號一", "帳號二")
+    internal val accounts = listOf("帳號一", "帳號二")
 
-    private enum class Page(val title: String) {
-        TODAY("今日"), HOLDINGS("持股"), WATCH("觀察名單"), FOCUS("專注"), RANK("排行"),
-        SECTORS("板塊"), CALENDAR("行事曆"), SCORES("成績"),
-        REPORT("日報"), BACKTEST("回測"), PAPER("模擬交易"), DIVIDENDS("股息"),
-        SYNC("同步"), BACKUP("備份"), SETTINGS("設定"),
-    }
-
-    private val sections = Page.entries.takeWhile { it != Page.DIVIDENDS }
+    // Page 列舉已移至 Page.kt（頂層），供 Compose 導覽與各頁共用。
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -146,44 +141,12 @@ class MainActivity : Activity() {
         expandedSim = savedInstanceState?.getString("expandedSim")
         BoardsEnhance.restoreState(savedInstanceState)
         certificateAddress = savedInstanceState?.getString("certificateAddress")
-        root = column().apply { setBackgroundColor(baseColor) }
-        setContentView(root)
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            root.setOnApplyWindowInsetsListener { view, insets ->
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
-                insets
+        enableEdgeToEdge()
+        setContent {
+            MarketLabTheme {
+                AppScaffold(activity = this, state = appState)
             }
-            root.requestApplyInsets()
         }
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(10), dp(10), dp(7))
-            setBackgroundColor(Color.rgb(12, 27, 44))
-        }
-        val brand = column()
-        brand.addView(label("我的台股", 25, primaryText, true).apply { typeface = Typeface.SERIF })
-        brand.addView(label("TAIWAN MARKET", 10, muted).apply { letterSpacing = .13f })
-        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(control("搜尋") { if (!busy) searchStock() })
-        val menu = control("更多") {}
-        menu.setOnClickListener { if (!busy) showMenu(menu) }
-        header.addView(menu)
-        root.addView(header)
-        tabs = LinearLayout(this).apply { setPadding(dp(10), dp(3), dp(10), dp(4)) }
-        navigation = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setBackgroundColor(Color.rgb(12, 27, 44))
-            addView(tabs)
-        }
-        root.addView(navigation)
-        status = label("", 14, accent).apply { setPadding(dp(20), dp(4), dp(20), dp(4)); visibility = View.GONE }
-        root.addView(status)
-        body = column().apply { setPadding(dp(16), dp(12), dp(16), dp(24)) }
-        contentScroll = ScrollView(this).apply { isFillViewport = true; addView(body) }
-        root.addView(contentScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        render()
         if (!MarketSync.schedule(this)) showStatus("Android 暫時無法登記背景更新。")
         ForecastRuns.schedule(this)
         SimCheckpointJobs.schedule(this)
@@ -240,18 +203,27 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * 舊版 render() 的等價物：Compose 重組由狀態驅動，這裡只遞增 tick，
+     * 讓 LegacyPageView（AndroidView）重建舊版頁面。所有舊呼叫點不動。
+     */
     private fun render() {
-        tabs.removeAllViews()
-        for (section in sections) {
-            val selected = page == section || page == Page.DIVIDENDS && section == Page.HOLDINGS
-            val item = control(section.title, selected) { open(section) }
-            tabs.addView(item, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(3) })
-            if (selected) navigation.post {
-                navigation.smoothScrollTo((item.left - (navigation.width - item.width) / 2).coerceAtLeast(0), 0)
-            }
-        }
-        body.removeAllViews()
-        when (page) {
+        appState.refresh()
+    }
+
+    internal fun open(section: Page) {
+        if (busy) return
+        page = section
+        appState.showStatus("")
+        appState.scrollToTop()
+        if (section == Page.TODAY && polling) refreshLive()
+        if (section == Page.HOLDINGS && polling) refreshHoldingQuotes()
+    }
+
+    /** 用舊版 View 程式碼建一頁內容（供 Compose 的 LegacyPageView 嵌入）。 */
+    internal fun legacyPageContent(section: Page): View {
+        body = column().apply { setPadding(dp(16), dp(12), dp(16), dp(24)) }
+        when (section) {
             Page.TODAY -> today()
             Page.HOLDINGS -> holdings()
             Page.WATCH -> watchlist()
@@ -268,26 +240,7 @@ class MainActivity : Activity() {
             Page.BACKUP -> backups()
             Page.SETTINGS -> settings()
         }
-    }
-
-    private fun open(section: Page) {
-        if (busy) return
-        page = section
-        showStatus("")
-        contentScroll.scrollTo(0, 0)
-        render()
-        if (section == Page.TODAY && polling) refreshLive()
-        if (section == Page.HOLDINGS && polling) refreshHoldingQuotes()
-    }
-
-    private fun showMenu(anchor: View) {
-        PopupMenu(this, anchor).apply {
-            for (section in listOf(Page.SYNC, Page.BACKUP, Page.SETTINGS)) {
-                menu.add(0, section.ordinal, 0, section.title)
-            }
-            setOnMenuItemClickListener { open(Page.entries[it.itemId]); true }
-            show()
-        }
+        return body
     }
 
     private fun today() {
@@ -505,7 +458,7 @@ class MainActivity : Activity() {
     /** 方法六個股週預測：用該檔自己的收盤價歷史算下週方向，與大盤方法六同一套
      *  邏輯（60／120 交易日兩個窗口的平均週漲幅，持平帶 ±0.3%）。日線少於 130 個
      *  交易日或任一窗口期望值算不出來時回傳 null，由呼叫端決定要不要顯示。 */
-    private fun weeklyCallText(code: String): String? {
+    internal fun weeklyCallText(code: String): String? {
         val bars = store.stockBars(code)
         if (bars.size < 130) return null
         val summary = WeeklyExpectation.summarize(bars) ?: return null
@@ -518,7 +471,7 @@ class MainActivity : Activity() {
 
     /** 下載個股日線（上市股用證交所 STOCK_DAY 逐月回補；上櫃股暫不支援）。
      *  已存的月份會跳過，所以重跑只補當月與缺口。回傳一句狀態訊息。 */
-    private fun downloadStockBars(codes: List<String>): String {
+    internal fun downloadStockBars(codes: List<String>): String {
         val distinct = codes.distinct()
         val pool = Executors.newFixedThreadPool(4)
         try {
@@ -547,7 +500,7 @@ class MainActivity : Activity() {
     }
 
     /** 下載美股日線（Yahoo Finance chart API，1 年）。回傳一句狀態訊息。 */
-    private fun downloadUsBars(): String {
+    internal fun downloadUsBars(): String {
         val pool = Executors.newFixedThreadPool(4)
         try {
             val futures = StockHistory.US_WATCH.map { (symbol, _) ->
@@ -636,7 +589,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun recordStockTrade() {
+    internal fun recordStockTrade() {
         val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
         val account = chooser(accounts)
         val side = chooser(listOf("買進", "賣出"))
@@ -1012,7 +965,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun editForecastAi(configured: SyncLogin?) {
+    internal fun editForecastAi(configured: SyncLogin?) {
         val panel = column().apply { setPadding(dp(18), 0, dp(18), 0) }
         val address = field("https://伺服器/v1/chat/completions", configured?.address.orEmpty(),
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
@@ -1046,7 +999,7 @@ class MainActivity : Activity() {
         body.addView(picker, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
     }
 
-    private fun searchStock(addToWatch: Boolean = false) {
+    internal fun searchStock(addToWatch: Boolean = false) {
         val panel = column().apply { setPadding(dp(18), 0, dp(18), 0) }
         val query = field("搜尋股票代號或名稱", "")
         panel.addView(query)
@@ -1083,7 +1036,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openFocus(symbol: WatchSymbol) {
+    internal fun openFocus(symbol: WatchSymbol) {
         focused = symbol
         open(Page.FOCUS)
     }
@@ -1113,7 +1066,7 @@ class MainActivity : Activity() {
         parent.addView(outer, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun editHolding(existing: Holding) {
+    internal fun editHolding(existing: Holding) {
         val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
         val name = field("名稱", existing.name)
         val shares = field("股數", existing.shares.toString(), InputType.TYPE_CLASS_NUMBER)
@@ -1143,7 +1096,7 @@ class MainActivity : Activity() {
     }
 
     /** 目標價顯示行：未設定顯示「未設定」；有現價時一併顯示與現價的差距百分比。 */
-    private fun targetPriceLine(code: String, close: Double?, targets: Map<String, MarketStore.TargetPrice>): String {
+    internal fun targetPriceLine(code: String, close: Double?, targets: Map<String, MarketStore.TargetPrice>): String {
         val target = targets[code] ?: return "目標價 未設定"
         val gap = if (close != null && close > 0) "（${pct((target.price / close - 1) * 100)}）" else ""
         val note = target.note.trim().takeIf { it.isNotEmpty() }?.let { "・$it" }.orEmpty()
@@ -1151,7 +1104,7 @@ class MainActivity : Activity() {
     }
 
     /** 設定／清除一檔目標價：數字必填且須為正數，備註／理由可選填一句。 */
-    private fun editTargetPrice(symbol: WatchSymbol, close: Double?) {
+    internal fun editTargetPrice(symbol: WatchSymbol, close: Double?) {
         val existing = store.targetPrice(symbol.code)
         val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
         val decimal = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
@@ -1240,7 +1193,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addDividend() {
+    internal fun addDividend() {
         val broker = chooser(accounts + "未指定帳戶")
         val code = field("股票代號", "")
         val name = field("名稱（選填）", "")
@@ -2275,7 +2228,7 @@ class MainActivity : Activity() {
         const val BACKUP_READ_REQUEST = 21
     }
 
-    private fun refresh() {
+    internal fun refresh() {
         if (page == Page.TODAY) refreshLive()
         runTask("正在更新公開行情…") {
             val errors = MarketSync.refresh(applicationContext)
@@ -2283,7 +2236,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun refreshHoldingQuotes(force: Boolean = false) {
+    internal fun refreshHoldingQuotes(force: Boolean = false) {
         if (closingQuoteRequest) return
         val now = SystemClock.elapsedRealtime()
         if (!force) {
@@ -2308,12 +2261,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun runTask(working: String, task: () -> String) = runTask(working, { message: String ->
+    internal fun runTask(working: String, task: () -> String) = runTask(working, { message: String ->
         showStatus(message)
         if (page != Page.BACKTEST || !message.contains("日線已下載")) render()
     }, task)
 
-    private fun <T> runTask(working: String, onSuccess: (T) -> Unit, task: () -> T) {
+    internal fun <T> runTask(working: String, onSuccess: (T) -> Unit, task: () -> T) {
         if (busy) return
         busy = true
         showStatus(working)
@@ -2328,14 +2281,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun confirm(title: String, detail: String, proceed: () -> Unit) {
-        AlertDialog.Builder(this).setTitle(title).setMessage(detail)
-            .setNegativeButton("取消", null).setPositiveButton("確定") { _, _ -> proceed() }.show()
+    internal fun confirm(title: String, detail: String, proceed: () -> Unit) {
+        appState.confirm(title, detail, proceed)
     }
 
-    private fun showStatus(message: String) {
-        status.text = message
-        status.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
+    internal fun showStatus(message: String) {
+        appState.showStatus(message)
     }
 
     private fun action(title: String, onClick: () -> Unit) {
@@ -2420,13 +2371,13 @@ class MainActivity : Activity() {
         adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, values)
     }
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
-    private fun fmt(value: Number) = number.format(value)
-    private fun fmtFine(value: Number) = NumberFormat.getNumberInstance(Locale.TAIWAN).apply {
+    internal fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+    internal fun fmt(value: Number) = number.format(value)
+    internal fun fmtFine(value: Number) = NumberFormat.getNumberInstance(Locale.TAIWAN).apply {
         maximumFractionDigits = 6
     }.format(value)
-    private fun signed(value: Double) = if (value > 0) "+${fmt(value)}" else fmt(value)
-    private fun signedWhole(value: Double): String {
+    internal fun signed(value: Double) = if (value > 0) "+${fmt(value)}" else fmt(value)
+    internal fun signedWhole(value: Double): String {
         val sign = when {
             value > 0 -> "+"
             value < 0 -> "−"
@@ -2434,11 +2385,11 @@ class MainActivity : Activity() {
         }
         return sign + fmt(Math.round(kotlin.math.abs(value)))
     }
-    private fun trendColor(value: Double?) = when {
+    internal fun trendColor(value: Double?) = when {
         value == null || value == 0.0 -> primaryText
         value > 0 -> upColor
         else -> downColor
     }
-    private fun pct(value: Double) = String.format(Locale.TAIWAN, "%+.2f%%", value)
-    private fun side(value: String?) = if (value == "buy") "買進" else "賣出"
+    internal fun pct(value: Double) = String.format(Locale.TAIWAN, "%+.2f%%", value)
+    internal fun side(value: String?) = if (value == "buy") "買進" else "賣出"
 }

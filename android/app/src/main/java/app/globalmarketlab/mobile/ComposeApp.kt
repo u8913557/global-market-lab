@@ -1,0 +1,185 @@
+package app.globalmarketlab.mobile
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+
+/**
+ * App 骨架（Compose 版 onCreate＋render 的等價物）。
+ *
+ * 結構對照舊版 View 寫法：
+ * 頂欄（品牌＋搜尋＋更多）／分頁列／狀態列／內容區。
+ * 內容區依分頁顯示：已遷移的頁用 Compose 寫法，未遷移的頁暫時用
+ * [LegacyPageView] 嵌入舊版 View 程式碼（每頁遷移後逐一替換分支）。
+ */
+@Composable
+fun AppScaffold(activity: MainActivity, state: AppState) {
+    val page = activity.page
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        AppHeader(activity, state)
+        TabBar(activity, state)
+        if (state.status.isNotBlank()) {
+            Text(
+                state.status,
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(20.dp, 4.dp, 20.dp, 4.dp),
+            )
+        }
+        Box(Modifier.weight(1f)) {
+            key(page, state.tick) {
+                when (page) {
+                    // 各頁遷移完成後，把對應分支換成該頁的 Compose 寫法。
+                    else -> LegacyPageView(activity, page)
+                }
+            }
+        }
+    }
+    state.confirm?.let { spec ->
+        AlertDialog(
+            onDismissRequest = { state.dismissConfirm() },
+            title = { Text(spec.title) },
+            text = { Text(spec.detail) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        state.dismissConfirm()
+                        spec.onConfirm()
+                    },
+                ) { Text("確定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { state.dismissConfirm() }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun AppHeader(activity: MainActivity, state: AppState) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val busy = activity.busy
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(HeaderBackground)
+            .padding(18.dp, 10.dp, 10.dp, 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "我的台股",
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Serif,
+                color = PrimaryText,
+            )
+            Text(
+                "TAIWAN MARKET",
+                fontSize = 10.sp,
+                color = MutedText,
+                letterSpacing = 0.13.em,
+            )
+        }
+        OutlineButton("搜尋", onClick = { if (!busy) activity.searchStock() })
+        Spacer(Modifier.width(8.dp))
+        Box {
+            OutlineButton("更多", onClick = { if (!busy) menuExpanded = true })
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(Page.SYNC.title) },
+                    onClick = { menuExpanded = false; state.open(Page.SYNC) },
+                )
+                DropdownMenuItem(
+                    text = { Text(Page.BACKUP.title) },
+                    onClick = { menuExpanded = false; state.open(Page.BACKUP) },
+                )
+                DropdownMenuItem(
+                    text = { Text(Page.SETTINGS.title) },
+                    onClick = { menuExpanded = false; state.open(Page.SETTINGS) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabBar(activity: MainActivity, state: AppState) {
+    val page = activity.page
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(HeaderBackground)
+            .horizontalScroll(rememberScrollState())
+            .padding(10.dp, 3.dp, 10.dp, 4.dp),
+    ) {
+        for (section in pageSections) {
+            val selected = page == section || (page == Page.DIVIDENDS && section == Page.HOLDINGS)
+            if (selected) {
+                PrimaryButton(section.title, onClick = { state.open(section) })
+            } else {
+                OutlineButton(section.title, onClick = { state.open(section) })
+            }
+            Spacer(Modifier.width(3.dp))
+        }
+    }
+}
+
+/**
+ * 未遷移頁面的舊版 View 嵌入。
+ *
+ * 原理：[MainActivity.legacyPageContent] 用舊版頁面函式建出一棵 View 樹，
+ * 這裡用 AndroidView 包起來，放在 Compose 的垂直捲動區裡。
+ * `key(page, tick)` 保證只在切頁或資料重整（tick 遞增）時重建，
+ * 其他狀態變化（例如 busy）不會重建舊版畫面。
+ */
+@Composable
+private fun LegacyPageView(activity: MainActivity, page: Page) {
+    AndroidView(
+        factory = { activity.legacyPageContent(page) },
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(activity.appState.scrollState),
+    )
+}

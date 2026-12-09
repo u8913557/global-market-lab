@@ -1,0 +1,353 @@
+package app.globalmarketlab.mobile
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * 共用 Compose 元件（對照舊版手刻 View 的 card／label／control／metric／
+ * heading／field／chooser／toggle／stockRow 等輔助函式）。
+ * 各頁 Compose 檔一律用這裡的元件，不要各自手刻樣式。
+ */
+
+/** 內容卡片（舊版 card() 的等價物）。 */
+@Composable
+fun AppCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(16.dp, 13.dp, 16.dp, 13.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f).padding(0.dp, 0.dp, 0.dp, 8.dp),
+                )
+                actions()
+            }
+            content()
+        }
+    }
+}
+
+/** 大標題＋副標（舊版 heading() 的等價物）。 */
+@Composable
+fun SectionTitle(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
+    Column(modifier.padding(0.dp, 3.dp, 0.dp, 10.dp)) {
+        Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        if (subtitle != null) {
+            Text(subtitle, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** 主要按鈕（金色填滿，舊版 control(selected = true) 的等價物）。 */
+@Composable
+fun PrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(48.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+    ) {
+        Text(text, fontSize = 14.sp)
+    }
+}
+
+/** 次要按鈕（舊版 control(selected = false) 的等價物）。 */
+@Composable
+fun OutlineButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(48.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+    ) {
+        Text(text, fontSize = 14.sp)
+    }
+}
+
+/** 文字按鈕。 */
+@Composable
+fun TextBtn(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = modifier) {
+        Text(text, fontSize = 14.sp)
+    }
+}
+
+/** 單行輸入框（舊版 field() 的等價物）。 */
+@Composable
+fun AppTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    singleLine: Boolean = true,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        modifier = modifier.fillMaxWidth(),
+        singleLine = singleLine,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+    )
+}
+
+/** 下拉選單（舊版 chooser()／Spinner 的等價物）。 */
+@Composable
+fun AppDropdown(
+    label: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        modifier = modifier,
+    ) {
+        OutlinedTextField(
+            value = options.getOrNull(selectedIndex) ?: "",
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+            singleLine = true,
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            options.forEachIndexed { index, option ->
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = {
+                        expanded = false
+                        onSelected(index)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** 左右一行的鍵值列。 */
+@Composable
+fun KvRow(
+    name: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(name, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontSize = 14.sp, color = valueColor, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** 指標卡（舊版 metric() 的等價物）。 */
+@Composable
+fun MetricCard(
+    title: String,
+    value: String?,
+    detail: String?,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(10.dp)) {
+            Text(title, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                value ?: "—",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                maxLines = 1,
+            )
+            if (detail != null) {
+                Text(detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** 兩欄指標列（舊版 metricRow() 的等價物）。 */
+@Composable
+fun MetricRow(
+    left: @Composable () -> Unit,
+    right: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { left() }
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { right() }
+    }
+}
+
+/** 漲跌著色文字（舊版依 trendColor 著色的 label）。 */
+@Composable
+fun UpDownText(text: String, value: Double?, fontSizeSp: Int = 14, bold: Boolean = false) {
+    Text(
+        text,
+        fontSize = fontSizeSp.sp,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        color = trendColor(value),
+    )
+}
+
+/** 無資料／待更新提示。 */
+@Composable
+fun EmptyHint(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        fontSize = 15.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier,
+    )
+}
+
+/** 二選一切換（舊版 toggle() 的等價物）。 */
+@Composable
+fun SegmentedToggle(
+    first: String,
+    second: String,
+    isFirst: Boolean,
+    onSelect: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (isFirst) {
+            PrimaryButton(first, onClick = { onSelect(true) }, modifier = Modifier.weight(1f))
+            OutlineButton(second, onClick = { onSelect(false) }, modifier = Modifier.weight(1f))
+        } else {
+            OutlineButton(first, onClick = { onSelect(true) }, modifier = Modifier.weight(1f))
+            PrimaryButton(second, onClick = { onSelect(false) }, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+/** 折線圖的一條序列。 */
+data class ChartSeries(val label: String, val values: List<Double>, val color: Color)
+
+/**
+ * 多序列折線圖（舊版 FocusEnhance.CloseLineView 的等價物）。
+ * 只有收盤價一條時傳一條序列即可；MA 等疊加序列照樣傳入。
+ */
+@Composable
+fun TrendChart(
+    series: List<ChartSeries>,
+    modifier: Modifier = Modifier,
+    heightDp: Int = 180,
+) {
+    val all = series.flatMap { it.values }
+    if (all.size < 2) {
+        EmptyHint("資料不足")
+        return
+    }
+    val lo = all.min()
+    val hi = all.max()
+    val span = (hi - lo).takeIf { it > 0 } ?: 1.0
+    Canvas(modifier.fillMaxWidth().height(heightDp.dp)) {
+        val pad = 8.dp.toPx()
+        val width = size.width
+        val height = size.height
+        for (s in series) {
+            if (s.values.size < 2) continue
+            val points = s.values.mapIndexed { i, v ->
+                val x = pad + (width - pad * 2) * i / (s.values.size - 1).coerceAtLeast(1)
+                val y = pad + (height - pad * 2) * (1 - (v - lo) / span)
+                Offset(x, y.toFloat())
+            }
+            val path = Path().apply {
+                moveTo(points[0].x, points[0].y)
+                for (point in points.drop(1)) lineTo(point.x, point.y)
+            }
+            drawPath(
+                path,
+                color = s.color,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            drawCircle(color = s.color, radius = 3.dp.toPx(), center = points.last())
+        }
+    }
+}
