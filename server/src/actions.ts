@@ -14985,7 +14985,13 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
   },
   {
     key: "bbands",
-    label: "布林帶均值回歸策略（方法 8）",
+    // Display name per the user (2026-12-10): 布林通道. This is
+    // the SAME account as 方法8・布林帶均值回歸 (the strategy
+    // library's Bollinger mean-reversion template, 0050 only,
+    // 20-session 2σ) — the label leads with 布林通道 so the user
+    // recognises it in the comparison table; the rule note keeps
+    // the method-8 identity explicit.
+    label: "布林通道策略（方法8・布林帶均值回歸）",
     ruleNote:
       "策略庫「布林帶均值回歸」範本的操作帳（20 日、2σ，比照回測範本預設）：以 0050 日線收盤計算布林帶，檢查點價格下穿下軌時現金全數買進 0050、上穿上軌時 0050 全數賣出轉現金，未穿越維持現狀。策略標的以 0050 為加權指數代理，故只交易 0050。",
     dynamicStart: true,
@@ -15084,7 +15090,7 @@ const SIM_PARAM_DEFS: Record<
     ],
   },
   bbands: {
-    label: "布林帶均值回歸策略（方法 8）",
+    label: "布林通道策略（方法8・布林帶均值回歸）",
     note: "以 0050 日線收盤計算布林帶：檢查點價格下穿下軌買進、上穿上軌賣出。天數與標準差倍數調整只影響之後的檢查點。",
     defs: [
       { key: "bbPeriod", label: "均線天數", min: 5, max: 60, step: 1, def: 20, decimals: 0 },
@@ -15358,7 +15364,7 @@ function simDisplayLabel(key: string, fallback: string): string {
     case "gp_model": return "方法 1・gp_model 策略";
     case "weekly": return "方法 6・週期望值策略";
     case "hht": return "方法 7・HHT 策略";
-    case "bbands": return "方法 8・布林帶均值回歸策略";
+    case "bbands": return "布林通道策略（方法8・布林帶均值回歸）";
     default: return fallback;
   }
 }
