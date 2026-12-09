@@ -295,6 +295,15 @@ fun SettingsPage(activity: MainActivity) {
                     },
                 )
             }
+            // Android 16 診斷：背景工作最近一次待執行的原因（僅 API 36+ 且有紀錄時顯示）。
+            val jobDiagnosis = remember(tick) { JobDiagnostics.pendingSummary(activity) }
+            if (jobDiagnosis.isNotBlank()) {
+                Text(
+                    "背景工作待執行原因（Android 16）：\n$jobDiagnosis",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         AppCard("自訂 AI 推論端點") {
             Text(
