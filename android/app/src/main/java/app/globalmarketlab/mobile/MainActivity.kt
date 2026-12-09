@@ -534,6 +534,8 @@ class MainActivity : Activity() {
         }
         action("記錄買進／賣出") { recordStockTrade() }
         action("股息入帳紀錄") { open(Page.DIVIDENDS) }
+        val dividendTotals = DividendSummary.summarize(store.dividends())
+        if (dividendTotals.totalCount > 0) dividendSummaryCard(dividendTotals)
         val positions = store.holdings()
         if (positions.isEmpty()) card("尚無持股") {
             addView(label("記錄買進交易後，持股會出現在這裡。", 15, muted))
@@ -1096,11 +1098,38 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 股息合計卡（DividendSummary.kt）：已入帳／待入帳合計與各帳戶小計。 */
+    private fun dividendSummaryCard(totals: DividendTotals) {
+        card("股息合計") {
+            metricRow(this, metric("已入帳實收", fmt(totals.paidNet), "${totals.paidCount} 筆"),
+                metric("待入帳", fmt(totals.pendingNet), "${totals.pendingCount} 筆"))
+            totals.byAccount.forEach { subtotal ->
+                addView(label("${subtotal.account} · 實收 ${fmt(subtotal.paidNet)}（${subtotal.paidCount} 筆）", 14))
+            }
+        }
+    }
+
     private fun dividends() {
         heading("股息入帳紀錄")
         action("返回持股") { open(Page.HOLDINGS) }
         action("新增股息") { addDividend() }
         val rows = store.dividends()
+        if (rows.isNotEmpty()) {
+            dividendSummaryCard(DividendSummary.summarize(rows))
+            val years = DividendSummary.byYear(rows)
+            if (years.isNotEmpty()) card("年度彙總") {
+                years.forEach { year ->
+                    addView(label("${year.year} 年 · 實收 ${fmt(year.paidNet)}（${year.paidCount} 筆）" +
+                        (if (year.pendingCount > 0) " · 待入帳 ${fmt(year.pendingNet)}（${year.pendingCount} 筆）" else ""), 15))
+                }
+            }
+            val symbols = DividendSummary.bySymbol(rows)
+            if (symbols.isNotEmpty()) card("依股票彙總") {
+                symbols.forEach { symbol ->
+                    addView(label("${symbol.symbol} ${symbol.name} · 累計實收 ${fmt(symbol.paidNet)}（${symbol.paidCount} 筆）", 15))
+                }
+            }
+        }
         if (rows.isEmpty()) card("尚無股息紀錄") { addView(label("可手動新增，或從伺服器同步。", 15, muted)) }
         for (row in rows) {
             card(row.getString("symbol") + "  " + row.optString("name")) {
