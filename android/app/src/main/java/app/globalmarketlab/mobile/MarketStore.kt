@@ -9,9 +9,10 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
+import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 10) {
+    SQLiteOpenHelper(context, name, null, 11) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -23,6 +24,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createOverviewTables(db)
         createForecastTable(db)
         createTradeTables(db)
+        createSimTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
         db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
@@ -76,6 +78,32 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             realized_pnl REAL)""")
     }
 
+    /**
+     * 七本模擬帳戶的表（v11 新增）：
+     * - sim_accounts：每本帳戶的現金、開局日、最後執行的檢查點（日期＋時段）。
+     * - sim_positions：每本帳戶的部位（均價已含買進手續費）。
+     * - sim_trades：每筆交易（金額可由股數 × 價還原，不另存）。
+     * - sim_snapshots：每本帳戶每日的總值快照。
+     * - sim_account_params：每本帳戶的參數（JSON）；sim_account_param_log：
+     *   每次參數變更的紀錄（變更時間＋變更後的值）。
+     */
+    private fun createSimTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE sim_accounts (key TEXT PRIMARY KEY, cash REAL NOT NULL,
+            start_day TEXT NOT NULL, last_day TEXT, last_checkpoint TEXT)""")
+        db.execSQL("""CREATE TABLE sim_positions (account_key TEXT NOT NULL, code TEXT NOT NULL,
+            shares INTEGER NOT NULL, avg_cost REAL NOT NULL, PRIMARY KEY(account_key, code))""")
+        db.execSQL("""CREATE TABLE sim_trades (id INTEGER PRIMARY KEY, day TEXT NOT NULL,
+            checkpoint TEXT NOT NULL, account_key TEXT NOT NULL, code TEXT NOT NULL,
+            side TEXT NOT NULL, shares INTEGER NOT NULL, price REAL NOT NULL,
+            commission REAL NOT NULL, tax REAL NOT NULL, cash_after REAL NOT NULL,
+            realized_pnl REAL, signal TEXT NOT NULL)""")
+        db.execSQL("""CREATE TABLE sim_snapshots (account_key TEXT NOT NULL, day TEXT NOT NULL,
+            total_value REAL NOT NULL, PRIMARY KEY(account_key, day))""")
+        db.execSQL("CREATE TABLE sim_account_params (account_key TEXT PRIMARY KEY, params TEXT NOT NULL)")
+        db.execSQL("""CREATE TABLE sim_account_param_log (id INTEGER PRIMARY KEY,
+            account_key TEXT NOT NULL, changed_at TEXT NOT NULL, params TEXT NOT NULL)""")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion == 1) {
             db.execSQL("ALTER TABLE holdings RENAME TO old_holdings")
@@ -124,6 +152,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 9) {
             db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
         }
+        if (oldVersion < 11) createSimTables(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -547,6 +576,179 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             })
         }
     }
+
+    // ------------------------------------------------------------------
+    // 七本模擬帳戶（sim_accounts / sim_positions / sim_trades /
+    // sim_snapshots / sim_account_params / sim_account_param_log）
+    // ------------------------------------------------------------------
+    /** 七本模擬帳戶第一次開啟時自動開局：各現金 NT$1,000,000、零持股。已開局時不動。 */
+    fun ensureSimAccounts(today: LocalDate) = transaction { db ->
+        for (key in SimAccounts.SimAccountKey.entries) {
+            db.execSQL("INSERT OR IGNORE INTO sim_accounts(key,cash,start_day) VALUES (?,?,?)",
+                arrayOf(key.key, SimAccounts.STARTING_CASH, today.toString()))
+        }
+    }
+
+    /** 七本帳戶的現況（現金、部位、今日已買進、交易筆數、最後檢查點日期）。 */
+    fun simAccounts(): List<SimAccounts.SimAccountState> {
+        val db = readableDatabase
+        val rows = db.rawQuery("SELECT key,cash,start_day,last_day FROM sim_accounts ORDER BY key", null).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val key = SimAccounts.SimAccountKey.entries.first { it.key == cursor.getString(0) }
+                    val lastDay = if (cursor.isNull(3)) LocalDate.parse(cursor.getString(2))
+                    else LocalDate.parse(cursor.getString(3))
+                    add(Triple(key, cursor.getDouble(1), lastDay))
+                }
+            }
+        }
+        val today = taipeiToday()
+        return rows.map { (key, cash, lastDay) ->
+            val positions = db.rawQuery(
+                "SELECT code,shares,avg_cost FROM sim_positions WHERE account_key=?",
+                arrayOf(key.key),
+            ).use { cursor ->
+                buildMap {
+                    while (cursor.moveToNext()) put(cursor.getString(0),
+                        SimAccounts.SimPosition(cursor.getString(0), cursor.getLong(1), cursor.getDouble(2)))
+                }
+            }
+            val tradeCount = db.rawQuery(
+                "SELECT COUNT(*) FROM sim_trades WHERE account_key=?", arrayOf(key.key),
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            // 當日買進不可當日賣出：只在最後檢查點就是今天時重建今日已買進紀錄。
+            val boughtToday = if (lastDay == today) {
+                db.rawQuery(
+                    """SELECT code,SUM(shares) FROM sim_trades
+                        WHERE account_key=? AND day=? AND side='BUY' GROUP BY code""",
+                    arrayOf(key.key, today.toString()),
+                ).use { cursor ->
+                    buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
+                }
+            } else emptyMap()
+            SimAccounts.SimAccountState(key, cash, positions, boughtToday, tradeCount, lastDay)
+        }
+    }
+
+    /** 一本帳戶最近的交易紀錄（依日期、序號倒序；金額由股數 × 價還原）。 */
+    fun simTrades(key: SimAccounts.SimAccountKey, limit: Int = 20): List<SimAccounts.SimTrade> =
+        readableDatabase.rawQuery(
+            """SELECT day,checkpoint,code,side,shares,price,commission,tax,cash_after,realized_pnl,signal
+                FROM sim_trades WHERE account_key=? ORDER BY day DESC,id DESC LIMIT ?""",
+            arrayOf(key.key, limit.toString()),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val shares = cursor.getLong(4)
+                    val price = cursor.getDouble(5)
+                    add(SimAccounts.SimTrade(
+                        LocalDate.parse(cursor.getString(0)),
+                        SimAccounts.SimCheckpoint.valueOf(cursor.getString(1)),
+                        key, cursor.getString(2),
+                        if (cursor.getString(3) == "BUY") SimAccounts.SimSide.BUY else SimAccounts.SimSide.SELL,
+                        shares, price, SimAccounts.round2(shares * price),
+                        cursor.getDouble(6), cursor.getDouble(7), cursor.getDouble(8),
+                        if (cursor.isNull(9)) null else cursor.getDouble(9), cursor.getString(10),
+                    ))
+                }
+            }
+        }
+
+    /** 該日期＋檢查點是否已執行過（七本帳戶在同一交易內一起寫入，只需看任一本的標記）。 */
+    fun simCheckpointDone(day: LocalDate, checkpoint: SimAccounts.SimCheckpoint): Boolean =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM sim_accounts WHERE last_day=? AND last_checkpoint=?",
+            arrayOf(day.toString(), checkpoint.name),
+        ).use { it.moveToFirst() && it.getInt(0) >= SimAccounts.SimAccountKey.entries.size }
+
+    /** 最近一次執行的檢查點（日期、時段、該檢查點的交易筆數）；尚未執行回傳 null。 */
+    fun simLastCheckpoint(): Triple<LocalDate, SimAccounts.SimCheckpoint, Int>? {
+        val db = readableDatabase
+        val found = db.rawQuery(
+            "SELECT last_day,last_checkpoint FROM sim_accounts WHERE last_day IS NOT NULL ORDER BY last_day DESC LIMIT 1",
+            null,
+        ).use {
+            if (!it.moveToFirst()) null
+            else LocalDate.parse(it.getString(0)) to SimAccounts.SimCheckpoint.valueOf(it.getString(1))
+        } ?: return null
+        val (day, checkpoint) = found
+        val count = db.rawQuery(
+            "SELECT COUNT(*) FROM sim_trades WHERE day=? AND checkpoint=?",
+            arrayOf(day.toString(), checkpoint.name),
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        return Triple(day, checkpoint, count)
+    }
+
+    /** 七本帳戶的參數組合：未存過的帳戶用預設值；儲存值經 SimParams.withValues 夾取。 */
+    fun simParams(): SimAccounts.SimParams = readSimParams(readableDatabase)
+
+    private fun readSimParams(db: SQLiteDatabase): SimAccounts.SimParams {
+        var params = SimAccounts.SimParams.defaults()
+        db.rawQuery("SELECT account_key,params FROM sim_account_params", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val key = SimAccounts.SimAccountKey.entries.firstOrNull { it.key == cursor.getString(0) }
+                    ?: continue
+                params = params.withValues(key, jsonToParamValues(cursor.getString(1)))
+            }
+        }
+        return params
+    }
+
+    private fun jsonToParamValues(json: String): Map<String, Double> {
+        val obj = JSONObject(json)
+        return buildMap {
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val name = keys.next()
+                obj.optDouble(name).takeIf { it.isFinite() }?.let { put(name, it) }
+            }
+        }
+    }
+
+    /**
+     * 儲存一本帳戶的參數（先經 SimParams 夾取成合法值），並寫入變更紀錄。
+     * 回傳夾取後的值。參數異動只影響之後的檢查點，已執行的交易不重算。
+     */
+    fun saveSimParams(key: SimAccounts.SimAccountKey, values: Map<String, Double>): Map<String, Double> =
+        transaction { db ->
+            val saved = readSimParams(db).withValues(key, values).valuesFor(key)
+            val json = JSONObject().apply { saved.forEach { (name, value) -> put(name, value) } }.toString()
+            db.execSQL("INSERT OR REPLACE INTO sim_account_params VALUES (?,?)", arrayOf(key.key, json))
+            db.execSQL(
+                "INSERT INTO sim_account_param_log(account_key,changed_at,params) VALUES (?,?,?)",
+                arrayOf(key.key, LocalDateTime.now(ZoneId.of("Asia/Taipei")).toString(), json),
+            )
+            saved
+        }
+
+    /**
+     * 寫入一個檢查點的全部結果（單一交易）：帳戶現金與部位、交易紀錄、
+     * 當日總值快照，並標記七本帳戶最後執行的檢查點（供重複執行檢查用）。
+     */
+    fun saveSimCheckpoint(result: SimAccounts.SimCheckpointResult, prices: Map<String, Double>) =
+        transaction { db ->
+            for (account in result.results) {
+                val state = account.state
+                db.execSQL("UPDATE sim_accounts SET cash=?,last_day=?,last_checkpoint=? WHERE key=?",
+                    arrayOf(state.cash, result.date.toString(), result.checkpoint.name, state.key.key))
+                db.delete("sim_positions", "account_key=?", arrayOf(state.key.key))
+                for (pos in state.positions.values) {
+                    db.execSQL("INSERT INTO sim_positions VALUES (?,?,?,?)",
+                        arrayOf(state.key.key, pos.code, pos.shares, pos.avgCost))
+                }
+                for (trade in account.trades) {
+                    db.execSQL(
+                        """INSERT INTO sim_trades(day,checkpoint,account_key,code,side,shares,price,
+                            commission,tax,cash_after,realized_pnl,signal) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        arrayOf(trade.date.toString(), trade.checkpoint.name, trade.accountKey.key,
+                            trade.code, trade.side.name, trade.shares, trade.price, trade.commission,
+                            trade.tax, trade.cashAfter, trade.realizedPnl, trade.signal),
+                    )
+                }
+                db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?)",
+                    arrayOf(state.key.key, result.date.toString(), state.totalValue(prices)))
+            }
+        }
 
     internal fun <T> transaction(block: (SQLiteDatabase) -> T): T {
         val db = writableDatabase

@@ -73,6 +73,7 @@ class MainActivity : Activity() {
     private var calendarLimit = 30
     private var scoreMethod = 0
     private var todayMethod = 0
+    private var expandedSim: String? = null
     private var busy = false
     private val accounts = listOf("帳號一", "帳號二")
 
@@ -98,6 +99,7 @@ class MainActivity : Activity() {
         calendarLimit = savedInstanceState?.getInt("calendarLimit") ?: 30
         scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
         todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
+        expandedSim = savedInstanceState?.getString("expandedSim")
         certificateAddress = savedInstanceState?.getString("certificateAddress")
         root = column().apply { setBackgroundColor(baseColor) }
         setContentView(root)
@@ -151,6 +153,7 @@ class MainActivity : Activity() {
         outState.putInt("calendarLimit", calendarLimit)
         outState.putInt("scoreMethod", scoreMethod)
         outState.putInt("todayMethod", todayMethod)
+        outState.putString("expandedSim", expandedSim)
         outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)
     }
@@ -1224,7 +1227,121 @@ class MainActivity : Activity() {
                 addView(label("成交價 ${fmt(price ?: 0.0)} · 現金 ${fmt(entry.cash)}", 15))
             }
         }
+        simComparison()
     }
+
+    /**
+     * 七本模擬帳戶的策略比較區（新增區塊；上方的雙均線模擬帳本不動）。
+     * 第一次開啟本頁時自動開局（各 NT$1,000,000、零持股）。排名依開局
+     * 報酬率排序；點一本帳戶展開看總值、部位、交易紀錄與參數面板。
+     */
+    private fun simComparison() {
+        val today = taipeiToday()
+        store.ensureSimAccounts(today)
+        val states = store.simAccounts()
+        val prices = SimAccounts.TRADABLE_UNIVERSE.mapNotNull { code ->
+            store.quote(code)?.let { code to it.close }
+        }.toMap()
+        val ranked = SimAccounts.rankAccounts(states, prices)
+        val last = store.simLastCheckpoint()
+        card("策略比較（七本模擬帳戶）") {
+            addView(label("各 NT$1,000,000 開局 · 同一批 09:05／12:10／13:20 檢查點 · 同一套真實成本（手續費 0.1425%×0.6 折、低消 NT$20，賣出稅 ETF 0.1%／股票 0.3%）", 14, muted))
+            addView(label(last?.let { "上次檢查點：${it.first} ${it.second.label} · ${it.third} 筆交易" }
+                ?: "尚未執行檢查點", 14, muted))
+            addView(label("依開局報酬率排序；點一本帳戶展開明細與參數。", 14, muted))
+        }
+        val slot = SimCheckpointRunner.currentCheckpoint(taipeiNow())
+        action(if (slot == null) "執行檢查點（09:05 後開放）" else "執行檢查點（${slot.label}）") {
+            runTask("正在執行檢查點…", { message: String -> showStatus(message); render() }) {
+                SimCheckpointRunner.run(applicationContext, store)
+            }
+        }
+        ranked.forEach { entry ->
+            val key = entry.key
+            val expanded = expandedSim == key.key
+            body.addView(control(
+                "${key.label}　總值 ${fmt(entry.totalValue)}　${pct(entry.returnPct)}${if (expanded) " ▲" else " ▼"}",
+            ) {
+                expandedSim = if (expanded) null else key.key
+                render()
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            if (expanded) simAccountDetail(key, entry, prices)
+        }
+    }
+
+    /** 一本帳戶的展開明細：總值、部位、最近 10 筆交易，再附參數面板。 */
+    private fun simAccountDetail(
+        key: SimAccounts.SimAccountKey,
+        entry: SimAccounts.SimRankedAccount,
+        prices: Map<String, Double>,
+    ) {
+        val state = store.simAccounts().find { it.key == key } ?: return
+        card("${key.label} · 明細") {
+            addView(label("總值 ${fmt(entry.totalValue)} · 現金 ${fmt(entry.cash)} · 部位市值 ${fmt(entry.positionsValue)} · 報酬 ${pct(entry.returnPct)}", 15))
+            if (state.positions.isEmpty()) addView(label("目前無持股。", 14, muted))
+            state.positions.values.forEach { pos ->
+                val price = prices[pos.code]
+                val value = (price ?: pos.avgCost) * pos.shares
+                addView(label("${pos.code}　${pos.shares} 股 @ 均價 ${fmt(pos.avgCost)}" +
+                    (price?.let { " · 現價 ${fmt(it)} · 市值 ${fmt(value)}" } ?: " · 尚無報價"), 15))
+            }
+            val trades = store.simTrades(key, 10)
+            if (trades.isEmpty()) addView(label("尚無交易紀錄。", 14, muted))
+            trades.forEach { trade ->
+                addView(label("${trade.date} ${trade.checkpoint.label} · ${trade.side.label} ${trade.code} ${trade.shares} 股 @ ${fmt(trade.price)} · 手續費 ${fmt(trade.commission)}" +
+                    (if (trade.tax > 0) " · 稅 ${fmt(trade.tax)}" else "") +
+                    (trade.realizedPnl?.let { " · 已實現 ${fmt(it)}" } ?: ""), 14))
+                addView(label(trade.signal, 13, muted))
+            }
+        }
+        simParamPanel(key, store.simParams())
+    }
+
+    /** 一本帳戶的參數面板：範圍驗證後存檔並寫入變更紀錄，只影響之後的檢查點。 */
+    private fun simParamPanel(key: SimAccounts.SimAccountKey, params: SimAccounts.SimParams) {
+        val defs = SimAccounts.paramDefs(key)
+        if (defs.isEmpty()) {
+            card("${key.label} · 參數") {
+                addView(label("買進持有無參數：開局第一個檢查點現金全數買進 0050，之後不再交易。", 14, muted))
+            }
+            return
+        }
+        val values = params.valuesFor(key)
+        val fields = defs.associate { def ->
+            def.key to field(def.label, formatParam(values[def.key] ?: def.def, def.decimals),
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        }
+        card("${key.label} · 參數") {
+            defs.forEach { def ->
+                addView(label("${def.label}（${formatParam(def.min, def.decimals)}–${formatParam(def.max, def.decimals)}）", 14, muted))
+                addView(fields.getValue(def.key))
+            }
+            addView(label("新參數只影響之後的檢查點，過去的交易紀錄不變。", 14, muted))
+        }
+        action("儲存${key.label}參數") {
+            val parsed = mutableMapOf<String, Double>()
+            for (def in defs) {
+                val raw = fields.getValue(def.key).text.toString().trim().toDoubleOrNull()
+                if (raw == null) {
+                    showStatus("「${def.label}」請輸入數字。")
+                    return@action
+                }
+                if (raw < def.min || raw > def.max) {
+                    showStatus("「${def.label}」須在 ${formatParam(def.min, def.decimals)}–${formatParam(def.max, def.decimals)} 之間。")
+                    return@action
+                }
+                parsed[def.key] = raw
+            }
+            val saved = store.saveSimParams(key, parsed)
+            showStatus("已儲存${key.label}參數：" +
+                defs.joinToString("、") { "${it.label} ${formatParam(saved.getValue(it.key), it.decimals)}" } +
+                "，之後的檢查點用新參數計算。")
+            render()
+        }
+    }
+
+    private fun formatParam(value: Double, decimals: Int) =
+        String.format(Locale.TAIWAN, "%.${decimals}f", value)
 
     private fun sync() {
         val saved = runCatching { savedSyncLogin.read() }.getOrNull()
