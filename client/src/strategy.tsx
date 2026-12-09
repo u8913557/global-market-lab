@@ -1,7 +1,10 @@
 // 回測 page shell (the backtest lab) — the tool tabs. Each tool
 // lives in its own module (strategy-single / -grid / -walkforward /
 // -compare / -orders / -seasonality) over the shared controls in
-// strategy-shared.tsx. Split out of the old 策略 page on 2026-12-01:
+// strategy-shared.tsx. The 燈號回放 tab (signal-replay.tsx, added
+// 2026-12-10 for Phase 1b) is the tab that is not a strategy
+// template tool: it validates the signal-light rules v1 on the US
+// pool. Split out of the old 策略 page on 2026-12-01:
 // backtests are one-shot historical experiments — they never write
 // to the 模擬交易 accounts, and the accounts never feed back here.
 import { useState } from "react";
@@ -20,11 +23,12 @@ import { WalkForward } from "./strategy-walkforward";
 import { StrategyComparison } from "./strategy-compare";
 import { OrderBookTab, PositionsTab, StrategyScheduleCard } from "./strategy-orders";
 import { SeasonalityTab } from "./strategy-seasonality";
+import { SignalLightReplay } from "./signal-replay";
 
 export function BacktestPage() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<
-    "single" | "grid" | "wf" | "compare" | "orders" | "positions" | "seasonality"
+    "single" | "grid" | "wf" | "compare" | "orders" | "positions" | "seasonality" | "lights"
   >("single");
   const [applied, setApplied] = useState<AppliedParams | null>(null);
   // Page-level 範本 dropdown: the selected template spans EVERY
@@ -171,12 +175,21 @@ export function BacktestPage() {
         >
           季節性
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "lights"}
+          className={tab === "lights" ? "on" : ""}
+          onClick={() => switchTab("lights")}
+        >
+          燈號回放
+        </button>
       </div>
       </div>
       {lockedLabel && (
         <p className="sub" role="status" style={{ margin: "0 2px 12px" }}>
           已鎖定範本：<b>{lockedLabel}</b>
-          ——本頁各回測工具（單一回測、網格搜尋、Walk-Forward、策略比較、訂單簿、回測部位）都只顯示這個範本的內容，各工具的策略選單已鎖定；選「全部範本」即可解除鎖定、顯示全部。季節性分析以標的為單位、沒有範本維度，不受此過濾影響。
+          ——本頁各回測工具（單一回測、網格搜尋、Walk-Forward、策略比較、訂單簿、回測部位）都只顯示這個範本的內容，各工具的策略選單已鎖定；選「全部範本」即可解除鎖定、顯示全部。季節性分析以標的為單位、沒有範本維度，不受此過濾影響；燈號回放驗證的是燈號規則 v1（美股觀察名單池），也不受範本過濾影響。
         </p>
       )}
       <div style={{ display: tab === "single" ? undefined : "none" }}>
@@ -211,6 +224,9 @@ export function BacktestPage() {
       </div>
       <div style={{ display: tab === "seasonality" ? undefined : "none" }}>
         <SeasonalityTab />
+      </div>
+      <div style={{ display: tab === "lights" ? undefined : "none" }}>
+        <SignalLightReplay />
       </div>
     </div>
   );

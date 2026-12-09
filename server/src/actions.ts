@@ -58,6 +58,7 @@ nextTradingDay,
 prevTradingDay,
 realCommission,
 realTax,
+SIGNAL_LIGHT_THRESHOLDS,
 simulateBasketBuyHold,
 simulateBuyHold,
 simulateDca,
@@ -77,6 +78,7 @@ type MultiSimResult,
 type PerfStats,
 type PortfolioLeg,
 type RealModeOptions,
+type SignalLightKind,
 type SignalLightResult,
 type SimOptions,
 type SimOrder,
@@ -3619,6 +3621,869 @@ async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
     stocks,
   };
   if (value.ok) signalLightsCache = { at: Date.now(), value };
+  return value;
+}
+
+// SIGNAL_LIGHT_THRESHOLDS is read, never written, and no variant
+// result is ever applied back to the live engine. The replay walks
+// each of the 13 US tickers' Yahoo 1-year daily bars day by day and
+// recomputes the light from the bar prefix ending that day (the
+// engine's indicators are windowed or recursive, so a prefix
+// computation is exactly the no-look-ahead value of that day).
+// Scoring follows the research report §3.4:
+//   - 買進 buy: forward 5 / 20-session close up = right, down =
+//     wrong (an exactly-flat forward close is neither — counted
+//     separately and excluded from the hit rate).
+//   - 避開 avoid: forward close down = right, up = wrong.
+//   - 抄底觀察 bottom_watch: within the next 10 sessions the close
+//     reaches +5% from the signal-day close before any close
+//     breaks −5% = right; a −5% break first, or 10 full sessions
+//     with no +5% rebound, = wrong; a truncated window with
+//     neither event is unscored (pending).
+//   - 觀望 watch: never scored (it is the default, not a call).
+// Days without enough forward bars are unscored, never guessed.
+// The same completed-session / staleness guard as Phase 1 applies
+// (completedUsBars): a stale or missing feed makes that ticker
+// 資料不足 and it is excluded from every aggregate — old data
+// never produces a replay light.
+//
+// Walk-forward (the codebase's established 60/40 shape, cf. the
+// method optimizer): per ticker the replay days split by signal
+// date into an in-sample first 60% and an out-of-sample last 40%.
+// In-sample, a small pre-declared grid of variants around the two
+// knife-edge buy thresholds (%b cap and RSI cap — the report §4.3 /
+// §8 flag the %b 1.05 edge) is scored on buy signals only; the best
+// in-sample variant is then compared, untouched, against the
+// current thresholds out-of-sample. Variants are re-derived
+// analytically from the base day's indicator snapshot and buy-group
+// condition flags (the two variant thresholds feed ONLY the buy
+// group, so bottom_watch / avoid outcomes are identical across
+// variants) — the engine itself always runs the shipped v1
+// thresholds. The verdict (the Phase 2 gate) applies the four
+// criteria the user confirmed on 2026-12-10 (sample size, combined
+// hit rate vs chance, out-of-sample stability, light noisiness) —
+// all four must pass; a variant that wins BOTH segments is listed
+// as a proposal only.
+//
+// Self-hosted port: US pool only (Phase 1b). The Taiwan pool replay
+// (Phase 3) is ported separately and is not in this file.
+// ---------------------------------------------------------------------------
+
+type ReplayDay = {
+  /** Index into the ticker's usable bars (forward scoring). */
+  idx: number;
+  date: string;
+  light: Exclude<SignalLightKind, "insufficient">;
+  close: number;
+  pctB: number;
+  rsi: number;
+  bottomMatched: boolean;
+  avoidMatched: boolean;
+  buyAboveMa: boolean;
+  buyTrendLeg: boolean;
+  buyMacd: boolean;
+  buyRet20: boolean;
+  /** Watch day whose ONLY failed buy condition is the %b cap. */
+  pctbEdge: boolean;
+};
+
+function sliceBarsPrefix(bars: Bars, endExclusive: number): Bars {
+  return {
+    dates: bars.dates.slice(0, endExclusive),
+    open: bars.open.slice(0, endExclusive),
+    high: bars.high.slice(0, endExclusive),
+    low: bars.low.slice(0, endExclusive),
+    close: bars.close.slice(0, endExclusive),
+    volume: bars.volume?.slice(0, endExclusive),
+  };
+}
+
+type ScoreBucket = {
+  scored: number;
+  right: number;
+  wrong: number;
+  flat: number;
+};
+
+type BuyScore = ScoreBucket & { retSum: number; retCount: number };
+
+function emptyBucket(): ScoreBucket {
+  return { scored: 0, right: 0, wrong: 0, flat: 0 };
+}
+
+function emptyBuyScore(): BuyScore {
+  return { scored: 0, right: 0, wrong: 0, flat: 0, retSum: 0, retCount: 0 };
+}
+
+function mergeBucket(a: ScoreBucket, b: ScoreBucket): ScoreBucket {
+  return {
+    scored: a.scored + b.scored,
+    right: a.right + b.right,
+    wrong: a.wrong + b.wrong,
+    flat: a.flat + b.flat,
+  };
+}
+
+function mergeBuyScore(a: BuyScore, b: BuyScore): BuyScore {
+  return {
+    ...mergeBucket(a, b),
+    retSum: a.retSum + b.retSum,
+    retCount: a.retCount + b.retCount,
+  };
+}
+
+function hitRateOf(b: ScoreBucket): number | null {
+  const decided = b.right + b.wrong;
+  return decided > 0 ? Math.round((b.right / decided) * 1000) / 10 : null;
+}
+
+type SegmentAcc = {
+  days: number;
+  buy5: BuyScore;
+  buy20: BuyScore;
+  avoid5: ScoreBucket;
+  avoid20: ScoreBucket;
+  bottom10: ScoreBucket;
+};
+
+function emptySegment(): SegmentAcc {
+  return {
+    days: 0,
+    buy5: emptyBuyScore(),
+    buy20: emptyBuyScore(),
+    avoid5: emptyBucket(),
+    avoid20: emptyBucket(),
+    bottom10: emptyBucket(),
+  };
+}
+
+function mergeSegment(a: SegmentAcc, b: SegmentAcc): SegmentAcc {
+  return {
+    days: a.days + b.days,
+    buy5: mergeBuyScore(a.buy5, b.buy5),
+    buy20: mergeBuyScore(a.buy20, b.buy20),
+    avoid5: mergeBucket(a.avoid5, b.avoid5),
+    avoid20: mergeBucket(a.avoid20, b.avoid20),
+    bottom10: mergeBucket(a.bottom10, b.bottom10),
+  };
+}
+
+/** Score one segment (a set of replay days of ONE ticker) against
+ *  that ticker's close series, per report §3.4. */
+function scoreSegment(days: ReplayDay[], closes: number[]): SegmentAcc {
+  const acc = emptySegment();
+  acc.days = days.length;
+  const fwdRet = (idx: number, horizon: number): number | null => {
+    const base = closes[idx];
+    const fwd = closes[idx + horizon];
+    if (base == null || fwd == null || !(base > 0)) return null;
+    return (fwd / base - 1) * 100;
+  };
+  for (const day of days) {
+    if (day.light === "buy" || day.light === "avoid") {
+      for (const horizon of [5, 20] as const) {
+        const ret = fwdRet(day.idx, horizon);
+        if (ret == null) continue;
+        const isBuy = day.light === "buy";
+        const bucket = isBuy
+          ? horizon === 5
+            ? acc.buy5
+            : acc.buy20
+          : horizon === 5
+            ? acc.avoid5
+            : acc.avoid20;
+        bucket.scored += 1;
+        if (ret === 0) bucket.flat += 1;
+        else if (isBuy ? ret > 0 : ret < 0) bucket.right += 1;
+        else bucket.wrong += 1;
+        if (isBuy) {
+          const bs = bucket as BuyScore;
+          bs.retSum += ret;
+          bs.retCount += 1;
+        }
+      }
+    } else if (day.light === "bottom_watch") {
+      const c0 = closes[day.idx];
+      if (c0 == null || !(c0 > 0)) continue;
+      let outcome: "right" | "wrong" | "pending" = "pending";
+      let windowFull = true;
+      for (let j = 1; j <= 10; j++) {
+        const c = closes[day.idx + j];
+        if (c == null) {
+          windowFull = false;
+          break;
+        }
+        if (c <= c0 * 0.95) {
+          outcome = "wrong";
+          break;
+        }
+        if (c >= c0 * 1.05) {
+          outcome = "right";
+          break;
+        }
+      }
+      if (outcome === "pending" && windowFull) outcome = "wrong";
+      if (outcome === "right") {
+        acc.bottom10.scored += 1;
+        acc.bottom10.right += 1;
+      } else if (outcome === "wrong") {
+        acc.bottom10.scored += 1;
+        acc.bottom10.wrong += 1;
+      }
+    }
+  }
+  return acc;
+}
+
+/** The light a variant threshold pair would have produced for one
+ *  replay day, derived from the base (v1) day's snapshot: the %b
+ *  cap and RSI cap feed only the buy group, so bottom_watch and
+ *  avoid carry over unchanged. */
+function variantLight(
+  day: ReplayDay,
+  pctbMax: number,
+  rsiMax: number,
+): ReplayDay["light"] {
+  const T = SIGNAL_LIGHT_THRESHOLDS;
+  if (day.bottomMatched) return "bottom_watch";
+  if (day.avoidMatched) return "avoid";
+  const buy =
+    day.buyAboveMa &&
+    day.buyTrendLeg &&
+    day.buyMacd &&
+    day.buyRet20 &&
+    day.rsi >= T.rsiBuyMin &&
+    day.rsi < rsiMax &&
+    day.pctB >= T.pctBBuyMin &&
+    day.pctB <= pctbMax;
+  return buy ? "buy" : "watch";
+}
+
+const replayBucketOut = z.object({
+  scored: z.number(),
+  right: z.number(),
+  wrong: z.number(),
+  flat: z.number(),
+  hitRate: z.number().nullable(),
+});
+
+const replayBuyOut = replayBucketOut.extend({
+  avgRet: z.number().nullable(),
+});
+
+const replaySegmentOut = z.object({
+  days: z.number(),
+  buy5: replayBuyOut,
+  buy20: replayBuyOut,
+  avoid5: replayBucketOut,
+  avoid20: replayBucketOut,
+  bottom10: replayBucketOut,
+});
+
+function bucketOut(b: ScoreBucket) {
+  return {
+    scored: b.scored,
+    right: b.right,
+    wrong: b.wrong,
+    flat: b.flat,
+    hitRate: hitRateOf(b),
+  };
+}
+
+function buyOut(b: BuyScore) {
+  return {
+    ...bucketOut(b),
+    avgRet:
+      b.retCount > 0 ? Math.round((b.retSum / b.retCount) * 100) / 100 : null,
+  };
+}
+
+function segmentOut(acc: SegmentAcc) {
+  return {
+    days: acc.days,
+    buy5: buyOut(acc.buy5),
+    buy20: buyOut(acc.buy20),
+    avoid5: bucketOut(acc.avoid5),
+    avoid20: bucketOut(acc.avoid20),
+    bottom10: bucketOut(acc.bottom10),
+  };
+}
+
+const replayStockOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  ok: z.boolean(),
+  message: z.string(),
+  barsUsed: z.number(),
+  firstDate: z.string().nullable(),
+  lastDate: z.string().nullable(),
+  latestLight: z
+    .enum(["buy", "watch", "avoid", "bottom_watch"])
+    .nullable(),
+  days: z.number(),
+  distBuy: z.number(),
+  distWatch: z.number(),
+  distAvoid: z.number(),
+  distBottom: z.number(),
+  flips: z.number(),
+  buyWatchFlips: z.number(),
+  pctbEdgeFlips: z.number(),
+  pctbEdgeDays: z.number(),
+  /** Consecutive-buy runs and their mean length in sessions —
+   *  gate criterion 4 （燈號不太吵） is judged on the totals. */
+  buyRuns: z.number(),
+  avgBuyRunDays: z.number().nullable(),
+  scores: replaySegmentOut,
+});
+
+const replayVariantOut = z.object({
+  pctbMax: z.number(),
+  rsiMax: z.number(),
+  isCurrent: z.boolean(),
+  isSelected: z.boolean(),
+  inHitRate: z.number().nullable(),
+  inScored: z.number(),
+  outHitRate: z.number().nullable(),
+  outScored: z.number(),
+});
+
+const signalReplayResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  asOf: z.string().nullable(),
+  stocksOk: z.number(),
+  stocksTotal: z.number(),
+  totals: z.object({
+    days: z.number(),
+    distBuy: z.number(),
+    distWatch: z.number(),
+    distAvoid: z.number(),
+    distBottom: z.number(),
+    flips: z.number(),
+    buyWatchFlips: z.number(),
+    pctbEdgeFlips: z.number(),
+    pctbEdgeDays: z.number(),
+    buyRuns: z.number(),
+    avgBuyRunDays: z.number().nullable(),
+    scores: replaySegmentOut,
+  }),
+  stocks: z.array(replayStockOut),
+  walkForward: z.object({
+    splitPct: z.number(),
+    inFrom: z.string().nullable(),
+    inTo: z.string().nullable(),
+    outFrom: z.string().nullable(),
+    outTo: z.string().nullable(),
+    inSample: replaySegmentOut,
+    outSample: replaySegmentOut,
+    variants: z.array(replayVariantOut),
+    gate: z.enum(["pass", "fail", "insufficient"]),
+    gateTitle: z.string(),
+    /** The four user-confirmed Phase 2 gate criteria (2026-12-10),
+     *  each with its actual numbers and its own pass/fail — ALL
+     *  four must pass to enter Phase 2. */
+    criteria: z.array(
+      z.object({
+        key: z.string(),
+        title: z.string(),
+        pass: z.boolean(),
+        detail: z.string(),
+      }),
+    ),
+    reasons: z.array(z.string()),
+    proposals: z.array(z.string()),
+  }),
+  thresholds: z.object({
+    pctbBuyMin: z.number(),
+    pctbBuyMax: z.number(),
+    rsiBuyMin: z.number(),
+    rsiBuyMax: z.number(),
+    pctbBottomMax: z.number(),
+  }),
+});
+
+type SignalReplayOut = z.infer<typeof signalReplayResponse>;
+
+type ReplayStockWork = {
+  stock: SignalReplayOut["stocks"][number];
+  days: ReplayDay[];
+  closes: number[];
+};
+
+/** One replay run's market binding: which pool, which bar source
+ *  and completed-session guard, and how the gate verdict is worded.
+ *  Phase 1b runs it for the US pool (gate → Phase 2); Phase 3 runs
+ *  the identical computation for the Taiwan watchlist pool (gate →
+ *  選股帳戶）. The scoring, walk-forward and criteria are shared —
+ *  only the pool, the feed and the verdict wording differ. */
+type SignalReplayConfig = {
+  stocks: Array<{ symbol: string; name: string }>;
+  fetchBars: (symbol: string) => Promise<UsYearBar[]>;
+  completed: (bars: UsYearBar[]) => { bars: UsYearBar[]; stale: boolean };
+  gatePassTitle: string;
+  gateFailTitle: string;
+  /** What passing unlocks ("Phase 2" / "選股帳戶"). */
+  gateTarget: string;
+  /** The account a pass would open ("模擬帳戶" / "選股帳戶"). */
+  gateAccount: string;
+};
+
+async function computeSignalReplay(
+  cfg: SignalReplayConfig,
+): Promise<SignalReplayOut> {
+  const T = SIGNAL_LIGHT_THRESHOLDS;
+  const works: ReplayStockWork[] = await Promise.all(
+    cfg.stocks.map(async (s) => {
+      const insufficientStock: SignalReplayOut["stocks"][number] = {
+        symbol: s.symbol,
+        name: s.name,
+        ok: false,
+        message: "資料不足：來源無回應或資料過舊，本檔不列入回放。",
+        barsUsed: 0,
+        firstDate: null,
+        lastDate: null,
+        latestLight: null,
+        days: 0,
+        distBuy: 0,
+        distWatch: 0,
+        distAvoid: 0,
+        distBottom: 0,
+        flips: 0,
+        buyWatchFlips: 0,
+        pctbEdgeFlips: 0,
+        pctbEdgeDays: 0,
+        buyRuns: 0,
+        avgBuyRunDays: null,
+        scores: segmentOut(emptySegment()),
+      };
+      let bars: UsYearBar[] = [];
+      try {
+        bars = await cfg.fetchBars(s.symbol);
+      } catch {
+        bars = [];
+      }
+      const { bars: usable, stale } = cfg.completed(bars);
+      if (stale || usable.length < T.minBars) {
+        return { stock: insufficientStock, days: [], closes: [] };
+      }
+      const allBars = barsFromRows(usable);
+      const closes = usable.map((b) => b.close);
+      const days: ReplayDay[] = [];
+      for (let i = T.minBars - 1; i < usable.length; i++) {
+        const res = computeSignalLight(sliceBarsPrefix(allBars, i + 1));
+        if (res.light === "insufficient" || !res.indicators) continue;
+        const ind = res.indicators;
+        const groupOf = (light: SignalLightKind) =>
+          res.groups.find((g) => g.light === light);
+        const buyGroup = groupOf("buy");
+        const cond = (key: string) =>
+          buyGroup?.conditions.find((c) => c.key === key)?.passed ?? false;
+        const bottomMatched = groupOf("bottom_watch")?.matched ?? false;
+        const avoidMatched = groupOf("avoid")?.matched ?? false;
+        const buyAboveMa = cond("buy_above_ma");
+        const buyTrendLeg = cond("buy_trend_leg");
+        const buyMacd = cond("buy_macd");
+        const buyRet20 = cond("buy_ret20");
+        const pctbEdge =
+          res.light === "watch" &&
+          !bottomMatched &&
+          !avoidMatched &&
+          buyAboveMa &&
+          buyTrendLeg &&
+          buyMacd &&
+          buyRet20 &&
+          ind.rsi >= T.rsiBuyMin &&
+          ind.rsi < T.rsiBuyMax &&
+          ind.pctB >= T.pctBBuyMin &&
+          ind.pctB > T.pctBBuyMax;
+        days.push({
+          idx: i,
+          date: usable[i]?.date ?? "",
+          light: res.light,
+          close: ind.close,
+          pctB: ind.pctB,
+          rsi: ind.rsi,
+          bottomMatched,
+          avoidMatched,
+          buyAboveMa,
+          buyTrendLeg,
+          buyMacd,
+          buyRet20,
+          pctbEdge,
+        });
+      }
+      if (days.length === 0) {
+        return { stock: insufficientStock, days: [], closes: [] };
+      }
+      let flips = 0;
+      let buyWatchFlips = 0;
+      let pctbEdgeFlips = 0;
+      let pctbEdgeDays = 0;
+      let buyRuns = 0;
+      const dist = { buy: 0, watch: 0, avoid: 0, bottom_watch: 0 };
+      for (let k = 0; k < days.length; k++) {
+        const day = days[k];
+        if (!day) continue;
+        dist[day.light] += 1;
+        if (day.pctbEdge) pctbEdgeDays += 1;
+        const prev = k > 0 ? days[k - 1] : undefined;
+        if (day.light === "buy" && prev?.light !== "buy") buyRuns += 1;
+        if (prev && prev.light !== day.light) {
+          flips += 1;
+          const pair = [prev.light, day.light].sort().join("/");
+          if (pair === "buy/watch") {
+            buyWatchFlips += 1;
+            if (prev.pctbEdge || day.pctbEdge) pctbEdgeFlips += 1;
+          }
+        }
+      }
+      const lastDay = days[days.length - 1];
+      const stock: SignalReplayOut["stocks"][number] = {
+        symbol: s.symbol,
+        name: s.name,
+        ok: true,
+        message: "",
+        barsUsed: usable.length,
+        firstDate: days[0]?.date ?? null,
+        lastDate: lastDay?.date ?? null,
+        latestLight: lastDay?.light ?? null,
+        days: days.length,
+        distBuy: dist.buy,
+        distWatch: dist.watch,
+        distAvoid: dist.avoid,
+        distBottom: dist.bottom_watch,
+        flips,
+        buyWatchFlips,
+        pctbEdgeFlips,
+        pctbEdgeDays,
+        buyRuns,
+        avgBuyRunDays:
+          buyRuns > 0 ? Math.round((dist.buy / buyRuns) * 100) / 100 : null,
+        scores: segmentOut(scoreSegment(days, closes)),
+      };
+      return { stock, days, closes };
+    }),
+  );
+
+  const okWorks = works.filter((w) => w.stock.ok);
+  const stocksOk = okWorks.length;
+  let totalsAcc = emptySegment();
+  const totalsDist = { buy: 0, watch: 0, avoid: 0, bottom: 0 };
+  let totalsFlips = 0;
+  let totalsBuyWatchFlips = 0;
+  let totalsPctbEdgeFlips = 0;
+  let totalsPctbEdgeDays = 0;
+  let totalsBuyRuns = 0;
+  let asOf: string | null = null;
+  for (const w of okWorks) {
+    totalsAcc = mergeSegment(totalsAcc, scoreSegment(w.days, w.closes));
+    totalsDist.buy += w.stock.distBuy;
+    totalsDist.watch += w.stock.distWatch;
+    totalsDist.avoid += w.stock.distAvoid;
+    totalsDist.bottom += w.stock.distBottom;
+    totalsFlips += w.stock.flips;
+    totalsBuyWatchFlips += w.stock.buyWatchFlips;
+    totalsPctbEdgeFlips += w.stock.pctbEdgeFlips;
+    totalsPctbEdgeDays += w.stock.pctbEdgeDays;
+    totalsBuyRuns += w.stock.buyRuns;
+    if (w.stock.lastDate && (asOf == null || w.stock.lastDate > asOf)) {
+      asOf = w.stock.lastDate;
+    }
+  }
+
+  // Walk-forward: per-ticker 60/40 split by signal date.
+  const SPLIT = 0.6;
+  let inAcc = emptySegment();
+  let outAcc = emptySegment();
+  let inFrom: string | null = null;
+  let inTo: string | null = null;
+  let outFrom: string | null = null;
+  let outTo: string | null = null;
+  type VariantWork = {
+    pctbMax: number;
+    rsiMax: number;
+    inBuy: BuyScore;
+    outBuy: BuyScore;
+  };
+  const variantGrid: Array<{ pctbMax: number; rsiMax: number }> = [];
+  for (const pctbMax of [1.0, 1.05, 1.1, 1.15]) {
+    for (const rsiMax of [70, 75, 80]) {
+      variantGrid.push({ pctbMax, rsiMax });
+    }
+  }
+  const variantWorks: VariantWork[] = variantGrid.map((v) => ({
+    ...v,
+    inBuy: emptyBuyScore(),
+    outBuy: emptyBuyScore(),
+  }));
+  for (const w of okWorks) {
+    const cut = Math.floor(w.days.length * SPLIT);
+    const inDays = w.days.slice(0, cut);
+    const outDays = w.days.slice(cut);
+    inAcc = mergeSegment(inAcc, scoreSegment(inDays, w.closes));
+    outAcc = mergeSegment(outAcc, scoreSegment(outDays, w.closes));
+    for (const d of inDays) {
+      if (inFrom == null || d.date < inFrom) inFrom = d.date;
+      if (inTo == null || d.date > inTo) inTo = d.date;
+    }
+    for (const d of outDays) {
+      if (outFrom == null || d.date < outFrom) outFrom = d.date;
+      if (outTo == null || d.date > outTo) outTo = d.date;
+    }
+    for (const vw of variantWorks) {
+      const relabel = (list: ReplayDay[]) =>
+        list.map((d) => ({ ...d, light: variantLight(d, vw.pctbMax, vw.rsiMax) }));
+      const inSeg = scoreSegment(relabel(inDays), w.closes);
+      const outSeg = scoreSegment(relabel(outDays), w.closes);
+      vw.inBuy = mergeBuyScore(vw.inBuy, mergeBuyScore(inSeg.buy5, inSeg.buy20));
+      vw.outBuy = mergeBuyScore(
+        vw.outBuy,
+        mergeBuyScore(outSeg.buy5, outSeg.buy20),
+      );
+    }
+  }
+
+  // In-sample selection: best combined buy hit rate (5d + 20d),
+  // needs >= 20 decided in-sample buy samples; ties break toward
+  // more samples, then toward the shipped v1 thresholds.
+  const isCurrentVariant = (v: { pctbMax: number; rsiMax: number }) =>
+    v.pctbMax === T.pctBBuyMax && v.rsiMax === T.rsiBuyMax;
+  let selected: VariantWork | null = null;
+  for (const vw of variantWorks) {
+    const decided = vw.inBuy.right + vw.inBuy.wrong;
+    if (decided < 20) continue;
+    if (!selected) {
+      selected = vw;
+      continue;
+    }
+    const selDecided = selected.inBuy.right + selected.inBuy.wrong;
+    const rate = hitRateOf(vw.inBuy) ?? -1;
+    const selRate = hitRateOf(selected.inBuy) ?? -1;
+    if (
+      rate > selRate ||
+      (rate === selRate && decided > selDecided) ||
+      (rate === selRate &&
+        decided === selDecided &&
+        isCurrentVariant(vw) &&
+        !isCurrentVariant(selected))
+    ) {
+      selected = vw;
+    }
+  }
+  const currentVariant =
+    variantWorks.find((v) => isCurrentVariant(v)) ?? null;
+
+  const variants: SignalReplayOut["walkForward"]["variants"] =
+    variantWorks.map((vw) => ({
+      pctbMax: vw.pctbMax,
+      rsiMax: vw.rsiMax,
+      isCurrent: isCurrentVariant(vw),
+      isSelected: selected === vw,
+      inHitRate: hitRateOf(vw.inBuy),
+      inScored: vw.inBuy.scored,
+      outHitRate: hitRateOf(vw.outBuy),
+      outScored: vw.outBuy.scored,
+    }));
+
+  // Phase 2 gate — the four criteria the user confirmed on
+  // 2026-12-10. ALL four must pass to enter Phase 2; each
+  // criterion is reported with its own actual numbers and its own
+  // pass/fail, and a failure names the failed criteria — never a
+  // bare pass/fail sentence.
+  //   1. 樣本夠: scored samples of buy / avoid / bottom_watch
+  //      each >= 10 (20-session horizon for buy/avoid, the
+  //      10-session rebound window for bottom_watch).
+  //   2. 命中率贏過亂猜: buy+avoid COMBINED hit rate > 50% at
+  //      both 5 and 20 sessions, and >= 55% at 20 sessions.
+  //   3. Walk-forward 樣本外沒崩: the out-of-sample combined
+  //      20-session hit rate is no more than 10pp below the
+  //      in-sample one, and still above 50%.
+  //   4. 燈號不太吵: the buy light's mean run length is >= 3
+  //      sessions, and bottom_watch's rebound hit rate is > 50%.
+  const fmtRate = (v: number | null) => (v == null ? "—" : `${v.toFixed(1)}%`);
+  const combinedRate = (a: ScoreBucket, b: ScoreBucket): number | null => {
+    const right = a.right + b.right;
+    const decided = right + a.wrong + b.wrong;
+    return decided > 0 ? Math.round((right / decided) * 1000) / 10 : null;
+  };
+  const reasons: string[] = [];
+  const proposals: string[] = [];
+  type Criterion = SignalReplayOut["walkForward"]["criteria"][number];
+  const criteria: Criterion[] = [];
+
+  const c1Pass =
+    totalsAcc.buy20.scored >= 10 &&
+    totalsAcc.avoid20.scored >= 10 &&
+    totalsAcc.bottom10.scored >= 10;
+  criteria.push({
+    key: "samples",
+    title: "一、樣本夠：買進、避開、抄底觀察每種燈號至少 10 次",
+    pass: c1Pass,
+    detail: `計分樣本：買進（20 日）${totalsAcc.buy20.scored} 筆、避開（20 日）${totalsAcc.avoid20.scored} 筆、抄底觀察（10 日）${totalsAcc.bottom10.scored} 筆；燈號出現次數：買進 ${totalsDist.buy} 日、避開 ${totalsDist.avoid} 日、抄底觀察 ${totalsDist.bottom} 日。三種皆 ≥ 10 筆才算過。`,
+  });
+
+  const comb5 = combinedRate(totalsAcc.buy5, totalsAcc.avoid5);
+  const comb20 = combinedRate(totalsAcc.buy20, totalsAcc.avoid20);
+  const c2Pass =
+    comb5 != null && comb20 != null && comb5 > 50 && comb20 > 50 && comb20 >= 55;
+  criteria.push({
+    key: "combined_hit",
+    title:
+      "二、命中率贏過亂猜：買進＋避開合計，5 日和 20 日都要高於 50%，20 日合計至少 55%",
+    pass: c2Pass,
+    detail: `合計命中率：5 日 ${fmtRate(comb5)}、20 日 ${fmtRate(comb20)}。分項：買進 5 日 ${fmtRate(hitRateOf(totalsAcc.buy5))}／20 日 ${fmtRate(hitRateOf(totalsAcc.buy20))}；避開 5 日 ${fmtRate(hitRateOf(totalsAcc.avoid5))}／20 日 ${fmtRate(hitRateOf(totalsAcc.avoid20))}。`,
+  });
+
+  const inComb20 = combinedRate(inAcc.buy20, inAcc.avoid20);
+  const outComb20 = combinedRate(outAcc.buy20, outAcc.avoid20);
+  const wfChange =
+    inComb20 != null && outComb20 != null
+      ? Math.round((outComb20 - inComb20) * 10) / 10
+      : null;
+  const c3Pass = wfChange != null && outComb20 != null && wfChange >= -10 && outComb20 > 50;
+  criteria.push({
+    key: "walk_forward",
+    title:
+      "三、Walk-forward 樣本外沒崩：後段合計命中率不比前段低超過 10 個百分點，而且仍高於 50%",
+    pass: c3Pass,
+    detail: `合計命中率（買進＋避開、20 日）：選參段 ${fmtRate(inComb20)} → 驗證段 ${fmtRate(outComb20)}（${wfChange == null ? "無法計算" : `${wfChange >= 0 ? "高" : "低"} ${Math.abs(wfChange).toFixed(1)} 個百分點`}）。`,
+  });
+
+  const avgBuyRun =
+    totalsBuyRuns > 0
+      ? Math.round((totalsDist.buy / totalsBuyRuns) * 100) / 100
+      : null;
+  const bottomRate = hitRateOf(totalsAcc.bottom10);
+  const c4Pass =
+    avgBuyRun != null && avgBuyRun >= 3 && bottomRate != null && bottomRate > 50;
+  criteria.push({
+    key: "stability",
+    title:
+      "四、燈號不太吵：買進燈號平均持續至少 3 個交易日；抄底觀察的反彈命中率高於 50%",
+    pass: c4Pass,
+    detail: `買進燈號共 ${totalsDist.buy} 日、分成 ${totalsBuyRuns} 段，平均每段持續 ${avgBuyRun == null ? "—" : avgBuyRun.toFixed(2)} 個交易日；抄底觀察 10 日反彈命中率 ${fmtRate(bottomRate)}（${totalsAcc.bottom10.right} 對／${totalsAcc.bottom10.wrong} 錯）。`,
+  });
+
+  let gate: SignalReplayOut["walkForward"]["gate"];
+  let gateTitle: string;
+  if (stocksOk === 0 || totalsAcc.days === 0) {
+    gate = "insufficient";
+    gateTitle = "資料不足，無法判定";
+    reasons.push(
+      "沒有任何一檔取得足夠且夠新的日線，四條準則無從計算——這不是未通過，是沒資料可判。",
+    );
+  } else if (criteria.every((c) => c.pass)) {
+    gate = "pass";
+    gateTitle = cfg.gatePassTitle;
+  } else {
+    gate = "fail";
+    gateTitle = cfg.gateFailTitle;
+    const shortNames: Record<string, string> = {
+      samples: "一、樣本夠",
+      combined_hit: "二、命中率贏過亂猜",
+      walk_forward: "三、樣本外沒崩",
+      stability: "四、燈號不太吵",
+    };
+    const failed = criteria
+      .filter((c) => !c.pass)
+      .map((c) => shortNames[c.key] ?? c.key);
+    reasons.push(
+      `未通過的準則：${failed.join("、")}。四條準則需全過才能進 ${cfg.gateTarget}；未過代表現行門檻的證據還不夠，先累積燈號歷史與評分、檢討規則，不宜直接上${cfg.gateAccount}。`,
+    );
+  }
+  if (selected && currentVariant && !isCurrentVariant(selected)) {
+    const selOutRate = hitRateOf(selected.outBuy);
+    const curOutRate = hitRateOf(currentVariant.outBuy);
+    if (
+      selOutRate != null &&
+      curOutRate != null &&
+      selOutRate > curOutRate + 3 &&
+      selected.outBuy.right + selected.outBuy.wrong >= 30
+    ) {
+      proposals.push(
+        `提案（不自動修改）：選參段最佳組合 %b 上限 ${selected.pctbMax.toFixed(2)}／RSI 上限 ${selected.rsiMax} 在驗證段的買進綜合命中率 ${fmtRate(selOutRate)}，高於現行門檻（%b ${T.pctBBuyMax.toFixed(2)}／RSI ${T.rsiBuyMax}）的 ${fmtRate(curOutRate)}。這是單次回放的證據，是否調整門檻需再累積樣本並由你決定；本次未更動 SIGNAL_LIGHT_THRESHOLDS。`,
+      );
+    } else {
+      reasons.push(
+        `選參段最佳組合（%b 上限 ${selected.pctbMax.toFixed(2)}／RSI 上限 ${selected.rsiMax}）在驗證段買進綜合命中率 ${fmtRate(selOutRate)}，未勝出現行門檻的 ${fmtRate(curOutRate)}——樣本內選參沒有外推效力，這是不要憑回放手調門檻的直接證據。`,
+      );
+    }
+  } else if (selected && isCurrentVariant(selected)) {
+    reasons.push(
+      "選參段在 12 組候選門檻中選出的最佳組合就是現行 v1 門檻本身，樣本內沒有證據顯示門檻設錯方向。",
+    );
+  }
+
+  return {
+    ok: stocksOk > 0,
+    message:
+      stocksOk > 0
+        ? `燈號歷史回放完成：${stocksOk}／${cfg.stocks.length} 檔、共 ${totalsAcc.days} 個燈號日（${works.find((w) => w.stock.ok)?.stock.firstDate ?? ""} – ${asOf ?? ""}）。`
+        : `燈號回放無法進行：${cfg.stocks.length} 檔全數資料不足。`,
+    asOf,
+    stocksOk,
+    stocksTotal: cfg.stocks.length,
+    totals: {
+      days: totalsAcc.days,
+      distBuy: totalsDist.buy,
+      distWatch: totalsDist.watch,
+      distAvoid: totalsDist.avoid,
+      distBottom: totalsDist.bottom,
+      flips: totalsFlips,
+      buyWatchFlips: totalsBuyWatchFlips,
+      pctbEdgeFlips: totalsPctbEdgeFlips,
+      pctbEdgeDays: totalsPctbEdgeDays,
+      buyRuns: totalsBuyRuns,
+      avgBuyRunDays: avgBuyRun,
+      scores: segmentOut(totalsAcc),
+    },
+    stocks: works.map((w) => w.stock),
+    walkForward: {
+      splitPct: 60,
+      inFrom,
+      inTo,
+      outFrom,
+      outTo,
+      inSample: segmentOut(inAcc),
+      outSample: segmentOut(outAcc),
+      variants,
+      gate,
+      gateTitle,
+      criteria,
+      reasons,
+      proposals,
+    },
+    thresholds: {
+      pctbBuyMin: T.pctBBuyMin,
+      pctbBuyMax: T.pctBBuyMax,
+      rsiBuyMin: T.rsiBuyMin,
+      rsiBuyMax: T.rsiBuyMax,
+      pctbBottomMax: T.pctBBottomMax,
+    },
+  };
+}
+
+const US_REPLAY_CONFIG: SignalReplayConfig = {
+  stocks: US_WATCH_STOCKS,
+  fetchBars: fetchUsYearBars,
+  completed: completedUsBars,
+  gatePassTitle: "四條全過：可進 Phase 2（模擬帳戶）",
+  gateFailTitle: "未通過：不進 Phase 2",
+  gateTarget: "Phase 2",
+  gateAccount: "模擬帳戶",
+};
+
+let signalReplayCache: { at: number; value: SignalReplayOut } | null = null;
+
+async function buildSignalReplay(): Promise<SignalReplayOut> {
+  if (
+    signalReplayCache &&
+    Date.now() - signalReplayCache.at < INTL_CACHE_MS
+  ) {
+    return signalReplayCache.value;
+  }
+  const value = await computeSignalReplay(US_REPLAY_CONFIG);
+  if (value.ok) signalReplayCache = { at: Date.now(), value };
   return value;
 }
 
@@ -16114,6 +16979,63 @@ export const Actions = {
         written,
         storedRows,
       };
+    },
+  }),
+
+  runSignalLightReplay: defineAction({
+    description:
+      "Phase 1b validation of the US signal-light rules (computeSignalLight v1): replays the light day by day over Yahoo Finance 1-year daily bars for the 13 US watchlist tickers (prefix recomputation, no look-ahead) and scores it per research report §3.4 — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch is never scored. Returns per-ticker and total hit rates with sample counts, light distribution, flip counts (including flips attributable solely to the %b 1.05 cap — watch days where every other buy condition passed), buy signals' average forward returns, and a 60/40 walk-forward: a small pre-declared grid of %b-cap / RSI-cap variants is selected on the in-sample segment and compared untouched against the shipped thresholds out-of-sample, ending in a Phase 2 gate verdict judged by the four user-confirmed criteria (each scored light type has >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each is reported with its actual numbers and its own pass/fail — plus proposal-only threshold notes. The shipped SIGNAL_LIGHT_THRESHOLDS are never modified by this action. Tickers whose feed is missing or stale (newest completed bar over 6 days behind the New York date) report 資料不足 and are excluded from every aggregate. Read-only; cached 10 minutes like the other US reads.",
+    request: z.object({}),
+    response: signalReplayResponse,
+    async handler(): Promise<SignalReplayOut> {
+      try {
+        return await buildSignalReplay();
+      } catch {
+        return {
+          ok: false,
+          message: "燈號回放暫時無法執行，請稍後再試。",
+          asOf: null,
+          stocksOk: 0,
+          stocksTotal: US_WATCH_STOCKS.length,
+          totals: {
+            days: 0,
+            distBuy: 0,
+            distWatch: 0,
+            distAvoid: 0,
+            distBottom: 0,
+            flips: 0,
+            buyWatchFlips: 0,
+            pctbEdgeFlips: 0,
+            pctbEdgeDays: 0,
+            buyRuns: 0,
+            avgBuyRunDays: null,
+            scores: segmentOut(emptySegment()),
+          },
+          stocks: [],
+          walkForward: {
+            splitPct: 60,
+            inFrom: null,
+            inTo: null,
+            outFrom: null,
+            outTo: null,
+            inSample: segmentOut(emptySegment()),
+            outSample: segmentOut(emptySegment()),
+            variants: [],
+            gate: "insufficient",
+            gateTitle: "資料不足，無法判定",
+            criteria: [],
+            reasons: ["回放執行失敗，沒有可用的結果。"],
+            proposals: [],
+          },
+          thresholds: {
+            pctbBuyMin: SIGNAL_LIGHT_THRESHOLDS.pctBBuyMin,
+            pctbBuyMax: SIGNAL_LIGHT_THRESHOLDS.pctBBuyMax,
+            rsiBuyMin: SIGNAL_LIGHT_THRESHOLDS.rsiBuyMin,
+            rsiBuyMax: SIGNAL_LIGHT_THRESHOLDS.rsiBuyMax,
+            pctbBottomMax: SIGNAL_LIGHT_THRESHOLDS.pctBBottomMax,
+          },
+        };
+      }
     },
   }),
 
