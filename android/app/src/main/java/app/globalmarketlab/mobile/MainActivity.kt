@@ -24,6 +24,7 @@ import java.time.LocalDate
 import java.time.DayOfWeek
 import java.time.YearMonth
 import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
@@ -71,6 +72,7 @@ class MainActivity : Activity() {
     private var calendarPersonal = false
     private var calendarLimit = 30
     private var scoreMethod = 0
+    private var todayMethod = 0
     private var busy = false
     private val accounts = listOf("帳號一", "帳號二")
 
@@ -95,6 +97,7 @@ class MainActivity : Activity() {
         calendarPersonal = savedInstanceState?.getBoolean("calendarPersonal") ?: false
         calendarLimit = savedInstanceState?.getInt("calendarLimit") ?: 30
         scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
+        todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
         certificateAddress = savedInstanceState?.getString("certificateAddress")
         root = column().apply { setBackgroundColor(baseColor) }
         setContentView(root)
@@ -147,6 +150,7 @@ class MainActivity : Activity() {
         outState.putBoolean("calendarPersonal", calendarPersonal)
         outState.putInt("calendarLimit", calendarLimit)
         outState.putInt("scoreMethod", scoreMethod)
+        outState.putInt("todayMethod", todayMethod)
         outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)
     }
@@ -293,11 +297,30 @@ class MainActivity : Activity() {
     }
 
     private fun todayForecast() {
+        // 今日頁的大盤預測切換：方法一、三、四、五、七都是次日預測（共用
+        // >=55% / <=45% 規則）。方法二・口訣是當日情境對照、方法六・週期望值是
+        // 週頻率，故不列入切換。HHT 鎖定紀錄由本機排程寫入 forecast_locks。
+        val methods = listOf(
+            ForecastMethod.GP, ForecastMethod.TECH, ForecastMethod.ARIMA,
+            ForecastMethod.LSTM, ForecastMethod.HHT,
+        )
+        val selected = methods[todayMethod]
         val latest = store.forecasts().asSequence()
-            .filter { it.method == ForecastMethod.GP && it.target >= taipeiToday() }
+            .filter { it.method == selected && it.target >= taipeiToday() }
             .sortedWith(compareBy<ForecastLock> { it.target }.thenByDescending { it.stage.ordinal })
             .firstOrNull()
         card("大盤預測 · 下一個交易日") {
+            val selector = chooser(methods.map { it.title }).apply { setSelection(todayMethod) }
+            addView(selector, LinearLayout.LayoutParams(-1, dp(54)))
+            selector.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (!busy && position != todayMethod) {
+                        todayMethod = position
+                        render()
+                    }
+                }
+            }
             if (latest != null) {
                 val call = ForecastEngine.call(latest.probability)
                 addView(label("${call.label} · 上漲機率 ${fmt(latest.probability)}%", 24,
@@ -305,9 +328,18 @@ class MainActivity : Activity() {
                 addView(label("${latest.stage.title}鎖定 · 目標日 ${latest.target}", 14, muted))
                 addView(label("基準收盤 ${latest.asOf} · ${latest.recordedAt.toLocalTime().toString().take(5)} 寫入", 13, muted))
             } else {
-                addView(label("方法一目前沒有已鎖定的次日預測。", 15, muted))
+                addView(label("${selected.title}目前沒有已鎖定的次日預測。", 15, muted))
             }
-            addView(control("查看成績") { scoreMethod = 0; open(Page.SCORES) })
+            // 成績頁的選單索引：0 方法一、1 方法二、2 方法三、3 方法四、4 方法五、
+            // 5 方法六、6 方法七。
+            val scoreIndex = when (selected) {
+                ForecastMethod.GP -> 0
+                ForecastMethod.TECH -> 2
+                ForecastMethod.ARIMA -> 3
+                ForecastMethod.LSTM -> 4
+                ForecastMethod.HHT -> 6
+            }
+            addView(control("查看成績") { scoreMethod = scoreIndex; open(Page.SCORES) })
         }
     }
 
@@ -411,9 +443,58 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 方法六個股週預測：用該檔自己的收盤價歷史算下週方向，與大盤方法六同一套
+     *  邏輯（60／120 交易日兩個窗口的平均週漲幅，持平帶 ±0.3%）。日線少於 130 個
+     *  交易日或任一窗口期望值算不出來時回傳 null，由呼叫端決定要不要顯示。 */
+    private fun weeklyCallText(code: String): String? {
+        val bars = store.stockBars(code)
+        if (bars.size < 130) return null
+        val summary = WeeklyExpectation.summarize(bars) ?: return null
+        val parts = summary.scores.mapNotNull { score ->
+            val expected = score.expectedPct ?: return@mapNotNull null
+            "${WeeklyExpectation.call(expected).label} ${pct(expected)}（${score.sessions}日）"
+        }
+        return if (parts.isEmpty()) null else "下週 " + parts.joinToString("・")
+    }
+
+    /** 下載個股日線（上市股用證交所 STOCK_DAY 逐月回補；上櫃股暫不支援）。
+     *  已存的月份會跳過，所以重跑只補當月與缺口。回傳一句狀態訊息。 */
+    private fun downloadStockBars(codes: List<String>): String {
+        val distinct = codes.distinct()
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val futures = distinct.map { code ->
+                pool.submit(Callable {
+                    val market = store.quote(code)?.market ?: StockMarket.LISTED
+                    if (market != StockMarket.LISTED) return@Callable "skip"
+                    StockHistory.loadListed(store, code)
+                    "ok"
+                })
+            }
+            var done = 0
+            var skipped = 0
+            for (future in futures) {
+                when (runCatching { future.get() }.getOrNull()) {
+                    "ok" -> done++
+                    "skip" -> skipped++
+                    else -> Unit
+                }
+            }
+            return "已下載 $done 檔個股日線" +
+                if (skipped > 0) "（$skipped 檔上櫃暫不支援）" else "。"
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     private fun holdings() {
         heading("我的持有總覽")
         action("更新收盤行情") { refreshHoldingQuotes(force = true) }
+        action("下載個股週預測日線") {
+            runTask("正在下載持股日線…") {
+                downloadStockBars(store.holdings().map { it.code })
+            }
+        }
         action("記錄買進／賣出") { recordStockTrade() }
         action("股息入帳紀錄") { open(Page.DIVIDENDS) }
         val positions = store.holdings()
@@ -447,9 +528,11 @@ class MainActivity : Activity() {
                         val stockGain = holding.shares * quote.close - holding.totalCost
                         "$position\n${quote.date} · 損益 ${signedWhole(stockGain)}"
                     }
+                    val weekly = weeklyCallText(holding.code)
+                    val fullDetail = if (weekly == null) detail else "$detail\n$weekly"
                     stockRow(this, WatchSymbol(holding.code, holding.name), quote?.let { fmt(it.close) } ?: "—",
                         quote?.changePct?.let(::pct), trendColor(quote?.changePct),
-                        detail,
+                        fullDetail,
                         trailing = control("編輯") { editHolding(holding) },
                     )
                 }
@@ -515,6 +598,11 @@ class MainActivity : Activity() {
     private fun watchlist() {
         heading("觀察名單")
         action("搜尋並新增觀察股") { searchStock(addToWatch = true) }
+        action("下載個股週預測日線") {
+            runTask("正在下載觀察股日線…") {
+                downloadStockBars(store.watchlist().map { it.code })
+            }
+        }
         val watched = store.watchlist()
         if (watched.isEmpty()) {
             card("尚無觀察股") { addView(label("下載行情後，可用上市及上櫃股票代號或名稱搜尋。", 15, muted)) }
@@ -523,8 +611,11 @@ class MainActivity : Activity() {
         card("觀察股 · ${watched.size} 檔") {
             watched.forEach { symbol ->
                 val quote = store.quote(symbol.code)
+                val weekly = weeklyCallText(symbol.code)
+                val detail = quote?.let { "${it.market.label} · ${it.date}" }
+                val fullDetail = if (weekly == null) detail else if (detail == null) weekly else "$detail\n$weekly"
                 stockRow(this, symbol, quote?.let { fmt(it.close) } ?: "—", quote?.changePct?.let(::pct),
-                    trendColor(quote?.changePct), quote?.let { "${it.market.label} · ${it.date}" })
+                    trendColor(quote?.changePct), fullDetail)
             }
         }
     }

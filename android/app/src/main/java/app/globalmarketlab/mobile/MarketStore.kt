@@ -11,7 +11,7 @@ import java.time.LocalDateTime
 import java.time.YearMonth
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 8) {
+    SQLiteOpenHelper(context, name, null, 9) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -25,6 +25,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createTradeTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
+        db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
     }
 
     private fun createPaperSettings(db: SQLiteDatabase) {
@@ -120,6 +121,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
                 }
             }
         }
+        if (oldVersion < 9) {
+            db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
+        }
     }
 
     fun putBars(bars: List<Bar>) = transaction { db ->
@@ -147,6 +151,36 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         else "SELECT 1 FROM index_bars WHERE day>=? AND day<? LIMIT 1",
         arrayOf(month.atDay(1).toString(), month.plusMonths(1).atDay(1).toString()),
     ).use { it.moveToFirst() }
+
+    /** Per-stock daily closes for the 方法六個股週預測. Only the close is kept;
+     *  weekly expectation needs closes only. Months are stored independently so a
+     *  later download only fetches months that are still missing. */
+    fun putStockBars(code: String, bars: List<Pair<LocalDate, Double>>): Int = transaction { db ->
+        var stored = 0
+        for ((day, close) in bars) {
+            db.execSQL("INSERT OR REPLACE INTO stock_bars VALUES (?,?,?)",
+                arrayOf<Any>(code, day.toString(), close))
+            stored++
+        }
+        stored
+    }
+
+    fun stockBars(code: String): List<Bar> = readableDatabase.rawQuery(
+        "SELECT day, close FROM stock_bars WHERE code=? ORDER BY day", arrayOf(code),
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(Bar(LocalDate.parse(cursor.getString(0)),
+                cursor.getDouble(1), cursor.getDouble(1)))
+        }
+    }
+
+    /** Months (YYYYMM) that already have at least one stored close for this code. */
+    fun stockBarMonths(code: String): Set<Int> = readableDatabase.rawQuery(
+        "SELECT DISTINCT CAST(substr(day,1,4) AS INTEGER)*100+CAST(substr(day,6,2) AS INTEGER) FROM stock_bars WHERE code=?",
+        arrayOf(code),
+    ).use { cursor ->
+        buildSet { while (cursor.moveToNext()) add(cursor.getInt(0)) }
+    }
 
     fun putQuotes(quotes: List<Quote>) = transaction { db ->
         quotes.forEach { quote ->
