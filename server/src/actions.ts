@@ -4626,6 +4626,46 @@ const weeklyExpectationResponse = z.object({
   locks: z.array(weeklyLockOut),
 });
 
+// --- 方法六・個股週期望值 (per-stock weekly expectation, added 2026-12-09) ---
+// Same rule as the index-level 方法六， applied to one stock's own
+// close history: build weekly bars from its daily closes, average
+// the weekly changes over the two trailing windows (60 / 120
+// sessions by default, from the method-6 parameters) and call the
+// next week up/down/flat under the same ±0.3% flat band. Read-only
+// trial — no locks, no grading; a window with fewer than 4 weekly
+// changes (or a series too short to cover the window) returns null
+// and the page shows 資料不足. Listed stocks use the TWSE STOCK_DAY
+// monthly reports (~7 months); the three OTC bond ETFs use the
+// shared 66-session full-market history, so their 120-session window
+// is honestly unavailable (null) until a longer OTC series exists.
+
+const stockWeeklyWindowOut = z.object({
+  windowDays: z.number(),
+  label: z.string(),
+  weeksUsed: z.number(),
+  expectedPct: z.number().nullable(),
+  direction: z.enum(["up", "down", "flat"]).nullable(),
+});
+
+const stockWeeklyExpectationsResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  asOf: z.string().nullable(),
+  flatBand: z.number(),
+  stocks: z.array(
+    z.object({
+      code: z.string(),
+      windows: z.array(stockWeeklyWindowOut),
+    }),
+  ),
+});
+
+let stockWeeklyCache: {
+  key: string;
+  at: number;
+  value: z.infer<typeof stockWeeklyExpectationsResponse>;
+} | null = null;
+
 const lockWeeklyResponse = z.object({
   ok: z.boolean(),
   message: z.string(),
@@ -16561,6 +16601,128 @@ export const Actions = {
         windows: comp.windows,
         locks,
       };
+    },
+  }),
+
+  getStockWeeklyExpectations: defineAction({
+    description:
+      "Returns 方法六・週期望值預測 for individual stocks: for each requested code, the mean weekly change of that stock's own close history over the method-6 trailing windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default, from the method-6 parameters) as the expected change for next week, with the up/down/flat call under the same ±0.3% flat band. Listed stocks use TWSE STOCK_DAY monthly reports (~7 months); the three OTC bond ETFs (00679B / 00687B / 00937B) use the shared 66-session full-market history, so their 120-session window is honestly null. Read-only trial — no locks, no grading, no writes. A window with too few weekly changes returns null (the page shows 資料不足）. Computed live and cached 30 minutes per latest session, parameter set and code set.",
+    request: z.object({ codes: z.array(z.string()).min(1).max(64) }),
+    response: stockWeeklyExpectationsResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof stockWeeklyExpectationsResponse>> {
+      const allParams = await loadMethodParams(ctx);
+      const wp = allParams.weekly;
+      const band = wp?.flatBand ?? FLAT_BAND;
+      const windowDaysList = [...new Set([wp?.windowA ?? 60, wp?.windowB ?? 120])].sort(
+        (a, b) => a - b,
+      );
+      const codes = [
+        ...new Set(args.codes.map((c) => c.trim().toUpperCase()).filter(Boolean)),
+      ];
+      // Latest session date (only the month matters for the STOCK_DAY
+      // fetch range; the market snapshot is the freshest cheap source).
+      const market = await loadMarket(ctx).catch(() => null);
+      const latestIso = market?.tradeDate ?? toIsoLocal(new Date());
+      const cacheKey = `${latestIso}|${paramsFingerprint(wp ?? {})}|${codes.join(",")}`;
+      if (
+        stockWeeklyCache &&
+        stockWeeklyCache.key === cacheKey &&
+        Date.now() - stockWeeklyCache.at < 30 * 60 * 1000
+      ) {
+        return stockWeeklyCache.value;
+      }
+      const toDays = (bars: Array<{ date: string; close: number }>): IndexDay[] =>
+        bars
+          .filter((b) => b.close > 0)
+          .sort((a, b) => a.date.localeCompare(b.date))
+          .map((b) => ({ date: b.date, close: b.close, changePct: 0, valueYi: null }));
+      const windowsFor = (days: IndexDay[]) => {
+        const weeks = buildWeeks(days);
+        const lastIndex = days.length - 1;
+        return windowDaysList.map((windowDays) => {
+          const e = days.length > 0 ? weeklyExpectation(weeks, lastIndex, windowDays) : null;
+          return {
+            windowDays,
+            label: weeklyWindowLabel(windowDays),
+            weeksUsed: e?.weeksUsed ?? 0,
+            expectedPct: e?.expectedPct ?? null,
+            direction: e ? bandClass(e.expectedPct, band) : null,
+          };
+        });
+      };
+      // OTC bond ETFs: closes from the shared 66-session full-market
+      // history (same source the focus page falls back to).
+      const otcDays = new Map<string, IndexDay[]>();
+      const otcCodes = codes.filter((c) => OTC_SYMBOLS.has(c));
+      if (otcCodes.length > 0) {
+        try {
+          const sessions = await buildHistory(latestIso);
+          const aligned = alignSeries(sessions);
+          for (const code of otcCodes) {
+            const entry = aligned.get(`otc:${code}`);
+            const list: Array<{ date: string; close: number }> = [];
+            entry?.pts.forEach((pt, i) => {
+              const s = sessions[i];
+              if (pt && s && pt.close > 0) list.push({ date: s.date, close: pt.close });
+            });
+            otcDays.set(code, toDays(list));
+          }
+        } catch {
+          // leave empty -> windows come back null (資料不足)
+        }
+      }
+      // Listed stocks: STOCK_DAY bars in chunks of 6 (the 7 monthly
+      // reports per stock are already fetched in parallel inside
+      // fetchListedFocusBars and cached 30 min per symbol+month).
+      const listedDays = new Map<string, IndexDay[]>();
+      const listedCodes = codes.filter((c) => !OTC_SYMBOLS.has(c));
+      for (let i = 0; i < listedCodes.length; i += 6) {
+        const chunk = listedCodes.slice(i, i + 6);
+        const settled = await Promise.all(
+          chunk.map(async (code) => {
+            try {
+              const bars = await fetchListedFocusBars(code, latestIso);
+              return {
+                code,
+                days: toDays(bars.map((b) => ({ date: b.date, close: b.close }))),
+              };
+            } catch {
+              return { code, days: [] as IndexDay[] };
+            }
+          }),
+        );
+        for (const r of settled) listedDays.set(r.code, r.days);
+      }
+      const stocks = codes.map((code) => ({
+        code,
+        windows: windowsFor(
+          OTC_SYMBOLS.has(code)
+            ? (otcDays.get(code) ?? [])
+            : (listedDays.get(code) ?? []),
+        ),
+      }));
+      // asOf is the newest close date actually present across the
+      // returned series (not just the snapshot's trade date).
+      let newest = "";
+      for (const code of codes) {
+        const days = OTC_SYMBOLS.has(code)
+          ? otcDays.get(code)
+          : listedDays.get(code);
+        const last = days && days.length > 0 ? (days[days.length - 1]?.date ?? "") : "";
+        if (last > newest) newest = last;
+      }
+      const value: z.infer<typeof stockWeeklyExpectationsResponse> = {
+        ok: true,
+        message: "個股週期望值試算完成",
+        asOf: newest || null,
+        flatBand: band,
+        stocks,
+      };
+      stockWeeklyCache = { key: cacheKey, at: Date.now(), value };
+      return value;
     },
   }),
 

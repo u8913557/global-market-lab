@@ -34,6 +34,7 @@ import {
 HoldingsTable,
 INTL_STATUS_LABEL,
 InfoTip,
+WeeklyExpectCell,
 XRow,
 arrow,
 chgCls,
@@ -43,10 +44,36 @@ fmtPrice,
 fmtSigned,
 isTwMarketOpen,
 } from "./shared";
+import type { WeeklyWindowView } from "./shared";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Quote = Ledger["quotes"][number];
 type RealTrade = ApiResponse<typeof api, "getRealTrades">["trades"][number];
+
+// 方法六・個股週期望值 (per-stock weekly expectation): one shared
+// query per code set, cached by the sorted codes. The server
+// computes each stock's own weekly expectation from its close
+// history (same rule as the index-level 方法六）; the page only
+// renders it. A missing entry (not loaded yet, or the code was not
+// requested) renders as —; a window with too few weekly changes
+// renders as 資料不足 inside the cell.
+function useStockWeekly(codes: string[]) {
+  const key = useMemo(() => [...new Set(codes)].sort().join(","), [codes]);
+  const q = useQuery({
+    queryKey: ["stock-weekly", key],
+    queryFn: () =>
+      api.getStockWeeklyExpectations({ codes: [...new Set(codes)] }),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    enabled: codes.length > 0,
+  });
+  const byCode = useMemo(() => {
+    const m = new Map<string, WeeklyWindowView[]>();
+    for (const s of q.data?.stocks ?? []) m.set(s.code, s.windows);
+    return m;
+  }, [q.data]);
+  return { byCode, isError: q.isError };
+}
 type SyncedHolding = {
   account: string; code: string; name: string; shares: number; averageCost: number;
   revision: string; checkpoint: boolean; buyFeeCents: number;
@@ -692,6 +719,17 @@ export function HoldingsPage({
       : null;
   const account2TotalShares = account2Holdings.reduce((s, h) => s + h.shares, 0);
 
+  // 方法六・個股週期望值：兩帳戶持股各用自己的收盤價歷史算下週
+  // 方向（3個月／6個月窗口，±0.3% 持平帶；即時試算）。同一檔在
+  // 兩帳戶方向相同（只看股價歷史），但兩表各顯示各的。
+  const weeklyCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const h of holdings) set.add(h.code);
+    for (const h of account2Holdings) set.add(h.code);
+    return [...set].sort();
+  }, [holdings, account2Holdings]);
+  const weekly = useStockWeekly(weeklyCodes);
+
   async function publishOpeningPositions() {
     const rows = [
       ...holdings.filter(row => row.code in REAL_HOLDINGS_1)
@@ -791,6 +829,9 @@ export function HoldingsPage({
           <span className="mode-badge real">持有・券商部位</span>
           <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
         </h2>
+        <p className="sub">
+          下週預測為方法六週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
+        </p>
         <h3 style={{ marginTop: 12 }}>
           帳號一・{holdings.length} 檔
         </h3>
@@ -862,6 +903,7 @@ export function HoldingsPage({
           mode="real"
           onPick={onGoFocus}
           priceLabel={live ? "最新價" : "收盤價"}
+          showWeekly
           rows={visibleHoldings.map((h) => ({
             code: h.code,
             name: h.name,
@@ -880,6 +922,7 @@ export function HoldingsPage({
                 ? `${h.quoteDate.slice(5).replace("-", "/")} ${h.quoteTime.slice(0, 5)}・上一筆`
                 : null,
             chg: h.chg,
+            weekly: weekly.byCode.get(h.code),
             mv: h.mv,
             pnl: h.pnl,
             pnlPct: h.pnlPct,
@@ -897,6 +940,7 @@ export function HoldingsPage({
                 <td className="r hide-m">—</td>
                 <td className="r">—</td>
                 <td className="r hide-m">—</td>
+                <td className="r">—</td>
                 <td className="r num">
                   {totalMV != null ? fmtInt(totalMV) : "—"}
                 </td>
@@ -963,6 +1007,7 @@ export function HoldingsPage({
             mode="real"
             onPick={onGoFocus}
             priceLabel={live ? "最新價" : "收盤價"}
+            showWeekly
             rows={visibleAccount2Holdings.map((h) => ({
               code: h.code,
               name: h.name,
@@ -978,6 +1023,7 @@ export function HoldingsPage({
                   ? `${h.quoteDate.slice(5).replace("-", "/")} ${h.quoteTime.slice(0, 5)}・上一筆`
                   : null,
               chg: h.chg,
+              weekly: weekly.byCode.get(h.code),
               mv: h.mv,
               pnl: h.pnl,
               pnlPct: h.pnlPct,
@@ -995,6 +1041,7 @@ export function HoldingsPage({
                   <td className="r hide-m">—</td>
                   <td className="r">—</td>
                   <td className="r hide-m">—</td>
+                  <td className="r">—</td>
                   <td className="r num">
                     {account2TotalMV != null ? fmtInt(account2TotalMV) : "—"}
                   </td>
@@ -1008,6 +1055,11 @@ export function HoldingsPage({
           <p className="sub" style={{ marginTop: 8 }}>
             此合計為帳號二小計，未併入上方帳號一的總市值與未實現損益。
           </p>
+          {weekly.isError ? (
+            <p className="sub" style={{ marginTop: 8 }}>
+              下週預測暫時無法取得，稍後會自動再試。
+            </p>
+          ) : null}
         </div>
       </section>
 
@@ -1101,6 +1153,11 @@ export function WatchlistPage({
     };
   });
 
+  // 方法六・個股週期望值：32 檔觀察股各用自己的收盤價歷史
+  // 算下週方向（3個月／6個月窗口，±0.3% 持平帶；即時試算）。
+  const weeklyCodes = useMemo(() => WATCHLIST.map((w) => w.code), []);
+  const weekly = useStockWeekly(weeklyCodes);
+
   // Same sorting control as the 持股 tables: default watchlist
   // order, or by daily change high→low / low→high.
   const [sort, setSort] = useState<"default" | "desc" | "asc">("default");
@@ -1166,7 +1223,7 @@ export function WatchlistPage({
             <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
           </h2>
           <p className="sub">
-            研究清單・最新價與漲跌幅隨即時行情更新・點股票前往專注頁
+            研究清單・最新價與漲跌幅隨即時行情更新・點股票前往專注頁・下週預測為方法六週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
           </p>
           <div
             className="seg segwrap compact"
@@ -1198,6 +1255,7 @@ export function WatchlistPage({
                 <th className="r">{live ? "最新價" : "收盤價"}</th>
                 <th className="r">漲跌幅</th>
                 <th className="r">狀態</th>
+                <th className="r">下週預測</th>
               </tr>
             </thead>
             <tbody>
@@ -1239,10 +1297,18 @@ export function WatchlistPage({
                       <span className="tag mid">觀察</span>
                     )}
                   </td>
+                  <td className="r">
+                    <WeeklyExpectCell windows={weekly.byCode.get(r.code)} />
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {weekly.isError ? (
+            <p className="sub" style={{ marginTop: 8 }}>
+              下週預測暫時無法取得，稍後會自動再試。
+            </p>
+          ) : null}
         </section>
 
         {/* US watchlist (added 2026-12-08): 11 US-listed names,

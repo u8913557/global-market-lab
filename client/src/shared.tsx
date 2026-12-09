@@ -384,7 +384,61 @@ export type HoldingRow = {
   mv: number | null;
   pnl: number | null;
   pnlPct: number | null;
+  /** 方法六・個股週期望值 (per-stock weekly expectation): one entry
+   *  per trailing window, in the same order as the server returns
+   *  them. Absent when the column is not shown. */
+  weekly?: WeeklyWindowView[];
 };
+
+// --- 方法六・個股週期望值 (per-stock weekly expectation, added 2026-12-09) ---
+// One cell of the weekly call for a single stock: one line per
+// trailing window (3 個月 / 6 個月 by default), each showing the
+// direction word and the expected weekly change. A window whose
+// expectation is null (too few weekly changes) shows 資料不足 when
+// every window is null, otherwise just that line.
+
+export type WeeklyWindowView = {
+  windowDays: number;
+  expectedPct: number | null;
+  direction: "up" | "down" | "flat" | null;
+};
+
+function shortWeeklyLabel(windowDays: number): string {
+  if (windowDays === 60) return "3個月";
+  if (windowDays === 120) return "6個月";
+  return `${windowDays}日`;
+}
+
+function weeklyDirLabel(direction: "up" | "down" | "flat"): string {
+  return direction === "up" ? "偏漲" : direction === "down" ? "偏跌" : "持平";
+}
+
+export function WeeklyExpectCell({
+  windows,
+}: {
+  windows?: WeeklyWindowView[] | null;
+}) {
+  if (!windows || windows.length === 0) return <>—</>;
+  if (windows.every((w) => w.expectedPct == null)) {
+    return <span style={{ fontSize: 12 }}>資料不足</span>;
+  }
+  return (
+    <span className="num" style={{ fontSize: 13, lineHeight: 1.55 }}>
+      {windows.map((w) => (
+        <span
+          key={w.windowDays}
+          style={{ display: "block", whiteSpace: "nowrap" }}
+        >
+          {shortWeeklyLabel(w.windowDays)}{" "}
+          {w.direction ? weeklyDirLabel(w.direction) : "—"}{" "}
+          <span className={chgCls(w.expectedPct)}>
+            {w.expectedPct != null ? fmtPct(w.expectedPct) : "—"}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+}
 
 export function HoldingsTable({
   mode,
@@ -392,6 +446,7 @@ export function HoldingsTable({
   priceLabel,
   footer,
   onPick,
+  showWeekly,
 }: {
   mode: "real" | "sim";
   rows: HoldingRow[];
@@ -400,6 +455,11 @@ export function HoldingsTable({
   /** When given, each row's code/name becomes a button that opens
    *  that stock (the 持股 / 觀察名單 pages route it to 專注). */
   onPick?: (code: string) => void;
+  /** 方法六・個股週期望值 column (real mode only): when true, each
+   *  row renders its `weekly` windows in an extra 下週預測 column
+   *  after 漲跌幅. Callers that pass this must also add one matching
+   *  cell to their `footer`. */
+  showWeekly?: boolean;
 }) {
   const real = mode === "real";
   return (
@@ -412,6 +472,7 @@ export function HoldingsTable({
           {real && <th className="r hide-m">平均成本</th>}
           <th className="r">{priceLabel}</th>
           {real && <th className="r">漲跌幅</th>}
+          {real && showWeekly && <th className="r">下週預測</th>}
           {!real && <th className="r hide-m">股數</th>}
           <th className={real ? "r" : "r hide-m"}>市值</th>
           <th className="r">未實現損益</th>
@@ -457,6 +518,11 @@ export function HoldingsTable({
               <td className={`r num ${chgCls(h.chg)}`}>
                 {arrow(h.chg)}
                 {fmtPct(h.chg ?? null)}
+              </td>
+            )}
+            {real && showWeekly && (
+              <td className="r">
+                <WeeklyExpectCell windows={h.weekly} />
               </td>
             )}
             {!real && <td className="r num hide-m">{fmtInt(h.shares)}</td>}
