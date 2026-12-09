@@ -67,6 +67,7 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
         Box(Modifier.weight(1f)) {
             key(page, state.tick) {
                 when (page) {
+                    Page.TODAY -> TodayPage(activity)
                     Page.SECTORS -> SectorsPage(activity)
                     // 各頁遷移完成後，把對應分支換成該頁的 Compose 寫法。
                     else -> LegacyPageView(activity, page)
