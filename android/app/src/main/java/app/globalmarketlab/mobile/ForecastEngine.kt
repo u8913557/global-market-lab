@@ -5,6 +5,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 internal enum class ForecastMethod(val title: String) {
     GP("方法一・大盤預測模型"), TECH("方法三・技術指標投票"),
@@ -29,14 +30,14 @@ internal data class ForecastIndicators(val k: Double, val d: Double, val rsi: Do
     val histogram: Double, val ma5: Double, val ma20: Double)
 
 internal object ForecastEngine {
-    fun call(probability: Double): MarketCall = when {
-        probability >= 55 -> MarketCall.UP
-        probability <= 45 -> MarketCall.DOWN
+    fun call(probability: Double, up: Double = 55.0, down: Double = 45.0): MarketCall = when {
+        probability >= up -> MarketCall.UP
+        probability <= down -> MarketCall.DOWN
         else -> MarketCall.FLAT
     }
 
-    fun grade(probability: Double, actual: Double): String {
-        val call = call(probability)
+    fun grade(probability: Double, actual: Double, up: Double = 55.0, down: Double = 45.0): String {
+        val call = call(probability, up, down)
         val outcome = WeeklyExpectation.call(actual)
         return when {
             call == outcome -> "方向對"
@@ -62,13 +63,18 @@ internal object ForecastEngine {
         }
     }
 
-    fun gp(closes: List<Double>, inputs: ForecastInputs): ForecastEstimate? {
-        if (closes.size < 101) return null
-        val base = closes.takeLast(101).zipWithNext().count { (a, b) -> b > a }.toDouble()
+    fun gp(closes: List<Double>, inputs: ForecastInputs, params: Map<String, Double> = MethodParams.defaults(MethodKey.GP)): ForecastEstimate? {
+        val baseWindow = (params["baseWindow"] ?: 100.0).toInt()
+        if (closes.size < baseWindow + 1) return null
+        val base = closes.takeLast(baseWindow + 1).zipWithNext().count { (a, b) -> b > a }.toDouble()
         val last = closes.last()
         val ma20 = closes.takeLast(20).average()
-        val momentum = ((last / closes[closes.size - 6] - 1) * 150).coerceIn(-6.0, 6.0)
-        val deviation = ((last / ma20 - 1) * 100).coerceIn(-5.0, 5.0)
+        val momWeight = params["momWeight"] ?: 1.5
+        val momCap = params["momCap"] ?: 6.0
+        val momentum = ((last / closes[closes.size - 6] - 1) * 100 * momWeight).coerceIn(-momCap, momCap)
+        val devWeight = params["devWeight"] ?: 1.0
+        val devCap = params["devCap"] ?: 5.0
+        val deviation = ((last / ma20 - 1) * 100 * devWeight).coerceIn(-devCap, devCap)
         var probability = (base + momentum + deviation).coerceIn(5.0, 95.0)
         val details = mutableListOf("基礎機率 ${one(base)}% · 技術面 ${signed(probability - base)} 點")
         fun apply(label: String, value: Double?, weight: Double, cap: Double) {
@@ -90,18 +96,35 @@ internal object ForecastEngine {
         return ForecastEstimate(probability, details.joinToString("\n"))
     }
 
-    fun tech(closes: List<Double>, inputs: ForecastInputs): ForecastEstimate? {
+    fun tech(closes: List<Double>, inputs: ForecastInputs, params: Map<String, Double> = MethodParams.defaults(MethodKey.TECH)): ForecastEstimate? {
         val values = indicators(closes) ?: return null
+        val rsiUp = params["rsiUp"] ?: 55.0
+        val rsiDown = params["rsiDown"] ?: 45.0
+        val bbThreshold = params["bbThreshold"] ?: 0.5
+        val ppPerVote = params["ppPerVote"] ?: 5.0
+        val intlBand = params["intlBand"] ?: 0.3
+        // 布林 %B：以近 20 日均線 ±2σ 為上下軌；預設門檻 0.5 時等同於收盤與均線比較。
+        val window = closes.takeLast(20)
+        val mean = window.average()
+        val sd = sqrt(window.sumOf { (it - mean) * (it - mean) } / window.size)
+        val upper = mean + 2 * sd
+        val lower = mean - 2 * sd
+        val pctB = if (upper == lower) 0.5 else (closes.last() - lower) / (upper - lower)
+        val bbVote = when {
+            pctB > bbThreshold -> 1
+            pctB < 1 - bbThreshold -> -1
+            else -> 0
+        }
         val votes = linkedMapOf(
             "KD" to sign(values.k - values.d),
-            "RSI" to if (values.rsi >= 55) 1 else if (values.rsi <= 45) -1 else 0,
+            "RSI" to if (values.rsi >= rsiUp) 1 else if (values.rsi <= rsiDown) -1 else 0,
             "MACD" to sign(values.histogram),
             "均線" to sign(values.ma5 - values.ma20),
-            "布林通道" to sign(closes.last() - values.ma20),
+            "布林通道" to bbVote,
         )
         val marketVotes = linkedMapOf("美股" to inputs.us, "日經" to inputs.japan, "KOSPI" to inputs.korea)
-        fun vote(value: Double?) = if (value == null || abs(value) <= .3) 0 else sign(value)
-        val probability = (50 + 5 * (votes.values.sum() + marketVotes.values.sumOf(::vote))).toDouble().coerceIn(5.0, 95.0)
+        fun vote(value: Double?) = if (value == null || abs(value) <= intlBand) 0 else sign(value)
+        val probability = (50 + ppPerVote * (votes.values.sum() + marketVotes.values.sumOf(::vote))).toDouble().coerceIn(5.0, 95.0)
         val details = votes.map { (name, value) -> "$name · ${voteLabel(value)}" } +
             marketVotes.map { (name, value) -> "$name · ${if (value == null) "缺資料" else voteLabel(vote(value))}" }
         return ForecastEstimate(probability, details.joinToString("\n"))

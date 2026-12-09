@@ -69,6 +69,7 @@ internal object ForecastRuns {
         }.getOrElse { return "交易日曆未取得，本次未鎖定。" }
         if (day in holidays) return "休市日不執行鎖定。"
         val store = MarketStore.get(context)
+        val methodParams = store.methodParams()
         val month = YearMonth.from(day)
         if (runCatching { MarketSync.loadIndex(store, month.minusMonths(6), month) }.isFailure) {
             return "加權指數日線未更新，本次未鎖定。"
@@ -76,7 +77,7 @@ internal object ForecastRuns {
         val bars = store.bars().filter { bar ->
             bar.date < day || bar.date == day && time >= LockStage.PREVIEW.at
         }
-        store.gradeForecasts(bars)
+        store.gradeForecasts(bars, methodParams)
         val basis = bars.lastOrNull()?.date ?: return "尚無本機加權指數日線。"
         val window = ForecastEngine.window(started, basis, holidays)
             ?: return "最近收盤日期與鎖定目標尚未對齊。"
@@ -91,12 +92,16 @@ internal object ForecastRuns {
         val closes = bars.map { it.close }
         val records = methods.filter { it != ForecastMethod.LSTM }.mapNotNull { method ->
             val estimate = when (method) {
-                ForecastMethod.GP -> ForecastEngine.gp(closes, inputs.current)
-                ForecastMethod.TECH -> ForecastEngine.tech(closes, inputs.current)
+                ForecastMethod.GP -> ForecastEngine.gp(closes, inputs.current,
+                    methodParams[MethodParams.MethodKey.GP] ?: MethodParams.defaults(MethodParams.MethodKey.GP))
+                ForecastMethod.TECH -> ForecastEngine.tech(closes, inputs.current,
+                    methodParams[MethodParams.MethodKey.TECH] ?: MethodParams.defaults(MethodParams.MethodKey.TECH))
                 ForecastMethod.ARIMA -> ArimaxForecast.estimate(closes, bars.map { inputs.exogenous(it.date) },
-                    inputs.exogenous(window.target))
+                    inputs.exogenous(window.target),
+                    methodParams[MethodParams.MethodKey.ARIMA] ?: MethodParams.defaults(MethodParams.MethodKey.ARIMA))
                 ForecastMethod.LSTM -> null
-                ForecastMethod.HHT -> HhtForecast.estimate(closes)
+                ForecastMethod.HHT -> HhtForecast.estimate(closes,
+                    methodParams[MethodParams.MethodKey.HHT] ?: MethodParams.defaults(MethodParams.MethodKey.HHT))
             } ?: return@mapNotNull null
             ForecastLock(method, window.target, window.stage, basis, now, estimate.probability, estimate.details)
         }
@@ -107,7 +112,10 @@ internal object ForecastRuns {
         var count = records.size
         val requestAi = ForecastMethod.LSTM in methods && ai != null
         if (requestAi && ai != null) {
-            val estimate = runCatching { ForecastAi.estimate(context, ai, bars, inputs.current) }.getOrNull()
+            val estimate = runCatching {
+                ForecastAi.estimate(context, ai, bars, inputs.current,
+                    (methodParams[MethodParams.MethodKey.LSTM]?.get("windowDays") ?: 30.0).toInt())
+            }.getOrNull()
             val recordedAt = taipeiNow()
             if (estimate != null && !Thread.currentThread().isInterrupted &&
                 ForecastEngine.window(recordedAt, basis, holidays) == window) {

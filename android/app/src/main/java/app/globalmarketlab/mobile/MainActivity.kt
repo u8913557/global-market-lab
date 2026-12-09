@@ -300,9 +300,9 @@ class MainActivity : Activity() {
     }
 
     private fun todayForecast() {
-        // 今日頁的大盤預測切換：方法一、三、四、五、七都是次日預測（共用
-        // >=55% / <=45% 規則）。方法二・口訣是當日情境對照、方法六・週期望值是
-        // 週頻率，故不列入切換。HHT 鎖定紀錄由本機排程寫入 forecast_locks。
+        // 今日頁的大盤預測切換：方法一、三、四、五、七都是次日預測，方向門檻依
+        // 各方法參數面板（預設 >=55% / <=45%）。方法二・口訣是當日情境對照、方法六・
+        // 週期望值是週頻率，故不列入切換。HHT 鎖定紀錄由本機排程寫入 forecast_locks。
         val methods = listOf(
             ForecastMethod.GP, ForecastMethod.TECH, ForecastMethod.ARIMA,
             ForecastMethod.LSTM, ForecastMethod.HHT,
@@ -312,6 +312,14 @@ class MainActivity : Activity() {
             .filter { it.method == selected && it.target >= taipeiToday() }
             .sortedWith(compareBy<ForecastLock> { it.target }.thenByDescending { it.stage.ordinal })
             .firstOrNull()
+        val selectedThresholds = when (selected) {
+            ForecastMethod.GP -> MethodParams.MethodKey.GP
+            ForecastMethod.TECH -> MethodParams.MethodKey.TECH
+            ForecastMethod.HHT -> MethodParams.MethodKey.HHT
+            else -> null
+        }?.let { store.methodParams()[it] }
+        val todayUp = selectedThresholds?.get("upThreshold") ?: 55.0
+        val todayDown = selectedThresholds?.get("downThreshold") ?: 45.0
         card("大盤預測 · 下一個交易日") {
             val selector = chooser(methods.map { it.title }).apply { setSelection(todayMethod) }
             addView(selector, LinearLayout.LayoutParams(-1, dp(54)))
@@ -325,7 +333,7 @@ class MainActivity : Activity() {
                 }
             }
             if (latest != null) {
-                val call = ForecastEngine.call(latest.probability)
+                val call = ForecastEngine.call(latest.probability, todayUp, todayDown)
                 addView(label("${call.label} · 上漲機率 ${fmt(latest.probability)}%", 24,
                     trendColor(if (call == MarketCall.FLAT) 0.0 else latest.probability - 50), true))
                 addView(label("${latest.stage.title}鎖定 · 目標日 ${latest.target}", 14, muted))
@@ -838,7 +846,11 @@ class MainActivity : Activity() {
             lockedScores(selected)
             return
         }
-        val summary = WeeklyExpectation.summarize(store.bars())
+        val weeklyParams = store.methodParams()[MethodParams.MethodKey.WEEKLY]
+            ?: MethodParams.defaults(MethodParams.MethodKey.WEEKLY)
+        val summary = WeeklyExpectation.summarize(store.bars(),
+            (weeklyParams["windowA"] ?: 60.0).toInt(), (weeklyParams["windowB"] ?: 120.0).toInt(),
+            weeklyParams["flatBand"] ?: 0.3)
         action("下載成績所需日線") {
             runTask("正在下載 14 個月的加權指數日線…") {
                 val month = YearMonth.from(taipeiToday())
@@ -862,6 +874,8 @@ class MainActivity : Activity() {
                 addView(label("方向命中 ${rate(score.directionRate)} · 固定看漲 ${rate(score.alwaysUpRate)} · 沿用前週 ${rate(score.previousWeekRate)}", 13, muted))
             }
         }
+        stockWeeklyScoresSection()
+        methodParamsPanel(MethodParams.MethodKey.WEEKLY)
     }
 
     private fun mantraScores() {
@@ -878,12 +892,15 @@ class MainActivity : Activity() {
                 "口訣回測日線已更新。"
             }
         }
-        MantraReplay.calculate(bars).forEachIndexed { index, entry ->
+        val mantraParams = store.methodParams()[MethodParams.MethodKey.MANTRA]
+            ?: MethodParams.defaults(MethodParams.MethodKey.MANTRA)
+        MantraReplay.calculate(bars, mantraParams["bigMove"] ?: 1.0, mantraParams["flatBand"] ?: 0.3).forEachIndexed { index, entry ->
             card("${(index + 1).toString().padStart(2, '0')} · ${entry.rule}") {
                 val hitRate = entry.hitRate?.let { "${fmt(it)}%" } ?: "—"
                 addView(label("命中率 $hitRate · 對 ${entry.right} · 錯 ${entry.wrong} · 未明確 ${entry.unclear}", 15))
             }
         }
+        methodParamsPanel(MethodParams.MethodKey.MANTRA)
     }
 
     private fun lockedScores(method: ForecastMethod) {
@@ -913,12 +930,22 @@ class MainActivity : Activity() {
                 })
             }
         }
+        val methodKey = when (method) {
+            ForecastMethod.GP -> MethodParams.MethodKey.GP
+            ForecastMethod.TECH -> MethodParams.MethodKey.TECH
+            ForecastMethod.ARIMA -> MethodParams.MethodKey.ARIMA
+            ForecastMethod.LSTM -> MethodParams.MethodKey.LSTM
+            ForecastMethod.HHT -> MethodParams.MethodKey.HHT
+        }
+        methodParamsPanel(methodKey)
         action("檢查本機鎖定") {
             runTask("正在檢查交易日和公開訊號…") { ForecastRuns.run(applicationContext) }
         }
         records.take(20).forEach { record ->
             card("${record.target} · ${record.stage.title}") {
-                val call = ForecastEngine.call(record.probability)
+                val thresholds = store.methodParams()[methodKey]
+                val call = ForecastEngine.call(record.probability,
+                    thresholds?.get("upThreshold") ?: 55.0, thresholds?.get("downThreshold") ?: 45.0)
                 addView(label("${call.label} · 上漲機率 ${fmt(record.probability)}%", 19,
                     trendColor(if (call == MarketCall.FLAT) 0.0 else record.probability - 50), true))
                 addView(label("基準日 ${record.asOf} · ${record.recordedAt.toLocalTime().toString().take(5)} 寫入", 13, muted))
@@ -1374,6 +1401,114 @@ class MainActivity : Activity() {
 
     private fun formatParam(value: Double, decimals: Int) =
         String.format(Locale.TAIWAN, "%.${decimals}f", value)
+
+    /** 七法的方法參數面板（MethodParams.kt）：範圍驗證後存檔並寫入變更紀錄，只影響之後的預測／試算。 */
+    private fun methodParamsPanel(method: MethodParams.MethodKey) {
+        val defs = MethodParams.defs(method)
+        val current = store.methodParams()[method] ?: MethodParams.defaults(method)
+        val fields = defs.associate { def ->
+            def.key to field(def.label, MethodParams.formatParam(current[def.key] ?: def.def, def.decimals),
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        }
+        card("${method.label} · 參數") {
+            addView(label(method.note, 14, muted))
+            defs.forEach { def ->
+                addView(label("${def.label}（${MethodParams.formatParam(def.min, def.decimals)}–${MethodParams.formatParam(def.max, def.decimals)}）", 14, muted))
+                addView(fields.getValue(def.key))
+            }
+            addView(label("新參數只影響之後的預測、試算與鎖定，已鎖定的成績紀錄不重算。", 14, muted))
+        }
+        action("儲存${method.label}參數") {
+            val texts = defs.associate { it.key to fields.getValue(it.key).text.toString() }
+            val (parsed, error) = MethodParams.tryParse(method, texts)
+            if (error != null) {
+                showStatus(error)
+                return@action
+            }
+            val input = defs.associate { it.key to (texts.getValue(it.key).trim().toDoubleOrNull() ?: it.def) }
+            val saved = store.saveMethodParams(method, requireNotNull(parsed))
+            val diffs = MethodParams.diffLines(method, current, saved)
+            val clamped = MethodParams.clampedNotes(method, input, saved)
+            showStatus("已儲存${method.label}參數" +
+                (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "（無變動）") +
+                (if (clamped.isNotEmpty()) "；" + clamped.joinToString("；") else "") +
+                "，之後的預測用新參數計算。")
+            render()
+        }
+        action("恢復${method.label}預設參數") {
+            store.saveMethodParams(method, MethodParams.defaults(method), note = "恢復預設")
+            showStatus("已恢復${method.label}預設參數。")
+            render()
+        }
+        val log = store.methodParamLog(method, 5)
+        if (log.isNotEmpty()) {
+            card("${method.label} · 調整紀錄") {
+                log.forEach { entry ->
+                    val diffs = MethodParams.diffLines(method, entry.before, entry.after)
+                    addView(label("${entry.changedAt.take(10)} · ${entry.source}" +
+                        (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "：無變動") +
+                        (if (entry.note.isNotEmpty()) "（${entry.note}）" else ""), 14))
+                }
+            }
+        }
+    }
+
+    /** 個股方法六成績（ScoresEnhance.kt）：持股＋觀察名單＋美股觀察共用的回放驗收。 */
+    private fun stockWeeklyScoresSection() {
+        val weeklyParams = store.methodParams()[MethodParams.MethodKey.WEEKLY]
+            ?: MethodParams.defaults(MethodParams.MethodKey.WEEKLY)
+        val names = mutableMapOf<String, String>()
+        store.holdings().forEach { names[it.code] = it.name }
+        store.watchlist().forEach { names[it.code] = it.name }
+        StockHistory.US_WATCH.forEach { (symbol, name) -> names[symbol] = name }
+        val codes = names.keys.sorted()
+        action("記錄本週個股週預測並驗收") {
+            runTask("正在記錄本週預測並驗收上週…") {
+                var recorded = 0
+                val barsByCode = mutableMapOf<String, List<Bar>>()
+                for (code in codes) {
+                    val bars = store.stockBars(code)
+                    barsByCode[code] = bars
+                    recorded += store.recordStockWeeklyPredictions(
+                        StockWeeklyScores.predictBothWindows(code, bars, weeklyParams))
+                }
+                val graded = store.gradeStockWeeklyPredictions(barsByCode, weeklyParams["flatBand"] ?: 0.3)
+                "已記錄 $recorded 筆本週個股週預測，驗收 $graded 筆上週預測。"
+            }
+        }
+        if (codes.isEmpty()) {
+            card("個股方法六成績") { addView(label("尚無持股與觀察股。", 15, muted)) }
+            return
+        }
+        var shown = 0
+        var lacking = 0
+        codes.forEach { code ->
+            val bars = store.stockBars(code)
+            val grades = StockWeeklyScores.gradeBothWindows(code, names.getValue(code), bars, weeklyParams)
+            if (grades.isEmpty()) {
+                lacking++
+                return@forEach
+            }
+            shown++
+            grades.forEach { grade ->
+                card("${grade.code} ${grade.name} · ${grade.windowDays} 日窗口") {
+                    metricRow(this, metric("三向命中率", grade.hitRate?.let { "${fmt(it)}%" },
+                        "已驗收 ${grade.weeksTested} 週 · 對 ${grade.correct} · 錯 ${grade.wrong} · 未明確 ${grade.unclear}"),
+                        metric("方向命中率", grade.directionHitRate?.let { "${fmt(it)}%" },
+                            StockWeeklyScores.streakText(grade.currentStreak)))
+                    addView(label("最長連對 ${grade.longestWinStreak} 週 · 最長連錯 ${grade.longestLoseStreak} 週", 13, muted))
+                }
+            }
+        }
+        if (lacking > 0) {
+            card("個股方法六成績 · 資料不足") {
+                addView(label("$lacking 檔日線不足 130 筆或可回放週數為 0，暫不計分。請先到「觀察名單」下載個股週預測日線（持股在「持股」頁下載）。", 14, muted))
+            }
+        }
+        if (shown == 0) {
+            card("個股方法六成績") { addView(label("尚無可計分的個股：日線不足或可回放週數為 0。", 15, muted)) }
+        }
+    }
 
     private fun sync() {
         val saved = runCatching { savedSyncLogin.read() }.getOrNull()

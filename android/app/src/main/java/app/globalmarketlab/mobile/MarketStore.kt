@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 11) {
+    SQLiteOpenHelper(context, name, null, 12) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -25,6 +25,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createForecastTable(db)
         createTradeTables(db)
         createSimTables(db)
+        createMethodParamTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
         db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
@@ -153,6 +154,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
         }
         if (oldVersion < 11) createSimTables(db)
+        if (oldVersion < 12) createMethodParamTables(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -365,14 +367,20 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
     }
 
-    internal fun gradeForecasts(bars: List<Bar>) = transaction { db ->
+    internal fun gradeForecasts(bars: List<Bar>, params: Map<MethodParams.MethodKey, Map<String, Double>> = emptyMap()) = transaction { db ->
         val changes = bars.zipWithNext { a, b -> b.date.toString() to (b.close / a.close - 1) * 100 }.toMap()
         db.rawQuery("SELECT method,target,stage,probability FROM forecast_locks WHERE actual IS NULL", null)
             .use { cursor ->
                 while (cursor.moveToNext()) {
                     val change = changes[cursor.getString(1)] ?: continue
+                    // 驗收門檻用該方法目前的參數（方法一／三／七可調；方法四／五無門檻參數，用預設）。
+                    // 已驗收的紀錄不重算。
+                    val methodKey = MethodParams.MethodKey.entries.firstOrNull { it.name == cursor.getString(0) }
+                    val methodParams = methodKey?.let { params[it] }
+                    val up = methodParams?.get("upThreshold") ?: 55.0
+                    val down = methodParams?.get("downThreshold") ?: 45.0
                     db.execSQL("UPDATE forecast_locks SET actual=?,grade=? WHERE method=? AND target=? AND stage=?",
-                        arrayOf<Any>(change, ForecastEngine.grade(cursor.getDouble(3), change),
+                        arrayOf<Any>(change, ForecastEngine.grade(cursor.getDouble(3), change, up, down),
                             cursor.getString(0), cursor.getString(1), cursor.getString(2)))
                 }
             }
@@ -719,6 +727,140 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
                 arrayOf(key.key, LocalDateTime.now(ZoneId.of("Asia/Taipei")).toString(), json),
             )
             saved
+        }
+
+    // ------------------------------------------------------------------
+    // 七法方法參數（method_params / method_param_log）與個股方法六
+    // 每週預測紀錄（weekly_stock_predictions）
+    // 新參數只影響之後的預測／試算／鎖定，已鎖定的成績紀錄不重算。
+    // ------------------------------------------------------------------
+    private fun createMethodParamTables(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE method_params (method TEXT PRIMARY KEY, params TEXT NOT NULL, updated_at TEXT NOT NULL)")
+        db.execSQL("""CREATE TABLE method_param_log (id INTEGER PRIMARY KEY,
+            method TEXT NOT NULL, source TEXT NOT NULL, changed_at TEXT NOT NULL,
+            before_json TEXT NOT NULL, after_json TEXT NOT NULL, note TEXT NOT NULL DEFAULT '')""")
+        db.execSQL("""CREATE TABLE weekly_stock_predictions (code TEXT NOT NULL,
+            target_friday TEXT NOT NULL, window_days INTEGER NOT NULL, expected_pct REAL NOT NULL,
+            call TEXT NOT NULL, recorded_at TEXT NOT NULL, actual_pct REAL, outcome TEXT,
+            PRIMARY KEY(code,target_friday,window_days))""")
+    }
+
+    /** 七法目前的參數組合；未存過的方法用預設值，儲存值經 sanitize 夾取。 */
+    fun methodParams(): Map<MethodParams.MethodKey, Map<String, Double>> {
+        val out = MethodParams.allDefaults().toMutableMap()
+        readableDatabase.rawQuery("SELECT method,params FROM method_params", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val method = MethodParams.MethodKey.entries.firstOrNull { it.name == cursor.getString(0) } ?: continue
+                out[method] = MethodParams.sanitize(method, jsonToParamValues(cursor.getString(1)))
+            }
+        }
+        return out
+    }
+
+    /** 儲存一法參數（先經 MethodParams.sanitize 夾取），並寫入含前後值的變更紀錄。回傳夾取後的值。 */
+    fun saveMethodParams(
+        method: MethodParams.MethodKey,
+        values: Map<String, Double>,
+        source: String = "手動調整",
+        note: String = "",
+    ): Map<String, Double> = transaction { db ->
+        val before = db.rawQuery(
+            "SELECT params FROM method_params WHERE method=?", arrayOf(method.name),
+        ).use {
+            if (it.moveToFirst()) MethodParams.sanitize(method, jsonToParamValues(it.getString(0)))
+            else MethodParams.defaults(method)
+        }
+        val saved = MethodParams.sanitize(method, values)
+        val json = JSONObject().apply { saved.forEach { (key, value) -> put(key, value) } }.toString()
+        val beforeJson = JSONObject().apply { before.forEach { (key, value) -> put(key, value) } }.toString()
+        val now = LocalDateTime.now(ZoneId.of("Asia/Taipei")).toString()
+        db.execSQL("INSERT OR REPLACE INTO method_params VALUES (?,?,?)", arrayOf(method.name, json, now))
+        db.execSQL(
+            "INSERT INTO method_param_log(method,source,changed_at,before_json,after_json,note) VALUES (?,?,?,?,?,?)",
+            arrayOf(method.name, source, now, beforeJson, json, note),
+        )
+        saved
+    }
+
+    /** 一法的最近參數調整紀錄（依時間倒序；前後值皆為夾取後的完整組合）。 */
+    fun methodParamLog(method: MethodParams.MethodKey, limit: Int = 10): List<MethodParams.MethodParamLogEntry> =
+        readableDatabase.rawQuery(
+            """SELECT id,source,changed_at,before_json,after_json,note FROM method_param_log
+                WHERE method=? ORDER BY id DESC LIMIT ?""",
+            arrayOf(method.name, limit.toString()),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(MethodParams.MethodParamLogEntry(
+                    cursor.getLong(0), method, cursor.getString(1), cursor.getString(2),
+                    jsonToParamValues(cursor.getString(3)), jsonToParamValues(cursor.getString(4)),
+                    cursor.getString(5),
+                ))
+            }
+        }
+
+    /** 記錄本週的個股週預測（INSERT OR IGNORE：同一檔、同一目標週五、同一窗口只記一次）。回傳新記錄筆數。 */
+    fun recordStockWeeklyPredictions(predictions: List<StockWeeklyScores.StockWeeklyPrediction>): Int =
+        transaction { db ->
+            var recorded = 0
+            val now = LocalDateTime.now(ZoneId.of("Asia/Taipei")).toString()
+            for (prediction in predictions) {
+                val rowId = db.insertWithOnConflict("weekly_stock_predictions", null, ContentValues().apply {
+                    put("code", prediction.code)
+                    put("target_friday", prediction.targetFriday.toString())
+                    put("window_days", prediction.windowDays)
+                    put("expected_pct", prediction.expectedPct)
+                    put("call", prediction.call.name)
+                    put("recorded_at", now)
+                }, SQLiteDatabase.CONFLICT_IGNORE)
+                if (rowId != -1L) recorded++
+            }
+            recorded
+        }
+
+    /** 驗收尚未驗收的已記錄預測：以目標週五收盤 vs 前一週五收盤的實際週漲跌判定。回傳本次驗收筆數。 */
+    fun gradeStockWeeklyPredictions(barsByCode: Map<String, List<Bar>>, flatBand: Double): Int =
+        transaction { db ->
+            val pending = db.rawQuery(
+                """SELECT code,target_friday,window_days,expected_pct FROM weekly_stock_predictions
+                    WHERE actual_pct IS NULL""", null,
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) add(Triple(cursor.getString(0), LocalDate.parse(cursor.getString(1)),
+                        cursor.getInt(2) to cursor.getDouble(3)))
+                }
+            }
+            var graded = 0
+            for ((code, targetFriday, windowAndExpected) in pending) {
+                val (windowDays, expected) = windowAndExpected
+                val bars = barsByCode[code] ?: continue
+                val actual = StockWeeklyScores.actualForTarget(bars, targetFriday) ?: continue
+                val outcome = StockWeeklyScores.gradePrediction(expected, actual, flatBand)
+                db.execSQL(
+                    """UPDATE weekly_stock_predictions SET actual_pct=?,outcome=?
+                        WHERE code=? AND target_friday=? AND window_days=?""",
+                    arrayOf(actual, outcome, code, targetFriday.toString(), windowDays),
+                )
+                graded++
+            }
+            graded
+        }
+
+    /** 已記錄的個股週預測（含已驗收與待驗收；code 為空時取全部，依目標週五倒序，最多 200 筆）。 */
+    fun stockWeeklyOutcomes(code: String? = null): List<StockWeeklyScores.StockWeeklyOutcome> =
+        readableDatabase.rawQuery(
+            """SELECT code,target_friday,window_days,expected_pct,call,actual_pct,outcome
+                FROM weekly_stock_predictions """ +
+                (if (code == null) "" else "WHERE code=? ") +
+                "ORDER BY target_friday DESC LIMIT 200",
+            if (code == null) null else arrayOf(code),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(StockWeeklyScores.StockWeeklyOutcome(
+                    cursor.getString(0), LocalDate.parse(cursor.getString(1)), cursor.getInt(2),
+                    cursor.getDouble(3), MarketCall.valueOf(cursor.getString(4)),
+                    if (cursor.isNull(5)) null else cursor.getDouble(5), cursor.getString(6),
+                ))
+            }
         }
 
     /**

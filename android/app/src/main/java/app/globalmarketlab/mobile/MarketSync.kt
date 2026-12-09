@@ -65,7 +65,7 @@ object MarketSync {
             val now = taipeiNow()
             store.gradeForecasts(store.bars().filter {
                 it.date < now.toLocalDate() || it.date == now.toLocalDate() && now.toLocalTime() >= LiveQuotes.close
-            })
+            }, store.methodParams())
         } catch (error: Exception) {
             errors.add("加權指數未更新。")
         }

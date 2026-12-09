@@ -23,7 +23,7 @@ internal object ForecastAi {
         return SyncLogin(url.toASCIIString(), model.trim(), token)
     }
 
-    fun estimate(context: Context, config: SyncLogin, bars: List<Bar>, market: ForecastInputs): ForecastEstimate? {
+    fun estimate(context: Context, config: SyncLogin, bars: List<Bar>, market: ForecastInputs, windowDays: Int = 30): ForecastEstimate? {
         if (bars.size < 40) return null
         val model = validate(config.address, config.username, config.password)
         val url = URI(model.address).toURL()
@@ -72,7 +72,7 @@ internal object ForecastAi {
             appendLine("依下列加權股價指數歷史序列及公開市場資料，以序列分析估計下一個交易日上漲機率。")
             appendLine("僅輸出 JSON，欄位 probability 為 0 到 100 的數字，rationale 是一至兩句繁體中文依據。不要給投資建議。")
             appendLine("日期 收盤 漲跌% K D RSI MACD柱 MA5 MA20")
-            for (index in maxOf(1, bars.size - 30) until bars.size) {
+            for (index in maxOf(1, bars.size - windowDays) until bars.size) {
                 val today = bars[index]
                 val change = (today.close / bars[index - 1].close - 1) * 100
                 val indicators = ForecastEngine.indicators(closes.subList(0, index + 1))

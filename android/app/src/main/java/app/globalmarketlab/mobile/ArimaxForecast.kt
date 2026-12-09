@@ -13,16 +13,19 @@ internal object ArimaxForecast {
     private data class Fit(val beta: DoubleArray, val residuals: DoubleArray, val sigma: Double)
     private data class Candidate(val p: Int, val q: Int, val fit: Fit, val aic: Double)
 
-    fun estimate(closes: List<Double>, history: List<Exogenous?>, next: Exogenous?): ForecastEstimate? {
+    fun estimate(closes: List<Double>, history: List<Exogenous?>, next: Exogenous?, params: Map<String, Double> = MethodParams.defaults(MethodKey.ARIMA)): ForecastEstimate? {
         if (closes.size < 40 || closes.last() <= 0) return null
+        val maxP = (params["maxP"] ?: 2.0).toInt()
+        val maxQ = (params["maxQ"] ?: 2.0).toInt()
+        val fitWindow = (params["fitWindow"] ?: 250.0).toInt()
         val withExogenous = next != null && history.size == closes.size &&
             history.drop(1).takeLastWhile { it != null }.size >= 26
-        val window = if (withExogenous) minOf(250, history.drop(1).takeLastWhile { it != null }.size) else 250
+        val window = if (withExogenous) minOf(fitWindow, history.drop(1).takeLastWhile { it != null }.size) else fitWindow
         val differences = closes.zipWithNext { previous, current -> current - previous }.takeLast(window)
         val aligned = if (withExogenous) history.takeLast(differences.size).map { requireNotNull(it) } else null
         val extra = if (aligned == null) 0 else 2
         var best: Candidate? = null
-        for (p in 0..2) for (q in 0..2) {
+        for (p in 0..maxP) for (q in 0..maxQ) {
             val fit = fit(differences, aligned, p, q) ?: continue
             if (fit.sigma <= 0 || !fit.sigma.isFinite()) continue
             val aic = (differences.size - maxOf(p, q)) * ln(fit.sigma * fit.sigma) + 2 * (1 + p + q + extra)

@@ -21,7 +21,9 @@ internal object MantraReplay {
         "高位橫盤再沖高，抓住時機趕緊拋",
     )
 
-    fun calculate(bars: List<Bar>): List<MantraScore> {
+    fun calculate(bars: List<Bar>): List<MantraScore> = calculate(bars, BIG, FLAT)
+
+    fun calculate(bars: List<Bar>, bigMove: Double, flatBand: Double): List<MantraScore> {
         val counts = Array(rules.size) { IntArray(Result.entries.size) }
         fun record(rule: Int, result: Result) { counts[rule - 1][result.ordinal]++ }
         for (i in 1..bars.lastIndex) {
@@ -37,32 +39,32 @@ internal object MantraReplay {
             val openToClose = pct(session.open, session.close)
             val next = bars.getOrNull(i + 1)?.let { pct(session.close, it.close) }
 
-            if (opening <= -BIG) record(1, direction(true, openToClose))
-            else if (opening >= BIG) record(1, direction(false, openToClose))
+            if (opening <= -bigMove) record(1, direction(true, openToClose, flatBand))
+            else if (opening >= bigMove) record(1, direction(false, openToClose, flatBand))
             if (next != null) {
-                if (closing <= -BIG) record(2, direction(true, next))
-                else if (closing >= BIG) record(2, direction(false, next))
-                if (session.close != session.open) record(5, direction(session.close < session.open, next))
-                if (closing >= BIG) record(6, direction(false, next))
-                else if (closing <= -BIG) record(6, direction(true, next))
+                if (closing <= -bigMove) record(2, direction(true, next, flatBand))
+                else if (closing >= bigMove) record(2, direction(false, next, flatBand))
+                if (session.close != session.open) record(5, direction(session.close < session.open, next, flatBand))
+                if (closing >= bigMove) record(6, direction(false, next, flatBand))
+                else if (closing <= -bigMove) record(6, direction(true, next, flatBand))
             }
-            if (opening <= -BIG) {
+            if (opening <= -bigMove) {
                 record(3, when {
-                    openToClose > -FLAT -> Result.RIGHT
-                    openToClose <= -BIG -> Result.WRONG
+                    openToClose > -flatBand -> Result.RIGHT
+                    openToClose <= -bigMove -> Result.WRONG
                     else -> Result.UNCLEAR
                 })
-            } else if (abs(opening) <= FLAT) record(3, flat(closing))
+            } else if (abs(opening) <= flatBand) record(3, flat(closing, flatBand))
 
             when {
-                upper >= BIG -> record(4, extreme(-pct(high, session.close)))
-                lower <= -BIG -> record(4, extreme(pct(low, session.close)))
-                range <= .6 -> record(4, flat(closing))
+                upper >= bigMove -> record(4, extreme(-pct(high, session.close), flatBand))
+                lower <= -bigMove -> record(4, extreme(pct(low, session.close), flatBand))
+                range <= .6 -> record(4, flat(closing, flatBand))
             }
-            if (abs(opening) <= FLAT && range >= .5) record(7, flat(closing))
-            if (i >= 20 && abs(opening) <= FLAT && upper >= BIG &&
+            if (abs(opening) <= flatBand && range >= .5) record(7, flat(closing, flatBand))
+            if (i >= 20 && abs(opening) <= flatBand && upper >= bigMove &&
                 previous >= .99 * bars.subList(i - 20, i).maxOf { it.close }) {
-                record(8, extreme(-pct(high, session.close)))
+                record(8, extreme(-pct(high, session.close), flatBand))
             }
         }
         return rules.mapIndexed { i, rule -> MantraScore(rule, counts[i][0], counts[i][1], counts[i][2]) }
@@ -70,16 +72,16 @@ internal object MantraReplay {
 
     private fun pct(a: Double, b: Double) = (b - a) / a * 100
 
-    private fun direction(up: Boolean, value: Double): Result = when {
-        abs(value) <= FLAT -> Result.UNCLEAR
+    private fun direction(up: Boolean, value: Double, flatBand: Double = FLAT): Result = when {
+        abs(value) <= flatBand -> Result.UNCLEAR
         (value > 0) == up -> Result.RIGHT
         else -> Result.WRONG
     }
 
-    private fun flat(value: Double) = if (abs(value) <= FLAT) Result.RIGHT else Result.WRONG
+    private fun flat(value: Double, flatBand: Double = FLAT) = if (abs(value) <= flatBand) Result.RIGHT else Result.WRONG
 
-    private fun extreme(retrace: Double): Result = when {
-        retrace >= FLAT -> Result.RIGHT
+    private fun extreme(retrace: Double, flatBand: Double = FLAT): Result = when {
+        retrace >= flatBand -> Result.RIGHT
         retrace <= .05 -> Result.WRONG
         else -> Result.UNCLEAR
     }

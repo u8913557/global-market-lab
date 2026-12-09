@@ -12,11 +12,14 @@ import kotlin.math.sin
 internal object HhtForecast {
     private data class Part(val name: String, val variance: Double, val contribution: Double, val period: Double?)
 
-    fun estimate(closes: List<Double>): ForecastEstimate? {
-        var residue = closes.takeLast(160).toDoubleArray()
+    fun estimate(closes: List<Double>, params: Map<String, Double> = MethodParams.defaults(MethodKey.HHT)): ForecastEstimate? {
+        val windowDays = (params["windowDays"] ?: 160.0).toInt()
+        val maxImfs = (params["maxImfs"] ?: 6.0).toInt()
+        val probScale = params["probScale"] ?: 30.0
+        var residue = closes.takeLast(windowDays).toDoubleArray()
         if (residue.size < 60) return null
         val parts = mutableListOf<Part>()
-        for (component in 1..6) {
+        for (component in 1..maxImfs) {
             val imf = extract(residue) ?: break
             parts.add(analyze(imf, "IMF$component"))
             residue = DoubleArray(residue.size) { residue[it] - imf[it] }
@@ -35,7 +38,7 @@ internal object HhtForecast {
         val energy = parts.sumOf { it.variance }
         if (energy <= 0 || !energy.isFinite()) return null
         val score = parts.sumOf { it.variance / energy * it.contribution }
-        val probability = ((50 + score * 30) * 10).roundToInt() / 10.0
+        val probability = ((50 + score * probScale) * 10).roundToInt() / 10.0
         val details = parts.joinToString("\n") { part ->
             val period = part.period?.let { " · 週期 ${fmt(it)} 日" }.orEmpty()
             "${part.name} · 能量 ${fmt(part.variance / energy * 100)}%$period · 貢獻 ${fmt(part.contribution)}"

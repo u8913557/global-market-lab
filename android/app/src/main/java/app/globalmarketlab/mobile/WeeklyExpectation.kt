@@ -26,13 +26,15 @@ object WeeklyExpectation {
     private data class Week(val end: LocalDate, val lastIndex: Int, val close: Double)
     private data class Sample(val call: MarketCall, val actual: Double, val previous: Double?)
 
-    fun call(value: Double): MarketCall = when {
-        value > FLAT_BAND -> MarketCall.UP
-        value < -FLAT_BAND -> MarketCall.DOWN
+    fun call(value: Double, flatBand: Double = FLAT_BAND): MarketCall = when {
+        value > flatBand -> MarketCall.UP
+        value < -flatBand -> MarketCall.DOWN
         else -> MarketCall.FLAT
     }
 
-    fun summarize(bars: List<Bar>): WeeklySummary? {
+    fun summarize(bars: List<Bar>): WeeklySummary? = summarize(bars, 60, 120, FLAT_BAND)
+
+    fun summarize(bars: List<Bar>, windowA: Int, windowB: Int, flatBand: Double): WeeklySummary? {
         if (bars.size < 130) return null
         val weeks = bars.withIndex().groupBy { it.value.date.with(friday) }.map { (end, sessions) ->
             val last = sessions.last()
@@ -40,25 +42,25 @@ object WeeklyExpectation {
         }
         val asOf = bars.last().date
         val lastWeek = weeks.last()
-        val scores = listOf(60, 120).map { window ->
+        val scores = listOf(windowA, windowB).map { window ->
             val latest = expectation(weeks, bars.lastIndex, window)
             val replay = weeks.zipWithNext().mapIndexedNotNull { index, (week, next) ->
                 if (next == lastWeek && asOf < next.end) return@mapIndexedNotNull null
                 val estimate = expectation(weeks, week.lastIndex, window) ?: return@mapIndexedNotNull null
                 val actual = change(week.close, next.close)
                 val previous = weeks.getOrNull(index - 1)?.let { change(it.close, week.close) }
-                Sample(call(estimate.first), actual, previous)
+                Sample(call(estimate.first, flatBand), actual, previous)
             }
             val directional = replay.filter { it.call != MarketCall.FLAT }
             val previous = replay.filter { it.previous != null }
             WeeklyScore(
                 window, latest?.first, latest?.second ?: 0, replay.size,
-                rate(replay.count { it.call == call(it.actual) }, replay.size),
+                rate(replay.count { it.call == call(it.actual, flatBand) }, replay.size),
                 rate(directional.count {
                     (it.call == MarketCall.UP && it.actual > 0) || (it.call == MarketCall.DOWN && it.actual < 0)
                 }, directional.size),
-                rate(replay.count { call(it.actual) == MarketCall.UP }, replay.size),
-                rate(previous.count { call(requireNotNull(it.previous)) == call(it.actual) }, previous.size),
+                rate(replay.count { call(it.actual, flatBand) == MarketCall.UP }, replay.size),
+                rate(previous.count { call(requireNotNull(it.previous), flatBand) == call(it.actual, flatBand) }, previous.size),
             )
         }
         return WeeklySummary(asOf, lastWeek.end.plusWeeks(1), scores)
