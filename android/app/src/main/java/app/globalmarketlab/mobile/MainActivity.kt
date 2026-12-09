@@ -77,6 +77,8 @@ class MainActivity : Activity() {
     private var multiTargetCode: String = BacktestMulti.INDEX_CODE
     private var multiCompare: List<BacktestMulti.BtOutcome> = emptyList()
     private var multiCompareLabel: String? = null
+    private var multiCompareHeading: String = "六策略比較"
+    private var multiHistoryExpanded: Long? = null
     private var multiGrid: BacktestMulti.GridResult? = null
     private var multiWf: BacktestMulti.WalkForwardResult? = null
     private var multiSeason: BacktestMulti.SeasonalityResult? = null
@@ -1347,6 +1349,7 @@ class MainActivity : Activity() {
         val multiTargets = BacktestMulti.targetsFor(store)
         val multiTarget = multiTargets.firstOrNull { it.code == multiTargetCode } ?: multiTargets.firstOrNull()
         val gridStrategy = chooser(listOf("雙均線", "布林帶"))
+        val singleStrategy = chooser(BacktestMulti.BtStrategy.entries.map { it.label })
         card("多策略回測") {
             if (multiTarget != null) {
                 val targetChooser = chooser(multiTargets.map { "${it.code} ${it.name}" }).apply {
@@ -1358,6 +1361,7 @@ class MainActivity : Activity() {
                             if (!busy && position != initial) {
                                 multiTargetCode = multiTargets[position].code
                                 multiCompare = emptyList(); multiCompareLabel = null
+                                multiCompareHeading = "六策略比較"
                                 multiGrid = null; multiWf = null; multiSeason = null; multiExpanded = null
                                 render()
                             }
@@ -1366,9 +1370,10 @@ class MainActivity : Activity() {
                 }
                 addView(targetChooser)
             }
-            addView(label("六策略比較、網格搜尋與 walk-forward 共用起日／迄日；訊號以收盤價計算、次日開盤執行。", 14, muted))
+            addView(label("單一策略、六策略比較、網格搜尋與 walk-forward 共用起日／迄日；訊號以收盤價計算、次日開盤執行。", 14, muted))
             addView(label("上櫃債券 ETF 無 TWSE 日線，無法回測；個股日線僅近 7 個月，方法六建議改用加權指數。", 14, muted))
             addView(label("網格／Walk-Forward 策略", 14, muted)); addView(gridStrategy)
+            addView(label("單一策略", 14, muted)); addView(singleStrategy)
         }
         action("下載此標的日線") {
             val target = multiTarget
@@ -1395,10 +1400,45 @@ class MainActivity : Activity() {
             runTask("正在比較六種策略…") {
                 val outcomes = BacktestMulti.compareForTarget(store, target, range.first, range.second)
                 multiCompare = outcomes
+                multiCompareHeading = "六策略比較"
                 multiCompareLabel = "${target.code} ${target.name} · ${range.first}～${range.second}"
                 multiGrid = null; multiWf = null; multiSeason = null; multiExpanded = null
                 val ok = outcomes.count { it.result != null }
-                "已比較六種策略（${target.code}，$ok 種有結果）。"
+                if (ok > 0) {
+                    // 寫入歷史紀錄失敗不影響當次結果顯示。
+                    runCatching {
+                        store.saveBacktestMultiRun(
+                            BacktestMulti.recordForCompare(target.code, target.name, range.first, range.second, outcomes),
+                        )
+                    }
+                    "已比較六種策略（${target.code}，$ok 種有結果），已存入歷史紀錄。"
+                } else {
+                    "已比較六種策略（${target.code}，$ok 種有結果）。"
+                }
+            }
+        }
+        action("執行單一策略回測") {
+            val target = multiTarget
+            val range = multiRange()
+            if (target == null || range == null) {
+                showStatus("請輸入有效的起日與迄日。")
+                return@action
+            }
+            val strategy = BacktestMulti.BtStrategy.entries[singleStrategy.selectedItemPosition]
+            runTask("正在回測 ${strategy.label}…") {
+                val outcome = BacktestMulti.runForTarget(store, target, strategy, range.first, range.second)
+                multiCompare = listOf(outcome)
+                multiCompareHeading = "單一策略回測"
+                multiCompareLabel = "${target.code} ${target.name} · ${range.first}～${range.second}"
+                multiGrid = null; multiWf = null; multiSeason = null; multiExpanded = null
+                val result = outcome.result
+                if (result != null) {
+                    // 寫入歷史紀錄失敗不影響當次結果顯示。
+                    runCatching { store.saveBacktestMultiRun(BacktestMulti.recordForSingle(result)) }
+                    "已回測 ${strategy.label}（${target.code}），報酬 ${pct(result.returnPct)}，已存入歷史紀錄。"
+                } else {
+                    outcome.skippedReason ?: "此策略無結果。"
+                }
             }
         }
         action("網格搜尋") {
@@ -1413,7 +1453,12 @@ class MainActivity : Activity() {
             runTask("正在網格搜尋 ${strategy.label}…") {
                 multiGrid = BacktestMulti.gridForTarget(store, target, strategy, range.first, range.second)
                 multiWf = null; multiSeason = null
-                "網格搜尋完成。"
+                val saved = multiGrid?.let { grid ->
+                    runCatching {
+                        store.saveBacktestMultiRun(BacktestMulti.recordForGrid(grid, range.first, range.second))
+                    }.isSuccess
+                } ?: false
+                if (saved) "網格搜尋完成，已存入歷史紀錄。" else "網格搜尋完成。"
             }
         }
         action("Walk-Forward 驗證") {
@@ -1429,7 +1474,14 @@ class MainActivity : Activity() {
                 multiWf = BacktestMulti.walkForwardForTarget(store, target, strategy, range.first, range.second)
                 multiGrid = null; multiSeason = null
                 if (multiWf == null) "Walk-Forward 無法執行：區間太短、前段網格無有效組合或後段回測無結果。"
-                else "Walk-Forward 完成。"
+                else {
+                    val saved = runCatching {
+                        store.saveBacktestMultiRun(
+                            BacktestMulti.recordForWalkForward(multiWf!!, range.first, range.second),
+                        )
+                    }.isSuccess
+                    if (saved) "Walk-Forward 完成，已存入歷史紀錄。" else "Walk-Forward 完成。"
+                }
             }
         }
         action("季節性分析") {
@@ -1442,12 +1494,17 @@ class MainActivity : Activity() {
                 multiSeason = BacktestMulti.seasonalityForTarget(store, target)
                 multiGrid = null; multiWf = null
                 if (multiSeason == null) "季節性分析需要至少 2 個完整年度的日線（個股僅近 7 個月，不足）。"
-                else "季節性分析完成。"
+                else {
+                    val saved = runCatching {
+                        store.saveBacktestMultiRun(BacktestMulti.recordForSeasonality(multiSeason!!))
+                    }.isSuccess
+                    if (saved) "季節性分析完成，已存入歷史紀錄。" else "季節性分析完成。"
+                }
             }
         }
         if (multiCompare.isNotEmpty()) {
-            card("六策略比較 · ${multiCompareLabel ?: ""}") {
-                addView(label("依報酬由高到低排序；基準為同區間買進持有大盤／標的本身。", 14, muted))
+            card("$multiCompareHeading · ${multiCompareLabel ?: ""}") {
+                addView(label(if (multiCompareHeading == "六策略比較") "依報酬由高到低排序；基準為同區間買進持有大盤／標的本身。" else "基準為同區間買進持有大盤／標的本身。", 14, muted))
             }
             multiCompare.forEach { outcome ->
                 val result = outcome.result
@@ -1520,6 +1577,61 @@ class MainActivity : Activity() {
                     addView(label("第 ${index + 1} 名：每年持有 ${combo.months.joinToString("、")} 月 · 總報酬 ${pct(combo.totalReturnPct)}（${combo.segments} 段）", 14))
                 }
                 if (season.note.isNotEmpty()) addView(label(season.note, 13, muted))
+            }
+        }
+        // 歷史回測紀錄（v16 backtest_multi_runs）：每次多策略回測後自動儲存一筆。
+        // 舊的加權指數回測仍寫舊 backtests 表，本區只列多策略紀錄。
+        card("歷史回測紀錄") {
+            addView(label("每次執行單一策略、六策略比較、網格搜尋、Walk-Forward 或季節性分析後自動儲存一筆；點一筆展開看當次完整結果。", 14, muted))
+        }
+        val history = store.backtestMultiRuns()
+        if (history.isEmpty()) {
+            card("尚無歷史回測紀錄") {
+                addView(label("執行一次多策略回測後會出現在這裡。", 14, muted))
+            }
+        } else {
+            history.forEach { run ->
+                val expanded = multiHistoryExpanded == run.id
+                body.addView(control(
+                    "${run.runAt.take(10)} ${run.runAt.substring(11, 16)} · ${run.code} ${run.name} · ${run.strategy}　${run.returnPct?.let { pct(it) } ?: "—"}${if (expanded) " ▲" else " ▼"}",
+                ) {
+                    multiHistoryExpanded = if (expanded) null else run.id
+                    render()
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                if (expanded) {
+                    val kindLabel = BacktestMulti.runKindLabel(run.kind)
+                    val title = if (kindLabel == run.strategy) "$kindLabel · ${run.code} ${run.name}"
+                    else "$kindLabel · ${run.strategy} · ${run.code} ${run.name}"
+                    card(title) {
+                        addView(label("執行時間 ${run.runAt.take(16).replace('T', ' ')} · 區間 ${run.fromDay}～${run.toDay}", 14, muted))
+                        if (run.paramsLabel.isNotEmpty()) addView(label("參數：${run.paramsLabel}", 14))
+                        if (run.returnPct != null) {
+                            metricRow(this, metric("報酬", pct(run.returnPct),
+                                "基準 ${run.benchmarkPct?.let { pct(it) } ?: "—"} · 超額 ${run.excessPct?.let { pct(it) } ?: "—"}",
+                                trendColor(run.returnPct)),
+                                metric("最大回撤", run.maxDrawdownPct?.let { pct(it) } ?: "—",
+                                    "最長 ${run.maxDrawdownDays?.let { "$it 日" } ?: "—"} · 成交 ${run.trades} 筆"))
+                            addView(label("勝率 ${run.winRatePct?.let { "${fmt(it)}%" } ?: "—"} · " +
+                                "獲利因子 ${run.profitFactor?.let { fmt(it) } ?: "—"} · " +
+                                "夏普 ${run.sharpe?.let { fmt(it) } ?: "—"}", 14))
+                        } else {
+                            addView(label("成交 ${run.trades} 筆", 14))
+                        }
+                        if (run.note.isNotEmpty()) addView(label(run.note, 13, muted))
+                        BacktestMulti.detailLines(run).forEach { line ->
+                            addView(label(line, 14))
+                        }
+                    }
+                }
+            }
+            action("清除全部歷史回測紀錄") {
+                confirm("清除全部歷史回測紀錄？", "將刪除 ${history.size} 筆多策略回測紀錄，無法復原；舊的加權指數回測紀錄不受影響。") {
+                    runTask("正在清除…") {
+                        val removed = store.clearBacktestMultiRuns()
+                        multiHistoryExpanded = null
+                        "已清除 $removed 筆歷史回測紀錄。"
+                    }
+                }
             }
         }
         val strategy = chooser(listOf("雙均線 10／50", "買入持有"))

@@ -1,8 +1,12 @@
 package app.globalmarketlab.mobile
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.max
@@ -535,6 +539,293 @@ object BacktestMulti {
             note = "以月收盤價計算，不含交易成本與股息；最佳組合為樣本內窮舉結果，僅供參考，不代表未來表現。",
         )
     }
+
+    /** 歷史回測的種類（寫入 backtest_multi_runs 的 kind 欄）。 */
+    enum class BtRunKind(val label: String) {
+        SINGLE("單一策略回測"),
+        COMPARE("六策略比較"),
+        GRID("網格搜尋"),
+        WALK_FORWARD("Walk-Forward"),
+        SEASONALITY("季節性分析"),
+    }
+
+    /** kind 字串轉顯示名稱；未知 kind 原樣顯示。 */
+    fun runKindLabel(kind: String): String =
+        BtRunKind.entries.firstOrNull { it.name == kind }?.label ?: kind
+
+    // ------------------------------------------------------------------
+    // 歷史紀錄：把一次回測結果編成 MarketStore.BacktestMultiRun
+    //（關鍵指標放欄位、完整結果放 detail JSON），由整合層在每次執行後
+    // 呼叫 store.saveBacktestMultiRun() 寫入。舊 backtests 表不動。
+    // ------------------------------------------------------------------
+    private fun nowText(): String = LocalDateTime.now(ZoneId.of("Asia/Taipei")).toString()
+
+    /** 單一策略回測（個股回測／加權指數皆同）：完整 BtResult 存入 detail。 */
+    fun recordForSingle(result: BtResult): MarketStore.BacktestMultiRun =
+        MarketStore.BacktestMultiRun(
+            runAt = nowText(), kind = BtRunKind.SINGLE.name,
+            code = result.code, name = result.name, strategy = result.strategy.label,
+            paramsLabel = result.paramsLabel,
+            fromDay = result.from.toString(), toDay = result.to.toString(),
+            returnPct = result.returnPct, benchmarkPct = result.benchmarkPct,
+            excessPct = result.excessPct, maxDrawdownPct = result.maxDrawdownPct,
+            maxDrawdownDays = result.maxDrawdownDays, winRatePct = result.winRatePct,
+            profitFactor = result.profitFactor, sharpe = result.sharpe,
+            trades = result.trades.size, note = result.note,
+            detail = btResultJson(result).toString(),
+        )
+
+    /** 六策略比較：欄位取報酬最佳策略的指標；detail 存六種策略各自的結果。 */
+    fun recordForCompare(
+        code: String, name: String, from: LocalDate, to: LocalDate,
+        outcomes: List<BtOutcome>,
+    ): MarketStore.BacktestMultiRun {
+        val best = outcomes.mapNotNull { it.result }.maxByOrNull { it.returnPct }
+        val detail = JSONObject()
+            .put("from", from.toString()).put("to", to.toString())
+            .put("strategies", JSONArray().apply {
+                outcomes.forEach { outcome ->
+                    val result = outcome.result
+                    put(if (result == null) JSONObject()
+                        .put("skippedReason", outcome.skippedReason ?: "無結果")
+                    else btResultJson(result))
+                }
+            })
+        return MarketStore.BacktestMultiRun(
+            runAt = nowText(), kind = BtRunKind.COMPARE.name,
+            code = code, name = name, strategy = BtRunKind.COMPARE.label,
+            paramsLabel = best?.let { "最佳：${it.strategy.label}（${it.paramsLabel}）" } ?: "無有效結果",
+            fromDay = from.toString(), toDay = to.toString(),
+            returnPct = best?.returnPct, benchmarkPct = best?.benchmarkPct,
+            excessPct = best?.excessPct, maxDrawdownPct = best?.maxDrawdownPct,
+            maxDrawdownDays = best?.maxDrawdownDays, winRatePct = best?.winRatePct,
+            profitFactor = best?.profitFactor, sharpe = best?.sharpe,
+            trades = outcomes.mapNotNull { it.result }.sumOf { it.trades.size },
+            note = "六種策略各跑一次（預設參數），依報酬由高到低排序。",
+            detail = detail.toString(),
+        )
+    }
+
+    /** 網格搜尋：欄位取報酬最佳組合的指標；detail 存全部組合摘要（依報酬排序）。 */
+    fun recordForGrid(
+        grid: GridResult, from: LocalDate, to: LocalDate,
+    ): MarketStore.BacktestMultiRun {
+        val best = grid.bestReturn
+        val detail = JSONObject()
+            .put("strategy", grid.strategy.name).put("skipped", grid.skipped)
+            .put("note", grid.note)
+            .put("bestReturnLabel", best?.label ?: JSONObject.NULL)
+            .put("bestSharpeLabel", grid.bestSharpe?.label ?: JSONObject.NULL)
+            .put("rows", JSONArray().apply {
+                grid.rows.sortedByDescending { it.result.returnPct }.forEach { row ->
+                    put(JSONObject().put("label", row.label)
+                        .put("returnPct", row.result.returnPct)
+                        .put("maxDrawdownPct", row.result.maxDrawdownPct)
+                        .put("sharpe", row.result.sharpe ?: JSONObject.NULL)
+                        .put("trades", row.result.trades.size))
+                }
+            })
+        return MarketStore.BacktestMultiRun(
+            runAt = nowText(), kind = BtRunKind.GRID.name,
+            code = grid.code, name = grid.name, strategy = grid.strategy.label,
+            paramsLabel = best?.label ?: "無有效組合",
+            fromDay = from.toString(), toDay = to.toString(),
+            returnPct = best?.result?.returnPct, benchmarkPct = best?.result?.benchmarkPct,
+            excessPct = best?.result?.excessPct, maxDrawdownPct = best?.result?.maxDrawdownPct,
+            maxDrawdownDays = best?.result?.maxDrawdownDays,
+            winRatePct = best?.result?.winRatePct, profitFactor = best?.result?.profitFactor,
+            sharpe = best?.result?.sharpe,
+            trades = grid.rows.sumOf { it.result.trades.size },
+            note = grid.note, detail = detail.toString(),
+        )
+    }
+
+    /** Walk-Forward：欄位取後段最佳參數報酬；超額＝後段最佳參數勝過預設的幅度。 */
+    fun recordForWalkForward(
+        wf: WalkForwardResult, from: LocalDate, to: LocalDate,
+    ): MarketStore.BacktestMultiRun {
+        val detail = JSONObject()
+            .put("splitDate", wf.splitDate.toString())
+            .put("bestLabel", wf.bestLabel)
+            .put("inSampleBestReturn", wf.inSampleBestReturn)
+            .put("oosBestReturn", wf.oosBestReturn)
+            .put("oosDefaultReturn", wf.oosDefaultReturn)
+            .put("bestBeatsDefault", wf.bestBeatsDefault)
+            .put("note", wf.note)
+        return MarketStore.BacktestMultiRun(
+            runAt = nowText(), kind = BtRunKind.WALK_FORWARD.name,
+            code = wf.code, name = wf.name, strategy = wf.strategy.label,
+            paramsLabel = wf.bestLabel,
+            fromDay = from.toString(), toDay = to.toString(),
+            returnPct = wf.oosBestReturn, benchmarkPct = null,
+            excessPct = wf.oosBestReturn - wf.oosDefaultReturn,
+            maxDrawdownPct = null, maxDrawdownDays = null,
+            winRatePct = null, profitFactor = null, sharpe = null,
+            trades = 0, note = wf.note, detail = detail.toString(),
+        )
+    }
+
+    /** 季節性分析：無單一報酬指標，欄位留空；區間取完整年度的首尾。 */
+    fun recordForSeasonality(season: SeasonalityResult): MarketStore.BacktestMultiRun {
+        val years = season.completeYears
+        val detail = JSONObject()
+            .put("completeYears", JSONArray(years))
+            .put("months", JSONArray().apply {
+                season.months.forEach { month ->
+                    put(JSONObject().put("month", month.month).put("years", month.years)
+                        .put("avgPct", month.avgPct).put("medianPct", month.medianPct)
+                        .put("winRatePct", month.winRatePct)
+                        .put("bestPct", month.bestPct).put("worstPct", month.worstPct))
+                }
+            })
+            .put("bestCombos", JSONArray().apply {
+                season.bestCombos.forEach { combo ->
+                    put(JSONObject().put("months", JSONArray(combo.months))
+                        .put("totalReturnPct", combo.totalReturnPct)
+                        .put("segments", combo.segments))
+                }
+            })
+            .put("note", season.note)
+        return MarketStore.BacktestMultiRun(
+            runAt = nowText(), kind = BtRunKind.SEASONALITY.name,
+            code = season.code, name = season.name, strategy = BtRunKind.SEASONALITY.label,
+            paramsLabel = "",
+            fromDay = if (years.isEmpty()) "" else "${years.first()}-01-01",
+            toDay = if (years.isEmpty()) "" else "${years.last()}-12-31",
+            returnPct = null, benchmarkPct = null, excessPct = null,
+            maxDrawdownPct = null, maxDrawdownDays = null,
+            winRatePct = null, profitFactor = null, sharpe = null,
+            trades = 0, note = season.note, detail = detail.toString(),
+        )
+    }
+
+    /** 歷史紀錄展開時顯示的完整結果文字行（由儲存的 detail JSON 還原）。 */
+    fun detailLines(run: MarketStore.BacktestMultiRun): List<String> {
+        val detail = runCatching { JSONObject(run.detail) }.getOrNull()
+            ?: return listOf("此筆紀錄的完整結果無法解析。")
+        return when (run.kind) {
+            BtRunKind.SINGLE.name -> singleDetailLines(detail)
+            BtRunKind.COMPARE.name -> compareDetailLines(detail)
+            BtRunKind.GRID.name -> gridDetailLines(detail)
+            BtRunKind.WALK_FORWARD.name -> walkForwardDetailLines(detail)
+            BtRunKind.SEASONALITY.name -> seasonalityDetailLines(detail)
+            else -> listOf(run.note)
+        }
+    }
+
+    private fun singleDetailLines(detail: JSONObject): List<String> {
+        val lines = mutableListOf(
+            "期末 ${money(detail.optDouble("endingValue"))}（初始 ${money(detail.optDouble("startingCash"))}）· 使用 ${detail.optInt("barsUsed")} 筆日線",
+        )
+        val trades = detail.optJSONArray("trades")
+        if (trades != null) {
+            for (i in 0 until minOf(trades.length(), 10)) {
+                val trade = trades.optJSONObject(i) ?: continue
+                lines += "${trade.optString("date")} ${trade.optString("side")} ${trade.optLong("shares")} 股 @ ${money(trade.optDouble("price"))}"
+            }
+            if (trades.length() > 10) lines += "…共 ${trades.length()} 筆，僅列前 10 筆。"
+        }
+        return lines
+    }
+
+    private fun compareDetailLines(detail: JSONObject): List<String> {
+        val lines = mutableListOf<String>()
+        val strategies = detail.optJSONArray("strategies") ?: return lines
+        for (i in 0 until strategies.length()) {
+            val item = strategies.optJSONObject(i) ?: continue
+            val skipped = item.optString("skippedReason", "")
+            if (skipped.isNotEmpty()) {
+                lines += "跳過：$skipped"
+            } else {
+                lines += "${item.optString("strategyLabel")} · ${item.optString("paramsLabel")}：報酬 ${pctOrDash(item.numOrNull("returnPct"))} · 回撤 ${pctOrDash(item.numOrNull("maxDrawdownPct"))} · 勝率 ${item.numOrNull("winRatePct")?.let { "${fmt1(it)}%" } ?: "—"} · 夏普 ${item.numOrNull("sharpe")?.let { fmt2(it) } ?: "—"}"
+            }
+        }
+        return lines
+    }
+
+    private fun gridDetailLines(detail: JSONObject): List<String> {
+        val lines = mutableListOf("跳過 ${detail.optInt("skipped")} 組（暖機日線不足或參數無效）。")
+        val bestReturn = detail.optString("bestReturnLabel", "")
+        if (bestReturn.isNotEmpty()) lines += "報酬最佳：$bestReturn"
+        val bestSharpe = detail.optString("bestSharpeLabel", "")
+        if (bestSharpe.isNotEmpty() && bestSharpe != bestReturn) lines += "夏普最佳：$bestSharpe"
+        val rows = detail.optJSONArray("rows")
+        if (rows != null) {
+            for (i in 0 until minOf(rows.length(), 5)) {
+                val row = rows.optJSONObject(i) ?: continue
+                lines += "${row.optString("label")} · 報酬 ${pctOrDash(row.numOrNull("returnPct"))} · 回撤 ${pctOrDash(row.numOrNull("maxDrawdownPct"))} · 夏普 ${row.numOrNull("sharpe")?.let { fmt2(it) } ?: "—"}"
+            }
+            if (rows.length() > 5) lines += "…共 ${rows.length()} 組，僅列前 5 組。"
+        }
+        return lines
+    }
+
+    private fun walkForwardDetailLines(detail: JSONObject): List<String> = listOf(
+        "切分日 ${detail.optString("splitDate")} · 前段最佳：${detail.optString("bestLabel")}",
+        "前段最佳報酬 ${pctOrDash(detail.numOrNull("inSampleBestReturn"))}",
+        "後段・最佳參數報酬 ${pctOrDash(detail.numOrNull("oosBestReturn"))}；後段・現行預設報酬 ${pctOrDash(detail.numOrNull("oosDefaultReturn"))}",
+        if (detail.optBoolean("bestBeatsDefault")) "結論：最佳參數勝出。" else "結論：預設參數較佳。",
+    )
+
+    private fun seasonalityDetailLines(detail: JSONObject): List<String> {
+        val lines = mutableListOf<String>()
+        val years = detail.optJSONArray("completeYears")
+        if (years != null && years.length() > 0) {
+            lines += "完整年度：${(0 until years.length()).joinToString("、") { years.optInt(it).toString() }} 年"
+        }
+        val months = detail.optJSONArray("months")
+        if (months != null) {
+            for (i in 0 until months.length()) {
+                val month = months.optJSONObject(i) ?: continue
+                lines += "${month.optInt("month")} 月 · 平均 ${pctOrDash(month.numOrNull("avgPct"))} · 中位數 ${pctOrDash(month.numOrNull("medianPct"))} · 勝率 ${month.numOrNull("winRatePct")?.let { "${fmt1(it)}%" } ?: "—"} · 最佳 ${pctOrDash(month.numOrNull("bestPct"))} · 最差 ${pctOrDash(month.numOrNull("worstPct"))}（${month.optInt("years")} 年）"
+            }
+        }
+        val combos = detail.optJSONArray("bestCombos")
+        if (combos != null) {
+            for (i in 0 until combos.length()) {
+                val combo = combos.optJSONObject(i) ?: continue
+                val comboMonths = combo.optJSONArray("months")
+                val monthsText = if (comboMonths == null) ""
+                else (0 until comboMonths.length()).joinToString("、") { comboMonths.optInt(it).toString() }
+                lines += "第 ${i + 1} 名：每年持有 $monthsText 月 · 總報酬 ${pctOrDash(combo.numOrNull("totalReturnPct"))}（${combo.optInt("segments")} 段）"
+            }
+        }
+        return lines
+    }
+
+    /** 單一 BtResult 的完整 JSON（含交易明細與淨值序列；供歷史紀錄展開顯示）。 */
+    private fun btResultJson(result: BtResult): JSONObject = JSONObject()
+        .put("code", result.code).put("name", result.name)
+        .put("strategy", result.strategy.name).put("strategyLabel", result.strategy.label)
+        .put("paramsLabel", result.paramsLabel)
+        .put("from", result.from.toString()).put("to", result.to.toString())
+        .put("barsUsed", result.barsUsed).put("startingCash", result.startingCash)
+        .put("endingValue", result.endingValue)
+        .put("returnPct", result.returnPct).put("benchmarkPct", result.benchmarkPct)
+        .put("excessPct", result.excessPct)
+        .put("maxDrawdownPct", result.maxDrawdownPct).put("maxDrawdownDays", result.maxDrawdownDays)
+        .put("winRatePct", result.winRatePct ?: JSONObject.NULL)
+        .put("profitFactor", result.profitFactor ?: JSONObject.NULL)
+        .put("sharpe", result.sharpe ?: JSONObject.NULL)
+        .put("note", result.note)
+        .put("trades", JSONArray().apply {
+            result.trades.forEach { trade ->
+                put(JSONObject()
+                    .put("date", trade.date.toString()).put("side", trade.side.label)
+                    .put("shares", trade.shares).put("price", trade.price)
+                    .put("amount", trade.amount).put("commission", trade.commission)
+                    .put("tax", trade.tax)
+                    .put("realizedPnl", trade.realizedPnl ?: JSONObject.NULL))
+            }
+        })
+        .put("equity", JSONArray(result.equity))
+
+    private fun JSONObject.numOrNull(key: String): Double? =
+        if (isNull(key)) null else optDouble(key).takeIf { it.isFinite() }
+
+    private fun pctOrDash(value: Double?): String = value?.let { fmtPct(it) } ?: "—"
+
+    private fun money(value: Double) = String.format(Locale.TAIWAN, "%,.2f", value)
 
     // ------------------------------------------------------------------
     // 訊號（private：各策略的逐日訊號，與 SimAccounts 的檢查點規則對齊）

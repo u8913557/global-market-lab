@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 15) {
+    SQLiteOpenHelper(context, name, null, 16) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -28,6 +28,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createSimTables(db)
         createMethodParamTables(db)
         createMethodParamProposalsTable(db)
+        createBacktestMultiRunsTable(db)
         createMantraStateTable(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
@@ -161,6 +162,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 13) createMantraStateTable(db)
         if (oldVersion < 14) createBoardsTables(db)
         if (oldVersion < 15) createMethodParamProposalsTable(db)
+        if (oldVersion < 16) createBacktestMultiRunsTable(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -608,6 +610,102 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     fun backtests(): List<JSONObject> = readableDatabase.rawQuery(
         "SELECT result FROM backtests ORDER BY id DESC LIMIT 20", null,
     ).use { cursor -> buildList { while (cursor.moveToNext()) add(JSONObject(cursor.getString(0))) } }
+
+    // ------------------------------------------------------------------
+    // 多策略回測歷史紀錄（backtest_multi_runs，v16 新增）：
+    // 舊 backtests 表只存加權指數單次回測的 JSON（無標的、無執行時間、
+    // 無勝率／夏普等欄位），不敷多策略歷史使用，故另建新表，舊表不動。
+    // 關鍵指標以欄位存（列表直接顯示）；完整結果以 detail JSON 存
+    //（由 BacktestMulti 依 kind 編碼／解碼，見 detailLines）。
+    // ------------------------------------------------------------------
+    data class BacktestMultiRun(
+        val id: Long = 0,
+        val runAt: String,
+        val kind: String,
+        val code: String,
+        val name: String,
+        val strategy: String,
+        val paramsLabel: String,
+        val fromDay: String,
+        val toDay: String,
+        val returnPct: Double?,
+        val benchmarkPct: Double?,
+        val excessPct: Double?,
+        val maxDrawdownPct: Double?,
+        val maxDrawdownDays: Int?,
+        val winRatePct: Double?,
+        val profitFactor: Double?,
+        val sharpe: Double?,
+        val trades: Int,
+        val note: String,
+        val detail: String,
+    )
+
+    private fun createBacktestMultiRunsTable(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE backtest_multi_runs (id INTEGER PRIMARY KEY,
+            run_at TEXT NOT NULL, kind TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
+            strategy TEXT NOT NULL, params_label TEXT NOT NULL DEFAULT '',
+            from_day TEXT NOT NULL, to_day TEXT NOT NULL,
+            return_pct REAL, benchmark_pct REAL, excess_pct REAL,
+            max_drawdown_pct REAL, max_drawdown_days INTEGER,
+            win_rate_pct REAL, profit_factor REAL, sharpe REAL,
+            trades INTEGER NOT NULL DEFAULT 0,
+            note TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '')""")
+    }
+
+    /** 寫入一筆多策略回測紀錄，回傳 row id。 */
+    fun saveBacktestMultiRun(run: BacktestMultiRun): Long =
+        writableDatabase.insertOrThrow("backtest_multi_runs", null, ContentValues().apply {
+            put("run_at", run.runAt); put("kind", run.kind)
+            put("code", run.code); put("name", run.name)
+            put("strategy", run.strategy); put("params_label", run.paramsLabel)
+            put("from_day", run.fromDay); put("to_day", run.toDay)
+            put("return_pct", run.returnPct); put("benchmark_pct", run.benchmarkPct)
+            put("excess_pct", run.excessPct); put("max_drawdown_pct", run.maxDrawdownPct)
+            put("max_drawdown_days", run.maxDrawdownDays)
+            put("win_rate_pct", run.winRatePct); put("profit_factor", run.profitFactor)
+            put("sharpe", run.sharpe); put("trades", run.trades)
+            put("note", run.note); put("detail", run.detail)
+        })
+
+    /** 多策略回測紀錄（依執行順序倒序，最多 limit 筆）。 */
+    fun backtestMultiRuns(limit: Int = 50): List<BacktestMultiRun> =
+        readableDatabase.rawQuery(
+            """SELECT id,run_at,kind,code,name,strategy,params_label,from_day,to_day,
+                return_pct,benchmark_pct,excess_pct,max_drawdown_pct,max_drawdown_days,
+                win_rate_pct,profit_factor,sharpe,trades,note,detail
+                FROM backtest_multi_runs ORDER BY id DESC LIMIT ?""",
+            arrayOf(limit.toString()),
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(readBacktestMultiRun(cursor)) } }
+
+    /** 一筆多策略回測紀錄；不存在回傳 null。 */
+    fun backtestMultiRun(id: Long): BacktestMultiRun? =
+        readableDatabase.rawQuery(
+            """SELECT id,run_at,kind,code,name,strategy,params_label,from_day,to_day,
+                return_pct,benchmark_pct,excess_pct,max_drawdown_pct,max_drawdown_days,
+                win_rate_pct,profit_factor,sharpe,trades,note,detail
+                FROM backtest_multi_runs WHERE id=?""",
+            arrayOf(id.toString()),
+        ).use { if (it.moveToFirst()) readBacktestMultiRun(it) else null }
+
+    /** 清除全部多策略回測紀錄（舊 backtests 表不受影響）。回傳刪除筆數。 */
+    fun clearBacktestMultiRuns(): Int = writableDatabase.delete("backtest_multi_runs", null, null)
+
+    private fun readBacktestMultiRun(cursor: android.database.Cursor): BacktestMultiRun =
+        BacktestMultiRun(
+            id = cursor.getLong(0), runAt = cursor.getString(1), kind = cursor.getString(2),
+            code = cursor.getString(3), name = cursor.getString(4), strategy = cursor.getString(5),
+            paramsLabel = cursor.getString(6), fromDay = cursor.getString(7), toDay = cursor.getString(8),
+            returnPct = if (cursor.isNull(9)) null else cursor.getDouble(9),
+            benchmarkPct = if (cursor.isNull(10)) null else cursor.getDouble(10),
+            excessPct = if (cursor.isNull(11)) null else cursor.getDouble(11),
+            maxDrawdownPct = if (cursor.isNull(12)) null else cursor.getDouble(12),
+            maxDrawdownDays = if (cursor.isNull(13)) null else cursor.getInt(13),
+            winRatePct = if (cursor.isNull(14)) null else cursor.getDouble(14),
+            profitFactor = if (cursor.isNull(15)) null else cursor.getDouble(15),
+            sharpe = if (cursor.isNull(16)) null else cursor.getDouble(16),
+            trades = cursor.getInt(17), note = cursor.getString(18), detail = cursor.getString(19),
+        )
 
     fun paper(): List<Pair<PaperState, Double?>> = readableDatabase.rawQuery(
         "SELECT day,cash,units,side,execution_price FROM paper ORDER BY day", null,
