@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import java.util.Locale
-import kotlin.minOf
 
 /**
  * 持股頁（Compose 重寫，對照 MainActivity.holdings()）。
