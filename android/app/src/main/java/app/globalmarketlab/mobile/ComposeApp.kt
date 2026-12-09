@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -34,15 +33,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 
 /**
  * App 骨架（Compose 版 onCreate＋render 的等價物）。
  *
  * 結構對照舊版 View 寫法：
  * 頂欄（品牌＋搜尋＋更多）／分頁列／狀態列／內容區。
- * 內容區依分頁顯示：已遷移的頁用 Compose 寫法，未遷移的頁暫時用
- * [LegacyPageView] 嵌入舊版 View 程式碼（每頁遷移後逐一替換分支）。
+ * 內容區依分頁顯示：15 頁皆為 Compose 寫法。
  */
 @Composable
 fun AppScaffold(activity: MainActivity, state: AppState) {
@@ -82,8 +79,6 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
                     Page.SYNC -> SyncPage(activity)
                     Page.BACKUP -> BackupPage(activity)
                     Page.SETTINGS -> SettingsPage(activity)
-                    // 各頁遷移完成後，把對應分支換成該頁的 Compose 寫法。
-                    else -> LegacyPageView(activity, page)
                 }
             }
         }
@@ -182,22 +177,4 @@ private fun TabBar(activity: MainActivity, state: AppState) {
             Spacer(Modifier.width(3.dp))
         }
     }
-}
-
-/**
- * 未遷移頁面的舊版 View 嵌入。
- *
- * 原理：[MainActivity.legacyPageContent] 用舊版頁面函式建出一棵 View 樹，
- * 這裡用 AndroidView 包起來，放在 Compose 的垂直捲動區裡。
- * `key(page, tick)` 保證只在切頁或資料重整（tick 遞增）時重建，
- * 其他狀態變化（例如 busy）不會重建舊版畫面。
- */
-@Composable
-private fun LegacyPageView(activity: MainActivity, page: Page) {
-    AndroidView(
-        factory = { activity.legacyPageContent(page) },
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(activity.appState.scrollState),
-    )
 }
