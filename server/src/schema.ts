@@ -986,3 +986,36 @@ export const dailyReportAiFailures = sqliteTable(
     error: text("error").notNull().default(""),
   },
 );
+
+// signal_lights: the 燈號引擎 (signal-light engine, Phase 1, added
+// 2026-12-09) history — one row per (date, market, symbol): the
+// light computed after that session's close by computeSignalLight
+// in engine.ts (buy / watch / avoid / bottom_watch / insufficient),
+// plus the day's indicator snapshot as JSON (close, MA20/MA60,
+// MA20 slope, RSI, MACD DIF/DEA/HIST, Bollinger %b, KD K/D, 20-day
+// return, 60-day drawdown and the per-condition pass/fail groups),
+// so lights can later be graded honestly (report §3.4). Phase 1
+// covers the US watchlist only (market "US", 13 tickers); date is
+// the US session date (America/New_York). Rows are written by
+// updateSignalLights (the daily ~05:45 Taipei cron after the US
+// close) and by getSignalLights when it computes a session that has
+// no stored row yet; the (date, market, symbol) unique index keeps
+// one row per stock per day — a light, once computed for a closed
+// session, does not change that day.
+export const signalLights = sqliteTable("signal_lights", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Session date the light is based on, YYYY-MM-DD (exchange-local:
+  // America/New_York for market "US").
+  date: text("date").notNull(),
+  // Market key: "US" in Phase 1.
+  market: text("market").notNull().default("US"),
+  symbol: text("symbol").notNull(),
+  light: text("light", {
+    enum: ["buy", "watch", "avoid", "bottom_watch", "insufficient"],
+  }).notNull(),
+  // JSON: the SignalIndicators snapshot + condition groups.
+  snapshot: text("snapshot").notNull().default("{}"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

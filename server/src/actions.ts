@@ -49,6 +49,7 @@ barsFromRows,
 bbandsSeries,
 buildStrategySignals,
 computeDrawdowns,
+computeSignalLight,
 computeStats,
 countTradingDays,
 isTradingDay,
@@ -76,6 +77,7 @@ type MultiSimResult,
 type PerfStats,
 type PortfolioLeg,
 type RealModeOptions,
+type SignalLightResult,
 type SimOptions,
 type SimOrder,
 type SimResult,
@@ -3289,6 +3291,79 @@ async function fetchUsWatchStocks(): Promise<UsWatchStockData[]> {
   return data;
 }
 
+type UsYearBar = {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number | null;
+};
+
+/** Yahoo daily OHLCV bars for one US ticker over the past year,
+ *  parsed exactly like fetchUsWatchStocks parses its 3mo series
+ *  (America/New_York session dates). The chart payload always
+ *  carried open/high/low/volume alongside close; rows with any
+ *  missing OHLC leg are skipped (a partial bar cannot feed the
+ *  KD / Bollinger inputs honestly). */
+async function fetchUsYearBars(symbol: string): Promise<UsYearBar[]> {
+  const payload = (await fetchJson(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?range=1y&interval=1d`,
+    20000,
+  )) as {
+    chart?: {
+      result?: Array<{
+        timestamp?: number[];
+        indicators?: {
+          quote?: Array<{
+            open?: Array<number | null>;
+            high?: Array<number | null>;
+            low?: Array<number | null>;
+            close?: Array<number | null>;
+            volume?: Array<number | null>;
+          }>;
+        };
+      }>;
+    };
+  };
+  const result = payload.chart?.result?.[0];
+  const stamps = result?.timestamp ?? [];
+  const quote = result?.indicators?.quote?.[0];
+  const opens = quote?.open ?? [];
+  const highs = quote?.high ?? [];
+  const lows = quote?.low ?? [];
+  const closes = quote?.close ?? [];
+  const volumes = quote?.volume ?? [];
+  const byDate = new Map<string, UsYearBar>();
+  for (let i = 0; i < stamps.length; i++) {
+    const ts = stamps[i];
+    const open = opens[i];
+    const high = highs[i];
+    const low = lows[i];
+    const close = closes[i];
+    if (
+      ts == null ||
+      open == null || !Number.isFinite(open) ||
+      high == null || !Number.isFinite(high) ||
+      low == null || !Number.isFinite(low) ||
+      close == null || !Number.isFinite(close)
+    ) {
+      continue;
+    }
+    const volume = volumes[i];
+    const date = tzDateIso(ts, "America/New_York");
+    byDate.set(date, {
+      date,
+      open,
+      high,
+      low,
+      close,
+      volume: volume != null && Number.isFinite(volume) ? volume : null,
+    });
+  }
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
 const usWatchStockOut = z.object({
   symbol: z.string(),
   name: z.string(),
@@ -3305,6 +3380,247 @@ const usWatchlistResponse = z.object({
   message: z.string(),
   stocks: z.array(usWatchStockOut),
 });
+
+// ---------------------------------------------------------------------------
+// Signal lights （燈號引擎 Phase 1, added 2026-12-09) — the
+// market-agnostic computeSignalLight (engine.ts) applied to the 13
+// US watchlist tickers only. Lights are computed from COMPLETED US
+// sessions: a bar dated today (America/New_York) counts only once
+// the 16:00 ET close has passed; before that it is an intraday bar
+// and is dropped, so the light always rests on the last completed
+// close. Freshness guard (the same discipline as the sim
+// checkpoint's trading-day check): when the newest completed bar is
+// more than 6 calendar days behind the New York date — a broken or
+// stale feed, not a holiday stretch — the stock reports 資料不足
+// instead of lighting a lamp on old data. Computed lights are
+// stored in signal_lights (one row per stock per session) by both
+// getSignalLights (when it computes a session with no stored row)
+// and updateSignalLights (the daily ~05:45 Taipei cron).
+// ---------------------------------------------------------------------------
+
+const SIGNAL_MARKET = "US";
+
+type SignalLightStockResult = {
+  symbol: string;
+  result: SignalLightResult;
+  stale: boolean;
+};
+
+/** Trim intraday bars and judge staleness for one ticker's bars. */
+function completedUsBars(bars: UsYearBar[]): {
+  bars: UsYearBar[];
+  stale: boolean;
+} {
+  const now = tzNowParts("America/New_York");
+  let usable = bars;
+  const last = bars[bars.length - 1];
+  if (last && last.date === now.date && now.minutes < 16 * 60) {
+    usable = bars.slice(0, -1);
+  }
+  const lastUsable = usable[usable.length - 1];
+  if (!lastUsable) return { bars: usable, stale: true };
+  const ageDays =
+    (new Date(`${now.date}T00:00:00Z`).getTime() -
+      new Date(`${lastUsable.date}T00:00:00Z`).getTime()) /
+    86_400_000;
+  return { bars: usable, stale: ageDays > 6 };
+}
+
+async function computeUsSignalLights(): Promise<SignalLightStockResult[]> {
+  return Promise.all(
+    US_WATCH_STOCKS.map(async (s) => {
+      let bars: UsYearBar[] = [];
+      try {
+        bars = await fetchUsYearBars(s.symbol);
+      } catch {
+        bars = [];
+      }
+      const { bars: usable, stale } = completedUsBars(bars);
+      if (stale || usable.length === 0) {
+        return {
+          symbol: s.symbol,
+          stale: true,
+          result: {
+            light: "insufficient" as const,
+            date: usable[usable.length - 1]?.date ?? null,
+            barsUsed: usable.length,
+            indicators: null,
+            groups: [],
+          },
+        };
+      }
+      return {
+        symbol: s.symbol,
+        stale: false,
+        result: computeSignalLight(barsFromRows(usable)),
+      };
+    }),
+  );
+}
+
+const signalConditionOut = z.object({
+  key: z.string(),
+  label: z.string(),
+  passed: z.boolean(),
+  detail: z.string(),
+});
+
+const signalGroupOut = z.object({
+  light: z.enum(["buy", "watch", "avoid", "bottom_watch"]),
+  label: z.string(),
+  rule: z.string(),
+  matched: z.boolean(),
+  conditions: z.array(signalConditionOut),
+});
+
+const signalIndicatorsOut = z.object({
+  close: z.number(),
+  ma20: z.number(),
+  ma60: z.number(),
+  ma20Slope5: z.number(),
+  rsi: z.number(),
+  dif: z.number(),
+  dea: z.number(),
+  hist: z.number(),
+  pctB: z.number(),
+  k: z.number(),
+  d: z.number(),
+  ret20: z.number(),
+  dd60: z.number(),
+  trendUp: z.boolean(),
+  trendDown: z.boolean(),
+  macdBull: z.boolean(),
+  macdBear: z.boolean(),
+});
+
+const signalLightStockOut = z.object({
+  symbol: z.string(),
+  // Basis session date (America/New_York), null when no usable bar.
+  date: z.string().nullable(),
+  light: z.enum(["buy", "watch", "avoid", "bottom_watch", "insufficient"]),
+  barsUsed: z.number(),
+  indicators: signalIndicatorsOut.nullable(),
+  groups: z.array(signalGroupOut),
+});
+
+const signalLightsResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  // The freshest basis date across the 13 tickers (YYYY-MM-DD, ET).
+  asOf: z.string().nullable(),
+  stocks: z.array(signalLightStockOut),
+});
+
+type SignalLightsOut = z.infer<typeof signalLightsResponse>;
+
+function roundSignal(value: SignalLightResult): SignalLightResult {
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  if (!value.indicators) return value;
+  const ind = value.indicators;
+  return {
+    ...value,
+    indicators: {
+      close: r2(ind.close),
+      ma20: r2(ind.ma20),
+      ma60: r2(ind.ma60),
+      ma20Slope5: r2(ind.ma20Slope5),
+      rsi: r2(ind.rsi),
+      dif: r2(ind.dif),
+      dea: r2(ind.dea),
+      hist: r2(ind.hist),
+      pctB: Math.round(ind.pctB * 1000) / 1000,
+      k: r2(ind.k),
+      d: r2(ind.d),
+      ret20: r2(ind.ret20),
+      dd60: r2(ind.dd60),
+      trendUp: ind.trendUp,
+      trendDown: ind.trendDown,
+      macdBull: ind.macdBull,
+      macdBear: ind.macdBear,
+    },
+  };
+}
+
+/** Persist one computed light when its (date, market, symbol) row
+ *  does not exist yet; returns true when a row was inserted. Never
+ *  overwrites: a session's light, once computed from its completed
+ *  close, does not change that day. */
+async function storeSignalLightIfMissing(
+  ctx: Ctx,
+  symbol: string,
+  result: SignalLightResult,
+): Promise<boolean> {
+  if (!result.date || result.light === "insufficient") return false;
+  const db = ctx.db<typeof schema>();
+  const existing = await db
+    .select({ id: schema.signalLights.id })
+    .from(schema.signalLights)
+    .where(
+      and(
+        eq(schema.signalLights.date, result.date),
+        eq(schema.signalLights.market, SIGNAL_MARKET),
+        eq(schema.signalLights.symbol, symbol),
+      ),
+    )
+    .limit(1);
+  if (existing.length > 0) return false;
+  await db.insert(schema.signalLights).values({
+    date: result.date,
+    market: SIGNAL_MARKET,
+    symbol,
+    light: result.light,
+    snapshot: JSON.stringify({
+      indicators: result.indicators,
+      groups: result.groups,
+      barsUsed: result.barsUsed,
+    }),
+  });
+  return true;
+}
+
+let signalLightsCache: { at: number; value: SignalLightsOut } | null = null;
+
+async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
+  if (
+    signalLightsCache &&
+    Date.now() - signalLightsCache.at < INTL_CACHE_MS
+  ) {
+    return signalLightsCache.value;
+  }
+  const computed = await computeUsSignalLights();
+  const stocks: SignalLightsOut["stocks"] = [];
+  let asOf: string | null = null;
+  for (const entry of computed) {
+    const rounded = roundSignal(entry.result);
+    if (!entry.stale) {
+      try {
+        await storeSignalLightIfMissing(ctx, entry.symbol, rounded);
+      } catch {
+        // History is best-effort on the read path; the cron action
+        // is the durable writer and reports its own failures.
+      }
+      if (rounded.date && (asOf == null || rounded.date > asOf)) {
+        asOf = rounded.date;
+      }
+    }
+    stocks.push({
+      symbol: entry.symbol,
+      date: entry.stale ? null : rounded.date,
+      light: entry.stale ? "insufficient" : rounded.light,
+      barsUsed: rounded.barsUsed,
+      indicators: entry.stale ? null : rounded.indicators,
+      groups: entry.stale ? [] : rounded.groups,
+    });
+  }
+  const value: SignalLightsOut = {
+    ok: stocks.some((s) => s.light !== "insufficient"),
+    message: "美股燈號試算完成",
+    asOf,
+    stocks,
+  };
+  if (value.ok) signalLightsCache = { at: Date.now(), value };
+  return value;
+}
 
 // The preview is recomputed from ~10 external fetches; without a
 // cache every page open paid that cost and the Today page's 大盤預測
@@ -15698,7 +16014,7 @@ export const Actions = {
 
   getUsWatchlist: defineAction({
     description:
-      "Returns the latest session (date, close in USD, change %, session status judged in America/New_York: prev_close = 上一交易日收盤 / intraday = 盤中暫值 / closed_today = 當日收盤） for the 11 display-only US watchlist stocks (NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META / TSLA / AMD / AVGO / TSM) from Yahoo Finance daily bars — the same source as the international indices. Quote display only: these tickers are not part of the Taiwan watchlist or tradable universe and never enter the mantra ledger, the sim accounts, focus mode or any strategy scope. Unavailable sources return ok=false with an empty list, never invented numbers.",
+      "Returns the latest session (date, close in USD, change %, session status judged in America/New_York: prev_close = 上一交易日收盤 / intraday = 盤中暫值 / closed_today = 當日收盤） for the 13 display-only US watchlist stocks (NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META / TSLA / AMD / AVGO / TSM / BIIB / FTNT) from Yahoo Finance daily bars — the same source as the international indices. Quote display only: these tickers are not part of the Taiwan watchlist or tradable universe and never enter the mantra ledger, the sim accounts, focus mode or any strategy scope. Unavailable sources return ok=false with an empty list, never invented numbers.",
     request: z.object({}),
     response: usWatchlistResponse,
     async handler(): Promise<z.infer<typeof usWatchlistResponse>> {
@@ -15715,6 +16031,83 @@ export const Actions = {
       } catch {
         return { ok: false, message: "美股報價暫時無法取得。", stocks: [] };
       }
+    },
+  }),
+
+  getSignalLights: defineAction({
+    description:
+      "Returns the 燈號 (signal light) for each of the 13 US watchlist tickers, computed live by the market-agnostic computeSignalLight engine from Yahoo Finance 1-year daily OHLCV bars: checks run in order — 抄底觀察 bottom_watch (oversold %b<0.15 / RSI<30 / K<20, plus a deep pullback, and not uptrend; an observation flag, never a buy signal), 避開 avoid (close < MA20 < MA60 with weak momentum and negative 20-day return), 買進 buy (all six trend/momentum conditions), otherwise 觀望 watch; fewer than 60 completed bars or a stale feed (newest completed bar over 6 days behind the New York date) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis session date (America/New_York), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes (INTL_CACHE_MS, like the other US reads); a freshly computed session's light is also written to signal_lights if no row exists yet. Phase 1 is US-only: no Taiwan lights, no scoring, no sim account reads these.",
+    request: z.object({}),
+    response: signalLightsResponse,
+    async handler(ctx): Promise<SignalLightsOut> {
+      try {
+        return await buildSignalLights(ctx);
+      } catch {
+        return {
+          ok: false,
+          message: "美股燈號暫時無法取得。",
+          asOf: null,
+          stocks: [],
+        };
+      }
+    },
+  }),
+
+  updateSignalLights: defineAction({
+    description:
+      "Daily post-close writer for the 燈號 history (scheduled ~05:45 Asia/Taipei, after the US close): fetches Yahoo Finance 1-year daily bars for the 13 US watchlist tickers, computes each ticker's signal light from completed sessions only (intraday bars dropped; stale feeds skipped, never stored), and inserts one signal_lights row per ticker for its latest completed session when that (date, market, symbol) row does not exist yet — a session's light, once stored, is never rewritten. Returns how many rows were written and the basis date. Phase 1 is US-only.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      asOf: z.string().nullable(),
+      written: z.number(),
+      // Total signal_lights rows stored for the basis date after
+      // this run (newly written + already present from an earlier
+      // same-day computation — the dedupe count).
+      storedRows: z.number(),
+    }),
+    async handler(ctx) {
+      const computed = await computeUsSignalLights();
+      let written = 0;
+      let computedCount = 0;
+      let asOf: string | null = null;
+      for (const entry of computed) {
+        if (entry.stale || entry.result.light === "insufficient") continue;
+        const rounded = roundSignal(entry.result);
+        if (!rounded.date) continue;
+        computedCount += 1;
+        if (await storeSignalLightIfMissing(ctx, entry.symbol, rounded)) {
+          written += 1;
+        }
+        if (asOf == null || rounded.date > asOf) asOf = rounded.date;
+      }
+      let storedRows = 0;
+      if (asOf) {
+        const db = ctx.db<typeof schema>();
+        const rows = await db
+          .select({ id: schema.signalLights.id })
+          .from(schema.signalLights)
+          .where(
+            and(
+              eq(schema.signalLights.date, asOf),
+              eq(schema.signalLights.market, SIGNAL_MARKET),
+            ),
+          );
+        storedRows = rows.length;
+      }
+      signalLightsCache = null;
+      if (written > 0) ctx.invalidateQueries();
+      return {
+        ok: computedCount > 0,
+        message:
+          computedCount > 0
+            ? `美股燈號已更新：基準日 ${asOf ?? ""}，${computedCount} 檔有燈號，本次新寫入 ${written} 列，歷史表該日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
+            : "美股燈號未寫入：資料不足或來源暫時無回應。",
+        asOf,
+        written,
+        storedRows,
+      };
     },
   }),
 

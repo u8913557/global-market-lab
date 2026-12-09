@@ -391,6 +391,355 @@ export class IndicatorFactory {
 }
 
 // ---------------------------------------------------------------------------
+// 1b. Signal lights （燈號引擎 v1, added 2026-12-09, Phase 1)
+//
+// Market-agnostic: eats daily OHLCV bars only and reuses the
+// indicator factory above (SMA / RSI / MACD / Bollinger / KD) — no
+// new indicator math. Rules per the research report
+// (us-signal-lights-research.md §3.2/§3.3/§5.3/§7, appendix 10.2):
+// checks run IN ORDER, first match wins —
+//   1. bottom_watch （抄底觀察）: oversold (%b < 0.15 or RSI < 30 or
+//      K < 20) AND deep pullback (60-session high drawdown <= -15%
+//      or 20-session return <= -10%) AND NOT in an uptrend. This is
+//      an observation flag only, never a buy signal.
+//   2. avoid （避開）: close < MA20 < MA60 AND (MACD bearish or
+//      RSI < 45) AND 20-session return < 0.
+//   3. buy （買進）: all six — close > MA20 and > MA60; MA20 > MA60
+//      or (MA20 5-session slope >= +2% and close > MA60); MACD
+//      DIF > 0 and DIF > DEA; RSI in [50, 75); %b in [0.5, 1.05];
+//      20-session return > 0.
+//   4. watch （觀望）: everything else.
+// Fewer than 60 bars (MA60 undefined) -> "insufficient" （資料不足）.
+// ---------------------------------------------------------------------------
+
+export const SIGNAL_LIGHT_THRESHOLDS = {
+  maFast: 20,
+  maSlow: 60,
+  /** MA20 slope window (sessions) and its fast-reclaim threshold (%). */
+  maSlopeWindow: 5,
+  maSlopeMinPct: 2,
+  rsiPeriod: 14,
+  rsiBuyMin: 50,
+  rsiBuyMax: 75,
+  rsiOversold: 30,
+  rsiWeak: 45,
+  macdFast: 12,
+  macdSlow: 26,
+  macdSignal: 9,
+  bbPeriod: 20,
+  bbMult: 2,
+  pctBBuyMin: 0.5,
+  pctBBuyMax: 1.05,
+  pctBBottomMax: 0.15,
+  kdPeriod: 9,
+  kdKSmooth: 3,
+  kdDSmooth: 3,
+  kOversold: 20,
+  retWindow: 20,
+  ddWindow: 60,
+  ddBottomPct: -15,
+  retBottomPct: -10,
+  minBars: 60,
+} as const;
+
+export type SignalLightKind =
+  | "buy"
+  | "watch"
+  | "avoid"
+  | "bottom_watch"
+  | "insufficient";
+
+export type SignalCondition = {
+  key: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+};
+
+export type SignalConditionGroup = {
+  light: Exclude<SignalLightKind, "insufficient">;
+  label: string;
+  /** How the group's conditions combine (the rule's own wording). */
+  rule: string;
+  matched: boolean;
+  conditions: SignalCondition[];
+};
+
+export type SignalIndicators = {
+  close: number;
+  ma20: number;
+  ma60: number;
+  ma20Slope5: number;
+  rsi: number;
+  dif: number;
+  dea: number;
+  hist: number;
+  pctB: number;
+  k: number;
+  d: number;
+  ret20: number;
+  dd60: number;
+  trendUp: boolean;
+  trendDown: boolean;
+  macdBull: boolean;
+  macdBear: boolean;
+};
+
+export type SignalLightResult = {
+  light: SignalLightKind;
+  /** Session date of the last bar (the light's basis date). */
+  date: string | null;
+  barsUsed: number;
+  indicators: SignalIndicators | null;
+  /** One group per candidate light, in evaluation order. */
+  groups: SignalConditionGroup[];
+};
+
+function fmtN(v: number, digits = 2): string {
+  return Number.isFinite(v) ? v.toFixed(digits) : "—";
+}
+
+function fmtPctN(v: number): string {
+  return Number.isFinite(v)
+    ? `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`
+    : "—";
+}
+
+export function computeSignalLight(bars: Bars): SignalLightResult {
+  const T = SIGNAL_LIGHT_THRESHOLDS;
+  const n = bars.close.length;
+  const lastDate = n > 0 ? (bars.dates[n - 1] ?? null) : null;
+  const insufficient: SignalLightResult = {
+    light: "insufficient",
+    date: lastDate,
+    barsUsed: n,
+    indicators: null,
+    groups: [],
+  };
+  if (n < T.minBars) return insufficient;
+  const i = n - 1;
+  const close = bars.close[i] ?? NaN;
+  const ma20s = smaSeries(bars.close, T.maFast);
+  const ma60s = smaSeries(bars.close, T.maSlow);
+  const ma20 = ma20s[i] ?? NaN;
+  const ma60 = ma60s[i] ?? NaN;
+  const ma20Prev = ma20s[i - T.maSlopeWindow] ?? NaN;
+  const rsi = rsiSeries(bars.close, T.rsiPeriod)[i] ?? NaN;
+  const macd = macdSeries(bars.close, T.macdFast, T.macdSlow, T.macdSignal);
+  const dif = macd.dif[i] ?? NaN;
+  const dea = macd.dea[i] ?? NaN;
+  const hist = macd.hist[i] ?? NaN;
+  const pctB = bbandsSeries(bars.close, T.bbPeriod, T.bbMult).pctB[i] ?? NaN;
+  const stoch = stochSeries(
+    bars.high,
+    bars.low,
+    bars.close,
+    T.kdPeriod,
+    T.kdKSmooth,
+    T.kdDSmooth,
+  );
+  const k = stoch.k[i] ?? NaN;
+  const d = stoch.d[i] ?? NaN;
+  const ret20 = returnsSeries(bars.close, T.retWindow)[i] ?? NaN;
+  const ma20Slope5 =
+    Number.isFinite(ma20) && Number.isFinite(ma20Prev) && ma20Prev !== 0
+      ? (ma20 / ma20Prev - 1) * 100
+      : NaN;
+  let high60 = NaN;
+  for (let j = Math.max(0, i - T.ddWindow + 1); j <= i; j++) {
+    const c = bars.close[j] ?? NaN;
+    if (Number.isFinite(c) && (!Number.isFinite(high60) || c > high60)) {
+      high60 = c;
+    }
+  }
+  const dd60 =
+    Number.isFinite(close) && Number.isFinite(high60) && high60 > 0
+      ? (close / high60 - 1) * 100
+      : NaN;
+  const all = [close, ma20, ma60, ma20Slope5, rsi, dif, dea, pctB, k, ret20, dd60];
+  if (!all.every((v) => Number.isFinite(v))) return insufficient;
+
+  const trendUp = close > ma20 && ma20 > ma60;
+  const trendDown = close < ma20 && ma20 < ma60;
+  const macdBull = dif > 0 && dif > dea;
+  const macdBear = dif < 0 && dif < dea;
+  const indicators: SignalIndicators = {
+    close,
+    ma20,
+    ma60,
+    ma20Slope5,
+    rsi,
+    dif,
+    dea,
+    hist: Number.isFinite(hist) ? hist : dif - dea,
+    pctB,
+    k,
+    d,
+    ret20,
+    dd60,
+    trendUp,
+    trendDown,
+    macdBull,
+    macdBear,
+  };
+
+  const oversold =
+    pctB < T.pctBBottomMax || rsi < T.rsiOversold || k < T.kOversold;
+  const deepPullback = dd60 <= T.ddBottomPct || ret20 <= T.retBottomPct;
+  const bottomMatched = oversold && deepPullback && !trendUp;
+  const avoidMatched = trendDown && (macdBear || rsi < T.rsiWeak) && ret20 < 0;
+  const buyTrendLeg =
+    ma20 > ma60 || (ma20Slope5 >= T.maSlopeMinPct && close > ma60);
+  const buyConditions: SignalCondition[] = [
+    {
+      key: "buy_above_ma",
+      label: "收盤價站上 MA20 與 MA60",
+      passed: close > ma20 && close > ma60,
+      detail: `收盤 ${fmtN(close)}／MA20 ${fmtN(ma20)}／MA60 ${fmtN(ma60)}`,
+    },
+    {
+      key: "buy_trend_leg",
+      label: "MA20 > MA60，或 MA20 5 日斜率 ≥ +2% 且收盤價 > MA60（快速收復）",
+      passed: buyTrendLeg,
+      detail: `MA20 ${fmtN(ma20)} vs MA60 ${fmtN(ma60)}；MA20 5 日斜率 ${fmtPctN(ma20Slope5)}`,
+    },
+    {
+      key: "buy_macd",
+      label: "MACD 多頭（DIF > 0 且 DIF > DEA）",
+      passed: macdBull,
+      detail: `DIF ${fmtN(dif)}／DEA ${fmtN(dea)}`,
+    },
+    {
+      key: "buy_rsi",
+      label: `RSI 在 ${T.rsiBuyMin}–${T.rsiBuyMax} 區間`,
+      passed: rsi >= T.rsiBuyMin && rsi < T.rsiBuyMax,
+      detail: `RSI ${fmtN(rsi, 1)}`,
+    },
+    {
+      key: "buy_pctb",
+      label: `布林 %b 在 ${T.pctBBuyMin}–${T.pctBBuyMax} 區間`,
+      passed: pctB >= T.pctBBuyMin && pctB <= T.pctBBuyMax,
+      detail: `%b ${fmtN(pctB)}`,
+    },
+    {
+      key: "buy_ret20",
+      label: "20 日報酬為正",
+      passed: ret20 > 0,
+      detail: `20 日報酬 ${fmtPctN(ret20)}`,
+    },
+  ];
+  const buyMatched = buyConditions.every((c) => c.passed);
+
+  const groups: SignalConditionGroup[] = [
+    {
+      light: "bottom_watch",
+      label: "抄底觀察",
+      rule: "（%b < 0.15 或 RSI < 30 或 K < 20）且（60 日高點回落 ≤ −15% 或 20 日報酬 ≤ −10%），且非上升趨勢。觀察旗標，不是買進訊號。",
+      matched: bottomMatched,
+      conditions: [
+        {
+          key: "bottom_pctb",
+          label: "布林 %b < 0.15（超賣・三選一）",
+          passed: pctB < T.pctBBottomMax,
+          detail: `%b ${fmtN(pctB)}`,
+        },
+        {
+          key: "bottom_rsi",
+          label: "RSI < 30（超賣・三選一）",
+          passed: rsi < T.rsiOversold,
+          detail: `RSI ${fmtN(rsi, 1)}`,
+        },
+        {
+          key: "bottom_k",
+          label: "KD 的 K < 20（超賣・三選一）",
+          passed: k < T.kOversold,
+          detail: `K ${fmtN(k, 1)}／D ${fmtN(d, 1)}`,
+        },
+        {
+          key: "bottom_dd60",
+          label: "60 日高點回落 ≤ −15%（深跌・二選一）",
+          passed: dd60 <= T.ddBottomPct,
+          detail: `回落 ${fmtPctN(dd60)}`,
+        },
+        {
+          key: "bottom_ret20",
+          label: "20 日報酬 ≤ −10%（深跌・二選一）",
+          passed: ret20 <= T.retBottomPct,
+          detail: `20 日報酬 ${fmtPctN(ret20)}`,
+        },
+        {
+          key: "bottom_not_up",
+          label: "非上升趨勢（收盤價 > MA20 且 MA20 > MA60 不成立）",
+          passed: !trendUp,
+          detail: trendUp ? "目前為上升趨勢" : "目前非上升趨勢",
+        },
+      ],
+    },
+    {
+      light: "avoid",
+      label: "避開",
+      rule: "收盤價 < MA20 < MA60，且（MACD 空頭或 RSI < 45），且 20 日報酬 < 0。",
+      matched: avoidMatched,
+      conditions: [
+        {
+          key: "avoid_close_below_ma20",
+          label: "收盤價 < MA20",
+          passed: close < ma20,
+          detail: `收盤 ${fmtN(close)}／MA20 ${fmtN(ma20)}`,
+        },
+        {
+          key: "avoid_ma20_below_ma60",
+          label: "MA20 < MA60",
+          passed: ma20 < ma60,
+          detail: `MA20 ${fmtN(ma20)}／MA60 ${fmtN(ma60)}`,
+        },
+        {
+          key: "avoid_macd_bear",
+          label: "MACD 空頭（DIF < 0 且 DIF < DEA・二選一）",
+          passed: macdBear,
+          detail: `DIF ${fmtN(dif)}／DEA ${fmtN(dea)}`,
+        },
+        {
+          key: "avoid_rsi_weak",
+          label: "RSI < 45（動能弱・二選一）",
+          passed: rsi < T.rsiWeak,
+          detail: `RSI ${fmtN(rsi, 1)}`,
+        },
+        {
+          key: "avoid_ret20",
+          label: "20 日報酬 < 0",
+          passed: ret20 < 0,
+          detail: `20 日報酬 ${fmtPctN(ret20)}`,
+        },
+      ],
+    },
+    {
+      light: "buy",
+      label: "買進",
+      rule: "六條全要成立。",
+      matched: buyMatched,
+      conditions: buyConditions,
+    },
+    {
+      light: "watch",
+      label: "觀望",
+      rule: "以上三組皆不符合時的預設燈號。",
+      matched: !bottomMatched && !avoidMatched && !buyMatched,
+      conditions: [],
+    },
+  ];
+
+  const light: SignalLightKind = bottomMatched
+    ? "bottom_watch"
+    : avoidMatched
+      ? "avoid"
+      : buyMatched
+        ? "buy"
+        : "watch";
+  return { light, date: lastDate, barsUsed: n, indicators, groups };
+}
+
+// ---------------------------------------------------------------------------
 // 2. Signal generation — boolean columns (Uint8Array of 0/1)
 // ---------------------------------------------------------------------------
 

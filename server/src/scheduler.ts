@@ -35,4 +35,8 @@ export function startScheduler(invoke: Invoke) {
   ]);
   schedule("35 21 * * 5", [["lockWeeklyPrediction", {}]]);
   schedule("0 23 * * 5", [["runParamOptimization", {}]]);
+  // Daily 燈號 history writer (Phase 1): after the US close, ~05:45
+  // Asia/Taipei — computes each US ticker's light from completed
+  // sessions and stores one signal_lights row per ticker per day.
+  schedule("45 5 * * *", [["updateSignalLights", {}]]);
 }

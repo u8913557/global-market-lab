@@ -10,7 +10,7 @@
 // 持股 page below the real-holdings overview (moved off Today
 // 2026-12-03, with the holdings it belongs to).
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -118,6 +118,128 @@ function adjustPosition(
   return { shares, avgCost: shares > 0 ? cost / shares : 0 };
 }
 type UsStock = ApiResponse<typeof api, "getUsWatchlist">["stocks"][number];
+
+type SignalStock = ApiResponse<typeof api, "getSignalLights">["stocks"][number];
+
+const SIGNAL_LIGHT_LABEL: Record<SignalStock["light"], string> = {
+  buy: "買進",
+  watch: "觀望",
+  avoid: "避開",
+  bottom_watch: "抄底觀察",
+  insufficient: "資料不足",
+};
+
+function signalTagClass(light: SignalStock["light"]): string {
+  if (light === "buy") return "tag good";
+  if (light === "avoid") return "tag bad";
+  if (light === "watch") return "tag mid";
+  return "tag";
+}
+
+/** The 燈號 cell: the light itself (a toggle button) with its basis
+ *  date (美東日期） underneath. 資料不足 renders as plain text —
+ *  there is nothing to expand. */
+function SignalLightCell({
+  entry,
+  loading,
+  expanded,
+  onToggle,
+}: {
+  entry?: SignalStock | null;
+  loading?: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  if (!entry) {
+    return (
+      <span style={{ fontSize: 12.5, color: "var(--dim)" }}>
+        {loading ? "計算中…" : "—"}
+      </span>
+    );
+  }
+  if (entry.light === "insufficient") {
+    return (
+      <span style={{ fontSize: 12.5, color: "var(--dim)" }}>
+        資料不足
+        {entry.date ? (
+          <span style={{ display: "block", fontSize: 11.5 }}>
+            基準日 {entry.date.slice(5).replace("-", "/")}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
+  return (
+    <span style={{ display: "inline-flex", flexDirection: "column", gap: 2, alignItems: "flex-end" }}>
+      <button
+        type="button"
+        className={signalTagClass(entry.light)}
+        style={{ cursor: "pointer", font: "inherit" }}
+        aria-expanded={expanded}
+        aria-label={`${entry.symbol} 燈號${SIGNAL_LIGHT_LABEL[entry.light]}，${expanded ? "收合" : "展開"}條件明細`}
+        onClick={onToggle}
+      >
+        {SIGNAL_LIGHT_LABEL[entry.light]} {expanded ? "▴" : "▾"}
+      </button>
+      {entry.date ? (
+        <span style={{ fontSize: 11.5, color: "var(--dim)" }}>
+          基準日 {entry.date.slice(5).replace("-", "/")}（美東）
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** Expanded 燈號 detail: the indicator snapshot plus every
+ *  condition group's pass/fail, in evaluation order. */
+function SignalLightDetail({ entry }: { entry: SignalStock }) {
+  const ind = entry.indicators;
+  return (
+    <div style={{ textAlign: "left", fontSize: 13, lineHeight: 1.7 }}>
+      {ind ? (
+        <p style={{ margin: "0 0 6px" }}>
+          指標快照（基準日 {entry.date ?? "—"}・美東）：收盤 {ind.close.toFixed(2)}／
+          MA20 {ind.ma20.toFixed(2)}／MA60 {ind.ma60.toFixed(2)}／
+          MA20 5 日斜率 {ind.ma20Slope5 >= 0 ? "+" : ""}{ind.ma20Slope5.toFixed(1)}%／
+          RSI {ind.rsi.toFixed(1)}／DIF {ind.dif.toFixed(2)}／DEA {ind.dea.toFixed(2)}／
+          %b {ind.pctB.toFixed(2)}／K {ind.k.toFixed(1)}／D {ind.d.toFixed(1)}／
+          20 日報酬 {ind.ret20 >= 0 ? "+" : ""}{ind.ret20.toFixed(1)}%／
+          60 日高點回落 {ind.dd60.toFixed(1)}%
+        </p>
+      ) : null}
+      {entry.groups.map((g) => (
+        <div key={g.light} style={{ marginBottom: 8 }}>
+          <div style={{ fontWeight: 700 }}>
+            {g.label}：{g.matched ? "符合" : "不符合"}
+            {g.light === "bottom_watch" ? (
+              <span style={{ fontWeight: 400, color: "var(--warn-text)" }}>
+                （觀察旗標，不是買進訊號）
+              </span>
+            ) : null}
+          </div>
+          <div style={{ color: "var(--dim)", fontSize: 12.5 }}>{g.rule}</div>
+          {g.conditions.length > 0 ? (
+            <ul style={{ margin: "2px 0 0", paddingLeft: 18 }}>
+              {g.conditions.map((c) => (
+                <li key={c.key}>
+                  <span className={c.passed ? "down" : "up"} style={{ fontWeight: 700 }}>
+                    {c.passed ? "✓ 成立" : "✗ 不成立"}
+                  </span>{" "}
+                  {c.label}
+                  <span style={{ color: "var(--dim)" }}>（{c.detail}）</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ))}
+      <p style={{ margin: 0, color: "var(--dim)", fontSize: 12.5 }}>
+        判定順序：抄底觀察 → 避開 → 買進，先符合先贏，其餘為觀望。燈號每天美股收盤後計算一次，當天不變；此為趨勢狀態描述，不是買賣建議。
+      </p>
+    </div>
+  );
+}
+
 
 // "2026-12-03T02:42:35.423Z" -> "12/3 10:42"（Asia/Taipei).
 function fmtQuoteFetchedAt(iso: string | null): string {
@@ -1158,10 +1280,28 @@ export function WatchlistPage({
   const weeklyCodes = useMemo(() => WATCHLIST.map((w) => w.code), []);
   const weekly = useStockWeekly(weeklyCodes);
 
-  // 方法 6・個股週期望值（美股）：11 檔各用自己的 Yahoo Finance
+  // 方法 6・個股週期望值（美股）：13 檔各用自己的 Yahoo Finance
   // 日線（美元計價）算下週方向，跟台股同一套邏輯。
   const usWeeklyCodes = useMemo(() => US_WATCHLIST.map((w) => w.code), []);
   const usWeekly = useStockWeekly(usWeeklyCodes);
+
+  // Signal lights （燈號 Phase 1): the 燈號引擎's light for each US
+  // ticker, computed server-side from completed US sessions only.
+  // Its own query, like the US quotes; the expanded symbol shows
+  // the per-condition pass/fail detail.
+  const signalQ = useQuery({
+    queryKey: ["signalLights"],
+    queryFn: () => api.getSignalLights({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15 * 60 * 1000,
+  });
+  const signalBySymbol = useMemo(() => {
+    const map = new Map<string, SignalStock>();
+    for (const s of signalQ.data?.stocks ?? []) map.set(s.symbol, s);
+    return map;
+  }, [signalQ.data]);
+  const [expandedLight, setExpandedLight] = useState<string | null>(null);
 
   // Same sorting control as the 持股 tables: default watchlist
   // order, or by daily change high→low / low→high.
@@ -1177,7 +1317,7 @@ export function WatchlistPage({
               : (a.chg ?? Infinity) - (b.chg ?? Infinity),
           );
 
-  // US rows: the 11 names always render (a missing quote shows —
+  // US rows: the 13 names always render (a missing quote shows —
   // with the row kept, same rule as the Taiwan table); the page's
   // 漲跌幅 sort applies to this block too.
   const usRows = US_WATCHLIST.map((w) => {
@@ -1316,7 +1456,7 @@ export function WatchlistPage({
           ) : null}
         </section>
 
-        {/* US watchlist (added 2026-12-08): 11 US-listed names,
+        {/* US watchlist (added 2026-12-08): 13 US-listed names,
             quote display only — Yahoo Finance daily bars in USD,
             the same source as the international indices. Not part
             of the Taiwan watchlist: no focus click-through, no
@@ -1324,11 +1464,11 @@ export function WatchlistPage({
         <section className="card" aria-label="美股觀察名單">
           <h2>
             美股觀察{" "}
-            <span className="mode-badge real">11 檔・美元計價</span>
-            <InfoTip text="11 檔美股觀察股（2026-12-08 加入）：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。僅供觀察報價，不進模擬交易、口訣組合與專注頁；台股 32 檔觀察名單與 21 檔可交易範圍不變。頁面開啟時每 15 分鐘自動更新。" />
+            <span className="mode-badge real">13 檔・美元計價</span>
+            <InfoTip text="13 檔美股觀察股：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR（2026-12-08 加入），以及百健 Biogen、飛塔 Fortinet（2026-12-09 加入）。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。燈號欄是燈號引擎 v1（與台股共用同一套規則，只用日線 OHLCV 與 MA／RSI／MACD／布林帶／KD 指標）：每天美股收盤後計算一次、當天不變，基準日為美東日期；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。僅供觀察，不進模擬交易、口訣組合與專注頁；台股 32 檔觀察名單與 21 檔可交易範圍不變。頁面開啟時每 15 分鐘自動更新。" />
           </h2>
           <p className="sub">
-            美股 11 檔・最新價為美元・資料日期與狀態依美東時間標示・下週預測為方法 6週期望值（各股自己的 Yahoo 日線，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
+            美股 13 檔・最新價為美元・資料日期與狀態依美東時間標示。下週預測欄與台股同一套方法 6・週期望值：各股用自己的 Yahoo 日線收盤組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，即時計算、不鎖定；樣本不足的窗口顯示「資料不足」。燈號欄每天美股收盤後計算一次，當天不變，基準日為美東日期；抄底觀察是觀察旗標，不是買進訊號。
           </p>
           {usLoading ? (
             <p style={{ fontSize: 14 }}>美股報價載入中…</p>
@@ -1342,11 +1482,16 @@ export function WatchlistPage({
                   <th className="r">漲跌幅</th>
                   <th className="r">狀態</th>
                   <th className="r">下週預測</th>
+                  <th className="r">燈號</th>
                 </tr>
               </thead>
               <tbody>
-                {usVisible.map((r) => (
-                  <tr key={r.code}>
+                {usVisible.map((r) => {
+                  const sig = signalBySymbol.get(r.code);
+                  const expanded = expandedLight === r.code;
+                  return (
+                  <Fragment key={r.code}>
+                  <tr>
                     <td>
                       <span className="num">{r.code}</span>　{r.name}
                     </td>
@@ -1379,8 +1524,27 @@ export function WatchlistPage({
                     <td className="r">
                       <WeeklyExpectCell windows={usWeekly.byCode.get(r.code)} />
                     </td>
+                    <td className="r">
+                      <SignalLightCell
+                        entry={sig}
+                        loading={signalQ.isLoading}
+                        expanded={expanded}
+                        onToggle={() =>
+                          setExpandedLight(expanded ? null : r.code)
+                        }
+                      />
+                    </td>
                   </tr>
-                ))}
+                  {expanded && sig && sig.light !== "insufficient" ? (
+                    <tr>
+                      <td colSpan={7}>
+                        <SignalLightDetail entry={sig} />
+                      </td>
+                    </tr>
+                  ) : null}
+                  </Fragment>
+                  );
+                })}
               </tbody>
             </table>
           )}
