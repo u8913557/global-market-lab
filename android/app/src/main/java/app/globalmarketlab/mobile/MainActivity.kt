@@ -882,6 +882,7 @@ class MainActivity : Activity() {
                 }
             }
         }
+        autoOptimizationSection()
         if (scoreMethod == 1) {
             mantraScores()
             return
@@ -1945,6 +1946,53 @@ class MainActivity : Activity() {
 
     private fun formatParam(value: Double, decimals: Int) =
         String.format(Locale.TAIWAN, "%.${decimals}f", value)
+
+    /** 參數自動優化（ParamOptimizer.kt）：手動觸發＋待確認提案的核准／拒絕。 */
+    private fun autoOptimizationSection() {
+        val notes = ParamOptimizer.lastRunNotes(this)
+        val proposals = ParamOptimizer.pendingProposals(this)
+        card("參數自動優化") {
+            addView(label("每週一早上自動跑一次 walk-forward；鎖定資料未滿 20 個交易日的方法不調整，大幅變動列待確認提案、小幅自動套用。方法五 LSTM 無法回放歷史，自動優化不適用。", 14, muted))
+            notes.forEach { (_, note) -> addView(label(note, 14)) }
+            if (proposals.isEmpty()) addView(label("目前沒有待確認提案。", 14, muted))
+        }
+        action("手動執行參數自動優化") {
+            runTask("正在執行參數自動優化（walk-forward）…") {
+                val results = ParamOptimizer.runAutoOptimization(applicationContext)
+                val applied = results.count { it.status == ParamOptimizer.OptimizeStatus.APPLIED }
+                val pending = results.count { it.status == ParamOptimizer.OptimizeStatus.PENDING }
+                val changed = results.filter { it.status != ParamOptimizer.OptimizeStatus.NOCHANGE }
+                "自動優化完成：${applied} 法已套用、${pending} 法待確認。" +
+                    if (changed.isNotEmpty()) changed.joinToString("；") { it.note } else "各方法皆無變動。"
+            }
+        }
+        proposals.forEach { (method, proposal) ->
+            val current = store.methodParams()[method] ?: MethodParams.defaults(method)
+            val diffs = MethodParams.diffLines(method, current, proposal.params)
+            card("${method.label} · 待確認提案") {
+                addView(label("提出時間 ${proposal.createdAt.take(10)}", 14, muted))
+                if (diffs.isNotEmpty()) addView(label(diffs.joinToString("；"), 15))
+                if (proposal.note.isNotEmpty()) addView(label(proposal.note, 14))
+            }
+            action("核准${method.label}提案") {
+                confirm("核准提案？", "將套用${method.label}的新參數" +
+                    (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "") + "，並寫入調整紀錄。") {
+                    runTask("正在套用提案…") {
+                        if (ParamOptimizer.applyPendingProposal(applicationContext, method)) "已核准並套用${method.label}提案。"
+                        else "提案已不存在。"
+                    }
+                }
+            }
+            action("拒絕${method.label}提案") {
+                confirm("拒絕提案？", "保留${method.label}現行參數，不套用提案，拒絕會寫入調整紀錄。") {
+                    runTask("正在拒絕提案…") {
+                        if (ParamOptimizer.discardPendingProposal(applicationContext, method)) "已拒絕${method.label}提案，保留現行參數。"
+                        else "提案已不存在。"
+                    }
+                }
+            }
+        }
+    }
 
     /** 七法的方法參數面板（MethodParams.kt）：範圍驗證後存檔並寫入變更紀錄，只影響之後的預測／試算。 */
     private fun methodParamsPanel(method: MethodParams.MethodKey) {
