@@ -691,6 +691,38 @@ class MainActivity : Activity() {
                 addView(label("${it.account} · ${fmt(it.shares)} 股 · 均價 ${fmt(it.averageCost)}", 15))
             }
         }
+        val enhance = FocusEnhance.prepare(store, symbol.code)
+        val colors = FocusEnhance.Colors(primaryText, muted, upColor, downColor, accent)
+        if (enhance.bars.isEmpty()) {
+            card("專注頁強化・日線") {
+                addView(label("尚未下載此檔日線，週預測、走勢與技術指標需要日線才能計算。", 15, muted))
+            }
+            action("下載此檔日線") {
+                runTask("正在下載 ${symbol.code} 日線…") {
+                    val us = StockHistory.US_WATCH.any { it.first == symbol.code }
+                    if (us) {
+                        val stored = StockHistory.loadUs(store, symbol.code)
+                        if (stored > 0) "已下載 ${symbol.code} 日線 $stored 筆。" else "下載失敗，請稍後再試。"
+                    } else downloadStockBars(listOf(symbol.code))
+                }
+            }
+        } else {
+            FocusEnhance.weeklyView(this, enhance, colors)?.let { card("方法六・下週預測") { addView(it) } }
+            if (enhance.weekly == null) card("方法六・下週預測") {
+                addView(label("日線僅 ${enhance.bars.size} 筆，至少需要 130 個交易日才能算下週預測。", 15, muted))
+            }
+            FocusEnhance.historyView(this, enhance, colors)?.let { card("近 60 日走勢") { addView(it) } }
+            FocusEnhance.indicatorsView(this, enhance, colors)?.let { card("技術指標") { addView(it) } }
+            if (enhance.bars.size < 130) action("下載更多日線（補滿 130 個交易日）") {
+                runTask("正在下載 ${symbol.code} 日線…") {
+                    val us = StockHistory.US_WATCH.any { it.first == symbol.code }
+                    if (us) {
+                        val stored = StockHistory.loadUs(store, symbol.code)
+                        if (stored > 0) "已下載 ${symbol.code} 日線 $stored 筆。" else "下載失敗，請稍後再試。"
+                    } else downloadStockBars(listOf(symbol.code))
+                }
+            }
+        }
     }
 
     private fun ranking() {
