@@ -1,0 +1,568 @@
+package app.globalmarketlab.mobile
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.time.LocalDate
+import java.util.Locale
+import kotlin.math.minOf
+
+/**
+ * 持股頁（Compose 重寫，對照 MainActivity.holdings()）。
+ *
+ * 內容：我的持有總覽（每帳戶總市值／未實現損益／總成本／逐檔明細與
+ * 「編輯」「目標價」）、股息合計統計、交易紀錄、記錄買進／賣出、
+ * 編輯持股、設定／清除目標價對話框。
+ * 資料直接讀 activity.store，重組由 AppState.tick 驅動；背景工作走
+ * activity.runTask；變動後呼叫 activity.appState.refresh()。
+ */
+@Composable
+fun HoldingsPage(activity: MainActivity) {
+    val store = activity.store
+    val dividendTotals = DividendSummary.summarize(store.dividends())
+    val positions = store.holdings()
+    val targets = store.targetPrices()
+    val trades = store.recentStockTrades()
+
+    var showTradeDialog by remember { mutableStateOf(false) }
+    var editHoldingTarget by remember { mutableStateOf<Holding?>(null) }
+    var targetPriceTarget by remember { mutableStateOf<Pair<WatchSymbol, Double?>>(WatchSymbol("", "") to null) }
+    var showTargetDialog by remember { mutableStateOf(false) }
+    var tradesExpanded by remember { mutableStateOf(true) }
+
+    // 記錄交易對話框的欄位狀態（開啟時重設）。
+    var tradeAccountIndex by remember { mutableStateOf(0) }
+    var tradeSideIndex by remember { mutableStateOf(0) }
+    var tradeCode by remember { mutableStateOf("") }
+    var tradeShares by remember { mutableStateOf("") }
+    var tradePrice by remember { mutableStateOf("") }
+    var tradeDate by remember { mutableStateOf("") }
+    var tradeFee by remember { mutableStateOf("") }
+    var tradeCodeError by remember { mutableStateOf<String?>(null) }
+    var tradeSharesError by remember { mutableStateOf<String?>(null) }
+    var tradePriceError by remember { mutableStateOf<String?>(null) }
+    var tradeDateError by remember { mutableStateOf<String?>(null) }
+    var tradeFeeError by remember { mutableStateOf<String?>(null) }
+    var tradeGeneralError by remember { mutableStateOf<String?>(null) }
+
+    // 編輯持股對話框的欄位狀態（開啟時依該檔持股重設）。
+    var editName by remember { mutableStateOf("") }
+    var editShares by remember { mutableStateOf("") }
+    var editCost by remember { mutableStateOf("") }
+    var editSharesError by remember { mutableStateOf<String?>(null) }
+    var editCostError by remember { mutableStateOf<String?>(null) }
+
+    // 目標價對話框的欄位狀態（開啟時依現有目標價重設）。
+    var targetPriceText by remember { mutableStateOf("") }
+    var targetNote by remember { mutableStateOf("") }
+    var targetPriceError by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(activity.appState.scrollState)
+            .padding(16.dp, 12.dp, 16.dp, 24.dp),
+    ) {
+        SectionTitle("我的持有總覽")
+        Text(
+            "目標價為自行設定的研究紀錄，非投資建議。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        PrimaryButton(
+            "更新收盤行情",
+            onClick = { if (!activity.busy) activity.refreshHoldingQuotes(force = true) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        PrimaryButton(
+            "下載個股週預測日線",
+            onClick = {
+                if (!activity.busy) {
+                    activity.runTask("正在下載持股日線…") {
+                        activity.downloadStockBars(store.holdings().map { it.code })
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        PrimaryButton(
+            "記錄買進／賣出",
+            onClick = {
+                if (activity.busy) return@PrimaryButton
+                tradeAccountIndex = 0
+                tradeSideIndex = 0
+                tradeCode = ""
+                tradeShares = ""
+                tradePrice = ""
+                tradeDate = taipeiNow().toLocalDate().toString()
+                tradeFee = ""
+                tradeCodeError = null
+                tradeSharesError = null
+                tradePriceError = null
+                tradeDateError = null
+                tradeFeeError = null
+                tradeGeneralError = null
+                showTradeDialog = true
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        PrimaryButton(
+            "股息入帳紀錄",
+            onClick = { if (!activity.busy) activity.open(Page.DIVIDENDS) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+
+        AppCard("股息合計") {
+            MetricRow(
+                left = {
+                    MetricCard("已入帳實收", activity.fmt(dividendTotals.paidNet), "${dividendTotals.paidCount} 筆")
+                },
+                right = {
+                    MetricCard("待入帳", activity.fmt(dividendTotals.pendingNet), "${dividendTotals.pendingCount} 筆")
+                },
+            )
+            dividendTotals.byAccount.forEach { subtotal ->
+                Text(
+                    "${subtotal.account} · 實收 ${activity.fmt(subtotal.paidNet)}（${subtotal.paidCount} 筆）",
+                    fontSize = 14.sp,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        if (positions.isEmpty()) {
+            AppCard("尚無持股") {
+                EmptyHint("記錄買進交易後，持股會出現在這裡。")
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        for (account in activity.accounts) {
+            val accountHoldings = positions.filter { it.account == account }
+            if (accountHoldings.isEmpty()) continue
+            val rows = accountHoldings.map { it to store.quote(it.code) }
+            val priced = rows.filter { it.second != null }
+            val marketValue = priced.sumOf { (holding, quote) -> holding.shares * requireNotNull(quote).close }
+            val gain = priced.sumOf { (holding, quote) ->
+                holding.shares * requireNotNull(quote).close - holding.totalCost
+            }
+            val coverage = "已取得行情 ${priced.size}/${accountHoldings.size} 檔"
+            AppCard("$account · ${accountHoldings.size} 檔") {
+                MetricRow(
+                    left = {
+                        MetricCard(
+                            "總市值",
+                            if (priced.isNotEmpty()) activity.fmt(marketValue) else null,
+                            coverage,
+                        )
+                    },
+                    right = {
+                        MetricCard(
+                            "未實現損益",
+                            if (priced.isNotEmpty()) activity.signedWhole(gain) else null,
+                            null,
+                            trendColor(gain),
+                        )
+                    },
+                )
+                val totalCost = accountHoldings.sumOf { it.totalCost }
+                Text(
+                    "總成本（含買進手續費） ${activity.fmt(totalCost)}",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val dates = priced.mapNotNull { it.second?.date }.distinct().sorted()
+                if (dates.isNotEmpty()) {
+                    val caption = if (dates.size == 1) "收盤日期 ${dates.first()}"
+                        else "跨日估值 ${dates.first()} 至 ${dates.last()}"
+                    Text(caption, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                rows.forEach { (holding, quote) ->
+                    val symbol = WatchSymbol(holding.code, holding.name)
+                    val position = "${activity.fmt(holding.shares)} 股 · 均價 ${activity.fmt(holding.averageCost)}"
+                    val detail = if (quote == null) position else {
+                        val stockGain = holding.shares * quote.close - holding.totalCost
+                        "$position\n${quote.date} · 損益 ${activity.signedWhole(stockGain)}"
+                    }
+                    val weekly = activity.weeklyCallText(holding.code)
+                    val fullDetail = listOfNotNull(
+                        detail,
+                        weekly,
+                        targetPriceLine(activity, holding.code, quote?.close, targets),
+                    ).joinToString("\n")
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { if (!activity.busy) activity.openFocus(symbol) }
+                            .padding(3.dp, 10.dp, 4.dp, 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${symbol.code}  ${symbol.name}",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                fullDetail,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                quote?.let { activity.fmt(it.close) } ?: "—",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            quote?.changePct?.let { changePct ->
+                                Text(activity.pct(changePct), fontSize = 13.sp, color = trendColor(changePct))
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        OutlineButton(
+                            "編輯",
+                            onClick = {
+                                if (activity.busy) return@OutlineButton
+                                editName = holding.name
+                                editShares = holding.shares.toString()
+                                editCost = holding.averageCost.toString()
+                                editSharesError = null
+                                editCostError = null
+                                editHoldingTarget = holding
+                            },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        OutlineButton(
+                            "目標價",
+                            onClick = {
+                                if (activity.busy) return@OutlineButton
+                                val existing = store.targetPrice(holding.code)
+                                targetPriceText = existing?.price?.toString().orEmpty()
+                                targetNote = existing?.note.orEmpty()
+                                targetPriceError = null
+                                targetPriceTarget = symbol to quote?.close
+                                showTargetDialog = true
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        if (trades.isNotEmpty()) {
+            AppCard(
+                "我的交易紀錄",
+                actions = {
+                    TextBtn(if (tradesExpanded) "收合" else "展開") { tradesExpanded = !tradesExpanded }
+                },
+            ) {
+                if (tradesExpanded) {
+                    trades.forEachIndexed { index, (trade, gain) ->
+                        if (index > 0) Spacer(Modifier.height(6.dp))
+                        val side = if (trade.buy) "買進" else "賣出"
+                        val paid = if (trade.buy) "應付" else "淨收入"
+                        Text(
+                            "${trade.day} · ${trade.account} · $side ${trade.code} · ${activity.fmt(trade.shares)} 股 @ ${activity.fmt(trade.price)}",
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        val realized = gain?.let { " · 已實現損益 ${activity.signed(it)}" }.orEmpty()
+                        Text(
+                            "手續費 ${activity.fmt(trade.feeCents / 100.0)} · $paid ${activity.fmt(trade.settlement)}$realized",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showTradeDialog) {
+        AlertDialog(
+            onDismissRequest = { showTradeDialog = false },
+            title = { Text("記錄股票交易") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AppDropdown(
+                        "帳戶",
+                        activity.accounts,
+                        tradeAccountIndex,
+                        onSelected = { tradeAccountIndex = it },
+                    )
+                    AppDropdown(
+                        "買進／賣出",
+                        listOf("買進", "賣出"),
+                        tradeSideIndex,
+                        onSelected = { tradeSideIndex = it },
+                    )
+                    AppTextField(tradeCode, { tradeCode = it; tradeCodeError = null }, "代號")
+                    tradeCodeError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                    AppTextField(
+                        tradeShares,
+                        { tradeShares = it; tradeSharesError = null },
+                        "股數",
+                        keyboardType = KeyboardType.Number,
+                    )
+                    tradeSharesError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                    AppTextField(
+                        tradePrice,
+                        { tradePrice = it; tradePriceError = null },
+                        "成交價格（元）",
+                        keyboardType = KeyboardType.Decimal,
+                    )
+                    tradePriceError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                    AppTextField(tradeDate, { tradeDate = it; tradeDateError = null }, "成交日期 YYYY-MM-DD")
+                    tradeDateError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                    AppTextField(
+                        tradeFee,
+                        { tradeFee = it; tradeFeeError = null },
+                        "手續費（元，留白為 0）",
+                        keyboardType = KeyboardType.Decimal,
+                    )
+                    tradeFeeError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                    tradeGeneralError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ticker = tradeCode.trim().uppercase(Locale.ROOT)
+                        val count = tradeShares.toLongOrNull()
+                        val unit = tradePrice.toDoubleOrNull()
+                        val day = runCatching { LocalDate.parse(tradeDate.trim()) }.getOrNull()
+                        val inputFee = tradeFee.trim()
+                        val cents = if (inputFee.isEmpty()) 0L else runCatching {
+                            inputFee.toBigDecimal().movePointRight(2).longValueExact()
+                        }.getOrNull()
+                        tradeCodeError = if (!ticker.matches(Regex("[0-9][0-9A-Z]{3,9}"))) "請輸入台股代號" else null
+                        tradeSharesError =
+                            if (count == null || count !in 1..100_000_000) "請輸入有效股數" else null
+                        tradePriceError =
+                            if (unit == null || !(unit > 0 && unit <= 1_000_000)) "請輸入有效成交價" else null
+                        tradeDateError = if (day == null) "請輸入有效日期" else null
+                        tradeFeeError =
+                            if (cents == null || cents !in 0..1_000_000_000_000L) "請輸入有效金額，最多兩位小數" else null
+                        if (tradeCodeError != null || tradeSharesError != null || tradePriceError != null ||
+                            tradeDateError != null || tradeFeeError != null
+                        ) return@TextButton
+                        val trade = StockTrade(
+                            activity.accounts[tradeAccountIndex],
+                            ticker,
+                            store.quote(ticker)?.name ?: ticker,
+                            tradeSideIndex == 0,
+                            requireNotNull(count),
+                            requireNotNull(unit),
+                            requireNotNull(day),
+                            requireNotNull(cents),
+                        )
+                        val result = runCatching { store.recordStockTrade(trade) }
+                        if (result.isFailure) {
+                            tradeGeneralError = result.exceptionOrNull()?.message ?: "交易未儲存"
+                        } else {
+                            showTradeDialog = false
+                            activity.open(Page.HOLDINGS)
+                            activity.appState.refresh()
+                        }
+                    },
+                ) { Text("記錄") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTradeDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    editHoldingTarget?.let { existing ->
+        AlertDialog(
+            onDismissRequest = { editHoldingTarget = null },
+            title = { Text("編輯持股") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${existing.account} · ${existing.code}",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    AppTextField(editName, { editName = it }, "名稱")
+                    AppTextField(
+                        editShares,
+                        { editShares = it; editSharesError = null },
+                        "股數",
+                        keyboardType = KeyboardType.Number,
+                    )
+                    editSharesError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                    AppTextField(
+                        editCost,
+                        { editCost = it; editCostError = null },
+                        "平均成本",
+                        keyboardType = KeyboardType.Decimal,
+                    )
+                    editCostError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                }
+            },
+            confirmButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            editHoldingTarget = null
+                            activity.confirm("刪除 ${existing.code}？", "下一次同步會將這個帳戶的該項部位歸零。") {
+                                store.deleteHolding(existing)
+                                activity.appState.refresh()
+                            }
+                        },
+                    ) { Text("刪除", color = UpRed) }
+                    TextButton(
+                        onClick = {
+                            val count = editShares.toLongOrNull()
+                            val average = editCost.toDoubleOrNull()
+                            editSharesError =
+                                if (count == null || count !in 1L..10_000_000_000L) "請輸入有效股數" else null
+                            editCostError =
+                                if (average == null || average !in 0.0..1e12) "請輸入有效成本" else null
+                            if (editSharesError != null || editCostError != null) return@TextButton
+                            val title = editName.trim().ifEmpty { store.quote(existing.code)?.name ?: existing.code }
+                            val retained = Math.round(
+                                existing.buyFeeCents * minOf(1.0, requireNotNull(count).toDouble() / existing.shares),
+                            )
+                            store.putHolding(
+                                existing.copy(
+                                    name = title.take(80),
+                                    shares = requireNotNull(count),
+                                    averageCost = requireNotNull(average),
+                                    buyFeeCents = retained,
+                                ),
+                            )
+                            editHoldingTarget = null
+                            activity.appState.refresh()
+                        },
+                    ) { Text("儲存") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editHoldingTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showTargetDialog) {
+        val (symbol, close) = targetPriceTarget
+        val existing = store.targetPrice(symbol.code)
+        AlertDialog(
+            onDismissRequest = { showTargetDialog = false },
+            title = { Text("設定目標價") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${symbol.code}  ${symbol.name}${close?.let { " · 現價 ${activity.fmt(it)}" }.orEmpty()}\n目標價為自行設定的研究紀錄，非投資建議。",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    AppTextField(
+                        targetPriceText,
+                        { targetPriceText = it; targetPriceError = null },
+                        "目標價（元）",
+                        keyboardType = KeyboardType.Decimal,
+                    )
+                    targetPriceError?.let { Text(it, fontSize = 13.sp, color = UpRed) }
+                    AppTextField(targetNote, { targetNote = it }, "備註／理由（可選）")
+                    Text(
+                        "設定後會即時顯示目前價位與目標的差距。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Row {
+                    if (existing != null) {
+                        TextButton(
+                            onClick = {
+                                showTargetDialog = false
+                                activity.confirm("清除 ${symbol.code} 的目標價？", "之後會顯示為「未設定」。") {
+                                    store.clearTargetPrice(symbol.code)
+                                    activity.appState.refresh()
+                                }
+                            },
+                        ) { Text("清除") }
+                    }
+                    TextButton(
+                        onClick = {
+                            val value = targetPriceText.toDoubleOrNull()
+                            targetPriceError =
+                                if (value == null || value <= 0 || value > 1_000_000) "請輸入有效目標價（大於 0）" else null
+                            if (targetPriceError != null) return@TextButton
+                            store.saveTargetPrice(
+                                MarketStore.TargetPrice(
+                                    symbol.code,
+                                    requireNotNull(value),
+                                    targetNote.trim().take(200),
+                                ),
+                            )
+                            showTargetDialog = false
+                            activity.appState.refresh()
+                        },
+                    ) { Text("儲存") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTargetDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+/** 目標價顯示行：未設定顯示「未設定」；有現價時一併顯示與現價的差距百分比。 */
+private fun targetPriceLine(
+    activity: MainActivity,
+    code: String,
+    close: Double?,
+    targets: Map<String, MarketStore.TargetPrice>,
+): String {
+    val target = targets[code] ?: return "目標價 未設定"
+    val gap = if (close != null && close > 0) "（${activity.pct((target.price / close - 1) * 100)}）" else ""
+    val note = target.note.trim().takeIf { it.isNotEmpty() }?.let { "・$it" }.orEmpty()
+    return "目標價 ${activity.fmt(target.price)}$gap$note"
+}

@@ -68,6 +68,7 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
             key(page, state.tick) {
                 when (page) {
                     Page.TODAY -> TodayPage(activity)
+                    Page.HOLDINGS -> HoldingsPage(activity)
                     Page.WATCH -> WatchlistPage(activity)
                     Page.FOCUS -> FocusPage(activity)
                     Page.CALENDAR -> CalendarPage(activity)
