@@ -121,6 +121,8 @@ export const US_WATCHLIST: Array<{ code: string; name: string; cat: string }> = 
   { code: "AMD", name: "超微 AMD", cat: "半導體" },
   { code: "AVGO", name: "博通 Broadcom", cat: "半導體" },
   { code: "TSM", name: "台積電 ADR", cat: "半導體・ADR" },
+  { code: "BIIB", name: "百健 Biogen", cat: "生技" },
+  { code: "FTNT", name: "飛塔 Fortinet", cat: "資安" },
 ];
 
 // Bottom-navigation pages. Three-layer restructure (2026-12-01):

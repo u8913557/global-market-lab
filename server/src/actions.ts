@@ -3206,6 +3206,8 @@ const US_WATCH_STOCKS: Array<{ symbol: string; name: string }> = [
   { symbol: "AMD", name: "超微 AMD" },
   { symbol: "AVGO", name: "博通 Broadcom" },
   { symbol: "TSM", name: "台積電 ADR" },
+  { symbol: "BIIB", name: "百健 Biogen" },
+  { symbol: "FTNT", name: "飛塔 Fortinet" },
 ];
 
 type UsWatchStockData = {
