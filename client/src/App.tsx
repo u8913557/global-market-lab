@@ -113,9 +113,11 @@ function dirLabel(direction: string): string {
 // Switchable methods for the Today page's 大盤預測 hero. Only tracks
 // that issue a next-session direction call under the shared
 // >=55% / <=45% rule are listed: gp (方法一, the default), tech
-// （方法三）, arima （方法四） and lstm （方法五）. 方法二・口訣 is a
-// same-day scenario record, not a next-session forecast, so it is
-// deliberately NOT offered here.
+// （方法三）, arima （方法四）, lstm （方法五） and hht （方法七）.
+// 方法二・口訣 is a same-day scenario record, not a next-session
+// forecast, so it is deliberately NOT offered here. 方法六・週期望值
+// is a weekly track, not a next-session forecast, so it is not
+// offered here either.
 const PRED_METHODS = [
   {
     key: "gp",
@@ -136,6 +138,11 @@ const PRED_METHODS = [
     key: "lstm",
     label: "方法五・LSTM 深度學習",
     note: "方法五・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
+  },
+  {
+    key: "hht",
+    label: "方法七・HHT 週期預測",
+    note: "方法七・HHT 週期預測（EMD 分解＋希爾伯特轉換，抓指數的週期能量方向）",
   },
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];
@@ -315,7 +322,8 @@ function TodayPage({
           : `初估鎖定・目標日 ${l.targetDate}（21:30 鎖定；定案於開盤前 07:30 更新）`,
     };
   } else if (predMethod !== "lstm" && mf?.asOf) {
-    const t = predMethod === "tech" ? mf.tech : mf.arima;
+    const t =
+      predMethod === "tech" ? mf.tech : predMethod === "arima" ? mf.arima : mf.hht;
     if (t) {
       selHead = {
         direction: t.direction,
@@ -641,7 +649,7 @@ function TodayPage({
               method's newest call (direction + probability + ProbBar)
               on a dark hero card. Default method is gp （方法一）; the
               dropdown switches to the other next-session forecast
-              tracks （方法三／四／五）. Signal detail, lock tables and
+              tracks （方法三／四／五／七）. Signal detail, lock tables and
               backtests live once on the 成績 page hub. */}
           <section className="hero" aria-label="大盤預測">
             <div
