@@ -1196,6 +1196,7 @@ class MainActivity : Activity() {
     }
 
     private fun reports() {
+        dailyReport()
         val bars = store.bars()
         if (bars.isEmpty()) {
             card("本機收盤摘要") { addView(label("先在今日頁下載公開行情。", 15, muted)) }
@@ -1221,6 +1222,84 @@ class MainActivity : Activity() {
                         trade?.let { "模擬交易 · ${side(it)}" },
                     ).joinToString("\n")
                 }
+            }
+        }
+    }
+
+    /** 結構化日報摘要（DailyReport.kt，本機資料版；AI 日報生成無法移植，手機本機沒有 LLM）。 */
+    private fun dailyReport() {
+        val data = DailyReport.build(store)
+        card("結構化日報摘要") {
+            addView(label("產生時間 ${data.generatedAt.toLocalDate()} ${data.generatedAt.toLocalTime().toString().take(5)} · 本機資料彙整", 14, muted))
+        }
+        val market = data.market
+        if (market == null) {
+            card("當日大盤") { addView(label("尚無加權指數日線。", 15, muted)) }
+        } else {
+            card("當日大盤 · ${market.date}") {
+                metricRow(this, metric("收盤", fmt(market.close),
+                    market.changePct?.let { "較前一日 ${pct(it)}" } ?: "—", trendColor(market.changePct ?: 0.0)),
+                    metric("成交值", market.turnoverBillions?.let { "${fmt(it)} 億元" },
+                        market.turnoverDate?.let { "成交值基準日 $it" }))
+                addView(label("開盤 ${fmt(market.open)}" +
+                    (market.high?.let { " · 最高 ${fmt(it)}" } ?: "") +
+                    (market.low?.let { " · 最低 ${fmt(it)}" } ?: ""), 15))
+                if (market.rising != null || market.falling != null) {
+                    addView(label("上漲 ${market.rising ?: "—"} 家 · 下跌 ${market.falling ?: "—"} 家 · 平盤 ${market.unchanged ?: "—"} 家" +
+                        (market.breadthDate?.let { "（$it）" } ?: ""), 14, muted))
+                }
+            }
+        }
+        card("次日預測彙整") {
+            addView(label("已鎖定者顯示鎖定方向；未鎖定者為本機試算（方法五無本機試算）。", 14, muted))
+        }
+        data.forecasts.forEach { row ->
+            card(row.method) {
+                addView(label("${row.call ?: "—"}" +
+                    (row.probability?.let { " · 上漲機率 ${fmt(it)}%" } ?: "") +
+                    " · ${row.source}", 17, primaryText, true))
+                row.target?.let { addView(label("目標日 $it", 14, muted)) }
+                row.lastGrade?.let { addView(label("最近驗收：$it", 14, muted)) }
+                row.details?.let { addView(label(it, 13, muted)) }
+            }
+        }
+        if (data.weekly.isNotEmpty()) {
+            card("方法六・下週預測") {
+                addView(label("目標週五 ${data.weeklyTargetFriday ?: "—"}", 14, muted))
+                data.weekly.forEach { row ->
+                    addView(label("${row.window} 個交易日 · 預期 ${row.expectedPct?.let { pct(it) } ?: "—"} · ${row.call ?: "—"} · ${row.observations} 筆週變動", 15))
+                }
+            }
+        }
+        val holdings = data.holdings
+        if (holdings == null) {
+            card("持股摘要") { addView(label("尚無持股。", 15, muted)) }
+        } else {
+            card("持股摘要") {
+                metricRow(this, metric("市值", holdings.marketValue?.let { fmt(it) },
+                    "${holdings.totalCount} 檔 · ${holdings.pricedCount} 檔有行情"),
+                    metric("未實現損益", holdings.unrealizedGain?.let { fmt(it) },
+                        holdings.dayChange?.let { "今日變化 ${fmt(it)}" }, trendColor(holdings.unrealizedGain ?: 0.0)))
+            }
+        }
+        if (data.watchlistEmpty) {
+            card("觀察名單漲跌榜") { addView(label("觀察名單尚無股票。", 15, muted)) }
+        } else {
+            if (data.gainers.isNotEmpty()) card("觀察名單・漲幅前三") {
+                data.gainers.forEach { mover ->
+                    addView(label("${mover.code} ${mover.name} · ${fmt(mover.close)} · ${pct(mover.changePct)}", 15))
+                }
+            }
+            if (data.losers.isNotEmpty()) card("觀察名單・跌幅前三") {
+                data.losers.forEach { mover ->
+                    addView(label("${mover.code} ${mover.name} · ${fmt(mover.close)} · ${pct(mover.changePct)}", 15))
+                }
+            }
+        }
+        if (data.events.isNotEmpty()) card("近期行事曆") {
+            data.events.forEach { event ->
+                addView(label("${event.date} · ${event.code} ${event.name} · ${event.kind}" +
+                    (event.cash?.let { " · ${fmt(it)} 元" } ?: ""), 15))
             }
         }
     }
