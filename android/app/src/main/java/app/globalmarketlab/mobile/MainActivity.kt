@@ -1188,8 +1188,37 @@ class MainActivity : Activity() {
         if (start == null) action("開始本機模擬") {
             store.startPaper(taipeiToday())
             render()
+        } else {
+            action("更新行情並檢查模擬交易") { refresh() }
+            val (fast, slow) = store.paperMa()
+            val fastField = field("短均線天數", fast.toString(), InputType.TYPE_CLASS_NUMBER)
+            val slowField = field("長均線天數", slow.toString(), InputType.TYPE_CLASS_NUMBER)
+            card("雙均線參數") {
+                addView(label("目前：短均線 $fast 日 · 長均線 $slow 日", 15))
+                addView(label("短均線", 14, muted)); addView(fastField)
+                addView(label("長均線", 14, muted)); addView(slowField)
+                addView(label("短均線 2–60 日，長均線 5–200 日，短均線須小於長均線。", 14, muted))
+                addView(label("新參數只影響之後的交易訊號，過去的交易紀錄不變。", 14, muted))
+            }
+            action("儲存均線參數") {
+                val newFast = fastField.text.toString().trim().toIntOrNull()
+                val newSlow = slowField.text.toString().trim().toIntOrNull()
+                val error = when {
+                    newFast == null || newSlow == null -> "請輸入整數天數。"
+                    else -> MarketEngine.validateMaParams(newFast, newSlow)
+                }
+                if (error != null) {
+                    showStatus(error)
+                    return@action
+                }
+                if (!store.savePaperMa(newFast, newSlow)) {
+                    showStatus("尚未開始模擬，請先開始本機模擬。")
+                    return@action
+                }
+                showStatus("已儲存：短均線 $newFast 日 · 長均線 $newSlow 日，之後的訊號用新參數計算。")
+                render()
+            }
         }
-        else action("更新行情並檢查模擬交易") { refresh() }
         records.asReversed().filter { it.first.side != null }.take(60).forEach { (entry, price) ->
             card("${entry.date} · ${side(entry.side)}") {
                 addView(label("成交價 ${fmt(price ?: 0.0)} · 現金 ${fmt(entry.cash)}", 15))

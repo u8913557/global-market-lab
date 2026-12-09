@@ -73,14 +73,24 @@ object MarketEngine {
     const val FAST = 10
     const val SLOW = 50
 
+    /** 雙均線參數範圍：短均線 2–60 日、長均線 5–200 日，且短均線須小於長均線。回傳錯誤訊息，無錯誤回傳 null。 */
+    fun validateMaParams(fast: Int, slow: Int): String? = when {
+        fast !in 2..60 -> "短均線須為 2–60 日。"
+        slow !in 5..200 -> "長均線須為 5–200 日。"
+        fast >= slow -> "短均線須小於長均線。"
+        else -> null
+    }
+
     // Calls come from completed closes and can only affect the following bar.
-    fun signals(bars: List<Bar>): List<String?> {
+    fun signals(bars: List<Bar>, fast: Int = FAST, slow: Int = SLOW): List<String?> {
+        val error = validateMaParams(fast, slow)
+        require(error == null) { error }
         val totals = DoubleArray(bars.size + 1)
         bars.forEachIndexed { index, bar -> totals[index + 1] = totals[index] + bar.close }
-        fun spread(end: Int) = (totals[end] - totals[end - FAST]) / FAST -
-            (totals[end] - totals[end - SLOW]) / SLOW
+        fun spread(end: Int) = (totals[end] - totals[end - fast]) / fast -
+            (totals[end] - totals[end - slow]) / slow
         return List(bars.size) { index ->
-            if (index < SLOW + 1) null
+            if (index < slow + 1) null
             else {
                 val old = spread(index - 1)
                 val current = spread(index)

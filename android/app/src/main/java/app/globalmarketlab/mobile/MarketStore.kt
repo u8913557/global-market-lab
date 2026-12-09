@@ -11,7 +11,7 @@ import java.time.LocalDateTime
 import java.time.YearMonth
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 9) {
+    SQLiteOpenHelper(context, name, null, 10) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -29,9 +29,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     }
 
     private fun createPaperSettings(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE paper_settings (id INTEGER PRIMARY KEY CHECK (id=1), start_day TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE paper_settings (id INTEGER PRIMARY KEY CHECK (id=1), start_day TEXT NOT NULL, fast_ma INTEGER NOT NULL DEFAULT 10, slow_ma INTEGER NOT NULL DEFAULT 50)")
         val legacy = MarketSync.preferences(context).getString("paper_since", null)
-        if (legacy != null) db.execSQL("INSERT INTO paper_settings VALUES (1,?)", arrayOf(legacy))
+        if (legacy != null) db.execSQL("INSERT INTO paper_settings (id, start_day) VALUES (1,?)", arrayOf(legacy))
     }
 
     private fun createMarketTables(db: SQLiteDatabase) {
@@ -123,6 +123,11 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
         if (oldVersion < 9) {
             db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
+        }
+        // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
+        if (oldVersion in 3..9) {
+            db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
+            db.execSQL("ALTER TABLE paper_settings ADD COLUMN slow_ma INTEGER NOT NULL DEFAULT 50")
         }
     }
 
@@ -506,15 +511,34 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         "SELECT start_day FROM paper_settings WHERE id=1", null,
     ).use { if (it.moveToFirst()) LocalDate.parse(it.getString(0)) else null }
 
+    /** 雙均線模擬帳本的短／長均線天數；未設定時為預設 10／50。 */
+    fun paperMa(): Pair<Int, Int> = readableDatabase.rawQuery(
+        "SELECT fast_ma, slow_ma FROM paper_settings WHERE id=1", null,
+    ).use {
+        if (it.moveToFirst()) it.getInt(0) to it.getInt(1) else MarketEngine.FAST to MarketEngine.SLOW
+    }
+
+    /** 儲存雙均線參數；範圍不符時拋出例外，尚未開始模擬（無設定列）時回傳 false。 */
+    fun savePaperMa(fast: Int, slow: Int): Boolean {
+        val error = MarketEngine.validateMaParams(fast, slow)
+        require(error == null) { error }
+        val values = ContentValues().apply {
+            put("fast_ma", fast)
+            put("slow_ma", slow)
+        }
+        return writableDatabase.update("paper_settings", values, "id=1", null) > 0
+    }
+
     fun startPaper(date: LocalDate) {
-        writableDatabase.execSQL("INSERT OR IGNORE INTO paper_settings VALUES (1,?)", arrayOf(date.toString()))
+        writableDatabase.execSQL("INSERT OR IGNORE INTO paper_settings (id, start_day) VALUES (1,?)", arrayOf(date.toString()))
     }
 
     fun advancePaper(start: LocalDate, data: List<Bar>) = transaction { db ->
+        val (fast, slow) = paperMa()
         var previous = paper().lastOrNull()?.first ?: PaperState(start, 1_000_000.0, 0.0, null)
-        val signals = MarketEngine.signals(data)
+        val signals = MarketEngine.signals(data, fast, slow)
         for ((index, bar) in data.withIndex()) {
-            if (bar.date <= previous.date || index < MarketEngine.SLOW + 1) continue
+            if (bar.date <= previous.date || index < slow + 1) continue
             previous = MarketEngine.applySignal(previous, bar, signals[index])
             db.insertOrThrow("paper", null, ContentValues().apply {
                 put("day", previous.date.toString()); put("cash", previous.cash); put("units", previous.units)
