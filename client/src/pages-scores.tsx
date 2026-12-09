@@ -19,6 +19,7 @@ fmtSigned
 } from "./shared";
 import { MANTRAS, MANTRA_NOTES } from "./data";
 import { SnapshotsSection, type ScoreMethod } from "./snapshots";
+import { ScenarioBlocks } from "./scenario";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Preview = ApiResponse<typeof api, "getPredictionPreview">;
@@ -1009,9 +1010,7 @@ function MantraScores({
         <p className="sub">口訣情境對照（觀察用，非操作建議）</p>
         {selectedDay ? (
           <>
-            <p style={{ fontSize: 14, margin: "4px 0" }}>
-              {selectedDay.matched}
-            </p>
+            {selectedDay.matched ? <ScenarioBlocks text={selectedDay.matched} /> : <p className="sub">尚無情境判斷。</p>}
             <div className="strip" aria-label="近二十日驗證紀錄">
               {Array.from({ length: 20 }).map((_, i) => {
                 const d = days[i];
@@ -1096,7 +1095,7 @@ function MantraScores({
         )}
         <h3 style={{ marginTop: 18 }}>口訣驗證紀錄</h3>
         <p className="sub">每日情境對照與收盤判定・僅供事後驗證</p>
-        <div className="stat-grid">
+        <div className="stat-grid mantra-verification-stats">
           <div className="stat">
             <div className="v num">{days.length}</div>
             <div className="l">觀察天數</div>
@@ -1115,24 +1114,33 @@ function MantraScores({
             <div className="v num">{formalWrong}</div>
             <div className="l">方向錯</div>
           </div>
+          <div className="stat">
+            <div className="v num">{formalUnclear}</div>
+            <div className="l">未明確判定</div>
+          </div>
         </div>
         <p className="sub" style={{ margin: "2px 0 8px" }}>
-          未明確判定 {formalUnclear} 次（正式判定不含 05 弱訊號）
+          正式判定不含 05 弱訊號。
         </p>
         {days.map((d) => (
           <XRow
             key={d.id}
             head={
               <>
-                <span>
-                  <b>{d.date}</b>　
-                  {d.matched.split("；")[0]}
+                <span className="mantra-verification-day">
+                  <b>{d.date}</b>
+                  {d.close != null && <span className="num">收 {fmtPrice(d.close)} 點</span>}
+                  {d.changePct != null && <span className={`num ${chgCls(d.changePct)}`}>{fmtPct(d.changePct)}</span>}
                 </span>
                 <OutcomeTag outcome={dayOutcome(d)} />
               </>
             }
           >
-            <p style={{ margin: "2px 0", fontSize: 13.5 }}>{d.verdict}</p>
+            {d.matched && <ScenarioBlocks text={d.matched} />}
+            <div className="report-scenario-verdict">
+              <h4>收盤驗收</h4>
+              <p>{d.verdict || "尚無驗收紀錄。"}</p>
+            </div>
           </XRow>
         ))}
         </>

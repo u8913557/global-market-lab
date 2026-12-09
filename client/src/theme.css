@@ -752,6 +752,9 @@ table.hold.mkt td:first-child { min-width: 150px; }
 .report-scenario p, .report-scenario-verdict p { margin: 0; line-height: 1.8; font-size: 14px; white-space: pre-wrap; }
 .report-scenario-verdict { margin-top: 14px; }
 .report-scenario-verdict h4 { margin-bottom: 4px; }
+.mantra-verification-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); }
+.mantra-verification-day { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.mantra-verification-day > span { white-space: nowrap; }
 @media (max-width: 560px) {
   .report-scenario-row { grid-template-columns: minmax(0, 1fr); }
   .report-scenario-row, .report-scenario-intro, .report-scenario-verdict { padding: 10px 12px; }
