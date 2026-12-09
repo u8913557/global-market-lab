@@ -26,13 +26,11 @@ internal object JobDiagnostics {
             JobParameters.STOP_REASON_TIMEOUT -> "TIMEOUT"
             JobParameters.STOP_REASON_TIMEOUT_ABANDONED -> "TIMEOUT_ABANDONED"
             JobParameters.STOP_REASON_DEVICE_STATE -> "DEVICE_STATE"
-            JobParameters.STOP_REASON_CONSTRAINTS_NOT_SATISFIED -> "CONSTRAINTS_NOT_SATISFIED"
+            JobParameters.STOP_REASON_CONSTRAINT_DEVICE_IDLE -> "CONSTRAINT_DEVICE_IDLE"
             JobParameters.STOP_REASON_QUOTA -> "QUOTA"
             JobParameters.STOP_REASON_BACKGROUND_RESTRICTION -> "BACKGROUND_RESTRICTION"
             JobParameters.STOP_REASON_APP_STANDBY -> "APP_STANDBY"
             JobParameters.STOP_REASON_USER -> "USER"
-            JobParameters.STOP_REASON_SYSTEM -> "SYSTEM"
-            JobParameters.STOP_REASON_DEVICE_IDLE -> "DEVICE_IDLE"
             else -> "未知（${params.stopReason}）"
         }
     }
