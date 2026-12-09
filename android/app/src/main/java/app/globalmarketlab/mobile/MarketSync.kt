@@ -146,21 +146,47 @@ object MarketSync {
     }
 
     /**
-     * 成交量榜／成交金額榜：本機收盤表沒有量能欄位，向證交所 MI_INDEX（上市）
-     * 與櫃買 dailyQuotes（上櫃）抓取，欄位以名稱對照（與 dailyClosingTable
-     * 同一套寫法），抓不到欄位時回傳空清單、由呼叫端顯示原因，不編造數字。
-     * 背景同步（refresh）與開頁按需抓取（BoardsEnhance.refreshVolume）共用。
+     * 上市／上櫃收盤表 JSON 共用下載：dailyClosingTable（收盤行情）與
+     * fetchVolume（成交量榜）抓的是同一份 MI_INDEX／dailyQuotes，本函數保證
+     * 同一 (市場，日期）只下載一次，兩邊共用同一份解析結果。JSONObject 只讀
+     * 不寫，兩邊共用同一實例安全；下載失敗不入快取，下次呼叫會重試。
+     * 快取只保留最新一天，避免舊資料佔用記憶體。
      */
-    internal fun fetchVolume(market: StockMarket, date: LocalDate): List<VolumeRow> {
-        val listed = market == StockMarket.LISTED
-        val url = if (listed) {
+    private val closingPayloadCache = mutableMapOf<Pair<StockMarket, LocalDate>, JSONObject>()
+
+    private fun closingTableUrl(market: StockMarket, date: LocalDate): String =
+        if (market == StockMarket.LISTED) {
             "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${date.format(DateTimeFormatter.BASIC_ISO_DATE)}&type=ALLBUT0999&response=json"
         } else {
             "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?date=${date.toString().replace('-', '/')}&response=json"
         }
-        val payload = JSONObject(readPublicJson(url))
-        if (!payload.optString("stat").equals("ok", ignoreCase = true)) return emptyList()
-        if (marketDate(payload.optString("date")) != date) return emptyList()
+
+    private fun closingPayload(market: StockMarket, date: LocalDate): JSONObject? {
+        synchronized(closingPayloadCache) {
+            closingPayloadCache[market to date]?.let { return it }
+        }
+        val payload = runCatching { JSONObject(readPublicJson(closingTableUrl(market, date))) }.getOrNull()
+            ?: return null
+        if (!payload.optString("stat").equals("ok", ignoreCase = true) ||
+            marketDate(payload.optString("date")) != date) return null
+        synchronized(closingPayloadCache) {
+            closingPayloadCache.entries.removeIf { it.key.second != date }
+            closingPayloadCache[market to date] = payload
+        }
+        return payload
+    }
+
+    /**
+     * 成交量榜／成交金額榜：本機收盤表沒有量能欄位，向證交所 MI_INDEX（上市）
+     * 與櫃買 dailyQuotes（上櫃）抓取，欄位以名稱對照（與 dailyClosingTable
+     * 同一套寫法），抓不到欄位時回傳空清單、由呼叫端顯示原因，不編造數字。
+     * 背景同步（refresh）與開頁按需抓取（BoardsEnhance.refreshVolume）共用。
+     * 收盤表 JSON 與 dailyClosingTable 共用同一份下載（見 closingPayload），
+     * 同一 (市場，日期）不會重複下載。
+     */
+    internal fun fetchVolume(market: StockMarket, date: LocalDate): List<VolumeRow> {
+        val listed = market == StockMarket.LISTED
+        val payload = closingPayload(market, date) ?: return emptyList()
         val tables = payload.optJSONArray("tables") ?: return emptyList()
         val codeLabel = if (listed) "證券代號" else "代號"
         val table = (0 until tables.length()).mapNotNull { tables.optJSONObject(it) }
@@ -256,14 +282,7 @@ object MarketSync {
     }
 
     private fun dailyClosingTable(market: StockMarket, date: LocalDate): List<Quote> {
-        val url = if (market == StockMarket.LISTED) {
-            "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${date.format(DateTimeFormatter.BASIC_ISO_DATE)}&type=ALLBUT0999&response=json"
-        } else {
-            "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?date=${date.toString().replace('-', '/')}&response=json"
-        }
-        val payload = JSONObject(readPublicJson(url))
-        if (!payload.optString("stat").equals("ok", ignoreCase = true) ||
-            marketDate(payload.optString("date")) != date) return emptyList()
+        val payload = closingPayload(market, date) ?: return emptyList()
         val tables = payload.getJSONArray("tables")
         val listed = market == StockMarket.LISTED
         val codeLabel = if (listed) "證券代號" else "代號"
