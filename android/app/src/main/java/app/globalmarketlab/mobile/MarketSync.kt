@@ -429,6 +429,7 @@ class MarketSyncJob : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        JobDiagnostics.logStopped("MarketSyncJob", params)
         active = null
         task?.cancel(true)
         return true

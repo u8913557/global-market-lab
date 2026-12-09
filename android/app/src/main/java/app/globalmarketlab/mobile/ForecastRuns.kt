@@ -254,6 +254,7 @@ class ForecastJob : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        JobDiagnostics.logStopped("ForecastJob", params)
         active = null
         task?.cancel(true)
         return true

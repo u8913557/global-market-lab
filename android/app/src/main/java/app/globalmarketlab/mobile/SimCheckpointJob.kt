@@ -149,6 +149,7 @@ class SimCheckpointJob : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        JobDiagnostics.logStopped("SimCheckpointJob", params)
         active = null
         task?.cancel(true)
         return true
