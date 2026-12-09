@@ -21,9 +21,9 @@ import java.util.concurrent.Executors
  *   取截至上週五的日線組成，與 Space 週五 21:35 鎖定同一批資料）。
  * - 方法七 HHT 鎖定：取 forecast_locks 今日的鎖定（07:30 定案優先，
  *   無定案用前晚 21:30 初估）。
- * - 目前只有手動執行：背景自動執行尚未接上 JobScheduler（檢查點時段
- *   09:05／12:10／13:20 與 ForecastRuns 的鎖定時段不同，需另排一支
- *   JobService，待編譯環境驗證後再接）。
+ * - 背景自動執行：SimCheckpointJobs（SimCheckpointJob.kt）以 JobScheduler
+ *   每 15 分鐘檢查一次，落在檢查點時段且未執行時呼叫 run；週五 21:35 後
+ *   未記錄時補記本週方法六個股週預測。需在編譯環境／手機上驗證。
  */
 internal object SimCheckpointRunner {
     /** 依目前台北時間判斷應執行的檢查點；09:05 前回傳 null。 */

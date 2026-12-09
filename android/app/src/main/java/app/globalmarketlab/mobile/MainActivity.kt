@@ -184,6 +184,7 @@ class MainActivity : Activity() {
         render()
         if (!MarketSync.schedule(this)) showStatus("Android 暫時無法登記背景更新。")
         ForecastRuns.schedule(this)
+        SimCheckpointJobs.schedule(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -493,6 +494,7 @@ class MainActivity : Activity() {
                     prefs.edit().putBoolean("background", checked).apply()
                     if (!MarketSync.schedule(this@MainActivity)) showStatus("無法登記背景更新。")
                     ForecastRuns.schedule(this@MainActivity)
+                    SimCheckpointJobs.schedule(this@MainActivity)
                 }
             })
         }
