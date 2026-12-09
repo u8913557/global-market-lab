@@ -15,6 +15,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
@@ -163,6 +164,7 @@ fun AppTextField(
 
 /** 下拉選單（舊版 chooser()／Spinner 的等價物）。 */
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 fun AppDropdown(
     label: String,
     options: List<String>,
@@ -292,8 +294,8 @@ fun SegmentedToggle(
     first: String,
     second: String,
     isFirst: Boolean,
-    onSelect: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onSelect: (Boolean) -> Unit,
 ) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (isFirst) {

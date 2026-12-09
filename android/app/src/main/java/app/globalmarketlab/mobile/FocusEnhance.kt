@@ -199,7 +199,7 @@ object FocusEnhance {
             }
             val line = LinearLayout(ctx).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(ctx, 5), 0, dp(5))
+                setPadding(0, dp(ctx, 5), 0, dp(ctx, 5))
             }
             line.addView(text(ctx, row.name, 15, colors.text, bold = true),
                 LinearLayout.LayoutParams(0, -2, 1f))
@@ -284,7 +284,7 @@ object FocusEnhance {
     private fun kvRow(ctx: Context, name: String, value: String, colors: Colors): View {
         val line = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(ctx, 5), 0, dp(5))
+            setPadding(0, dp(ctx, 5), 0, dp(ctx, 5))
         }
         line.addView(text(ctx, name, 15, colors.muted), LinearLayout.LayoutParams(0, -2, 1f))
         line.addView(text(ctx, value, 15, colors.text, bold = true))

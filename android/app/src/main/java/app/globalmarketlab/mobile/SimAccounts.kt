@@ -88,13 +88,13 @@ object SimAccounts {
     // 帳戶、檢查點與參數
     // ------------------------------------------------------------------
     enum class SimAccountKey(val key: String, val label: String) {
-        GP_MODEL("gp_model", "gp_model 策略"),
-        MA_CROSS("ma_cross", "DMAC 策略（雙均線交叉）"),
-        DCA("dca", "DCA 策略（定期定額）"),
-        BUYHOLD("buyhold", "買進持有（對照基準）"),
-        WEEKLY("weekly", "週期望值策略（方法六）"),
-        HHT("hht", "HHT 策略（方法七）"),
-        BBANDS("bbands", "布林帶均值回歸策略"),
+        GP_MODEL("gp_model", "方法 1・大盤預測技術模型"),
+        MA_CROSS("ma_cross", "方法 3・雙均線交叉"),
+        DCA("dca", "方法 4・定期定額"),
+        BUYHOLD("buyhold", "方法 5・買進持有"),
+        WEEKLY("weekly", "方法 6・週期望值"),
+        HHT("hht", "方法 7・HHT 策略"),
+        BBANDS("bbands", "方法 8・布林帶均值回歸"),
     }
 
     enum class SimCheckpoint(val label: String) {

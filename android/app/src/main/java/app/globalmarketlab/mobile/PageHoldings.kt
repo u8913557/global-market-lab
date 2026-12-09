@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import java.util.Locale
-import kotlin.math.minOf
+import kotlin.minOf
 
 /**
  * 持股頁（Compose 重寫，對照 MainActivity.holdings()）。
@@ -292,7 +292,7 @@ fun HoldingsPage(activity: MainActivity) {
             AppCard(
                 "我的交易紀錄",
                 actions = {
-                    TextBtn(if (tradesExpanded) "收合" else "展開") { tradesExpanded = !tradesExpanded }
+                    TextBtn(if (tradesExpanded) "收合" else "展開", onClick = { tradesExpanded = !tradesExpanded })
                 },
             ) {
                 if (tradesExpanded) {

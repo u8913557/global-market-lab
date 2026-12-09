@@ -10,7 +10,7 @@ import java.time.Instant
 import java.time.LocalDate
 
 internal class LocalBackup(private val store: MarketStore) {
-    internal data class Prepared(val tables: Map<String, List<Array<Any?>>>)
+    internal data class Prepared(val tables: Map<String, List<Array<Any?>>>, val unavailable: Set<String>)
 
     fun create(): ByteArray = store.transaction { db ->
         val tables = JSONObject()
@@ -33,7 +33,7 @@ internal class LocalBackup(private val store: MarketStore) {
             }
             tables.put(table.name, rows)
         }
-        JSONObject().put("format", FORMAT).put("version", 6)
+        JSONObject().put("format", FORMAT).put("version", 8)
             .put("createdAt", Instant.now().toString()).put("tables", tables)
             .toString().toByteArray(Charsets.UTF_8).also {
                 require(it.size <= MAX_BYTES) { "目前資料超過 16 MB 備份上限。" }
@@ -51,7 +51,7 @@ internal class LocalBackup(private val store: MarketStore) {
         }
         val data = JSONObject(output.toString(Charsets.UTF_8.name()))
         val version = data.getInt("version")
-        require(data.getString("format") == FORMAT && version in 1..6) { "不支援這份備份的格式。" }
+        require(data.getString("format") == FORMAT && version in 1..8) { "不支援這份備份的格式。" }
         Instant.parse(data.getString("createdAt"))
         val tables = data.getJSONObject("tables")
         val unavailable = buildSet {
@@ -60,6 +60,8 @@ internal class LocalBackup(private val store: MarketStore) {
             if (version < 4) addAll(listOf("index_reference", "public_announcements"))
             if (version < 5) add("forecast_locks")
             if (version < 6) add("stock_trades")
+            if (version < 8) addAll(simTables)
+            if (version < 7) addAll(legacyPaperTables)
         }
         require(tables.length() == schema.size - unavailable.size) { "備份缺少資料表或包含不支援的資料。" }
         return Prepared(schema.associate { table ->
@@ -79,16 +81,19 @@ internal class LocalBackup(private val store: MarketStore) {
                 Array(table.types.length) { column -> checked(row.get(column), table.types[column]) }
                     .also { checkPayload(table.name, it) }
             }
-        })
+        }, unavailable)
     }
 
-    fun restore(backup: Prepared) = synchronized(MarketSync) {
-        store.transaction { db ->
-            for (table in schema) {
-                db.delete(table.name, null, null)
-                val placeholders = List(table.types.length) { "?" }.joinToString(",")
-                val sql = "INSERT INTO ${table.name} (${table.columns}) VALUES ($placeholders)"
-                for (row in backup.tables.getValue(table.name)) db.execSQL(sql, row)
+    fun restore(backup: Prepared) = synchronized(SimCheckpointRunner) {
+        synchronized(MarketSync) {
+            store.transaction { db ->
+                for (table in schema) {
+                    if (table.name in backup.unavailable && (table.name in simTables || table.name in legacyPaperTables)) continue
+                    db.delete(table.name, null, null)
+                    val placeholders = List(table.types.length) { "?" }.joinToString(",")
+                    val sql = "INSERT INTO ${table.name} (${table.columns}) VALUES ($placeholders)"
+                    for (row in backup.tables.getValue(table.name)) db.execSQL(sql, row)
+                }
             }
         }
     }
@@ -173,6 +178,9 @@ internal class LocalBackup(private val store: MarketStore) {
     private companion object {
         const val FORMAT = "global-market-lab-android-backup"
         const val MAX_BYTES = 16 * 1024 * 1024
+        val simTables = setOf("sim_accounts", "sim_positions", "sim_trades", "sim_snapshots",
+            "sim_account_params", "sim_account_param_log", "mantra_state", "sim_archives")
+        val legacyPaperTables = setOf("etf_bars", "paper_runs", "paper_run_days")
         val schema = listOf(
             Table("index_bars", "day,open,close,high,low", "DNNnn"),
             Table("quotes", "code,name,day,close,change,market", "SSDNnS"),
@@ -190,6 +198,17 @@ internal class LocalBackup(private val store: MarketStore) {
             Table("index_reference", "id,day,close,change_pct", "SDNN"),
             Table("public_announcements", "code,day,time,subject", "SDSS"),
             Table("forecast_locks", "method,target,stage,as_of,locked_at,probability,details,actual,grade", "SDSDSNSns"),
+            Table("sim_accounts", "key,cash,start_day,last_day,last_checkpoint", "SNDds"),
+            Table("sim_positions", "account_key,code,shares,avg_cost", "SSIN"),
+            Table("sim_trades", "id,day,checkpoint,account_key,code,side,shares,price,commission,tax,cash_after,realized_pnl,signal", "IDSSSSINNNNnS"),
+            Table("sim_snapshots", "account_key,day,total_value", "SDN"),
+            Table("sim_account_params", "account_key,params", "SS"),
+            Table("sim_account_param_log", "id,account_key,changed_at,params", "ISSS"),
+            Table("mantra_state", "key,pending_buy,pending_buy_date", "SSd"),
+            Table("sim_archives", "id,account_key,start_day,end_day,cash", "ISDDN"),
+            Table("etf_bars", "day,open,close", "DNN"),
+            Table("paper_runs", "id,strategy,start_day,archived_day", "ISDd"),
+            Table("paper_run_days", "run_id,day,cash,units,side,execution_price", "IDNNsn"),
         )
     }
 }

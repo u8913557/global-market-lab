@@ -73,7 +73,7 @@ internal object SimCheckpointJobs {
         if (today.dayOfWeek == DayOfWeek.FRIDAY && now.toLocalTime() >= LocalTime.of(21, 35)) {
             messages.add(recordWeeklyPredictions(store))
         }
-        return messages.ifEmpty { "目前不在檢查點或週記錄時段。" }.joinToString(" ")
+        return messages.joinToString(" ").ifEmpty { "目前不在檢查點或週記錄時段。" }
     }
 
     /**

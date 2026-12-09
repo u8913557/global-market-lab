@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 17) {
+    SQLiteOpenHelper(context, name, null, 18) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -26,6 +26,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createForecastTable(db)
         createTradeTables(db)
         createSimTables(db)
+        createSimArchives(db)
         createMethodParamTables(db)
         createMethodParamProposalsTable(db)
         createBacktestMultiRunsTable(db)
@@ -110,6 +111,16 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             account_key TEXT NOT NULL, changed_at TEXT NOT NULL, params TEXT NOT NULL)""")
     }
 
+    private fun createSimArchives(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE sim_archives (id INTEGER PRIMARY KEY, account_key TEXT NOT NULL,
+            start_day TEXT NOT NULL, end_day TEXT NOT NULL, cash REAL NOT NULL)""")
+        db.execSQL("CREATE TABLE IF NOT EXISTS etf_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS paper_runs (id INTEGER PRIMARY KEY, strategy TEXT NOT NULL,
+            start_day TEXT NOT NULL, archived_day TEXT)""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS paper_run_days (run_id INTEGER NOT NULL, day TEXT NOT NULL,
+            cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL, PRIMARY KEY(run_id,day))""")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion == 1) {
             db.execSQL("ALTER TABLE holdings RENAME TO old_holdings")
@@ -165,6 +176,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 15) createMethodParamProposalsTable(db)
         if (oldVersion < 16) createBacktestMultiRunsTable(db)
         if (oldVersion < 17) createTargetPricesTable(db)
+        if (oldVersion < 18) createSimArchives(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -299,7 +311,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             pe REAL, pb REAL, yield REAL)""")
     }
 
-    fun putVolumeRows(market: StockMarket, date: LocalDate, rows: List<VolumeRow>) = transaction { db ->
+    internal fun putVolumeRows(market: StockMarket, date: LocalDate, rows: List<VolumeRow>) = transaction { db ->
         db.delete("volume_rows", "market=? AND day=?", arrayOf(market.name, date.toString()))
         for (row in rows) {
             db.insertWithOnConflict("volume_rows", null, ContentValues().apply {
@@ -310,7 +322,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
     }
 
-    fun volumeBoard(market: StockMarket): Pair<LocalDate, List<VolumeRow>>? = readableDatabase.rawQuery(
+    internal fun volumeBoard(market: StockMarket): Pair<LocalDate, List<VolumeRow>>? = readableDatabase.rawQuery(
         """SELECT code,name,day,close,change_pct,volume,value FROM volume_rows
             WHERE market=? AND day=(SELECT max(day) FROM volume_rows WHERE market=?) ORDER BY volume DESC""",
         arrayOf(market.name, market.name),
@@ -327,7 +339,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         day?.let { it to rows }
     }
 
-    fun putBwibbu(date: LocalDate?, rows: Map<String, Bwibbu>) = transaction { db ->
+    internal fun putBwibbu(date: LocalDate?, rows: Map<String, Bwibbu>) = transaction { db ->
         if (date == null || rows.isEmpty()) return@transaction
         db.delete("bwibbu", null, null)
         for ((code, bw) in rows) {
@@ -338,7 +350,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
     }
 
-    fun bwibbu(): Pair<LocalDate?, Map<String, Bwibbu>> = readableDatabase.rawQuery(
+    internal fun bwibbu(): Pair<LocalDate?, Map<String, Bwibbu>> = readableDatabase.rawQuery(
         "SELECT code,day,pe,pb,yield FROM bwibbu", null,
     ).use { cursor ->
         var day: LocalDate? = null
@@ -774,7 +786,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     /** 儲存雙均線參數；範圍不符時拋出例外，尚未開始模擬（無設定列）時回傳 false。 */
     fun savePaperMa(fast: Int, slow: Int): Boolean {
         val error = MarketEngine.validateMaParams(fast, slow)
-        require(error == null) { error }
+        require(error == null) { requireNotNull(error) }
         val values = ContentValues().apply {
             put("fast_ma", fast)
             put("slow_ma", slow)
@@ -811,6 +823,68 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             db.execSQL("INSERT OR IGNORE INTO sim_accounts(key,cash,start_day) VALUES (?,?,?)",
                 arrayOf(key.key, SimAccounts.STARTING_CASH, today.toString()))
         }
+    }
+
+    internal data class SimArchive(val id: Long, val start: LocalDate, val end: LocalDate, val cash: Double)
+    internal data class ArchivedSimTrade(val date: String, val checkpoint: String, val side: String,
+        val code: String, val shares: Long, val price: Double, val signal: String)
+
+    internal fun previousPaperTrades(strategy: String): List<Pair<String, List<String>>> {
+        val db = readableDatabase
+        return db.rawQuery("SELECT id,start_day,archived_day FROM paper_runs WHERE strategy=? ORDER BY id DESC",
+            arrayOf(strategy)).use { runs -> buildList {
+            while (runs.moveToNext()) {
+                val title = "舊版帳本 #${runs.getLong(0)} · ${runs.getString(1)}" +
+                    if (runs.isNull(2)) "" else " ～ ${runs.getString(2)}"
+                val trades = db.rawQuery("""SELECT day,side,execution_price,units,cash FROM paper_run_days
+                    WHERE run_id=? AND side IS NOT NULL ORDER BY day DESC""", arrayOf(runs.getString(0)))
+                    .use { rows -> buildList {
+                        while (rows.moveToNext()) {
+                            val side = if (rows.getString(1) == "buy") "買進" else "賣出"
+                            add("${rows.getString(0)} · $side @ ${rows.getDouble(2)} · 成交後部位 ${rows.getDouble(3)} · 現金 ${rows.getDouble(4)}")
+                        }
+                    } }
+                add(title to trades)
+            }
+        } }
+    }
+
+    internal fun simArchives(key: String): List<SimArchive> = readableDatabase.rawQuery(
+        "SELECT id,start_day,end_day,cash FROM sim_archives WHERE account_key=? ORDER BY id DESC", arrayOf(key),
+    ).use { rows -> buildList {
+        while (rows.moveToNext()) add(SimArchive(rows.getLong(0), LocalDate.parse(rows.getString(1)),
+            LocalDate.parse(rows.getString(2)), rows.getDouble(3)))
+    } }
+
+    internal fun archivedSimTrades(archive: Long): List<ArchivedSimTrade> = readableDatabase.rawQuery(
+        """SELECT day,checkpoint,side,code,shares,price,signal FROM sim_trades
+            WHERE account_key=? ORDER BY day DESC,id DESC""", arrayOf("archive:$archive"),
+    ).use { rows -> buildList {
+        while (rows.moveToNext()) add(ArchivedSimTrade(rows.getString(0),
+            SimAccounts.SimCheckpoint.valueOf(rows.getString(1)).label,
+            SimAccounts.SimSide.valueOf(rows.getString(2)).label, rows.getString(3),
+            rows.getLong(4), rows.getDouble(5), rows.getString(6)))
+    } }
+
+    internal fun restartSimAccount(key: String, expectedArchive: Long?, date: LocalDate): Boolean = transaction { db ->
+        require(key == MantraAccount.KEY || SimAccounts.SimAccountKey.entries.any { it.key == key })
+        if (simArchives(key).firstOrNull()?.id != expectedArchive) return@transaction false
+        val previous = db.rawQuery("SELECT start_day,cash FROM sim_accounts WHERE key=?", arrayOf(key)).use {
+            if (it.moveToFirst()) it.getString(0) to it.getDouble(1) else null
+        } ?: return@transaction false
+        val archived = db.insertOrThrow("sim_archives", null, ContentValues().apply {
+            put("account_key", key)
+            put("start_day", previous.first)
+            put("end_day", date.toString())
+            put("cash", previous.second)
+        })
+        for (table in listOf("sim_trades", "sim_positions", "sim_snapshots")) {
+            db.execSQL("UPDATE $table SET account_key=? WHERE account_key=?", arrayOf("archive:$archived", key))
+        }
+        db.execSQL("UPDATE sim_accounts SET cash=?,start_day=? WHERE key=?",
+            arrayOf(SimAccounts.STARTING_CASH, date.toString(), key))
+        if (key == MantraAccount.KEY) db.delete("mantra_state", "key=?", arrayOf(key))
+        true
     }
 
     /** 口訣帳戶的跨日待買清單（口訣 02 次日買訊；與 sim_accounts 分開存，key 為 "mantra"）。 */

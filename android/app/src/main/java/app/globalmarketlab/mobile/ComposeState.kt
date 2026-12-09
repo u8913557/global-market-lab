@@ -43,7 +43,7 @@ class AppState(val activity: MainActivity) {
     private val scope = MainScope()
 
     /** 切換分頁（舊版 open() 的等價物）。 */
-    fun open(section: Page) = activity.open(section)
+    internal fun open(section: Page) = activity.open(section)
 
     /** 資料已變，觸發重組／legacy 頁重建。 */
     fun refresh() {

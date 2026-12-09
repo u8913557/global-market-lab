@@ -7,11 +7,11 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-internal enum class ForecastMethod(val title: String) {
-    GP("方法一・大盤預測模型"), TECH("方法三・技術指標投票"),
-    ARIMA("方法四・ARIMAX 統計基準"), LSTM("方法五・LSTM 序列推論"), HHT("方法七・HHT 週期預測"),
+enum class ForecastMethod(val title: String) {
+    GP("方法 1・大盤預測模型"), TECH("方法 3・技術指標投票"),
+    ARIMA("方法 4・ARIMAX 統計基準"), LSTM("方法 5・LSTM 序列推論"), HHT("方法 7・HHT 週期預測"),
 }
-internal enum class LockStage(val title: String, val at: LocalTime, val ends: LocalTime) {
+enum class LockStage(val title: String, val at: LocalTime, val ends: LocalTime) {
     PREVIEW("初估", LocalTime.of(21, 30), LocalTime.MIDNIGHT),
     FINAL("定案", LocalTime.of(7, 30), LocalTime.of(9, 0)),
 }
@@ -20,7 +20,7 @@ internal data class ForecastInputs(
     val foreignYi: Double?, val marginLots: Double?, val putCall: Double?, val night: Double?,
     val us: Double?, val japan: Double?, val korea: Double?,
 )
-internal data class ForecastLock(
+data class ForecastLock(
     val method: ForecastMethod, val target: LocalDate, val stage: LockStage, val asOf: LocalDate,
     val recordedAt: LocalDateTime, val probability: Double, val details: String,
     val actual: Double? = null, val grade: String? = null,
@@ -63,7 +63,7 @@ internal object ForecastEngine {
         }
     }
 
-    fun gp(closes: List<Double>, inputs: ForecastInputs, params: Map<String, Double> = MethodParams.defaults(MethodKey.GP)): ForecastEstimate? {
+    fun gp(closes: List<Double>, inputs: ForecastInputs, params: Map<String, Double> = MethodParams.defaults(MethodParams.MethodKey.GP)): ForecastEstimate? {
         val baseWindow = (params["baseWindow"] ?: 100.0).toInt()
         if (closes.size < baseWindow + 1) return null
         val base = closes.takeLast(baseWindow + 1).zipWithNext().count { (a, b) -> b > a }.toDouble()
@@ -96,7 +96,7 @@ internal object ForecastEngine {
         return ForecastEstimate(probability, details.joinToString("\n"))
     }
 
-    fun tech(closes: List<Double>, inputs: ForecastInputs, params: Map<String, Double> = MethodParams.defaults(MethodKey.TECH)): ForecastEstimate? {
+    fun tech(closes: List<Double>, inputs: ForecastInputs, params: Map<String, Double> = MethodParams.defaults(MethodParams.MethodKey.TECH)): ForecastEstimate? {
         val values = indicators(closes) ?: return null
         val rsiUp = params["rsiUp"] ?: 55.0
         val rsiDown = params["rsiDown"] ?: 45.0

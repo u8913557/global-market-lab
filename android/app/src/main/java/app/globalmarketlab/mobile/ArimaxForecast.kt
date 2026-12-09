@@ -13,7 +13,7 @@ internal object ArimaxForecast {
     private data class Fit(val beta: DoubleArray, val residuals: DoubleArray, val sigma: Double)
     private data class Candidate(val p: Int, val q: Int, val fit: Fit, val aic: Double)
 
-    fun estimate(closes: List<Double>, history: List<Exogenous?>, next: Exogenous?, params: Map<String, Double> = MethodParams.defaults(MethodKey.ARIMA)): ForecastEstimate? {
+    fun estimate(closes: List<Double>, history: List<Exogenous?>, next: Exogenous?, params: Map<String, Double> = MethodParams.defaults(MethodParams.MethodKey.ARIMA)): ForecastEstimate? {
         if (closes.size < 40 || closes.last() <= 0) return null
         val maxP = (params["maxP"] ?: 2.0).toInt()
         val maxQ = (params["maxQ"] ?: 2.0).toInt()

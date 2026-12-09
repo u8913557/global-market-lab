@@ -37,12 +37,12 @@ import kotlin.math.min
 internal class BoardsUi(
     val store: MarketStore,
     val card: (String, LinearLayout.() -> Unit) -> Unit,
-    val label: (String, Int, Int, Boolean) -> TextView,
+    private val makeLabel: (String, Int, Int, Boolean) -> TextView,
     val column: () -> LinearLayout,
     val row: () -> LinearLayout,
     val control: (String, Boolean, () -> Unit) -> Button,
     val action: (String, () -> Unit) -> Unit,
-    val stockRow: (LinearLayout, WatchSymbol, String, String?, Int, String?, View?) -> Unit,
+    private val makeStockRow: (LinearLayout, WatchSymbol, String, String?, Int, String?, View?) -> Unit,
     val heading: (String, String?) -> Unit,
     val toggle: (String, String, Boolean, (Boolean) -> Unit) -> Unit,
     val runTask: (String, () -> String) -> Unit,
@@ -58,7 +58,12 @@ internal class BoardsUi(
     val pct: (Double) -> String,
     val trendColor: (Double?) -> Int,
     val dp: (Int) -> Int,
-)
+) {
+    fun label(text: String, size: Int, color: Int, bold: Boolean = false) = makeLabel(text, size, color, bold)
+
+    fun stockRow(parent: LinearLayout, symbol: WatchSymbol, price: String, change: String?, color: Int,
+        detail: String?, trailing: View? = null) = makeStockRow(parent, symbol, price, change, color, detail, trailing)
+}
 
 internal data class StreakRow(
     val code: String, val name: String, val marketLabel: String,

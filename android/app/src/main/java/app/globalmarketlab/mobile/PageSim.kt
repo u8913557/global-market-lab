@@ -54,8 +54,8 @@ fun SimPage(activity: MainActivity) {
             .padding(16.dp, 12.dp, 16.dp, 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        PaperSection(activity)
         SimComparisonSection(activity, today)
+        if (store.paperStart() != null) PaperSection(activity)
     }
 }
 
@@ -70,7 +70,7 @@ private fun PaperSection(activity: MainActivity) {
     val records = store.paper()
     val latest = records.lastOrNull()?.first
 
-    AppCard("雙均線模擬帳本") {
+    AppCard("舊版雙均線指數帳本") {
         Text(
             if (start == null) "尚未開始" else "已啟用 · 起始日 $start",
             fontSize = 16.sp,
@@ -166,7 +166,7 @@ private fun PaperMaPanel(activity: MainActivity) {
                 activity.showStatus(error)
                 return@PrimaryButton
             }
-            if (!store.savePaperMa(newFast, newSlow)) {
+            if (!store.savePaperMa(requireNotNull(newFast), requireNotNull(newSlow))) {
                 activity.showStatus("尚未開始模擬，請先開始本機模擬。")
                 return@PrimaryButton
             }
@@ -190,7 +190,7 @@ private fun SimComparisonSection(activity: MainActivity, today: java.time.LocalD
         store.quote(code)?.let { code to it.close }
     }.toMap()
     val ranked = SimAccounts.rankAccounts(states, prices)
-    val mantraRow = store.mantraAccount()?.let { MantraAccount.rankRow(it, prices, today) }
+    val mantraRow = store.mantraAccount()?.let { MantraAccount.rankRow(it, prices, maxOf(today, MantraAccount.START_DATE)) }
     val merged = MantraAccount.mergeRanking(ranked, mantraRow)
     val last = store.simLastCheckpoint()
 
@@ -254,6 +254,56 @@ private fun SimComparisonSection(activity: MainActivity, today: java.time.LocalD
             } else {
                 val key = SimAccounts.SimAccountKey.entries.first { it.key == row.key }
                 SimAccountDetail(activity, key, ranked.first { it.key == key }, prices)
+            }
+            SimAccountHistory(activity, row.key, row.label)
+        }
+    }
+}
+
+@Composable
+private fun SimAccountHistory(activity: MainActivity, accountKey: String, label: String) {
+    val store = activity.store
+    val archives = store.simArchives(accountKey)
+    var expanded by remember(accountKey) { mutableStateOf<Long?>(null) }
+    var legacyOpen by remember(accountKey) { mutableStateOf<String?>(null) }
+    val legacy = when (accountKey) {
+        SimAccounts.SimAccountKey.MA_CROSS.key -> store.previousPaperTrades("MA")
+        SimAccounts.SimAccountKey.BBANDS.key -> store.previousPaperTrades("BOLLINGER")
+        else -> emptyList()
+    }
+    AppCard("重新開局與歷史交易") {
+        OutlineButton("重新開局", enabled = !activity.busy, onClick = {
+            activity.confirm("重新開局 $label？", "這一期的持股、交易和每日總值會封存。新帳以 NT$1,000,000 現金、零持股開始。") {
+                activity.runTask("正在封存帳本…", { message: String ->
+                    activity.showStatus(message)
+                    activity.appState.refresh()
+                }) {
+                    synchronized(SimCheckpointRunner) {
+                        if (store.restartSimAccount(accountKey, archives.firstOrNull()?.id, taipeiToday()))
+                            "已封存舊帳並重新開局。" else "帳本已變更，請重新開啟帳戶明細。"
+                    }
+                }
+            }
+        })
+        for (archive in archives) {
+            OutlineButton("封存 #${archive.id} · ${archive.start} ～ ${archive.end}", onClick = {
+                expanded = if (expanded == archive.id) null else archive.id
+            })
+            if (expanded == archive.id) {
+                Text("封存現金 NT$${activity.fmt(archive.cash)}")
+                val trades = store.archivedSimTrades(archive.id)
+                if (trades.isEmpty()) Text("這一期沒有交易。")
+                for (trade in trades) {
+                    Text("${trade.date} ${trade.checkpoint} · ${trade.side} ${trade.code} ${trade.shares} 股 @ ${activity.fmt(trade.price)}")
+                    Text(trade.signal, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        for ((title, trades) in legacy) {
+            OutlineButton(title, onClick = { legacyOpen = if (legacyOpen == title) null else title })
+            if (legacyOpen == title) {
+                if (trades.isEmpty()) Text("這一期沒有交易。")
+                trades.forEach { Text(it) }
             }
         }
     }

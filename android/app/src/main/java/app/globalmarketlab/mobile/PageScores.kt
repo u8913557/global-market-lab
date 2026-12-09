@@ -44,9 +44,9 @@ fun ScoresPage(activity: MainActivity) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     val choices = listOf(
-        ForecastMethod.GP.title, "方法二・口訣歷史驗收",
+        ForecastMethod.GP.title, "方法 2・口訣歷史驗收",
         ForecastMethod.TECH.title, ForecastMethod.ARIMA.title, ForecastMethod.LSTM.title,
-        "方法六・週期望值", ForecastMethod.HHT.title,
+        "方法 6・週期望值", ForecastMethod.HHT.title, SimAccounts.SimAccountKey.BBANDS.label,
     )
     val lockedMethod: ForecastMethod? = when (scoreMethod) {
         0 -> ForecastMethod.GP
@@ -417,6 +417,28 @@ fun ScoresPage(activity: MainActivity) {
                             Text(record.details, fontSize = 13.sp, color = muted)
                         }
                     }
+                }
+            }
+
+            7 -> {
+                val key = SimAccounts.SimAccountKey.BBANDS
+                val report = store.backtestMultiRuns().firstOrNull { it.code == "0050" &&
+                    it.strategy == BacktestMulti.BtStrategy.BBANDS.label }
+                val state = store.simAccounts().firstOrNull { it.key == key }
+                val price = store.quote("0050")?.close
+                AppCard(key.label) {
+                    Text("0050 布林帶策略與買進持有基準比較")
+                    if (report == null) Text("尚無 0050 布林帶回測紀錄。")
+                    else {
+                        Text("${report.fromDay} ～ ${report.toDay} · ${report.trades} 筆交易")
+                        Text("策略 ${report.returnPct?.let(activity::pct) ?: "—"} · 買進持有 ${report.benchmarkPct?.let(activity::pct) ?: "—"}")
+                    }
+                    if (state != null) {
+                        val prices = price?.let { mapOf("0050" to it) }.orEmpty()
+                        Text("本期模擬報酬 ${activity.pct(state.returnPct(prices))} · ${state.tradeCount} 筆交易")
+                    }
+                    OutlineButton("前往回測", onClick = { activity.open(Page.BACKTEST) })
+                    OutlineButton("前往模擬交易", onClick = { activity.open(Page.PAPER) })
                 }
             }
 

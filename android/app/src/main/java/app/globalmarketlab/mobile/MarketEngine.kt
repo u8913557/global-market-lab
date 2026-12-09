@@ -84,7 +84,7 @@ object MarketEngine {
     // Calls come from completed closes and can only affect the following bar.
     fun signals(bars: List<Bar>, fast: Int = FAST, slow: Int = SLOW): List<String?> {
         val error = validateMaParams(fast, slow)
-        require(error == null) { error }
+        require(error == null) { requireNotNull(error) }
         val totals = DoubleArray(bars.size + 1)
         bars.forEachIndexed { index, bar -> totals[index + 1] = totals[index] + bar.close }
         fun spread(end: Int) = (totals[end] - totals[end - fast]) / fast -

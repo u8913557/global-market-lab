@@ -42,6 +42,7 @@ internal object SimCheckpointRunner {
      * 同一日期＋檢查點只執行一次；0050 無報價時不執行（不標記已執行，
      * 更新行情後可再按一次）。回傳一句狀態訊息。
      */
+    @Synchronized
     fun run(context: Context, store: MarketStore): String {
         val today = taipeiToday()
         if (today.dayOfWeek.value > 5) return "今日非交易日，不執行檢查點。"

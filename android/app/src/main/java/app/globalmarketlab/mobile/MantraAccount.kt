@@ -43,7 +43,7 @@ object MantraAccount {
     const val KEY = "mantra"
 
     /** 口訣帳戶在比較區的顯示名稱。 */
-    const val LABEL = "口訣策略"
+    const val LABEL = "方法 2・口訣策略"
 
     /** era 2 開局日：2026-12-10（星期四）。此前只顯示預告，不交易。 */
     val START_DATE: LocalDate = LocalDate.of(2026, 12, 10)
@@ -344,11 +344,11 @@ object MantraAccount {
                 when {
                     morningChg <= -BIG_MOVE_PCT -> Decision(
                         SimAccounts.SimSide.BUY, "01",
-                        "01：早上大跌（$basis較昨收 ${fmtSigned(morningChg)}%）：買進 1 張 $code",
+                        "01：早上大跌（${basis}較昨收 ${fmtSigned(morningChg)}%）：買進 1 張 $code",
                     )
                     morningChg >= BIG_MOVE_PCT -> Decision(
                         SimAccounts.SimSide.SELL, "01",
-                        "01：早上大漲（$basis較昨收 ${fmtSigned(morningChg)}%）：賣出 $code（核心留 1 張、任選全賣）",
+                        "01：早上大漲（${basis}較昨收 ${fmtSigned(morningChg)}%）：賣出 $code（核心留 1 張、任選全賣）",
                     )
                     else -> Decision(null, "", "")
                 }

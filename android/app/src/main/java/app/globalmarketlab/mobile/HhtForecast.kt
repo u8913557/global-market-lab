@@ -12,7 +12,7 @@ import kotlin.math.sin
 internal object HhtForecast {
     private data class Part(val name: String, val variance: Double, val contribution: Double, val period: Double?)
 
-    fun estimate(closes: List<Double>, params: Map<String, Double> = MethodParams.defaults(MethodKey.HHT)): ForecastEstimate? {
+    fun estimate(closes: List<Double>, params: Map<String, Double> = MethodParams.defaults(MethodParams.MethodKey.HHT)): ForecastEstimate? {
         val windowDays = (params["windowDays"] ?: 160.0).toInt()
         val maxImfs = (params["maxImfs"] ?: 6.0).toInt()
         val probScale = params["probScale"] ?: 30.0

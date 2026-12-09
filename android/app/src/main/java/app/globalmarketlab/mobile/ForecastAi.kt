@@ -38,7 +38,7 @@ internal object ForecastAi {
             connection.setRequestProperty("Content-Type", "application/json")
             if (model.password.isNotBlank()) connection.setRequestProperty("Authorization", "Bearer ${model.password}")
             val payload = JSONObject().put("model", model.username).put("messages", JSONArray()
-                .put(JSONObject().put("role", "user").put("content", publicPrompt(bars, market))))
+                .put(JSONObject().put("role", "user").put("content", publicPrompt(bars, market, windowDays))))
                 .toString().toByteArray(Charsets.UTF_8)
             connection.setFixedLengthStreamingMode(payload.size)
             connection.outputStream.use { it.write(payload) }
@@ -66,7 +66,7 @@ internal object ForecastAi {
         }
     }
 
-    internal fun publicPrompt(bars: List<Bar>, market: ForecastInputs): String {
+    internal fun publicPrompt(bars: List<Bar>, market: ForecastInputs, windowDays: Int = 30): String {
         val closes = bars.map { it.close }
         return buildString {
             appendLine("依下列加權股價指數歷史序列及公開市場資料，以序列分析估計下一個交易日上漲機率。")
