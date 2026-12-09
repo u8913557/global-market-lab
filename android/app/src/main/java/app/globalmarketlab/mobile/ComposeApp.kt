@@ -78,6 +78,7 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
                     Page.DIVIDENDS -> DividendsPage(activity)
                     Page.REPORT -> ReportsPage(activity)
                     Page.BACKTEST -> BacktestPage(activity)
+                    Page.SIM -> SimPage(activity)
                     Page.SYNC -> SyncPage(activity)
                     Page.BACKUP -> BackupPage(activity)
                     Page.SETTINGS -> SettingsPage(activity)
