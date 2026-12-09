@@ -33,7 +33,7 @@ function fmtTaipeiTime(iso: string): string {
  *  heading; a sentence naming no topic continues the previous one. */
 const SUMMARY_TOPICS: { label: string; pattern: RegExp }[] = [
   { label: "國際市場", pattern: /美股|那斯達克|標普|道瓊|費半|日經|KOSPI|日韓|隔夜/ },
-  { label: "五種方法預測", pattern: /五種|方法[一二三四五]|預測|共識|分歧/ },
+  { label: "預測與情境紀錄", pattern: /方法\s*[1-8一二三四五六七八]|預測|共識|分歧/ },
   { label: "昨日驗收", pattern: /昨日|驗收|命中/ },
   { label: "板塊輪動", pattern: /板塊|類股|族群|輪動/ },
   { label: "持股新聞情緒", pattern: /新聞|情緒|公告|重大訊息/ },
@@ -109,7 +109,7 @@ export function LatestReportLink({
             <b>{latest.date}</b>・{latest.headline || "市場日報"}
           </p>
           <p className="sub" style={{ margin: "2px 0 6px" }}>
-            市場總覽、五種方法預測、板塊亮點、新聞情緒與口訣摘要的每日彙整，以日報頁為準。
+            市場總覽、預測與情境紀錄、板塊亮點、新聞情緒與口訣摘要的每日彙整，以日報頁為準。
           </p>
           <PageLink label="看最新日報 →" onClick={onGoReport} />
         </>

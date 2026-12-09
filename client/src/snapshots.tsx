@@ -15,13 +15,13 @@ type Snapshots = ApiResponse<typeof api, "getPredictionSnapshots">;
 type SnapshotRow = Snapshots["snapshots"][number];
 export type ScoreMethod = NonNullable<ApiRequest<typeof api, "getPredictionSnapshots">["method"]>;
 export const SCORE_METHOD_LABELS: Record<ScoreMethod, string> = {
-  gp: "方法一・大盤預測模型",
-  mantra: "方法二・口訣預測",
-  tech: "方法三・技術指標投票",
-  arima: "方法四・ARIMAX 統計基準",
-  lstm: "方法五・LSTM 深度學習",
-  weekly: "方法六・週期望值預測",
-  hht: "方法七・HHT 週期預測",
+  gp: "方法 1・大盤預測模型",
+  mantra: "方法 2・口訣預測",
+  tech: "方法 3・技術指標投票",
+  arima: "方法 4・ARIMAX 統計基準",
+  lstm: "方法 5・LSTM 深度學習",
+  weekly: "方法 6・週期望值預測",
+  hht: "方法 7・HHT 週期預測",
 };
 
 function dirText(direction: string): string {

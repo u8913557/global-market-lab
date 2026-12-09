@@ -591,7 +591,7 @@ export function FocusPage({
                 <h3>技術指標</h3>
                 <p className="sub">
                   {d.indicators
-                    ? `最新數值（${d.indicators.asOf} 收盤）・與成績頁方法三相同的指標與投票規則；KD 以收盤區間近似（無盤中高低來源）`
+                    ? `最新數值（${d.indicators.asOf} 收盤）・與成績頁方法 3相同的指標與投票規則；KD 以收盤區間近似（無盤中高低來源）`
                     : "指標資料待更新"}
                 </p>
                 {d.indicators ? (

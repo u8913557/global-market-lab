@@ -112,37 +112,37 @@ function dirLabel(direction: string): string {
 
 // Switchable methods for the Today page's 大盤預測 hero. Only tracks
 // that issue a next-session direction call under the shared
-// >=55% / <=45% rule are listed: gp (方法一, the default), tech
-// （方法三）, arima （方法四）, lstm （方法五） and hht （方法七）.
-// 方法二・口訣 is a same-day scenario record, not a next-session
-// forecast, so it is deliberately NOT offered here. 方法六・週期望值
+// >=55% / <=45% rule are listed: gp (方法 1, the default), tech
+// （方法 3）, arima （方法 4）, lstm （方法 5） and hht （方法 7）.
+// 方法 2・口訣 is a same-day scenario record, not a next-session
+// forecast, so it is deliberately NOT offered here. 方法 6・週期望值
 // is a weekly track, not a next-session forecast, so it is not
 // offered here either.
 const PRED_METHODS = [
   {
     key: "gp",
-    label: "方法一・gp 式大盤預測模型",
-    note: "方法一・gp 式大盤預測模型（公開訊號加權；其技術子模型已列入回測頁範本，也是模擬交易頁 gp_model 策略帳本的訊號來源）",
+    label: "方法 1・gp 式大盤預測模型",
+    note: "方法 1・gp 式大盤預測模型（公開訊號加權；其技術子模型已列入回測頁範本，也是模擬交易頁 gp_model 策略帳本的訊號來源）",
   },
   {
     key: "tech",
-    label: "方法三・技術指標投票",
-    note: "方法三・技術指標投票（KD／RSI／MACD／均線／布林帶五票＋美股／日經／韓股三票，多數決）",
+    label: "方法 3・技術指標投票",
+    note: "方法 3・技術指標投票（KD／RSI／MACD／均線／布林帶五票＋美股／日經／韓股三票，多數決）",
   },
   {
     key: "arima",
-    label: "方法四・ARIMAX 統計基準",
-    note: "方法四・ARIMAX 統計基準（指數序列自我迴歸，美股與日韓漲跌為外生變數）",
+    label: "方法 4・ARIMAX 統計基準",
+    note: "方法 4・ARIMAX 統計基準（指數序列自我迴歸，美股與日韓漲跌為外生變數）",
   },
   {
     key: "lstm",
-    label: "方法五・LSTM 深度學習",
-    note: "方法五・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
+    label: "方法 5・LSTM 深度學習",
+    note: "方法 5・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
   },
   {
     key: "hht",
-    label: "方法七・HHT 週期預測",
-    note: "方法七・HHT 週期預測（EMD 分解＋希爾伯特轉換，抓指數的週期能量方向）",
+    label: "方法 7・HHT 週期預測",
+    note: "方法 7・HHT 週期預測（EMD 分解＋希爾伯特轉換，抓指數的週期能量方向）",
   },
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];
@@ -222,7 +222,7 @@ function TodayPage({
     placeholderData: keepPreviousData,
   });
 
-  // 大盤預測 hero 的方法切換（預設 gp＝方法一）。方法三／四／五的
+  // 大盤預測 hero 的方法切換（預設 gp＝方法 1）。方法 3／四／五的
   // 鎖定紀錄與即時試算取自 getMethodForecasts（與成績頁同一支
   // action、同一 queryKey 共用快取），只在切到非 gp 方法時才抓，
   // 今日頁預設開啟不增加任何負擔。
@@ -647,9 +647,9 @@ function TodayPage({
         <div className="today-stack">
           {/* 大盤預測 — Prediction Hub headline only: the selected
               method's newest call (direction + probability + ProbBar)
-              on a dark hero card. Default method is gp （方法一）; the
+              on a dark hero card. Default method is gp （方法 1）; the
               dropdown switches to the other next-session forecast
-              tracks （方法三／四／五／七）. Signal detail, lock tables and
+              tracks （方法 3／四／五／七）. Signal detail, lock tables and
               backtests live once on the 成績 page hub. */}
           <section className="hero" aria-label="大盤預測">
             <div
@@ -692,7 +692,7 @@ function TodayPage({
               {PRED_METHODS.find((m) => m.key === predMethod)?.note ?? ""}
             </div>
             <div className="note" style={{ marginTop: 2 }}>
-              方法二・口訣是當日情境對照、不是次日預測，故不列入切換（完整五法見成績頁）。
+              口訣情境、週期望值及布林帶策略的紀錄見成績頁。
             </div>
             {selHead ? (
               <>
@@ -1522,6 +1522,8 @@ export function App() {
           <ScoresPage
             ledger={ledger.data}
             preview={preview.data}
+            onGoBacktest={() => setPage("backtest")}
+            onGoSim={() => setPage("sim")}
           />
         )}
         {page === "report" && (

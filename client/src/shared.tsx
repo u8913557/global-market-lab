@@ -6,6 +6,12 @@ export function fmtInt(n: number): string {
   return Math.round(n).toLocaleString("en-US");
 }
 
+function numberedMethodLabel(label: string): string {
+  return label.replace(/方法([一二三四五六七八])/g, (_, number: string) =>
+    `方法 ${"一二三四五六七八".indexOf(number) + 1}`,
+  );
+}
+
 export function fmtSigned(n: number): string {
   return (n > 0 ? "+" : n < 0 ? "−" : "") + fmtInt(Math.abs(n));
 }
@@ -320,7 +326,7 @@ export function InfoTip({ text, label }: { text: string; label?: string }) {
 }
 
 // ---------------------------------------------------------------------------
-// Technical-indicator votes — ONE rendering shared by 成績 方法三
+// Technical-indicator votes — ONE rendering shared by 成績 方法 3
 // (the TAIEX eight-vote table) and the 專注 page (per-stock five-vote
 // table). Same rows, same signal wording everywhere.
 // ---------------------------------------------------------------------------
@@ -384,13 +390,13 @@ export type HoldingRow = {
   mv: number | null;
   pnl: number | null;
   pnlPct: number | null;
-  /** 方法六・個股週期望值 (per-stock weekly expectation): one entry
+  /** 方法 6・個股週期望值 (per-stock weekly expectation): one entry
    *  per trailing window, in the same order as the server returns
    *  them. Absent when the column is not shown. */
   weekly?: WeeklyWindowView[];
 };
 
-// --- 方法六・個股週期望值 (per-stock weekly expectation, added 2026-12-09) ---
+// --- 方法 6・個股週期望值 (per-stock weekly expectation, added 2026-12-09) ---
 // One cell of the weekly call for a single stock: one line per
 // trailing window (3 個月 / 6 個月 by default), each showing the
 // direction word and the expected weekly change. A window whose
@@ -455,7 +461,7 @@ export function HoldingsTable({
   /** When given, each row's code/name becomes a button that opens
    *  that stock (the 持股 / 觀察名單 pages route it to 專注). */
   onPick?: (code: string) => void;
-  /** 方法六・個股週期望值 column (real mode only): when true, each
+  /** 方法 6・個股週期望值 column (real mode only): when true, each
    *  row renders its `weekly` windows in an extra 下週預測 column
    *  after 漲跌幅. Callers that pass this must also add one matching
    *  cell to their `footer`. */
@@ -808,9 +814,9 @@ export function PredictionSnapshot({
   return (
     <>
       <section className="card" aria-label="今日預測">
-        <h3>今日預測・五種方法</h3>
+        <h3>預測與情境紀錄</h3>
         <p className="sub">
-          目標日 {targetDate}・定案於開盤前 07:30 鎖定，本日報於定案後產生；狀態欄標示每種方法的數據來源（成績頁為即時中樞，本區為產生當下的唯讀快照）
+          日頻預測目標日 {targetDate}・定案於開盤前 07:30 鎖定。週期望值以列出的目標週為準。本區為日報產生時的快照。
         </p>
         <table className="hold">
           <thead>
@@ -824,7 +830,7 @@ export function PredictionSnapshot({
             {predictions.map((p) => (
               <tr key={p.label}>
                 <td>
-                  <span className="stk-name">{p.label}</span>
+                  <span className="stk-name">{numberedMethodLabel(p.label)}</span>
                   <span
                     className="lead-note"
                     style={{ display: "block", fontSize: 12, color: "var(--dim)" }}
@@ -876,7 +882,7 @@ export function PredictionSnapshot({
             <tbody>
               {yesterday.map((v, i) => (
                 <tr key={`${v.label}-${i}`}>
-                  <td>{v.label}</td>
+                  <td>{numberedMethodLabel(v.label)}</td>
                   <td>
                     <span
                       className={`num ${v.direction === "up" ? "up" : v.direction === "down" ? "down" : "flat"}`}

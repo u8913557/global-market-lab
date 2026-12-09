@@ -82,6 +82,7 @@ export const portfolioState = sqliteTable("portfolio_state", {
   // simulation-account comparison). Archived generations live in
   // mantra_archives; only the current generation stays live here.
   era: integer("era").notNull().default(1),
+  restartDate: text("restart_date"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -674,6 +675,7 @@ export const simAccounts = sqliteTable("sim_accounts", {
   // Strategy template key: "gp_model" | "ma_cross" | "dca" |
   // "buyhold" | "weekly" | "hht".
   key: text("key").notNull().unique(),
+  generation: integer("generation").notNull().default(1),
   // Display label, e.g. "DMAC 雙均線策略".
   label: text("label").notNull().default(""),
   // Trading day the account opened, YYYY-MM-DD (Asia/Taipei).
@@ -704,6 +706,16 @@ export const simPositions = sqliteTable("sim_positions", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
+});
+
+export const simAccountArchives = sqliteTable("sim_account_archives", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  accountKey: text("account_key").notNull(),
+  generation: integer("generation").notNull(),
+  startDate: text("start_date").notNull(),
+  endDate: text("end_date").notNull(),
+  openingTotal: real("opening_total").notNull(),
+  finalTotal: real("final_total").notNull(),
 });
 
 export const simTrades = sqliteTable("sim_trades", {
@@ -814,6 +826,7 @@ export const mantraArchives = sqliteTable("mantra_archives", {
   finalTotalAssets: real("final_total_assets").notNull(),
   // Final positions as JSON [{symbol, name, shares, avgCost}].
   positionsJson: text("positions_json").notNull().default("[]"),
+  curveJson: text("curve_json"),
   note: text("note").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()

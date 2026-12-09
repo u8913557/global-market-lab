@@ -176,6 +176,13 @@
       "when": 1796781000000,
       "tag": "0025_add_mantra_restart",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1796781000001,
+      "tag": "0026_add_manual_mantra_restart",
+      "breakpoints": true
     }
   ]
 }

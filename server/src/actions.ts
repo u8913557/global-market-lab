@@ -584,7 +584,10 @@ async function loadMantraArchive(
     .from(schema.simSnapshots)
     .where(eq(schema.simSnapshots.accountKey, "mantra"))
     .orderBy(asc(schema.simSnapshots.date));
-  const curve = snaps
+  const storedCurve = row.curveJson
+    ? z.array(z.object({ date: z.string(), total: z.number() })).safeParse(JSON.parse(row.curveJson))
+    : null;
+  const curve = storedCurve?.success ? storedCurve.data : snaps
     .filter((s) => s.date <= row.endDate)
     .map((s) => ({ date: s.date, total: s.totalAssets }));
   let positions: z.infer<typeof mantraArchiveOut>["positions"] = [];
@@ -633,9 +636,6 @@ async function loadMantraArchive(
 }
 
 async function loadPortfolio(ctx: Ctx): Promise<z.infer<typeof portfolioOut>> {
-  // Any read of the live ledger first completes the restart when it
-  // is due, so the era-2 ledger is what every page sees from 12/10.
-  await applyMantraRestartIfDue(ctx);
   const db = ctx.db<typeof schema>();
   const state = await ensurePortfolioState(ctx);
   const era = state.era ?? 1;
@@ -682,7 +682,7 @@ async function loadPortfolio(ctx: Ctx): Promise<z.infer<typeof portfolioOut>> {
   );
 
   // This generation's opening value: era 1 reads the live ledger's
-  // 2026-11-26 snapshot (see applyMantraRestartIfDue); era 2 is
+  // 2026-11-26 snapshot; era 2 is
   // cash-only at restart, so its opening value is its cash.
   const openingTotal =
     era === 1
@@ -700,7 +700,7 @@ async function loadPortfolio(ctx: Ctx): Promise<z.infer<typeof portfolioOut>> {
     positions,
     trades: tradeRows.map(toPortfolioTradeOut),
     era,
-    openDate: era === 1 ? MANTRA_ERA1_START : MANTRA_RESTART_DATE,
+    openDate: era === 1 ? MANTRA_ERA1_START : state.restartDate ?? MANTRA_RESTART_DATE,
     openingTotal: round2(openingTotal),
     archive: await loadMantraArchive(ctx, era),
   };
@@ -1563,7 +1563,7 @@ type IndexDay = {
 
 async function fetchIndexHistory(monthCount = 7): Promise<IndexDay[]> {
   // FMTQIK returns one month per call; pull the last 7 months to
-  // cover 100 base-rate days + 60 backtest days + buffers. 方法六
+  // cover 100 base-rate days + 60 backtest days + buffers. 方法 6
   // (weekly expectation) passes 14 so its 120-session window still
   // leaves dozens of weekly backtest samples.
   const now = new Date();
@@ -1636,9 +1636,9 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, n));
 }
 
-/** 方法一 technical sub-model weights — the defaults ARE the
+/** 方法 1 technical sub-model weights — the defaults ARE the
  *  long-standing disclosed values; callers that run under the user's
- *  tuned parameters （方法一 panel) pass them in explicitly. Callers
+ *  tuned parameters （方法 1 panel) pass them in explicitly. Callers
  *  outside the prediction tracks (the sim-trading gp_model account,
  *  the daily report's sub-model line) pass nothing and keep the
  *  defaults, so their behavior never changes with the panel. */
@@ -1767,7 +1767,7 @@ const METHOD_PARAM_DEFS: Record<
   { label: string; note: string; defs: ParamDef[] }
 > = {
   gp: {
-    label: "方法一・大盤預測模型",
+    label: "方法 1・大盤預測模型",
     note: "可調的是能逐日回測的技術子模型（基準上漲比例天數、5 日動能與月線乖離的權重／上限）與方向門檻；籌碼、融資、選擇權、台指期夜盤與國際指數訊號沒有歷史序列可回測，權重維持固定並逐項公開於試算的訊號明細。",
     defs: [
       { key: "baseWindow", label: "基準天數（近 N 日上漲比例）", min: 40, max: 200, step: 5, def: 100, decimals: 0 },
@@ -1780,7 +1780,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   mantra: {
-    label: "方法二・口訣預測",
+    label: "方法 2・口訣預測",
     note: "影響歷史回測的日線近似判定（大漲／大跌門檻、橫盤帶）；每日即時判斷依口訣原文與盤中情境，不受參數影響。參數變更後，回測快照要重新計算才會反映新參數。",
     defs: [
       { key: "bigMove", label: "大漲／大跌門檻（%）", min: 0.5, max: 2, step: 0.1, def: 1, decimals: 1 },
@@ -1788,7 +1788,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   tech: {
-    label: "方法三・技術指標投票",
+    label: "方法 3・技術指標投票",
     note: "每淨票百分點與偏漲／偏跌門檻共同決定要幾票才出方向；RSI 與布林 %B 門檻決定該票怎麼投；國際票門檻是美股／日經／KOSPI 漲跌超過多少才算一票（KD、MACD、均線三票的規則沒有可調門檻）。",
     defs: [
       { key: "ppPerVote", label: "每淨票百分點", min: 2, max: 10, step: 0.5, def: 5, decimals: 1 },
@@ -1801,7 +1801,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   arima: {
-    label: "方法四・ARIMAX 統計基準",
+    label: "方法 4・ARIMAX 統計基準",
     note: "階數上限決定 AIC 在多大的 (p, q) 範圍內選階；配適視窗是估計時最多用多少筆收盤差分。配適視窗在 160 日滾動回測裡幾乎不 binding（回測視窗本身只有 160 日），因此不在自動優化的搜尋範圍，只影響即時配適與鎖定。",
     defs: [
       { key: "maxP", label: "AR 階數上限 p", min: 0, max: 4, step: 1, def: 2, decimals: 0 },
@@ -1810,14 +1810,14 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   lstm: {
-    label: "方法五・LSTM 深度學習",
+    label: "方法 5・LSTM 深度學習",
     note: "序列視窗是每次鎖定時餵給 AI 的最近交易日數（收盤、漲跌、K、D、RSI、MACD 柱、MA5、MA20）。AI 預測無法回放歷史，自動優化不適用於本方法，僅支援手動調整。",
     defs: [
       { key: "windowDays", label: "序列視窗（交易日）", min: 15, max: 60, step: 1, def: 30, decimals: 0 },
     ],
   },
   weekly: {
-    label: "方法六・週期望值預測",
+    label: "方法 6・週期望值預測",
     note: "兩個窗口長度決定各用多少個交易日的週漲幅算期望值（短窗口自動保持小於長窗口）；持平帶寬決定期望值多接近 0 算持平，也用於本方法的驗收口徑。參數變更影響之後的鎖定與驗收，已驗收的紀錄不重算。",
     defs: [
       { key: "windowA", label: "短窗口（交易日）", min: 30, max: 120, step: 5, def: 60, decimals: 0 },
@@ -1826,7 +1826,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   hht: {
-    label: "方法七・HHT 週期預測",
+    label: "方法 7・HHT 週期預測",
     note: "分解窗口與 IMF 個數上限決定 EMD 怎麼拆解指數序列；機率映射幅度決定能量加權方向分數（−1~+1）換算成上漲機率的倍率；偏漲／偏跌門檻沿用全站共同規則。已鎖定的紀錄不因參數變更重算。",
     defs: [
       { key: "windowDays", label: "分解窗口（交易日）", min: 100, max: 250, step: 10, def: 160, decimals: 0 },
@@ -1955,8 +1955,8 @@ async function logMethodParamChange(
 
 /** Graded locked evidence per method, in trading days: distinct
  *  graded final-lock dates for the daily tracks, graded mantra
- *  record days for 方法二， and graded weekly locks × 5 sessions for
- *  方法六. The optimizer's 20-day guard reads this. */
+ *  record days for 方法 2， and graded weekly locks × 5 sessions for
+ *  方法 6. The optimizer's 20-day guard reads this. */
 async function countLockedDays(
   ctx: Ctx,
 ): Promise<Record<MethodKey, number>> {
@@ -2083,7 +2083,7 @@ function splitSamples<T>(samples: T[]): { a: T[]; b: T[] } {
   return { a: samples.slice(0, cut), b: samples.slice(cut) };
 }
 
-/** 方法一 search: grid over (baseWindow × momWeight × devWeight) on
+/** 方法 1 search: grid over (baseWindow × momWeight × devWeight) on
  *  ~14 months of FMTQIK history; the call thresholds are tuned in a
  *  second stage over the same selection segment. Adjustment caps
  *  stay at the current values (they bind rarely and searching them
@@ -2189,7 +2189,7 @@ async function searchGpParams(
   };
 }
 
-/** 方法三 search: grid over (ppPerVote × RSI pair × intlBand) on the
+/** 方法 3 search: grid over (ppPerVote × RSI pair × intlBand) on the
  *  7-month history with the same indicator series and international
  *  votes the live trial uses; thresholds tuned in stage two. The
  *  Bollinger %B threshold stays at its current value. */
@@ -2305,7 +2305,7 @@ async function searchTechParams(
   };
 }
 
-/** 方法四 search: grid over the (p, q) order caps, refitting on a
+/** 方法 4 search: grid over the (p, q) order caps, refitting on a
  *  rolling 160-session window over the last ~44 sessions — the same
  *  replay shape as the track's own backtest. fitWindow is excluded
  *  (see the method's parameter note). */
@@ -2385,7 +2385,7 @@ async function searchArimaParams(
   };
 }
 
-/** 方法六 search: grid over (windowA × windowB × flatBand); a combo
+/** 方法 6 search: grid over (windowA × windowB × flatBand); a combo
  *  is scored by the mean of its two windows' hit rates, each window
  *  replayed week by week exactly like the live computation. */
 async function searchWeeklyParams(
@@ -2511,12 +2511,12 @@ async function searchWeeklyParams(
   };
 }
 
-/** 方法二 search: grid over (bigMove × flatBand) on the full
+/** 方法 2 search: grid over (bigMove × flatBand) on the full
  *  1999→now OHLC history; the score is the mantras' aggregate hit
  *  rate (right / (right + wrong) over mantras with >= 30 judged
  *  appearances in the segment). The history is split chronologically
  *  at 60% — the same walk-forward shape as the other tracks. */
-/** 方法七 search: EMD scores are computed once per (windowDays ×
+/** 方法 7 search: EMD scores are computed once per (windowDays ×
  *  maxImfs) configuration over the last ~90 sessions (the expensive
  *  part), then the probability scale and call thresholds are tuned
  *  cheaply over those cached scores. */
@@ -3716,7 +3716,7 @@ async function computePredictionPreview(
 }
 
 // ---------------------------------------------------------------------------
-// Added comparison tracks （方法三／四／五） — three independent methods
+// Added comparison tracks （方法 3／四／五） — three independent methods
 // scored separately from the gp-style model above and from each other:
 //
 //   tech  （技術指標投票）: KD / RSI / MACD / MA5-MA20 / Bollinger each
@@ -4381,7 +4381,7 @@ function gradeOutcome(
   return "wrong";
 }
 
-/** Direction class under an explicit flat band — 方法六's band is a
+/** Direction class under an explicit flat band — 方法 6's band is a
  *  tunable parameter, so its calls, backtest and grading all read
  *  the band from the method's parameters instead of FLAT_BAND. */
 function bandClass(
@@ -4457,10 +4457,10 @@ function buildMethodBacktest(
   };
 }
 
-// --- 方法六・週期望值預測 (weekly expectation, added 2026-12-08) ----------
+// --- 方法 6・週期望值預測 (weekly expectation, added 2026-12-08) ----------
 // The weekly track: for each trailing window (60 sessions ≈ 3
 // months, 120 sessions ≈ 6 months by default — both lengths are
-// tunable 方法六 parameters), average the TAIEX's weekly changes
+// tunable 方法 6 parameters), average the TAIEX's weekly changes
 // over the window and take that mean as the expected change for the
 // NEXT week. The call uses the method's flat-band parameter
 // (±0.3% by default: expected > band 偏漲， < −band 偏跌， otherwise
@@ -4748,8 +4748,8 @@ const weeklyExpectationResponse = z.object({
   locks: z.array(weeklyLockOut),
 });
 
-// --- 方法六・個股週期望值 (per-stock weekly expectation, added 2026-12-09) ---
-// Same rule as the index-level 方法六， applied to one stock's own
+// --- 方法 6・個股週期望值 (per-stock weekly expectation, added 2026-12-09) ---
+// Same rule as the index-level 方法 6， applied to one stock's own
 // close history: build weekly bars from its daily closes, average
 // the weekly changes over the two trailing windows (60 / 120
 // sessions by default, from the method-6 parameters) and call the
@@ -4799,7 +4799,7 @@ const lockWeeklyResponse = z.object({
 // --- Trial computation for tech + arima (cached like the gp preview) -----
 
 // ---------------------------------------------------------------------------
-// 方法七・HHT 週期預測 (Hilbert-Huang Transform, added 2026-12-08) —
+// 方法 7・HHT 週期預測 (Hilbert-Huang Transform, added 2026-12-08) —
 // the index close series is decomposed by Empirical Mode
 // Decomposition into Intrinsic Mode Functions (one per time scale)
 // plus a monotone-ish residue (the long trend); each IMF then goes
@@ -5588,7 +5588,7 @@ async function computeLstmForecast(
   rationale: string;
   detail: string;
   // The exact inputs behind the AI call, in structured form — the
-  // lock-time snapshot （方法五） stores these verbatim so the lock
+  // lock-time snapshot （方法 5） stores these verbatim so the lock
   // can be replayed later; the prompt text below is built from the
   // same values.
   seriesRows: LstmSeriesRow[];
@@ -5840,7 +5840,7 @@ const marketTableResponse = z.object({
 });
 
 // ---------------------------------------------------------------------------
-// 方法二・口訣歷史回測 — the 8 mantras replayed over the longest TAIEX
+// 方法 2・口訣歷史回測 — the 8 mantras replayed over the longest TAIEX
 // daily history the exchange publishes.
 //
 // Source: TWSE 發行量加權股價指數歷史資料 (the MI_5MINS_HIST monthly
@@ -6164,7 +6164,7 @@ const mantraBacktestResponse = z.object({
       monthsLoaded: z.number(),
       monthsRequested: z.number(),
       computedAt: z.string(),
-      // The 方法二 parameters this snapshot was computed with;
+      // The 方法 2 parameters this snapshot was computed with;
       // null for snapshots stored before parameters existed.
       paramsUsed: z
         .object({ bigMove: z.number(), flatBand: z.number() })
@@ -10613,7 +10613,7 @@ async function buildDailyReport(
   const gpFor = (kind: "final" | "preliminary") =>
     gpRows.find((r) => r.date === reportDate && r.kind === kind);
   const methodFor = (
-    method: "tech" | "arima" | "lstm",
+    method: "tech" | "arima" | "lstm" | "hht",
     kind: "final" | "preliminary",
   ) => methodRows.find((r) => r.date === reportDate && r.method === method && r.kind === kind);
 
@@ -10623,7 +10623,7 @@ async function buildDailyReport(
   if (gpFinal) {
     predictions.push({
       method: "gp",
-      label: "方法一・大盤預測模型",
+      label: "方法 1・大盤預測模型",
       probability: gpFinal.probability,
       direction: gpFinal.direction,
       status: "定案鎖定",
@@ -10632,7 +10632,7 @@ async function buildDailyReport(
   } else if (gpPrelim) {
     predictions.push({
       method: "gp",
-      label: "方法一・大盤預測模型",
+      label: "方法 1・大盤預測模型",
       probability: gpPrelim.probability,
       direction: gpPrelim.direction,
       status: "初估鎖定（定案待 07:30 鎖定）",
@@ -10641,7 +10641,7 @@ async function buildDailyReport(
   } else if (preview?.ok && preview.probability != null && preview.direction != null) {
     predictions.push({
       method: "gp",
-      label: "方法一・大盤預測模型",
+      label: "方法 1・大盤預測模型",
       probability: preview.probability,
       direction: preview.direction,
       status: "即時試算（尚未鎖定）",
@@ -10652,7 +10652,7 @@ async function buildDailyReport(
   } else {
     predictions.push({
       method: "gp",
-      label: "方法一・大盤預測模型",
+      label: "方法 1・大盤預測模型",
       probability: null,
       direction: "",
       status: "待更新",
@@ -10663,7 +10663,7 @@ async function buildDailyReport(
   const latestDay = dayRows[0];
   predictions.push({
     method: "mantra",
-    label: "方法二・口訣預測",
+    label: "方法 2・口訣預測",
     probability: null,
     direction: "",
     status: "無盤前預測",
@@ -10673,10 +10673,11 @@ async function buildDailyReport(
   });
 
   let trials: MethodTrials | null = null;
-  const methodLabels: Array<["tech" | "arima" | "lstm", string]> = [
-    ["tech", "方法三・技術指標投票"],
-    ["arima", "方法四・ARIMAX 統計基準"],
-    ["lstm", "方法五・LSTM 深度學習"],
+  const methodLabels: Array<["tech" | "arima" | "lstm" | "hht", string]> = [
+    ["tech", "方法 3・技術指標投票"],
+    ["arima", "方法 4・ARIMAX 統計基準"],
+    ["lstm", "方法 5・LSTM 深度學習"],
+    ["hht", "方法 7・HHT 週期預測"],
   ];
   for (const [method, label] of methodLabels) {
     const fin = methodFor(method, "final");
@@ -10722,6 +10723,7 @@ async function buildDailyReport(
       trials = await computeMethodTrials(
         reportParams.tech,
         reportParams.arima,
+        reportParams.hht,
       ).catch(() => null);
     }
     if (method === "tech" && trials?.tech) {
@@ -10744,6 +10746,16 @@ async function buildDailyReport(
         status: "即時試算（尚未鎖定）",
         basis: `${a.order} 試算預測次日收盤 ${fmtNum(a.forecastClose, 2)}（${a.forecastChangePct >= 0 ? "+" : ""}${a.forecastChangePct.toFixed(2)}%）${a.exog ? `；外生變數美股平均 ${fmtSignedPct(a.exog.usMean)}、日韓平均 ${fmtSignedPct(a.exog.asiaMean)}` : ""}`,
       });
+    } else if (method === "hht" && trials?.hht) {
+      const hht = trials.hht;
+      predictions.push({
+        method,
+        label,
+        probability: hht.probability,
+        direction: hht.direction,
+        status: "即時試算（尚未鎖定）",
+        basis: `EMD 與希爾伯特轉換・${hht.imfCount} 個分量・主週期 ${hht.dominantPeriod ?? "—"} 日`,
+      });
     } else {
       predictions.push({
         method,
@@ -10756,6 +10768,23 @@ async function buildDailyReport(
     }
   }
 
+  const weekEnd = fridayOfWeek(reportDate);
+  const weeklyRows = await db.select().from(schema.weeklyPredictions)
+    .where(eq(schema.weeklyPredictions.targetWeekEnd, weekEnd))
+    .orderBy(asc(schema.weeklyPredictions.windowDays));
+  predictions.splice(predictions.length - 1, 0, {
+    method: "weekly",
+    label: "方法 6・週期望值預測",
+    probability: null,
+    direction: "",
+    status: weeklyRows.length ? "週鎖定" : "本週尚無鎖定",
+    basis: weeklyRows.length
+      ? `目標週五 ${weekEnd}・${weeklyRows.map((row) =>
+          `${row.windowDays} 日窗口 ${row.direction === "up" ? "偏漲" : row.direction === "down" ? "偏跌" : "持平"} ${fmtSignedPct(row.expectedPct)}`,
+        ).join("；")}`
+      : "",
+  });
+
   // ---- Yesterday's verification: the most recent graded date -----
   const gradedGp = gpRows.filter((r) => r.outcome != null);
   const gradedMethods = methodRows.filter((r) => r.outcome != null);
@@ -10767,7 +10796,7 @@ async function buildDailyReport(
   if (verifyDate) {
     for (const r of gradedGp.filter((x) => x.date === verifyDate)) {
       yesterday.push({
-        label: `方法一・大盤預測模型（${r.kind === "final" ? "定案" : "初估"}）`,
+        label: `方法 1・大盤預測模型（${r.kind === "final" ? "定案" : "初估"}）`,
         targetDate: r.date,
         direction: r.direction,
         probability: r.probability,
@@ -10776,9 +10805,10 @@ async function buildDailyReport(
       });
     }
     const mLabel: Record<string, string> = {
-      tech: "方法三・技術指標投票",
-      arima: "方法四・ARIMAX 統計基準",
-      lstm: "方法五・LSTM 深度學習",
+      tech: "方法 3・技術指標投票",
+      arima: "方法 4・ARIMAX 統計基準",
+      lstm: "方法 5・LSTM 深度學習",
+      hht: "方法 7・HHT 週期預測",
     };
     for (const r of gradedMethods.filter((x) => x.date === verifyDate)) {
       yesterday.push({
@@ -10939,11 +10969,11 @@ async function buildDailyReport(
         : "（最近一期重大訊息中無持股相關公告）";
     const prompt = `你是台股市場日報的編輯。請根據下列 ${reportDate} 日報的全部數據，完成三件事，全程使用繁體中文：
 1. headline：一句不超過 40 字的今日標題，點出盤勢與預測共識。
-2. summary：300 到 600 字的市場總結，只寫解讀，不重述數字：依序談夜盤／台積電期貨指向、美股隔夜與日韓指數指向、五種方法對今日的看法與共識或分歧、昨日驗收結果、板塊輪動亮點、持股新聞情緒、今日開盤前的觀察重點。收盤點數、漲跌幅、機率、情緒分數等具體數字已在日報下方各節完整列出，總結裡不要再抄寫這些數字，只引用方向與結論（例如「夜盤偏多」「五法共識偏漲」「昨日全數命中」）。上述每個主題各成一段，段與段之間以換行分隔，不要把所有主題擠在同一段。只能使用下列數據，不得編造任何數字或事件，不得給買賣建議。
+2. summary：300 到 600 字的市場總結，只寫解讀，不重述數字：依序談夜盤／台積電期貨指向、美股隔夜與日韓指數指向、各日頻方法對今日的看法與共識或分歧（週期望值單獨解讀，口訣情境不計入日頻共識）、昨日驗收結果、板塊輪動亮點、持股新聞情緒、今日開盤前的觀察重點。收盤點數、漲跌幅、機率、情緒分數等具體數字已在日報下方各節完整列出，總結裡不要再抄寫這些數字，只引用方向與結論（例如「夜盤偏多」「日頻共識偏漲」「昨日全數命中」）。上述每個主題各成一段，段與段之間以換行分隔，不要把所有主題擠在同一段。只能使用下列數據，不得編造任何數字或事件，不得給買賣建議。
 3. news：逐條評斷持股相關公告的情緒（positive／neutral／negative）、分數（-100 最負面到 +100 最正面）與一句理由；index 對應下方新聞編號。沒有新聞時回傳空陣列。
 
 市場總覽：加權指數 ${market.asOfDate} 收盤 ${last.close.toLocaleString("en-US")}（${last.changePct >= 0 ? "+" : ""}${last.changePct.toFixed(2)}%）；台指期夜盤 ${market.txNight ? `${monthLabel(market.txNight.month)} 收 ${market.txNight.last ?? "—"}，較日盤結算 ${market.txNight.pct != null ? `${market.txNight.pct >= 0 ? "+" : ""}${market.txNight.pct.toFixed(2)}%` : "—"}` : "未取得"}；台積電期貨 ${market.tsmcFut ? `${monthLabel(market.tsmcFut.month)} 日盤收 ${market.tsmcFut.dayLast ?? "—"}、夜盤 ${market.tsmcFut.nightLast ?? "—"}（${market.tsmcFut.nightPct != null ? `${market.tsmcFut.nightPct >= 0 ? "+" : ""}${market.tsmcFut.nightPct.toFixed(2)}%` : "—"}）` : "未取得"}；國際指數 ${market.intl && market.intl.length > 0 ? market.intl.map((i) => `${i.name} ${i.changePct >= 0 ? "+" : ""}${i.changePct.toFixed(2)}%（${i.date}）`).join("、") : "未取得"}。
-今日五種方法預測（目標日 ${reportDate}）：
+預測與情境紀錄（日頻目標日 ${reportDate}）：
 ${predLines}
 昨日驗收：
 ${verifyLines}
@@ -13299,7 +13329,7 @@ const gridParamsArg = z
 
 /** The strategy enum shared by all research actions (phase 4: the
  *  full 11-template library; gp_model added 2026-12-01 as the 12th —
- *  方法一's technical sub-model as a trading rule; stop-loss /
+ *  方法 1's technical sub-model as a trading rule; stop-loss /
  *  take-profit is an overlay, not a template). */
 const strategyEnum = z.enum([
   "ma_cross",
@@ -14525,14 +14555,14 @@ async function doWarmMarketData(
       message: r.ok ? `試算基準日 ${r.asOf ?? "—"}` : r.message,
     };
   });
-  await run("methods", "方法三／四試算", async () => {
+  await run("methods", "方法 3／四試算", async () => {
     const r = await computeMethodTrials(warmParams.tech, warmParams.arima);
     const ok = r.tech != null || r.arima != null;
     return {
       ok,
       message: ok
         ? `試算基準日 ${r.asOf ?? "—"}`
-        : "方法三／四試算未產生結果",
+        : "方法 3／四試算未產生結果",
     };
   });
   await run("sectors", "板塊輪動", async () => {
@@ -14561,7 +14591,7 @@ async function doWarmMarketData(
 // sim_positions / sim_trades). The original four (gp_model /
 // ma_cross / dca / buyhold) all opened 2026-12-02 with NT$1,000,000
 // cash and zero shares; two method accounts joined on 2026-12-08
-// (weekly = 方法六・週期望值， hht = 方法七・HHT) under the same
+// (weekly = 方法 6・週期望值， hht = 方法 7・HHT) under the same
 // rules — NT$1,000,000 cash opening on the day the account is first
 // seeded, the same three daily checkpoints (09:05 / 12:10 / 13:20)
 // and the same backtest real-mode cost rules (commission 0.1425% x
@@ -14601,7 +14631,7 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
     key: "gp_model",
     label: "gp_model 策略",
     ruleNote:
-      "方法一技術子模型的大盤訊號決定全帳進出：上漲機率 ≥55% 時現金全數買進 0050（大盤代理）、≤45% 時 0050 全數賣出轉現金，介於中間維持現狀。門檻與回測範本預設相同（55／45）。",
+      "方法 1技術子模型的大盤訊號決定全帳進出：上漲機率 ≥55% 時現金全數買進 0050（大盤代理）、≤45% 時 0050 全數賣出轉現金，介於中間維持現狀。門檻與回測範本預設相同（55／45）。",
   },
   {
     key: "ma_cross",
@@ -14623,21 +14653,21 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
   },
   {
     key: "weekly",
-    label: "週期望值策略（方法六）",
+    label: "週期望值策略（方法 6）",
     ruleNote:
-      "方法六・週期望值預測的操作帳：每週五收盤後鎖定的下週期望值決定整週部位——把 3 個月與 6 個月兩窗口的期望週漲幅平均，再以方法六的持平帶（±0.3%）判方向：平均期望值偏漲時現金全數買進 0050 持有、偏跌時 0050 全數賣出轉現金、持平則維持現狀不動。交易在下一個交易日的檢查點以即時價執行（鎖定在週五 21:35、晚於當日檢查點），部位維持到次週五的新鎖定生效為止。方法六預測的對象是加權指數，故只交易 0050（大盤代理）。",
+      "方法 6・週期望值預測的操作帳：每週五收盤後鎖定的下週期望值決定整週部位——把 3 個月與 6 個月兩窗口的期望週漲幅平均，再以方法 6的持平帶（±0.3%）判方向：平均期望值偏漲時現金全數買進 0050 持有、偏跌時 0050 全數賣出轉現金、持平則維持現狀不動。交易在下一個交易日的檢查點以即時價執行（鎖定在週五 21:35、晚於當日檢查點），部位維持到次週五的新鎖定生效為止。方法 6預測的對象是加權指數，故只交易 0050（大盤代理）。",
     dynamicStart: true,
   },
   {
     key: "hht",
-    label: "HHT 策略（方法七）",
+    label: "HHT 策略（方法 7）",
     ruleNote:
-      "方法七・HHT 週期預測的操作帳：每日鎖定預測（07:30 定案優先，無定案時用前晚 21:30 初估；被標記資料品質問題的鎖定不採用）決定當日部位——偏漲時現金全數買進 0050 持有、偏跌時 0050 全數賣出轉現金、持平維持現狀。方法七預測的對象是加權指數，故只交易 0050（大盤代理）。當日尚無鎖定時不交易。",
+      "方法 7・HHT 週期預測的操作帳：每日鎖定預測（07:30 定案優先，無定案時用前晚 21:30 初估；被標記資料品質問題的鎖定不採用）決定當日部位——偏漲時現金全數買進 0050 持有、偏跌時 0050 全數賣出轉現金、持平維持現狀。方法 7預測的對象是加權指數，故只交易 0050（大盤代理）。當日尚無鎖定時不交易。",
     dynamicStart: true,
   },
   {
     key: "bbands",
-    label: "布林帶均值回歸策略",
+    label: "布林帶均值回歸策略（方法 8）",
     ruleNote:
       "策略庫「布林帶均值回歸」範本的操作帳（20 日、2σ，比照回測範本預設）：以 0050 日線收盤計算布林帶，檢查點價格下穿下軌時現金全數買進 0050、上穿上軌時 0050 全數賣出轉現金，未穿越維持現狀。策略標的以 0050 為加權指數代理，故只交易 0050。",
     dynamicStart: true,
@@ -14664,10 +14694,10 @@ const SIM_FEE_DISCOUNT = 0.6;
 // identically. runSimCheckpoint reads the active set at each
 // checkpoint, so a saved change steers FUTURE checkpoints only —
 // executed trades, snapshots and history are never recomputed.
-// The weekly account's flat band falls back to 方法六's own flat
+// The weekly account's flat band falls back to 方法 6's own flat
 // band (method_params) until the account has a stored value of its
 // own; the hht account's follow thresholds gate the account's trades
-// on top of 方法七's locks, whose own thresholds are untouched.
+// on top of 方法 7's locks, whose own thresholds are untouched.
 // Buy-and-hold has no tunable parameters by definition.
 
 type SimAccountKey =
@@ -14721,22 +14751,22 @@ const SIM_PARAM_DEFS: Record<
     defs: [],
   },
   weekly: {
-    label: "週期望值策略（方法六）",
-    note: "本帳戶以兩窗口平均期望值對持平帶判方向：超過 +帶寬判偏漲（買進持有）、低於 −帶寬判偏跌（轉現金）、帶內維持現狀。未在本面板儲存過時，帶寬跟隨成績頁方法六的持平帶；在此儲存後本帳戶改用自己儲存的值，方法六本身的鎖定與驗收不受影響。",
+    label: "週期望值策略（方法 6）",
+    note: "本帳戶以兩窗口平均期望值對持平帶判方向：超過 +帶寬判偏漲（買進持有）、低於 −帶寬判偏跌（轉現金）、帶內維持現狀。未在本面板儲存過時，帶寬跟隨成績頁方法 6的持平帶；在此儲存後本帳戶改用自己儲存的值，方法 6本身的鎖定與驗收不受影響。",
     defs: [
       { key: "flatBand", label: "持平帶寬（±%）", min: 0.05, max: 1, step: 0.05, def: 0.3, decimals: 2 },
     ],
   },
   hht: {
-    label: "HHT 策略（方法七）",
-    note: "本帳戶跟隨方法七每日鎖定的方向，但另有跟進門檻：偏漲鎖定的機率未達買進門檻、或偏跌鎖定的機率未達賣出門檻時，該日維持現狀不交易。方法七本身的鎖定與門檻（成績頁）不受影響；鎖定未記錄機率時只依方向跟進。",
+    label: "HHT 策略（方法 7）",
+    note: "本帳戶跟隨方法 7每日鎖定的方向，但另有跟進門檻：偏漲鎖定的機率未達買進門檻、或偏跌鎖定的機率未達賣出門檻時，該日維持現狀不交易。方法 7本身的鎖定與門檻（成績頁）不受影響；鎖定未記錄機率時只依方向跟進。",
     defs: [
       { key: "buyThreshold", label: "偏漲跟進門檻（鎖定機率 ≥ %）", min: 51, max: 90, step: 1, def: 55, decimals: 0 },
       { key: "sellThreshold", label: "偏跌跟進門檻（鎖定機率 ≤ %）", min: 10, max: 49, step: 1, def: 45, decimals: 0 },
     ],
   },
   bbands: {
-    label: "布林帶均值回歸策略",
+    label: "布林帶均值回歸策略（方法 8）",
     note: "以 0050 日線收盤計算布林帶：檢查點價格下穿下軌買進、上穿上軌賣出。天數與標準差倍數調整只影響之後的檢查點。",
     defs: [
       { key: "bbPeriod", label: "均線天數", min: 5, max: 60, step: 1, def: 20, decimals: 0 },
@@ -14746,7 +14776,7 @@ const SIM_PARAM_DEFS: Record<
 };
 
 /** The merge base for one sim account: the declared defaults, with
- *  the weekly account's flat band defaulting to 方法六's active
+ *  the weekly account's flat band defaulting to 方法 6's active
  *  flat band until the account stores its own value. */
 async function simParamBase(
   ctx: Ctx,
@@ -14840,6 +14870,7 @@ const simTradeOut = z.object({
 
 const simAccountOut = z.object({
   key: z.string(),
+  generation: z.number().int().optional(),
   label: z.string(),
   ruleNote: z.string(),
   startDate: z.string(),
@@ -14996,92 +15027,113 @@ async function mantraTotalsOn(
   };
 }
 
-/** The 2026-12-10 mantra restart. Date-gated and idempotent: from
- * 2026-12-10, the first load of the live ledger seals era 1 into
- * mantra_archives (final cash / holdings value / total from era
- * 1's last snapshot before the restart, opening total read from
- * the 2026-11-26 snapshot, final positions as JSON; the era-1
- * trades stay in portfolio_trades and its curve in sim_snapshots)
- * and resets the live ledger to cash NT$1,000,000 with zero
- * holdings (era 2). Called from loadPortfolio /
- * recordPortfolioTrade, so any page load or trade after the restart
- * date completes the transition; before the date, or once era 2 is
- * live, it is a no-op. */
-async function applyMantraRestartIfDue(ctx: Ctx): Promise<void> {
-  const db = ctx.db<typeof schema>();
-  const state = await ensurePortfolioState(ctx);
-  if ((state.era ?? 1) >= 2) return;
-  if (toIsoLocal(new Date()) < MANTRA_RESTART_DATE) return;
+let simulationWrites: Promise<unknown> = Promise.resolve();
 
-  const snaps = await db
-    .select()
-    .from(schema.simSnapshots)
-    .where(eq(schema.simSnapshots.accountKey, "mantra"))
-    .orderBy(asc(schema.simSnapshots.date));
-  const lastSnap =
-    [...snaps].reverse().find((s) => s.date < MANTRA_RESTART_DATE) ?? null;
-  let endDate = lastSnap?.date ?? "2026-12-09";
-  let finalCash = lastSnap?.cash ?? state.cash;
-  let finalPositionsValue = lastSnap?.positionsValue ?? 0;
-  let finalTotal = lastSnap?.totalAssets ?? state.cash;
-  if (!lastSnap) {
-    // No snapshot was ever written for era 1: reconstruct its final
-    // totals from its own trades at the restart eve's closes.
-    const recon = await mantraTotalsOn(ctx, endDate);
-    if (recon) {
-      finalCash = recon.cash;
-      finalPositionsValue = recon.positionsValue;
-      finalTotal = recon.total;
-    } else {
-      endDate = MANTRA_ERA1_START;
-    }
-  }
-  const posRows = await db.select().from(schema.positions);
-  const finalPositions = posRows
-    .filter((p) => p.shares > 0)
-    .map((p) => ({
-      symbol: p.symbol,
-      name: p.name,
-      shares: p.shares,
-      avgCost: p.avgCost,
-    }));
-  // Era 1's opening total comes from its 2026-11-26 snapshot (the
-  // published default omits user records, so it is never hard-coded
-  // here).
-  const era1Opening = await mantraTotalsOn(ctx, MANTRA_ERA1_START);
-  const existingArchive = await db
-    .select()
-    .from(schema.mantraArchives)
-    .where(eq(schema.mantraArchives.era, 1))
-    .limit(1);
-  if (!existingArchive[0]) {
-    await db.insert(schema.mantraArchives).values({
-      era: 1,
-      startDate: MANTRA_ERA1_START,
-      endDate,
-      startingCash: STARTING_CASH,
-      openingTotal: era1Opening ? era1Opening.total : MANTRA_OPEN_TOTAL,
-      finalCash,
-      finalPositionsValue,
-      finalTotalAssets: finalTotal,
-      positionsJson: JSON.stringify(finalPositions),
-      note: "2026-12-10 起口訣帳戶以現金 NT$1,000,000、零持股重新開局（era 2）並加入策略比較排名；本列為 era 1 的封存結算，交易紀錄保留於 portfolio_trades（era 1）、總值曲線保留於 sim_snapshots（2026-12-10 之前）。",
-    });
-  }
-  await db.delete(schema.positions);
-  await db
-    .update(schema.portfolioState)
-    .set({ cash: STARTING_CASH, era: 2, updatedAt: new Date() })
-    .where(eq(schema.portfolioState.id, 1));
-  await upsertSimSnapshot(
-    ctx,
-    "mantra",
-    MANTRA_RESTART_DATE,
-    STARTING_CASH,
-    0,
-    STARTING_CASH,
-  );
+function withSimulationWrite<T>(operation: () => Promise<T>): Promise<T> {
+  const result = simulationWrites.then(operation);
+  simulationWrites = result.catch(() => {});
+  return result;
 }
+
+function simDisplayLabel(key: string, fallback: string): string {
+  switch (key) {
+    case "gp_model": return "方法 1・gp_model 策略";
+    case "weekly": return "方法 6・週期望值策略";
+    case "hht": return "方法 7・HHT 策略";
+    case "bbands": return "方法 8・布林帶均值回歸策略";
+    default: return fallback;
+  }
+}
+
+function simArchiveKey(id: number): string {
+  return `archive:${id}`;
+}
+
+async function restartSimAccount(ctx: Ctx, key: string, generation: number): Promise<boolean> {
+  const db = ctx.db<typeof schema>();
+  const quotes = await latestQuoteBySymbol(ctx);
+  const date = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
+  return db.transaction((tx) => {
+    const account = tx.select().from(schema.simAccounts).where(eq(schema.simAccounts.key, key)).get();
+    if (!account || account.generation !== generation) return false;
+    const positions = tx.select().from(schema.simPositions).where(eq(schema.simPositions.accountKey, key)).all();
+    const finalTotal = round2(account.cash + positions.reduce(
+      (sum, row) => sum + row.shares * (quotes.get(row.symbol)?.latest ?? row.avgCost), 0,
+    ));
+    const archive = tx.insert(schema.simAccountArchives).values({
+      accountKey: key, generation, startDate: account.startDate, endDate: date,
+      openingTotal: account.openingTotal, finalTotal,
+    }).returning({ id: schema.simAccountArchives.id }).get();
+    const archivedKey = simArchiveKey(archive.id);
+    tx.update(schema.simTrades).set({ accountKey: archivedKey }).where(eq(schema.simTrades.accountKey, key)).run();
+    tx.update(schema.simPositions).set({ accountKey: archivedKey }).where(eq(schema.simPositions.accountKey, key)).run();
+    tx.update(schema.simSnapshots).set({ accountKey: archivedKey }).where(eq(schema.simSnapshots.accountKey, key)).run();
+    tx.update(schema.simAccounts).set({
+      startDate: date, generation: generation + 1, startingCash: STARTING_CASH,
+      openingValue: 0, openingTotal: STARTING_CASH, cash: STARTING_CASH, updatedAt: new Date(),
+    }).where(eq(schema.simAccounts.key, key)).run();
+    tx.insert(schema.simSnapshots).values({
+      accountKey: key, date, cash: STARTING_CASH, positionsValue: 0, totalAssets: STARTING_CASH,
+    }).run();
+    return true;
+  }, { behavior: "immediate" });
+}
+
+async function restartMantra(ctx: Ctx, generation: number): Promise<boolean> {
+  await ensurePortfolioState(ctx);
+  const quotes = await latestQuoteBySymbol(ctx);
+  const date = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
+  const db = ctx.db<typeof schema>();
+  return db.transaction((tx) => {
+    const state = tx.select().from(schema.portfolioState).where(eq(schema.portfolioState.id, 1)).get();
+    if (!state || state.era !== generation) return false;
+    const startDate = state.era === 1 ? MANTRA_ERA1_START : state.restartDate ?? MANTRA_RESTART_DATE;
+
+    const snapshots = tx.select().from(schema.simSnapshots)
+      .where(eq(schema.simSnapshots.accountKey, "mantra"))
+      .orderBy(asc(schema.simSnapshots.date)).all();
+    const finalPositions = tx.select().from(schema.positions).all()
+      .filter((row) => row.shares > 0)
+      .map(({ symbol, name, shares, avgCost }) => ({ symbol, name, shares, avgCost }));
+    const finalPositionsValue = round2(finalPositions.reduce(
+      (sum, row) => sum + row.shares * (quotes.get(row.symbol)?.latest ?? row.avgCost), 0,
+    ));
+    const finalTotalAssets = round2(state.cash + finalPositionsValue);
+    const curve = snapshots.filter((row) => row.date >= startDate && row.date < date)
+      .map((row) => ({ date: row.date, total: row.totalAssets }));
+    curve.push({ date, total: finalTotalAssets });
+
+    tx.insert(schema.mantraArchives).values({
+      era: state.era,
+      startDate,
+      endDate: date,
+      startingCash: state.startingCash,
+      openingTotal: state.era === 1
+        ? snapshots.find((row) => row.date === startDate)?.totalAssets ?? MANTRA_OPEN_TOTAL
+        : state.startingCash,
+      finalCash: state.cash,
+      finalPositionsValue,
+      finalTotalAssets,
+      positionsJson: JSON.stringify(finalPositions),
+      curveJson: JSON.stringify(curve),
+      note: "使用者確認重新開局。舊口訣帳戶已封存，交易紀錄保留。",
+    }).run();
+    tx.delete(schema.positions).run();
+    tx.update(schema.portfolioState)
+      .set({ cash: STARTING_CASH, startingCash: STARTING_CASH, era: state.era + 1, restartDate: date, updatedAt: new Date() })
+      .where(eq(schema.portfolioState.id, 1)).run();
+    const opening = { cash: STARTING_CASH, positionsValue: 0, totalAssets: STARTING_CASH };
+    const existing = snapshots.find((row) => row.date === date);
+    if (existing) {
+      tx.update(schema.simSnapshots).set(opening).where(eq(schema.simSnapshots.id, existing.id)).run();
+    } else {
+      tx.insert(schema.simSnapshots).values({ accountKey: "mantra", date, ...opening }).run();
+    }
+    return true;
+  }, { behavior: "immediate" });
+}
+
+
 
 /** Idempotent seeding of the 模擬交易 layer: the comparison
  * accounts with NT$1,000,000 cash and zero shares (the original four
@@ -15445,7 +15497,7 @@ async function yahooDailyCloses(
 }
 
 // US-listed symbols: Yahoo Finance daily closes with no exchange
-// suffix, 1y of sessions so the 120-session 方法六 window is
+// suffix, 1y of sessions so the 120-session 方法 6 window is
 // comfortably covered. Dates are America/New_York session dates,
 // the same convention as the US watchlist quotes. A symbol with no
 // series simply yields no rows — it must never abort the run.
@@ -16109,20 +16161,18 @@ export const Actions = {
 
   recordPortfolioTrade: defineAction({
     description:
-      "Executes one paper trade against the cash portfolio (any of the 21 tradable stocks). Buys are paid from cash, whole lots only — no odd-lot buys: shares default to 1,000 (1 lot); a whole-lot count is rounded down to whole lots and to what the cash affords; if cash cannot afford 1 lot the buy is 0 shares (ok=false); a non-lot count is rejected (ok=false). Zero fees; long-only. No day trading: shares bought on the trade date cannot be sold that same day (server-enforced). Sells: for the 16 core holdings, once a position is established each must keep at least 1 lot, so only shares above that minimum are sold; for the 5 picks a sell liquidates the pick's sellable holding and frees its slot when nothing remains. At most 5 pick stocks at once. From 2026-12-10 the ledger restarts (cash NT$1,000,000, zero holdings) before the first trade; the previous ledger is archived, never deleted. Returns ok=false with a message when the trade cannot execute.",
+      "Executes one paper trade against the cash portfolio (any of the 21 tradable stocks). Buys are paid from cash, whole lots only — no odd-lot buys: shares default to 1,000 (1 lot); a whole-lot count is rounded down to whole lots and to what the cash affords; if cash cannot afford 1 lot the buy is 0 shares (ok=false); a non-lot count is rejected (ok=false). Zero fees; long-only. No day trading: shares bought on the trade date cannot be sold that same day (server-enforced). Sells: for the 16 core holdings, once a position is established each must keep at least 1 lot, so only shares above that minimum are sold; for the 5 picks a sell liquidates the pick's sellable holding and frees its slot when nothing remains. At most 5 pick stocks at once. Returns ok=false with a message when the trade cannot execute.",
     request: portfolioTradeRequest,
     response: portfolioTradeResponse,
     async handler(
       ctx,
       args,
     ): Promise<z.infer<typeof portfolioTradeResponse>> {
-      // The restart is date-gated: any trade on or after 2026-12-10
-      // first seals era 1 and resets the ledger (idempotent).
-      await applyMantraRestartIfDue(ctx);
-      const result =
+      const result = await withSimulationWrite(() =>
         args.side === "buy"
-          ? await executeBuy(ctx, args)
-          : await executeSell(ctx, args);
+          ? executeBuy(ctx, args)
+          : executeSell(ctx, args),
+      );
       const state = await ensurePortfolioState(ctx);
       if (result.ok) ctx.invalidateQueries();
       return {
@@ -16446,7 +16496,7 @@ export const Actions = {
 
   lockPrediction: defineAction({
     description:
-      "Daily lock for the INDEPENDENT index-prediction model （方法一， the gp-style track): first grades every still-ungraded market_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes the model's current forecast from the latest completed close (computePredictionPreview — the same disclosed signal weights, including the TAIFEX night session for the 07:30 final) and upserts the market_predictions row for the next weekday session under the given kind (preliminary = 21:30 lock, final = 07:30 lock). Refuses to lock when the computed target date is already in the past (stale preview). Idempotent per (date, kind): re-running replaces that row. This replaces the old agent-cron flow (getPredictionPreview + recordPrediction by hand) that missed the 2026-11-30 preliminary because the goal-owned agent cron was only created on 2026-11-28 and never ran before that target's lock window.",
+      "Daily lock for the INDEPENDENT index-prediction model （方法 1， the gp-style track): first grades every still-ungraded market_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes the model's current forecast from the latest completed close (computePredictionPreview — the same disclosed signal weights, including the TAIFEX night session for the 07:30 final) and upserts the market_predictions row for the next weekday session under the given kind (preliminary = 21:30 lock, final = 07:30 lock). Refuses to lock when the computed target date is already in the past (stale preview). Idempotent per (date, kind): re-running replaces that row. This replaces the old agent-cron flow (getPredictionPreview + recordPrediction by hand) that missed the 2026-11-30 preliminary because the goal-owned agent cron was only created on 2026-11-28 and never ran before that target's lock window.",
     request: z.object({
       kind: z.enum(["preliminary", "final"]).default("final"),
     }),
@@ -16967,7 +17017,7 @@ export const Actions = {
       ctx.invalidateQueries();
       const staleNote =
         trials != null && !trialsFresh
-          ? `方法三／四試算基準日 ${trials.asOf ?? "未取得"} 與最新收盤 ${last.date} 不一致，本次未鎖定（待更新）。`
+          ? `方法 3／四試算基準日 ${trials.asOf ?? "未取得"} 與最新收盤 ${last.date} 不一致，本次未鎖定（待更新）。`
           : "";
       return {
         ok: lockedMethods.length > 0,
@@ -16985,7 +17035,7 @@ export const Actions = {
 
   getWeeklyExpectation: defineAction({
     description:
-      "Returns 方法六・週期望值預測 for the 成績 page: for each trailing window (the method's two window-length parameters, 60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default) the mean weekly change of the TAIEX (TWSE FMTQIK history, 14 months) as the expected change for next week, the up/down/flat call under the method's flat-band parameter (±0.3% by default), a weekly backtest replaying the same rule over history (binary + three-way hit rates with the fixed-up and previous-week control groups), and every locked record in weekly_predictions (both windows, newest first) with grading outcomes. The two windows are computed and scored separately. Computed live and cached per latest session and parameter set; unavailable data returns null fields, never invented numbers.",
+      "Returns 方法 6・週期望值預測 for the 成績 page: for each trailing window (the method's two window-length parameters, 60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default) the mean weekly change of the TAIEX (TWSE FMTQIK history, 14 months) as the expected change for next week, the up/down/flat call under the method's flat-band parameter (±0.3% by default), a weekly backtest replaying the same rule over history (binary + three-way hit rates with the fixed-up and previous-week control groups), and every locked record in weekly_predictions (both windows, newest first) with grading outcomes. The two windows are computed and scored separately. Computed live and cached per latest session and parameter set; unavailable data returns null fields, never invented numbers.",
     request: z.object({}),
     response: weeklyExpectationResponse,
     async handler(ctx): Promise<z.infer<typeof weeklyExpectationResponse>> {
@@ -17037,7 +17087,7 @@ export const Actions = {
 
   getStockWeeklyExpectations: defineAction({
     description:
-      "Returns 方法六・週期望值預測 for individual stocks: for each requested code, the mean weekly change of that stock's own close history over the method-6 trailing windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default, from the method-6 parameters) as the expected change for next week, with the up/down/flat call under the same ±0.3% flat band. Listed Taiwan stocks use TWSE STOCK_DAY monthly reports (~7 months); the three OTC bond ETFs (00679B / 00687B / 00937B) use the shared 66-session full-market history, so their 120-session window is honestly null; US-listed symbols (alphabetic codes, e.g. NVDA) use Yahoo Finance 1y daily bars in USD. Read-only trial — no locks, no grading, no writes. A window with too few weekly changes returns null (the page shows 資料不足）. Computed live and cached 30 minutes per latest session, parameter set and code set.",
+      "Returns 方法 6・週期望值預測 for individual stocks: for each requested code, the mean weekly change of that stock's own close history over the method-6 trailing windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default, from the method-6 parameters) as the expected change for next week, with the up/down/flat call under the same ±0.3% flat band. Listed Taiwan stocks use TWSE STOCK_DAY monthly reports (~7 months); the three OTC bond ETFs (00679B / 00687B / 00937B) use the shared 66-session full-market history, so their 120-session window is honestly null; US-listed symbols (alphabetic codes, e.g. NVDA) use Yahoo Finance 1y daily bars in USD. Read-only trial — no locks, no grading, no writes. A window with too few weekly changes returns null (the page shows 資料不足）. Computed live and cached 30 minutes per latest session, parameter set and code set.",
     request: z.object({ codes: z.array(z.string()).min(1).max(64) }),
     response: stockWeeklyExpectationsResponse,
     async handler(
@@ -17181,7 +17231,7 @@ export const Actions = {
 
   lockWeeklyPrediction: defineAction({
     description:
-      "Weekly lock for 方法六・週期望值預測 (runs Fridays after the close): first grades every still-ungraded weekly_predictions row whose target week has ended — the week's actual change is its last session close vs the prior week's last session close from the TWSE FMTQIK history, graded with the shared ±0.3% band (right/wrong/unclear) — then locks next week's call for both windows (60 and 120 sessions) as rows keyed by the target week's Friday. Refuses to lock when the latest completed session's week has not ended yet (Taipei today before that week's Friday) or when the history is more than 14 calendar days stale. Idempotent per (targetWeekEnd, windowDays): re-running replaces that row. Never touches the five daily methods, their locks, or any other table.",
+      "Weekly lock for 方法 6・週期望值預測 (runs Fridays after the close): first grades every still-ungraded weekly_predictions row whose target week has ended — the week's actual change is its last session close vs the prior week's last session close from the TWSE FMTQIK history, graded with the shared ±0.3% band (right/wrong/unclear) — then locks next week's call for both windows (60 and 120 sessions) as rows keyed by the target week's Friday. Refuses to lock when the latest completed session's week has not ended yet (Taipei today before that week's Friday) or when the history is more than 14 calendar days stale. Idempotent per (targetWeekEnd, windowDays): re-running replaces that row. Never touches the five daily methods, their locks, or any other table.",
     request: z.object({}),
     response: lockWeeklyResponse,
     async handler(ctx): Promise<z.infer<typeof lockWeeklyResponse>> {
@@ -17612,7 +17662,7 @@ export const Actions = {
 
   runParamOptimization: defineAction({
     description:
-      "Runs the parameter auto-optimizer for the six prediction methods (also scheduled weekly). For each replayable method it grid-searches parameter combinations on historical replays, choosing on the first 60% of the window and requiring the winner to beat the CURRENT parameters on the remaining 40% (walk-forward validation against overfitting). Guards: a method with fewer than 20 graded locked trading days is never changed; a winning move that is large (any parameter travelling >= 25% of its range, or summed normalized distance >= 0.5) is stored as a pending proposal for the user to approve on the 成績 page, while a small validated move applies immediately — both are written to the parameter-change log with the walk-forward evidence. 方法五 (LSTM / AI) cannot be replayed and is always reported as skipped (manual tuning only). Returns one status line per method; every run also refreshes each method's last-run note shown on its panel.",
+      "Runs the parameter auto-optimizer for the six prediction methods (also scheduled weekly). For each replayable method it grid-searches parameter combinations on historical replays, choosing on the first 60% of the window and requiring the winner to beat the CURRENT parameters on the remaining 40% (walk-forward validation against overfitting). Guards: a method with fewer than 20 graded locked trading days is never changed; a winning move that is large (any parameter travelling >= 25% of its range, or summed normalized distance >= 0.5) is stored as a pending proposal for the user to approve on the 成績 page, while a small validated move applies immediately — both are written to the parameter-change log with the walk-forward evidence. 方法 5 (LSTM / AI) cannot be replayed and is always reported as skipped (manual tuning only). Returns one status line per method; every run also refreshes each method's last-run note shown on its panel.",
     request: z.object({}),
     response: optimizeResponse,
     async handler(ctx): Promise<z.infer<typeof optimizeResponse>> {
@@ -17792,7 +17842,7 @@ export const Actions = {
         ok: true,
         message:
           flagged > 0
-            ? `已標註 ${flagged} 筆資料品質異常（2026-12-01 初估・方法三／四）：不驗收、不計入命中率，原始紀錄保留。`
+            ? `已標註 ${flagged} 筆資料品質異常（2026-12-01 初估・方法 3／四）：不驗收、不計入命中率，原始紀錄保留。`
             : "沒有符合條件的未標註列（已標註或證據不符），未做任何變更。",
         flagged,
       };
@@ -17801,7 +17851,7 @@ export const Actions = {
 
   getMantraBacktest: defineAction({
     description:
-      "Returns the latest stored 方法二 mantra historical backtest snapshot: the 8 mantras replayed over the TWSE TAIEX daily OHLC history (1999-01-05, the exchange's floor, to the latest completed session), with per-mantra appearances and right / wrong / unclear counts plus hit rate, the exact daily-OHLC approximation rule used per mantra, and the covered range / session count / month coverage. Returns snapshot=null until refreshMantraBacktest has run; never fabricates numbers.",
+      "Returns the latest stored 方法 2 mantra historical backtest snapshot: the 8 mantras replayed over the TWSE TAIEX daily OHLC history (1999-01-05, the exchange's floor, to the latest completed session), with per-mantra appearances and right / wrong / unclear counts plus hit rate, the exact daily-OHLC approximation rule used per mantra, and the covered range / session count / month coverage. Returns snapshot=null until refreshMantraBacktest has run; never fabricates numbers.",
     request: z.object({}),
     response: mantraBacktestResponse,
     handler: async (
@@ -17812,7 +17862,7 @@ export const Actions = {
 
   refreshMantraBacktest: defineAction({
     description:
-      "Recomputes the 方法二 mantra historical backtest from scratch: fetches the TWSE 發行量加權股價指數歷史資料 monthly tables (daily index open/high/low/close) from 1999-01 through the current month, replays the 8 mantras' disclosed daily-OHLC approximation rules day by day (09:05 -> open, afternoon -> close move, 13:20 -> close, surges/plunges -> high/low; the big-move and sideways thresholds are the method's current parameters, ±1% / ±0.3% by default, and the parameters used are stored in the snapshot), and stores the aggregate counts as a new snapshot row read by getMantraBacktest. Takes a while (300+ monthly fetches); refuses to store anything when fewer than 100 sessions come back.",
+      "Recomputes the 方法 2 mantra historical backtest from scratch: fetches the TWSE 發行量加權股價指數歷史資料 monthly tables (daily index open/high/low/close) from 1999-01 through the current month, replays the 8 mantras' disclosed daily-OHLC approximation rules day by day (09:05 -> open, afternoon -> close move, 13:20 -> close, surges/plunges -> high/low; the big-move and sideways thresholds are the method's current parameters, ±1% / ±0.3% by default, and the parameters used are stored in the snapshot), and stores the aggregate counts as a new snapshot row read by getMantraBacktest. Takes a while (300+ monthly fetches); refuses to store anything when fewer than 100 sessions come back.",
     request: z.object({}),
     response: refreshMantraBacktestResponse,
     async handler(
@@ -21694,7 +21744,7 @@ export const Actions = {
 
   seedSimAccounts: defineAction({
     description:
-      "Open the strategy-comparison paper accounts of the 模擬交易 page (gp_model / DMAC / DCA / buy-and-hold opened 2026-12-02; weekly = 方法六・週期望值， hht = 方法七・HHT and bbands = 布林帶均值回歸 opened on the day they are first seeded), each with NT$1,000,000 cash and zero shares, and record the mantra account's opening and 2026-12-01 baseline snapshots for its equity curve. Idempotent: existing accounts and snapshots are never overwritten.",
+      "Open the strategy-comparison paper accounts of the 模擬交易 page (gp_model / DMAC / DCA / buy-and-hold opened 2026-12-02; weekly = 方法 6・週期望值， hht = 方法 7・HHT and bbands = 布林帶均值回歸 opened on the day they are first seeded), each with NT$1,000,000 cash and zero shares, and record the mantra account's opening and 2026-12-01 baseline snapshots for its equity curve. Idempotent: existing accounts and snapshots are never overwritten.",
     request: z.object({}),
     response: simWriteResponse,
     async handler(ctx): Promise<z.infer<typeof simWriteResponse>> {
@@ -21713,9 +21763,71 @@ export const Actions = {
     },
   }),
 
+  restartMantraAccount: defineAction({
+    description: "Archives the original mantra simulation account and starts the comparison account after explicit confirmation.",
+    request: z.object({ generation: z.number().int().positive(), confirmed: z.literal(true) }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const restarted = await withSimulationWrite(() => restartMantra(ctx, args.generation));
+      ctx.invalidateQueries();
+      return {
+        ok: restarted,
+        message: restarted ? "口訣帳戶已重新開局，舊帳與歷史交易已封存。" : "口訣帳戶已重新開局。",
+      };
+    },
+  }),
+
+  restartSimAccount: defineAction({
+    description: "Archives one strategy comparison account and starts a new generation after confirmation.",
+    request: z.object({
+      accountKey: z.enum(["gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands"]),
+      generation: z.number().int().positive(),
+      confirmed: z.literal(true),
+    }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const ok = await withSimulationWrite(() => restartSimAccount(ctx, args.accountKey, args.generation));
+      ctx.invalidateQueries();
+      return { ok, message: ok ? "已重新開局，舊帳與交易已封存。" : "帳戶已更新，請重新整理後再確認。" };
+    },
+  }),
+
+  getSimAccountArchives: defineAction({
+    description: "Lists the archived generations and preserved trades of a simulation account.",
+    request: z.object({ accountKey: z.enum(["mantra", "gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands"]) }),
+    response: z.array(z.object({
+      id: z.number(), generation: z.number(), startDate: z.string(), endDate: z.string(),
+      openingTotal: z.number(), finalTotal: z.number(), trades: z.array(simTradeOut),
+    })),
+    handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (args.accountKey === "mantra") {
+        return db.select().from(schema.mantraArchives).orderBy(desc(schema.mantraArchives.era)).all()
+          .map((archive) => ({
+            ...archive,
+            generation: archive.era,
+            finalTotal: archive.finalTotalAssets,
+            trades: db.select().from(schema.portfolioTrades)
+              .where(eq(schema.portfolioTrades.era, archive.era))
+              .orderBy(desc(schema.portfolioTrades.id)).all()
+              .map((trade) => ({ ...trade, checkpoint: "", commission: 0, tax: 0, signal: trade.mantra })),
+          }));
+      }
+      const archives = db.select().from(schema.simAccountArchives)
+        .where(eq(schema.simAccountArchives.accountKey, args.accountKey))
+        .orderBy(desc(schema.simAccountArchives.generation)).all();
+      return archives.map((archive) => ({
+        ...archive,
+        trades: db.select().from(schema.simTrades)
+          .where(eq(schema.simTrades.accountKey, simArchiveKey(archive.id)))
+          .orderBy(desc(schema.simTrades.id)).all(),
+      }));
+    },
+  }),
+
   getSimAccounts: defineAction({
     description:
-      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法六・週期望值 and hht = 方法七・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs, and each carries its tunable parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions; ranked with the comparison accounts from its 2026-12-10 restart — before that it is shown separately and never ranked). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
+      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法 6・週期望值 and hht = 方法 7・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs, and each carries its tunable parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions; ranked with the comparison accounts after a confirmed restart — before that it is shown separately and never ranked). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
     request: z.object({}),
     response: simAccountsResponse,
     async handler(ctx): Promise<z.infer<typeof simAccountsResponse>> {
@@ -21740,9 +21852,10 @@ export const Actions = {
         // ranked; the restart is announced in its rule note.
         accounts.push({
           key: "mantra",
-          label: "口訣策略",
+          generation: pf.era,
+          label: "方法 2・口訣策略",
           ruleNote:
-            "八條口訣的盤中情境判斷，維持原有方式：每日 09:05／12:10／13:20 三個時點，依口訣觀察決定買賣並記錄到這一本帳。16 檔核心建立部位後每檔最少保留 1 張、換股規則維持原樣。2026-12-10 起改以現金 NT$1,000,000、零持股重新開局並加入策略比較（與七本帳同一起跑點）；這本舊帳屆時封存保留，不刪除。",
+            "每日 09:05／12:10／13:20 依口訣觀察決定買賣。確認重新開局後，舊帳封存，新帳以現金 NT$1,000,000、零持股加入策略比較。",
           startDate: MANTRA_ERA1_START,
           startingCash: STARTING_CASH,
           openingTotal: pf.openingTotal,
@@ -21782,7 +21895,7 @@ export const Actions = {
           paramNote: "",
           paramLog: [],
           inComparison: false,
-          restartDate: MANTRA_RESTART_DATE,
+          restartDate: null,
         });
       } else {
         // Era 2 (restart, 2026-12-10): cash-only opening, ranked
@@ -21791,14 +21904,15 @@ export const Actions = {
         // era-1 curve is not rewritten into it (the era-1 ledger is
         // readable in the archive instead).
         const era2Curve = mantraSnaps
-          .filter((s) => s.date >= MANTRA_RESTART_DATE)
+          .filter((s) => s.date >= pf.openDate)
           .map((s) => ({ date: s.date, total: s.totalAssets }));
         accounts.push({
           key: "mantra",
-          label: "口訣策略",
+          generation: pf.era,
+          label: "方法 2・口訣策略",
           ruleNote:
-            "八條口訣的盤中情境判斷，維持原有方式：每日 09:05／12:10／13:20 三個時點，依口訣觀察決定買賣並記錄到這一本帳。16 檔核心建立部位後每檔最少保留 1 張、換股規則維持原樣。自 2026-12-10 以現金 NT$1,000,000、零持股重新開局，與七本策略帳同一起跑點、列入策略比較排名。",
-          startDate: MANTRA_RESTART_DATE,
+            "每日 09:05／12:10／13:20 依口訣觀察決定買賣。新帳由現金 NT$1,000,000、零持股起算，列入策略比較。",
+          startDate: pf.openDate,
           startingCash: STARTING_CASH,
           openingTotal: STARTING_CASH,
           commonBase: STARTING_CASH,
@@ -21907,7 +22021,8 @@ export const Actions = {
         }));
         accounts.push({
           key: acc.key,
-          label: acc.label,
+          generation: acc.generation,
+          label: simDisplayLabel(acc.key, acc.label),
           ruleNote: acc.ruleNote,
           startDate: acc.startDate,
           startingCash: acc.startingCash,
@@ -22043,15 +22158,12 @@ export const Actions = {
 
   runSimCheckpoint: defineAction({
     description:
-      "Run one 模擬交易 checkpoint (09:05 / 12:10 / 13:20) for the strategy-comparison paper accounts: refresh quotes, evaluate each account's own strategy with its active panel parameters (gp_model all-in/all-out on 0050 by the technical sub-model probability against its entry/exit thresholds, DMAC per-stock fast/slow crosses to equal-weight targets, DCA its monthly amount into 0050 on the month's first session, buy-and-hold fully into 0050 at its first checkpoint then never, weekly all-in/all-out on 0050 by the Friday-locked 方法六 weekly call — the mean of the two windows' expected changes against the account's flat band, hht all-in/all-out on 0050 by today's locked 方法七 HHT call gated by the account's follow thresholds — final lock preferred, preliminary as fallback, data-quality-flagged locks ignored, bbands all-in/all-out on 0050 by the Bollinger mean-reversion rule — its period/multiplier bands on 0050 closes, buy on a cross below the lower band, sell on a cross above the upper band), execute integer-share trades at live prices under the backtest's real-mode costs, and upsert today's equity snapshot for every account including 口訣策略 (whose era-2 restart is applied first when due). The mantra account's own trades are NOT made here — they stay with the assistant's mantra checkpoints. No-ops outside a live trading session.",
+      "Run one 模擬交易 checkpoint (09:05 / 12:10 / 13:20) for the strategy-comparison paper accounts: refresh quotes, evaluate each account's own strategy with its active panel parameters (gp_model all-in/all-out on 0050 by the technical sub-model probability against its entry/exit thresholds, DMAC per-stock fast/slow crosses to equal-weight targets, DCA its monthly amount into 0050 on the month's first session, buy-and-hold fully into 0050 at its first checkpoint then never, weekly all-in/all-out on 0050 by the Friday-locked 方法 6 weekly call — the mean of the two windows' expected changes against the account's flat band, hht all-in/all-out on 0050 by today's locked 方法 7 HHT call gated by the account's follow thresholds — final lock preferred, preliminary as fallback, data-quality-flagged locks ignored, bbands all-in/all-out on 0050 by the Bollinger mean-reversion rule — its period/multiplier bands on 0050 closes, buy on a cross below the lower band, sell on a cross above the upper band), execute integer-share trades at live prices under the backtest's real-mode costs, and upsert today's equity snapshot for every account including 口訣策略. The mantra account's own trades are NOT made here — they stay with the assistant's mantra checkpoints. No-ops outside a live trading session.",
     request: z.object({
       checkpoint: z.enum(["09:05", "12:10", "13:20"]).optional(),
     }),
     response: simWriteResponse,
-    async handler(
-      ctx,
-      args,
-    ): Promise<z.infer<typeof simWriteResponse>> {
+    handler: (ctx, args) => withSimulationWrite(async () => {
       await ensureSimSeed(ctx);
       try {
         await doRefreshQuote(ctx);
@@ -22230,17 +22342,17 @@ export const Actions = {
               if (line) actions.push(line);
             }
           } else if (tpl.key === "weekly") {
-            // 方法六・週期望值： this week's position follows the
+            // 方法 6・週期望值： this week's position follows the
             // weekly lock made last Friday for the week ending this
             // Friday (targetWeekEnd = this week's Friday). The
             // account's direction is the MEAN of the two windows'
             // expected weekly changes (3-month and 6-month),
             // classified with the account's flat band (panel
-            // parameter, defaulting to 方法六's ±0.3% band):
+            // parameter, defaulting to 方法 6's ±0.3% band):
             // mean up → hold 0050, mean down → cash, flat or a
             // missing window keeps the current position. The two
             // windows themselves are still computed and scored
-            // separately for 方法六's own prediction record; only
+            // separately for 方法 6's own prediction record; only
             // this account averages them. Evaluated at every
             // checkpoint — after the first trade of the week the
             // account is already in the target state, so later
@@ -22254,7 +22366,7 @@ export const Actions = {
             if (lockRows.length > 0) {
               // The account's own flat band (panel parameter; until
               // the account stores one, loadSimAccountParams falls
-              // back to 方法六's active flat band).
+              // back to 方法 6's active flat band).
               const band = simParams.weekly.flatBand ?? FLAT_BAND;
               const meanExpected =
                 lockRows.reduce((s, r) => s + r.expectedPct, 0) /
@@ -22284,7 +22396,7 @@ export const Actions = {
                       symbol: "0050",
                       price,
                       shares: maxAffordableShares(acc.cash, price),
-                      signal: `方法六週鎖定（目標週五 ${weekEnd}）：${detail}；${avgTxt} → 現金全數買進 0050`,
+                      signal: `方法 6週鎖定（目標週五 ${weekEnd}）：${detail}；${avgTxt} → 現金全數買進 0050`,
                     });
                     if (line) actions.push(line);
                   } else {
@@ -22294,7 +22406,7 @@ export const Actions = {
                       symbol: "0050",
                       price,
                       shares: null,
-                      signal: `方法六週鎖定（目標週五 ${weekEnd}）：${detail}；${avgTxt} → 0050 全數賣出轉現金`,
+                      signal: `方法 6週鎖定（目標週五 ${weekEnd}）：${detail}；${avgTxt} → 0050 全數賣出轉現金`,
                     });
                     if (line) actions.push(line);
                   }
@@ -22302,7 +22414,7 @@ export const Actions = {
               }
             }
           } else if (tpl.key === "hht") {
-            // 方法七・HHT: today's position follows today's locked
+            // 方法 7・HHT: today's position follows today's locked
             // HHT call — the 07:30 final lock when present, else
             // last night's 21:30 preliminary. Data-quality-flagged
             // locks are never traded on; no lock for today → no
@@ -22350,7 +22462,7 @@ export const Actions = {
                     symbol: "0050",
                     price,
                     shares: maxAffordableShares(acc.cash, price),
-                    signal: `方法七 HHT ${today} ${kindTxt}偏漲（${probTxt}，跟進門檻 ≥${hhtBuyTh}%）：現金全數買進 0050`,
+                    signal: `方法 7 HHT ${today} ${kindTxt}偏漲（${probTxt}，跟進門檻 ≥${hhtBuyTh}%）：現金全數買進 0050`,
                   });
                   if (line) actions.push(line);
                 } else if (lock.direction === "down") {
@@ -22360,7 +22472,7 @@ export const Actions = {
                     symbol: "0050",
                     price,
                     shares: null,
-                    signal: `方法七 HHT ${today} ${kindTxt}偏跌（${probTxt}，跟進門檻 ≤${hhtSellTh}%）：0050 全數賣出轉現金`,
+                    signal: `方法 7 HHT ${today} ${kindTxt}偏跌（${probTxt}，跟進門檻 ≤${hhtSellTh}%）：0050 全數賣出轉現金`,
                   });
                   if (line) actions.push(line);
                 }
@@ -22437,14 +22549,7 @@ export const Actions = {
       // Daily equity snapshots for every account (upserted per day;
       // the 13:20 run leaves the day's near-close values).
       const pf = await loadPortfolio(ctx);
-      await upsertSimSnapshot(
-        ctx,
-        "mantra",
-        today,
-        pf.cash,
-        pf.positionsValue,
-        pf.totalAssets,
-      );
+      await upsertSimSnapshot(ctx, "mantra", today, pf.cash, pf.positionsValue, pf.totalAssets);
       const freshRows = await db.select().from(schema.simAccounts);
       for (const acc of freshRows) {
         const posRows = await simAccountPositions(ctx, acc.key);
@@ -22473,7 +22578,7 @@ export const Actions = {
             : `${today} ${checkpoint} 檢查點完成：各帳本訊號未觸發交易，已更新總值快照。`,
         actions,
       };
-    },
+    }),
   }),
 
   recordSimTrade: defineAction({
@@ -22491,7 +22596,7 @@ export const Actions = {
       note: z.string().max(500).optional(),
     }),
     response: simWriteResponse,
-    async handler(ctx, args): Promise<z.infer<typeof simWriteResponse>> {
+    handler: (ctx, args) => withSimulationWrite(async () => {
       await ensureSimSeed(ctx);
       const db = ctx.db<typeof schema>();
       const rows = await db
@@ -22572,6 +22677,6 @@ export const Actions = {
       );
       ctx.invalidateQueries();
       return { ok: true, message: `補登完成：${line}`, actions: [line] };
-    },
+    }),
   }),
 } satisfies ActionsModule;

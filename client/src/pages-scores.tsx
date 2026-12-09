@@ -485,7 +485,7 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
   );
 }
 
-// --- 方法一：大盤預測模型 -------------------------------------------------
+// --- 方法 1：大盤預測模型 -------------------------------------------------
 
 function ModelScores({
   ledger,
@@ -505,7 +505,7 @@ function ModelScores({
   const m1Lock = finalLockStat(ledger?.predictions ?? []);
   return (
     <section className="card" id="method-1" aria-label="大盤預測模型成績">
-      <h2>方法一・大盤預測模型</h2>
+      <h2>方法 1・大盤預測模型</h2>
       <p className="sub">
         只預測下一個交易日的加權指數方向與上漲機率（機率 ≥55% 記偏漲、≤45%
         記偏跌、其餘記持平）。實際鎖定紀錄與歷史回測分開呈現、分開計算，不合計；
@@ -677,7 +677,7 @@ function ModelScores({
   );
 }
 
-// --- 方法二・口訣歷史回測（1999 至今・日線近似） ---------------------------
+// --- 方法 2・口訣歷史回測（1999 至今・日線近似） ---------------------------
 
 type MantraBacktest = ApiResponse<typeof api, "getMantraBacktest">;
 type MantraBacktestRow = NonNullable<MantraBacktest["snapshot"]>["rows"][number];
@@ -875,7 +875,7 @@ function MantraBacktestSection() {
   );
 }
 
-// --- 方法二：口訣預測（自今日頁移入） -------------------------------------
+// --- 方法 2：口訣預測（自今日頁移入） -------------------------------------
 
 function MantraScores({
   ledger,
@@ -921,10 +921,10 @@ function MantraScores({
   return (
     <>
       <section className="card" id="method-2" aria-label="口訣預測">
-        <h2>方法二・口訣預測</h2>
+        <h2>方法 2・口訣預測</h2>
         <p className="sub">
           以八條口訣對照當日盤勢做情境判斷、收盤後驗收；這裡只計預測準不準，買賣執行在「模擬交易」頁的口訣策略帳本。
-          與方法一（大盤預測模型）分開呈現、各自計分。
+          與方法 1（大盤預測模型）分開呈現、各自計分。
         </p>
         <ScoreLine>
           <span>
@@ -1337,7 +1337,7 @@ export function MantraLedgerDetail({
           <span className="mode-badge sim">模擬交易・紙上帳本</span>
         </h2>
         <p className="sub">
-          口訣預測的執行面（成績在「成績」頁方法二）・帳本資料時間：
+          口訣預測的執行面（成績在「成績」頁方法 2）・帳本資料時間：
           {latestDay?.date ?? "2026-11-27"} 收盤・持股價格隨即時行情更新，市值與總值即時重算
         </p>
         {pf ? (
@@ -1662,7 +1662,7 @@ export function MantraLedgerDetail({
   );
 }
 
-// --- 方法三／四／五共用：回測與鎖定紀錄 -----------------------------------
+// --- 方法 3／四／五共用：回測與鎖定紀錄 -----------------------------------
 
 function MethodBacktestBlock({
   bt,
@@ -1942,7 +1942,7 @@ function OutcomeStrip({
   );
 }
 
-// --- 方法三：技術指標投票 ---------------------------------------------------
+// --- 方法 3：技術指標投票 ---------------------------------------------------
 
 function TechScores({
   methods,
@@ -1960,7 +1960,7 @@ function TechScores({
   return (
     <section className="card" id="method-3" aria-label="技術指標投票成績">
       <h2>
-        方法三・技術指標投票
+        方法 3・技術指標投票
         <InfoTip text="八個指標投票：KD、RSI、MACD、均線（MA5／MA20）、布林通道五個技術指標，加上三個國際指標——美股大盤（S&P 500／那斯達克／道瓊平均漲跌）、日經 225、韓國 KOSPI——各自依公開規則給出隔日方向訊號，多數決決定方向；上漲機率＝50%＋淨票數×5 個百分點，再套同一套門檻（≥55% 偏漲、≤45% 偏跌、其餘持平）。技術指標以加權指數收盤序列計算（證交所 FMTQIK）；FMTQIK 只有收盤價，KD 的 RSV 以近 9 日收盤區間近似，如實標示。國際指標用目標日之前最近一個該市場交易日的漲跌：超過 +0.3% 投偏漲、低於 −0.3% 投偏跌、其餘中性；美股為隔夜收盤，日韓開盤雖早於台股，但鎖定時點（21:30／07:30）當日盤尚未收，用前一交易日收盤；資料過時（逾 6 天）或未取得時該票自動中性並在數值欄標示。" />
       </h2>
       <p className="sub">
@@ -2026,7 +2026,7 @@ function TechScores({
   );
 }
 
-// --- 方法四：ARIMAX 統計基準 ------------------------------------------------
+// --- 方法 4：ARIMAX 統計基準 ------------------------------------------------
 
 function ArimaScores({
   methods,
@@ -2044,7 +2044,7 @@ function ArimaScores({
   return (
     <section className="card" id="method-4" aria-label="ARIMAX 統計基準成績">
       <h2>
-        方法四・ARIMAX 統計基準
+        方法 4・ARIMAX 統計基準
         <InfoTip text="在 ARIMA 之外加入外生變數：對加權指數收盤差分序列配適 ARIMAX(p,1,q)（p、q 在 0–2 間以 AIC 選階、迭代條件最小平方法估計），外生變數是目標日開盤前已知、且統計上領先台股的兩個國際訊號——美股大盤（S&P 500／那斯達克／道瓊）平均漲跌與日韓大盤（KOSPI／日經 225）平均漲跌，各取目標日之前最近一個交易日；係數由歷史資料配適估計（美股／日韓每漲 1% 對台股隔日點數的平均影響），不是人工設定。預測隔日收盤；上漲機率＝Φ（預測漲幅／殘差 σ）（常態假設），再套同一套門檻（≥55% 偏漲、≤45% 偏跌、其餘持平）。定位是統計基準：複雜方法要先贏過它才有意義。國際指數來源暫時無回應時，本次配適退回 ARIMA 單變量並在模型階數欄如實標示。" />
       </h2>
       <p className="sub">
@@ -2148,7 +2148,7 @@ function ArimaScores({
   );
 }
 
-// --- 方法五：LSTM 深度學習（AI 序列預測） -----------------------------------
+// --- 方法 5：LSTM 深度學習（AI 序列預測） -----------------------------------
 
 function LstmScores({
   methods,
@@ -2165,7 +2165,7 @@ function LstmScores({
   return (
     <section className="card" id="method-5" aria-label="LSTM 深度學習成績">
       <h2>
-        方法五・LSTM 深度學習（AI 序列預測）
+        方法 5・LSTM 深度學習（AI 序列預測）
         <InfoTip text="以 AI 做序列學習式判讀：輸入與 LSTM 相同的序列特徵——近 30 個交易日的加權指數收盤、漲跌幅、KD、RSI、MACD、MA5／MA20，加上最新法人（外資＋投信）買賣超、融資餘額變化、台指期夜盤與國際指數（美股三大指數隔夜漲跌、韓國 KOSPI 與日經 225 最新漲跌），由 AI 推估隔日上漲機率，套同一套門檻（≥55% 偏漲、≤45% 偏跌、其餘持平）。本站執行環境不做本機神經網路權重訓練，預測於每日鎖定時由 AI 產生，方法限制如實標示；也不做歷史回測（AI 無法回放過去），只累積實際鎖定紀錄驗收。" />
       </h2>
       <p className="sub">
@@ -2218,7 +2218,7 @@ function LstmScores({
   );
 }
 
-// --- 方法六：週期望值預測 ---------------------------------------------------
+// --- 方法 6：週期望值預測 ---------------------------------------------------
 // The weekly track: the mean weekly change over the trailing 3
 // months (≈60 sessions) or 6 months (≈120 sessions) is the expected
 // value for next week; the two windows are shown and scored
@@ -2257,7 +2257,7 @@ function WeeklyScores({
   return (
     <section className="card" id="method-6" aria-label="週期望值預測成績">
       <h2>
-        方法六・週期望值預測
+        方法 6・週期望值預測
         <InfoTip text="唯一週頻方法：用過去一段時間的平均週漲幅當下週的期望值。兩個窗口分開計算、分開計分——窗口長度與持平帶寬是本方法的參數，可在下方參數面板調整（預設過去 3 個月約 60 個交易日、過去 6 個月約 120 個交易日，持平帶 ±0.3%）：期望值高於持平帶偏漲、低於負持平帶偏跌、其餘持平。每週五收盤後鎖定下週方向，次週五收盤後以該週實際漲幅（週末收盤 vs 前一週末收盤）驗收。資料為證交所 FMTQIK 加權指數日線；本方法沒有機率，期望週漲幅本身就是預測。" />
       </h2>
       <p className="sub">
@@ -2419,7 +2419,7 @@ function WeeklyScores({
   );
 }
 
-// --- 方法七：HHT 週期預測（EMD＋希爾伯特轉換） ------------------------------
+// --- 方法 7：HHT 週期預測（EMD＋希爾伯特轉換） ------------------------------
 
 function HhtScores({
   methods,
@@ -2437,7 +2437,7 @@ function HhtScores({
   return (
     <section className="card" id="method-7" aria-label="HHT 週期預測成績">
       <h2>
-        方法七・HHT 週期預測
+        方法 7・HHT 週期預測
         <InfoTip text="希爾伯特-黃轉換（Hilbert-Huang Transform）：先以經驗模態分解（EMD）把加權指數收盤序列拆成數個本質模態函數（IMF，每個對應一個時間尺度的波動）與一條長期趨勢殘差，再對每個 IMF 做希爾伯特轉換，取瞬時相位、瞬時頻率與振幅——由瞬時頻率得到各分量的週期（天），由相位速度方向判斷該分量目前往上還是往下。各分量以變異數（能量）占比加權，加上趨勢分量的 10 日斜率，合成 −1～+1 的方向分數，再線性映射為上漲機率，套全站共同門檻（≥55% 偏漲、≤45% 偏跌、其餘持平；驗收 ±0.3% 持平帶）。EMD 的篩分用三次樣條包絡、SD<0.25 停止；希爾伯特轉換以 FFT 解析訊號計算。全部是確定性的古典訊號處理，沒有 AI 參與。" />
       </h2>
       <p className="sub">
@@ -2562,16 +2562,31 @@ function HhtScores({
   );
 }
 
+type BollingerAccount = ApiResponse<typeof api, "getSimAccounts">["accounts"][number];
+type BollingerRun = ApiResponse<typeof api, "getStrategyPositions">["runs"][number];
+
+function bollingerRunText(run: BollingerRun | undefined, loading: boolean) {
+  if (loading) return "載入中";
+  if (!run) return "尚無保存的回測紀錄";
+  return `${run.runSymbol}・${run.runFrom} ～ ${run.runTo}・${run.orderCount} 筆委託`;
+}
+
 function CompareSummary({
   ledger,
   preview,
   methods,
   weekly,
+  bollinger,
+  bollingerRun,
+  bollingerLoading,
 }: {
   ledger: Ledger | undefined;
   preview: Preview | undefined;
   methods: Methods | undefined;
   weekly: Weekly | undefined;
+  bollinger: BollingerAccount | undefined;
+  bollingerRun: BollingerRun | undefined;
+  bollingerLoading: boolean;
 }) {
   const bt = preview?.backtest ?? null;
   const days = ledger?.days ?? [];
@@ -2636,7 +2651,7 @@ function CompareSummary({
     status: string;
   }> = [
     {
-      name: "方法一・大盤預測模型",
+      name: "方法 1・大盤預測模型",
       lock: lockText(m1Lock),
       backtest: bt
         ? `三向命中率 ${bt.threeWayRate ?? "—"}%（對照組較強者 ${bestControl ?? "—"}%）`
@@ -2644,36 +2659,36 @@ function CompareSummary({
       status: "回測僅含技術子模型；鎖定與回測分開計算",
     },
     {
-      name: "方法二・口訣預測",
+      name: "方法 2・口訣預測",
       lock: `每日判定 ${days.length} 日：對 ${fr}・錯 ${fw}・未明確判定 ${fu}`,
       backtest:
         mantraSnap && mantraBest && mantraWorst
           ? `命中率最高 ${mantraBest.mantra} 號 ${mantraBest.hitRate}%・最低 ${mantraWorst.mantra} 號 ${mantraWorst.hitRate}%（${fmtInt(mantraSnap.sessions)} 個交易日）`
-          : "回測待更新（見方法二）",
+          : "回測待更新（見方法 2）",
       status: ledger?.portfolio
         ? `口訣策略帳本總值 ${fmtInt(ledger.portfolio.totalAssets)}（開局總值已移除，帳本在模擬交易頁）；樣本不足，不計算勝率`
         : "口訣策略帳本載入中",
     },
     {
-      name: "方法三・技術指標投票",
+      name: "方法 3・技術指標投票",
       lock: lockText(techLock),
       backtest: btText(techBt),
       status: "八指標多數決（五技術＋三國際）；回測不代表實際成績",
     },
     {
-      name: "方法四・ARIMAX 統計基準",
+      name: "方法 4・ARIMAX 統計基準",
       lock: lockText(arimaLock),
       backtest: btText(arimaBt),
       status: "指數自身歷史＋美股／日韓外生變數；基準本色多為持平",
     },
     {
-      name: "方法五・LSTM 深度學習",
+      name: "方法 5・LSTM 深度學習",
       lock: lockText(lstmLock),
       backtest: "無歷史回測",
       status: "AI 序列預測；只累積鎖定紀錄",
     },
     {
-      name: "方法六・週期望值預測",
+      name: "方法 6・週期望值預測",
       lock: (() => {
         const t = (days: number) => {
           const rows = (weekly?.locks ?? []).filter(
@@ -2702,7 +2717,7 @@ function CompareSummary({
       status: "週頻：每週五鎖定下週方向；兩窗口分開計分，不與日頻方法合計",
     },
     {
-      name: "方法七・HHT 週期預測",
+      name: "方法 7・HHT 週期預測",
       lock: lockText(
         finalLockStat(
           (methods?.locks ?? []).filter((l) => l.method === "hht"),
@@ -2711,13 +2726,21 @@ function CompareSummary({
       backtest: btText(methods?.hhtBacktest ?? null),
       status: "EMD＋希爾伯特轉換的週期方向合成；與其他方法分開計分",
     },
+    {
+      name: "方法 8・布林帶均值回歸策略",
+      lock: "不適用（條件交易）",
+      backtest: bollingerRunText(bollingerRun, bollingerLoading),
+      status: bollinger
+        ? `0050 模擬報酬 ${fmtPct(bollinger.returnSinceStartPct)}・${bollinger.tradeCount} 筆交易`
+        : "模擬帳戶依上下軌穿越訊號交易 0050",
+    },
   ];
 
   return (
-    <section className="card" aria-label="七種方法比較">
-      <h2>七種方法比較</h2>
+    <section className="card" aria-label="八種方法比較">
+      <h2>八種方法比較</h2>
       <p className="sub">
-        七種方法各自計分、互不合計；每一方法一行，鎖定成績與回測成績並排，樣本累積到可判讀的量之後再下結論。方法六為週頻，與六種日頻方法分開看。
+        各方法分開呈現。方法 6按週評估；方法 8看策略回測紀錄和模擬報酬。
       </p>
       <table className="mini">
         <thead>
@@ -2748,9 +2771,13 @@ function CompareSummary({
 export function ScoresPage({
   ledger,
   preview,
+  onGoBacktest,
+  onGoSim,
 }: {
   ledger: Ledger | undefined;
   preview: Preview | undefined;
+  onGoBacktest: () => void;
+  onGoSim: () => void;
 }) {
   const methods = useQuery({
     queryKey: ["method-forecasts"],
@@ -2765,10 +2792,25 @@ export function ScoresPage({
   const [view, setView] = useState<HubView>("lock");
   // Method filter （方法下拉選單）: "all" shows every method's
   // sections; picking one method shows only that method's 成績／
-  // 試算／回測／鎖定紀錄. Defaults to 方法一 so the page opens
+  // 試算／回測／鎖定紀錄. Defaults to 方法 1 so the page opens
   // with a single method instead of all seven expanded.
   const [methodSel, setMethodSel] = useState<string>("method-1");
   const showAll = methodSel === "all";
+  const showBollinger = showAll || methodSel === "method-8";
+  const bollingerSim = useQuery({
+    queryKey: ["sim-accounts"],
+    queryFn: () => api.getSimAccounts({}),
+    enabled: showBollinger,
+    staleTime: 60_000,
+    select: (data) => data.accounts.find((account) => account.key === "bbands"),
+  });
+  const bollingerRuns = useQuery({
+    queryKey: ["strategyPositions"],
+    queryFn: () => api.getStrategyPositions({}),
+    enabled: showBollinger,
+    staleTime: 60_000,
+    select: (data) => data.runs.find((run) => run.strategy === "bbands"),
+  });
   const effView: HubView =
     !showAll && view === "compare" ? "lock" : view;
   const goMethod = (id: string) => {
@@ -2800,13 +2842,14 @@ export function ScoresPage({
             onChange={(e) => setMethodSel(e.target.value)}
           >
             <option value="all">全部方法</option>
-            <option value="method-1">方法一・大盤預測模型</option>
-            <option value="method-2">方法二・口訣預測</option>
-            <option value="method-3">方法三・技術指標投票</option>
-            <option value="method-4">方法四・ARIMAX 統計基準</option>
-            <option value="method-5">方法五・LSTM 深度學習</option>
-            <option value="method-6">方法六・週期望值預測</option>
-            <option value="method-7">方法七・HHT 週期預測</option>
+            <option value="method-1">方法 1・大盤預測模型</option>
+            <option value="method-2">方法 2・口訣預測</option>
+            <option value="method-3">方法 3・技術指標投票</option>
+            <option value="method-4">方法 4・ARIMAX 統計基準</option>
+            <option value="method-5">方法 5・LSTM 深度學習</option>
+            <option value="method-6">方法 6・週期望值預測</option>
+            <option value="method-7">方法 7・HHT 週期預測</option>
+            <option value="method-8">方法 8・布林帶均值回歸策略</option>
           </select>
         </label>
         <div className="seg" role="group" aria-label="預測中樞視圖">
@@ -2816,7 +2859,7 @@ export function ScoresPage({
             aria-pressed={effView === "lock"}
             onClick={() => setView("lock")}
           >
-            鎖定
+            {methodSel === "method-8" ? "模擬成績" : "鎖定"}
           </button>
           <button
             type="button"
@@ -2840,13 +2883,14 @@ export function ScoresPage({
         {showAll &&
           (
             [
-              ["method-1", "方法一"],
-              ["method-2", "方法二"],
-              ["method-3", "方法三"],
-              ["method-4", "方法四"],
-              ["method-5", "方法五"],
-              ["method-6", "方法六"],
-              ["method-7", "方法七"],
+              ["method-1", "方法 1"],
+              ["method-2", "方法 2"],
+              ["method-3", "方法 3"],
+              ["method-4", "方法 4"],
+              ["method-5", "方法 5"],
+              ["method-6", "方法 6"],
+              ["method-7", "方法 7"],
+              ["method-8", "方法 8"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -2865,6 +2909,9 @@ export function ScoresPage({
           preview={preview}
           methods={methods.data}
           weekly={weekly.data}
+          bollinger={bollingerSim.data}
+          bollingerRun={bollingerRuns.data}
+          bollingerLoading={bollingerRuns.isPending}
         />
       ) : (
         <>
@@ -2905,9 +2952,28 @@ export function ScoresPage({
               indexQuote={ledger?.indexQuote ?? null}
             />
           )}
+          {showBollinger && (
+            <section id="method-8" className="card">
+              <h2>方法 8・布林帶均值回歸策略</h2>
+              <p className="sub">模擬帳戶以 0050 執行，價格下穿下軌時買進，上穿上軌時賣出。策略依價格條件產生交易訊號。</p>
+              {effView === "backtest" ? (
+                <>
+                  <p>{bollingerRunText(bollingerRuns.data, bollingerRuns.isPending)}</p>
+                  <button type="button" className="refresh-btn" onClick={onGoBacktest}>前往回測</button>
+                </>
+              ) : (
+                <>
+                  <p>{bollingerSim.data
+                    ? `自 ${bollingerSim.data.startDate} 開局・報酬 ${fmtPct(bollingerSim.data.returnSinceStartPct)}・最大回撤 ${fmtPct(bollingerSim.data.maxDrawdownPct)}・${bollingerSim.data.tradeCount} 筆交易`
+                    : bollingerSim.isPending ? "模擬帳本載入中…" : "尚無可讀取的模擬帳本。"}</p>
+                  <button type="button" className="refresh-btn" onClick={onGoSim}>前往模擬交易</button>
+                </>
+              )}
+            </section>
+          )}
         </>
       )}
-      <SnapshotsSection
+      {methodSel !== "method-8" && <SnapshotsSection
         methodFilter={
           methodSel === "method-1"
             ? "gp"
@@ -2925,7 +2991,7 @@ export function ScoresPage({
                         ? "hht"
                         : null
         }
-      />
+      />}
     </div>
   );
 }

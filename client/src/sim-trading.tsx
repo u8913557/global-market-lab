@@ -5,8 +5,8 @@
 // 策略比較： the paper accounts ranked by return since each
 // account's own opening. The original four (gp_model / DMAC / DCA /
 // buy-and-hold) opened 2026-12-02 with NT$1,000,000 cash and zero
-// shares; the two method accounts (weekly = 方法六・週期望值，
-// hht = 方法七・HHT, added 2026-12-08) opened with the same
+// shares; the two method accounts (weekly = 方法 6・週期望值，
+// hht = 方法 7・HHT, added 2026-12-08) opened with the same
 // NT$1,000,000 cash on the day they were seeded and trade only
 // 0050, because both methods predict the TAIEX itself. A
 // strategy-library template account (bbands = 布林帶均值回歸，
@@ -282,7 +282,62 @@ function SimParamsPanel({ account }: { account: SimAccount }) {
   );
 }
 
+function SimArchives({ accountKey, olderOnly = false }: {
+  accountKey: Parameters<typeof api.getSimAccountArchives>[0]["accountKey"];
+  olderOnly?: boolean;
+}) {
+  const [showArchives, setShowArchives] = useState(false);
+  const archives = useQuery({
+    queryKey: ["sim-account-archives", accountKey],
+    queryFn: () => api.getSimAccountArchives({ accountKey }),
+    enabled: showArchives,
+  });
+  return (
+    <>
+      <button className="refresh-btn" type="button" aria-expanded={showArchives}
+        onClick={() => setShowArchives((current) => !current)}>
+        {showArchives ? "收合封存紀錄" : "查看封存紀錄"}
+      </button>
+      {showArchives && (
+        <div>
+          {archives.isPending && <p className="sub">封存紀錄載入中…</p>}
+          {archives.isError && <p className="sub">封存紀錄載入失敗。</p>}
+          {(olderOnly ? archives.data?.slice(1) : archives.data)?.map((archive) => (
+            <details key={archive.id}>
+              <summary>{archive.startDate} ～ {archive.endDate}・結算 NT$${fmtInt(archive.finalTotal)}・{archive.trades.length} 筆交易</summary>
+              {archive.trades.length === 0 && <p className="sub">這期沒有交易。</p>}
+              <ul>
+                {archive.trades.map((trade) => (
+                  <li key={trade.id}>{trade.date} {trade.checkpoint}・{trade.symbol} {trade.name}・
+                    {trade.side === "buy" ? "買進" : "賣出"} {fmtInt(trade.shares)} 股 @ {fmtPrice(trade.price)}
+                    ・手續費與稅 {fmtPrice(trade.commission + trade.tax)} 元
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 function TemplateAccountDetail({ account }: { account: SimAccount }) {
+  const queryClient = useQueryClient();
+  const [restartNotice, setRestartNotice] = useState("");
+  const accountKey = account.key as Parameters<typeof api.restartSimAccount>[0]["accountKey"];
+  const archiveKey = ["sim-account-archives", accountKey];
+  const restart = useMutation({
+    mutationFn: (generation: number) => api.restartSimAccount({ accountKey, generation, confirmed: true }),
+    onSuccess: async (result) => {
+      setRestartNotice(result.message);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["sim-accounts"] }),
+        queryClient.invalidateQueries({ queryKey: archiveKey }),
+      ]);
+    },
+    onError: () => setRestartNotice("重新開局未完成，請重新整理後確認帳戶狀態。"),
+  });
   const trades = account.trades;
   const realized = trades.reduce((s, t) => s + (t.realizedPnl ?? 0), 0);
   const totalFees = trades.reduce((s, t) => s + t.commission + t.tax, 0);
@@ -297,6 +352,18 @@ function TemplateAccountDetail({ account }: { account: SimAccount }) {
         <span className="mode-badge sim">模擬交易・紙上帳本</span>
       </h2>
       <p className="sub">{account.ruleNote}</p>
+      {account.generation != null && (
+        <button className="refresh-btn" type="button" disabled={restart.isPending}
+          onClick={() => {
+            if (window.confirm(`要重新開局「${account.label}」嗎？舊帳和交易會封存，新帳以現金 NT$1,000,000、零持股開始。`)) {
+              restart.mutate(account.generation!);
+            }
+          }}>
+          {restart.isPending ? "封存舊帳中…" : "重新開局"}
+        </button>
+      )}
+      {restartNotice && <p className="sub" role="status">{restartNotice}</p>}
+      {(account.generation ?? 1) > 1 && <SimArchives accountKey={accountKey} />}
       <div className="sim-grid">
         <div className="pf-box">
           <div className="lab">帳本總值</div>
@@ -412,6 +479,16 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
   });
   const [view, setView] = useState<string>("all");
   const [notice, setNotice] = useState<string>("");
+  const restartMut = useMutation({
+    mutationFn: (generation: number) => api.restartMantraAccount({ generation, confirmed: true }),
+    onSuccess: (result) => {
+      setNotice(result.message);
+      void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["ledger"] });
+      void queryClient.invalidateQueries({ queryKey: ["sim-account-archives", "mantra"] });
+    },
+    onError: () => setNotice("重新開局未完成，請重新整理後確認帳戶狀態。"),
+  });
   const seedMut = useMutation({
     mutationFn: async () => await api.seedSimAccounts({}),
     onSuccess: (r) => {
@@ -449,7 +526,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       <section className="card" aria-label="模擬交易說明">
         <h2>模擬交易・事後實盤演練</h2>
         <p className="sub">
-          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。<b>策略比較</b>用同一套起跑規則（現金 NT$1,000,000 開局・持股 0、同三個檢查點），只比策略本身；七本策略帳的關鍵參數可在各自帳本明細的參數面板調整，存檔後只影響之後的檢查點。口訣策略自 2026-12-10 起改以現金 NT$1,000,000、零持股重新開局並加入策略比較（在此之前獨立展示、不列入排名），舊帳本封存保留。這裡的數字與「回測」頁的回測結果、「成績」頁的命中率分開計算、永不混算。
+          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。<b>策略比較</b>用同一套起跑規則（現金 NT$1,000,000 開局・持股 0、同三個檢查點），只比策略本身；七本策略帳的關鍵參數可在各自帳本明細的參數面板調整，存檔後只影響之後的檢查點。口訣策略確認重新開局後，以現金 NT$1,000,000、零持股加入策略比較，舊帳本封存保留。這裡的數字與「回測」頁的回測結果、「成績」頁的命中率分開計算、永不混算。
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {sim.data && !sim.data.seeded && (
@@ -501,16 +578,15 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         <p className="sub">
           {mantraInComparison ? "八" : "七"}本帳<b>同一起跑點</b>：現金 NT$1,000,000
           開局・持股 0（gp_model／DMAC／DCA／買進持有於
-          2026-12-02 開局；週期望值／HHT／布林帶均值回歸於加入時開局；口訣策略於
-          2026-12-10 重新開局，日期見各帳本明細）、同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。七本策略帳的成本照回測真實模式（手續費
+          2026-12-02 開局；週期望值／HHT／布林帶均值回歸於加入時開局；各帳開局日期見帳本明細）、同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。七本策略帳的成本照回測真實模式（手續費
           0.1425%×6 折、最低 NT$20；賣出稅股票 0.3%／ETF
           0.1%）；口訣策略費用為 0（其規則本就如此）。DMAC
           用 21 檔標的池，口訣策略交易 21 檔，其餘帳戶交易
-          0050；週期望值（方法六）與 HHT（方法七）預測的對象是加權指數、布林帶均值回歸以
+          0050；週期望值（方法 6）與 HHT（方法 7）預測的對象是加權指數、布林帶均值回歸以
           0050 為指數代理，故都只交易
           0050。
           {!mantraInComparison &&
-            "口訣策略目前仍以 2026-11-26 的舊開局獨立展示、不列入排名；2026-12-10 重新開局後自動加入本表，舊帳本轉為封存紀錄。"}
+            "口訣策略目前獨立展示，確認重新開局後加入比較，舊帳本轉為封存紀錄。"}
           下表依各帳自開局報酬率排名，點任一列看該帳本明細。
         </p>
         {sim.isLoading ? (
@@ -589,7 +665,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         <h2>口訣策略</h2>
         {mantraInComparison ? (
           <p className="sub" style={{ marginBottom: 0 }}>
-            這本帳已於 <b>2026-12-10</b> 以現金 NT$1,000,000、零持股<b>重新開局</b>，與其他七本帳同一起跑點，列入上方策略比較排名。交易規則維持原樣：整張買賣、不買零股、當日買進當日不可賣、費用
+            這本帳已於 <b>{mantra?.startDate}</b> 以現金 NT$1,000,000、零持股<b>重新開局</b>，列入上方策略比較排名。交易規則維持原樣：整張買賣、不買零股、當日買進當日不可賣、費用
             0、任選最多 5 檔、換股須全賣；16
             檔核心改為<b>建立部位後</b>每檔至少保留 1 張（賣出只賣超出 1 張的部分）。
             {mantra && (
@@ -606,8 +682,8 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         ) : (
           <p className="sub" style={{ marginBottom: 0 }}>
             這本帳的題目不同：<b>「照口訣操作我的持有會怎樣」</b>。它照持有的形狀開局（2026-11-26：16
-            檔各 1 張＋現金 NT$1,000,000、開局總值
-            NT${mantra ? fmtInt(mantra.openingTotal) : "—"}）、費用為 0、核心各至少保留 1
+            檔各 1 張＋現金 NT$1,000,000
+            {mantra && mantra.openingTotal > 0 && `、開局總值 NT$${fmtInt(mantra.openingTotal)}`}）、費用為 0、核心各至少保留 1
             張，開局與規則都和策略比較區不同，所以<b>獨立展示、不參與策略比較排名</b>。
             {mantra && (
               <>
@@ -625,11 +701,25 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               </>
             )}
             <b>
-              2026-12-10
-              起，本帳改以現金 NT$1,000,000、零持股重新開局並加入策略比較排名；目前這本帳屆時封存，開局與歷史交易紀錄保留不刪。
+              確認重新開局後，新帳以現金 NT$1,000,000、零持股加入策略比較。舊帳與歷史交易會一併封存。
             </b>
           </p>
         )}
+        {mantra?.generation != null && (
+          <button
+            className="refresh-btn"
+            type="button"
+            disabled={restartMut.isPending}
+            onClick={() => {
+              if (window.confirm("要重新開局嗎？舊口訣帳戶與歷史交易將封存，新帳以現金 NT$1,000,000、零持股開始。")) {
+                restartMut.mutate(mantra.generation!);
+              }
+            }}
+          >
+            {restartMut.isPending ? "封存舊帳中…" : "重新開局"}
+          </button>
+        )}
+        {(mantra?.generation ?? 1) > 2 && <SimArchives accountKey="mantra" olderOnly />}
       </section>
 
       {mantra && (

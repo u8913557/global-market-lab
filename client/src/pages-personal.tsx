@@ -50,10 +50,10 @@ type Ledger = ApiResponse<typeof api, "getLedger">;
 type Quote = Ledger["quotes"][number];
 type RealTrade = ApiResponse<typeof api, "getRealTrades">["trades"][number];
 
-// 方法六・個股週期望值 (per-stock weekly expectation): one shared
+// 方法 6・個股週期望值 (per-stock weekly expectation): one shared
 // query per code set, cached by the sorted codes. The server
 // computes each stock's own weekly expectation from its close
-// history (same rule as the index-level 方法六）; the page only
+// history (same rule as the index-level 方法 6）; the page only
 // renders it. A missing entry (not loaded yet, or the code was not
 // requested) renders as —; a window with too few weekly changes
 // renders as 資料不足 inside the cell.
@@ -719,7 +719,7 @@ export function HoldingsPage({
       : null;
   const account2TotalShares = account2Holdings.reduce((s, h) => s + h.shares, 0);
 
-  // 方法六・個股週期望值：兩帳戶持股各用自己的收盤價歷史算下週
+  // 方法 6・個股週期望值：兩帳戶持股各用自己的收盤價歷史算下週
   // 方向（3個月／6個月窗口，±0.3% 持平帶；即時試算）。同一檔在
   // 兩帳戶方向相同（只看股價歷史），但兩表各顯示各的。
   const weeklyCodes = useMemo(() => {
@@ -830,7 +830,7 @@ export function HoldingsPage({
           <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
         </h2>
         <p className="sub">
-          下週預測為方法六週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
+          下週預測為方法 6週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
         </p>
         <h3 style={{ marginTop: 12 }}>
           帳號一・{holdings.length} 檔
@@ -1153,12 +1153,12 @@ export function WatchlistPage({
     };
   });
 
-  // 方法六・個股週期望值：32 檔觀察股各用自己的收盤價歷史
+  // 方法 6・個股週期望值：32 檔觀察股各用自己的收盤價歷史
   // 算下週方向（3個月／6個月窗口，±0.3% 持平帶；即時試算）。
   const weeklyCodes = useMemo(() => WATCHLIST.map((w) => w.code), []);
   const weekly = useStockWeekly(weeklyCodes);
 
-  // 方法六・個股週期望值（美股）：11 檔各用自己的 Yahoo Finance
+  // 方法 6・個股週期望值（美股）：11 檔各用自己的 Yahoo Finance
   // 日線（美元計價）算下週方向，跟台股同一套邏輯。
   const usWeeklyCodes = useMemo(() => US_WATCHLIST.map((w) => w.code), []);
   const usWeekly = useStockWeekly(usWeeklyCodes);
@@ -1228,7 +1228,7 @@ export function WatchlistPage({
             <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
           </h2>
           <p className="sub">
-            研究清單・最新價與漲跌幅隨即時行情更新・點股票前往專注頁・下週預測為方法六週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
+            研究清單・最新價與漲跌幅隨即時行情更新・點股票前往專注頁・下週預測為方法 6週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
           </p>
           <div
             className="seg segwrap compact"
@@ -1328,7 +1328,7 @@ export function WatchlistPage({
             <InfoTip text="11 檔美股觀察股（2026-12-08 加入）：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。僅供觀察報價，不進模擬交易、口訣組合與專注頁；台股 32 檔觀察名單與 21 檔可交易範圍不變。頁面開啟時每 15 分鐘自動更新。" />
           </h2>
           <p className="sub">
-            美股 11 檔・最新價為美元・資料日期與狀態依美東時間標示・下週預測為方法六週期望值（各股自己的 Yahoo 日線，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
+            美股 11 檔・最新價為美元・資料日期與狀態依美東時間標示・下週預測為方法 6週期望值（各股自己的 Yahoo 日線，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
           </p>
           {usLoading ? (
             <p style={{ fontSize: 14 }}>美股報價載入中…</p>
