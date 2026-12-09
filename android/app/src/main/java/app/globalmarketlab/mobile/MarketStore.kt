@@ -166,8 +166,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
                 }
             }
         }
-        if (oldVersion < 9) {
-            db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
+        if (oldVersion <= 9) {
+            // The earlier local simulation APK also used v9, without this table.
+            db.execSQL("CREATE TABLE IF NOT EXISTS stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
         }
         if (oldVersion < 11) createSimTables(db)
         if (oldVersion < 12) createMethodParamTables(db)
