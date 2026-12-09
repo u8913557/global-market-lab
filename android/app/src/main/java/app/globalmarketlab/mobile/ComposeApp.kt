@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -61,24 +63,37 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
                 modifier = Modifier.padding(20.dp, 4.dp, 20.dp, 4.dp),
             )
         }
-        Box(Modifier.weight(1f)) {
-            key(page, state.tick) {
-                when (page) {
-                    Page.TODAY -> TodayPage(activity)
-                    Page.HOLDINGS -> HoldingsPage(activity)
-                    Page.WATCH -> WatchlistPage(activity)
-                    Page.FOCUS -> FocusPage(activity)
-                    Page.RANK -> RankingPage(activity)
-                    Page.CALENDAR -> CalendarPage(activity)
-                    Page.SECTORS -> SectorsPage(activity)
-                    Page.SCORES -> ScoresPage(activity)
-                    Page.DIVIDENDS -> DividendsPage(activity)
-                    Page.REPORT -> ReportsPage(activity)
-                    Page.BACKTEST -> BacktestPage(activity)
-                    Page.PAPER -> SimPage(activity)
-                    Page.SYNC -> SyncPage(activity)
-                    Page.BACKUP -> BackupPage(activity)
-                    Page.SETTINGS -> SettingsPage(activity)
+        // 大螢幕自適應：內容區限寬 840.dp 置中；手機寬度不足 840.dp 時維持滿寬。
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth()
+                    .widthIn(max = 840.dp),
+            ) {
+                key(page, state.tick) {
+                    when (page) {
+                        Page.TODAY -> TodayPage(activity)
+                        Page.HOLDINGS -> HoldingsPage(activity)
+                        Page.WATCH -> WatchlistPage(activity)
+                        Page.FOCUS -> FocusPage(activity)
+                        Page.RANK -> RankingPage(activity)
+                        Page.CALENDAR -> CalendarPage(activity)
+                        Page.SECTORS -> SectorsPage(activity)
+                        Page.SCORES -> ScoresPage(activity)
+                        Page.DIVIDENDS -> DividendsPage(activity)
+                        Page.REPORT -> ReportsPage(activity)
+                        Page.BACKTEST -> BacktestPage(activity)
+                        Page.PAPER -> SimPage(activity)
+                        Page.SYNC -> SyncPage(activity)
+                        Page.BACKUP -> BackupPage(activity)
+                        Page.SETTINGS -> SettingsPage(activity)
+                    }
                 }
             }
         }
