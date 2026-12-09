@@ -487,6 +487,25 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 下載美股日線（Yahoo Finance chart API，1 年）。回傳一句狀態訊息。 */
+    private fun downloadUsBars(): String {
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val futures = StockHistory.US_WATCH.map { (symbol, _) ->
+                pool.submit(Callable { StockHistory.loadUs(store, symbol) })
+            }
+            var done = 0
+            var failed = 0
+            for (future in futures) {
+                val stored = runCatching { future.get() }.getOrNull()
+                if (stored != null && stored > 0) done++ else failed++
+            }
+            return "已下載 $done 檔美股日線" + if (failed > 0) "（$failed 檔失敗）" else "。"
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     private fun holdings() {
         heading("我的持有總覽")
         action("更新收盤行情") { refreshHoldingQuotes(force = true) }
@@ -603,19 +622,42 @@ class MainActivity : Activity() {
                 downloadStockBars(store.watchlist().map { it.code })
             }
         }
+        action("下載美股週預測日線") {
+            runTask("正在下載美股日線…") {
+                downloadUsBars()
+            }
+        }
         val watched = store.watchlist()
         if (watched.isEmpty()) {
             card("尚無觀察股") { addView(label("下載行情後，可用上市及上櫃股票代號或名稱搜尋。", 15, muted)) }
-            return
+        } else {
+            card("觀察股 · ${watched.size} 檔") {
+                watched.forEach { symbol ->
+                    val quote = store.quote(symbol.code)
+                    val weekly = weeklyCallText(symbol.code)
+                    val detail = quote?.let { "${it.market.label} · ${it.date}" }
+                    val fullDetail = if (weekly == null) detail else if (detail == null) weekly else "$detail\n$weekly"
+                    stockRow(this, symbol, quote?.let { fmt(it.close) } ?: "—", quote?.changePct?.let(::pct),
+                        trendColor(quote?.changePct), fullDetail)
+                }
+            }
         }
-        card("觀察股 · ${watched.size} 檔") {
-            watched.forEach { symbol ->
-                val quote = store.quote(symbol.code)
-                val weekly = weeklyCallText(symbol.code)
-                val detail = quote?.let { "${it.market.label} · ${it.date}" }
-                val fullDetail = if (weekly == null) detail else if (detail == null) weekly else "$detail\n$weekly"
-                stockRow(this, symbol, quote?.let { fmt(it.close) } ?: "—", quote?.changePct?.let(::pct),
-                    trendColor(quote?.changePct), fullDetail)
+        card("美股觀察 · ${StockHistory.US_WATCH.size} 檔") {
+            addView(label("美股報價與週預測來自 Yahoo Finance（美元計價）。", 13, muted))
+            StockHistory.US_WATCH.forEach { (symbol, name) ->
+                val bars = store.stockBars(symbol)
+                val last = bars.lastOrNull()
+                val prev = bars.getOrNull(bars.size - 2)
+                val changePct = if (last != null && prev != null && prev.close > 0)
+                    (last.close / prev.close - 1) * 100 else null
+                val weekly = weeklyCallText(symbol)
+                val detail = when {
+                    last == null -> "尚未下載日線，請先下載美股週預測日線"
+                    weekly == null -> "${last.date} · 美元"
+                    else -> "${last.date} · 美元\n$weekly"
+                }
+                stockRow(this, WatchSymbol(symbol, name), last?.let { fmt(it.close) } ?: "—",
+                    changePct?.let(::pct), trendColor(changePct), detail)
             }
         }
     }

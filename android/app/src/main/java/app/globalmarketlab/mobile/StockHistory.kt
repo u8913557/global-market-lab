@@ -1,7 +1,9 @@
 package app.globalmarketlab.mobile
 
 import org.json.JSONObject
+import java.time.Instant
 import java.time.YearMonth
+import java.time.ZoneId
 
 /** Per-stock daily closes for the 方法六個股週預測.
  *
@@ -13,6 +15,45 @@ import java.time.YearMonth
  *  the current month and fills any gaps. */
 internal object StockHistory {
     private const val MONTHS_BACK = 7
+
+    /** 美股觀察 11 檔（與自架版 US_WATCH_STOCKS 相同）。 */
+    val US_WATCH: List<Pair<String, String>> = listOf(
+        "NVDA" to "NVIDIA 輝達",
+        "GOOGL" to "Alphabet（Google）",
+        "QCOM" to "高通 Qualcomm",
+        "MSFT" to "微軟 Microsoft",
+        "AAPL" to "蘋果 Apple",
+        "AMZN" to "亞馬遜 Amazon",
+        "META" to "Meta",
+        "TSLA" to "特斯拉 Tesla",
+        "AMD" to "超微 AMD",
+        "AVGO" to "博通 Broadcom",
+        "TSM" to "台積電 ADR",
+    )
+
+    /** Download the last year of daily closes for a US [symbol] from Yahoo
+     *  Finance (chart API, 1y range — about 250 sessions, enough for the
+     *  120-session weekly window). Returns how many daily closes were
+     *  stored; 0 when the fetch or the payload is unusable. */
+    fun loadUs(store: MarketStore, symbol: String): Int {
+        val payload = runCatching {
+            JSONObject(MarketSync.readPublicJson(
+                "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?range=1y&interval=1d",
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"))
+        }.getOrNull() ?: return 0
+        val result = payload.optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0) ?: return 0
+        val stamps = result.optJSONArray("timestamp") ?: return 0
+        val closes = result.optJSONObject("indicators")?.optJSONArray("quote")
+            ?.optJSONObject(0)?.optJSONArray("close") ?: return 0
+        val zone = ZoneId.of("America/New_York")
+        val bars = (0 until stamps.length()).mapNotNull { index ->
+            val ts = stamps.optLong(index, 0L)
+            val close = closes.optDouble(index, Double.NaN)
+            if (ts <= 0 || !close.isFinite() || close <= 0) return@mapNotNull null
+            Instant.ofEpochSecond(ts).atZone(zone).toLocalDate() to close
+        }
+        return store.putStockBars(symbol, bars)
+    }
 
     /** Download the last [MONTHS_BACK] months of closes for a listed [code].
      *  Returns how many daily closes were stored. Months that fail to download
