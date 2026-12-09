@@ -1,6 +1,8 @@
 package app.globalmarketlab.mobile
 
 import android.content.Context
+import org.json.JSONObject
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.YearMonth
@@ -46,6 +48,7 @@ internal object SimCheckpointRunner {
         val checkpoint = currentCheckpoint(taipeiNow())
             ?: return "今日第一個檢查點 09:05 尚未到，請稍後再執行。"
         store.ensureSimAccounts(today)
+        store.ensureMantraAccount()
         if (store.simCheckpointDone(today, checkpoint)) {
             return "今日 ${checkpoint.label} 檢查點已執行過，不重複執行。"
         }
@@ -81,7 +84,23 @@ internal object SimCheckpointRunner {
         )
         val states = store.simAccounts().associateBy { it.key }
         val result = SimAccounts.runSimCheckpoint(input, states, store.simParams())
+        // 口訣帳戶（同一檢查點、同一批日線；MIS 逐檔盤中行情，取不到時以 quotes 表備援）。
+        // 開局日之前只回傳預告，不交易、不寫入。
+        val mantraState = store.mantraAccount() ?: MantraAccount.newAccount()
+        val mantraResult = MantraAccount.runMantraCheckpoint(
+            MantraAccount.MantraCheckpointInput(
+                date = today,
+                checkpoint = checkpoint,
+                sessions = mantraSessions(store, today, prices),
+                stockCloses = input.stockCloses,
+            ),
+            mantraState,
+        )
         store.saveSimCheckpoint(result, prices)
+        if (!mantraResult.preview) {
+            store.saveMantraCheckpoint(
+                mantraResult.result.state, mantraResult.result.trades, today, checkpoint, prices)
+        }
         val tradeCount = result.results.sumOf { it.trades.size }
         val traded = result.results.filter { it.trades.isNotEmpty() }
             .joinToString("、") { "${it.key.label} ${it.trades.size} 筆" }
@@ -89,8 +108,62 @@ internal object SimCheckpointRunner {
             append("已執行 $today ${checkpoint.label} 檢查點")
             append("（0050 報價 ${indexQuote.close}，基準 ${indexQuote.date}）：共 $tradeCount 筆交易")
             if (traded.isNotEmpty()) append("（$traded）")
+            if (mantraResult.preview) append("；口訣帳戶 2026-12-10 開局，今日為預告。")
+            else if (mantraResult.result.trades.isNotEmpty()) append("；口訣策略 ${mantraResult.result.trades.size} 筆")
             if (warnings.isNotEmpty()) append("；提醒：${warnings.joinToString("、")}。")
         }
+    }
+
+    /**
+     * 口訣檢查點的逐檔盤中行情：MIS getStockInfo 逐檔（昨收 y／開盤 o／
+     * 最高 h／最低 l／現價 z）；MIS 取不到或非當日資料時，以 quotes 表
+     * 備援（昨收取最近一日收盤、現價取最新收盤價、開高低為 null）。
+     */
+    private fun mantraSessions(
+        store: MarketStore, today: LocalDate, prices: Map<String, Double>,
+    ): Map<String, MantraAccount.MantraSession> {
+        val mis = runCatching { fetchMisSessions(today) }.getOrNull().orEmpty()
+        return SimAccounts.TRADABLE_UNIVERSE.mapNotNull { code ->
+            val session = mis[code] ?: fallbackSession(store, today, code, prices[code])
+                ?: return@mapNotNull null
+            code to session
+        }.toMap()
+    }
+
+    private fun fetchMisSessions(today: LocalDate): Map<String, MantraAccount.MantraSession> {
+        // 上櫃債券 ETF（00687B／00679B／00937B）走 otc_ 通道，其餘走 tse_ 通道。
+        val channels = SimAccounts.TRADABLE_UNIVERSE.joinToString("%7C") { code ->
+            val market = if (code in setOf("00687B", "00679B", "00937B")) "otc" else "tse"
+            "${market}_${code.lowercase()}.tw"
+        }
+        val payload = JSONObject(MarketSync.readPublicJson(
+            "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=$channels&json=1&delay=0",
+            "GlobalMarketLab-Android/0.2.7"))
+        val rows = payload.getJSONArray("msgArray")
+        return (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val code = row.optString("c").uppercase()
+            if (code !in SimAccounts.TRADABLE_UNIVERSE) return@mapNotNull null
+            val date = MarketSync.marketDate(row.optString("d")) ?: return@mapNotNull null
+            if (date != today) return@mapNotNull null
+            val prevClose = MarketSync.number(row.optString("y"))?.takeIf { it > 0 } ?: return@mapNotNull null
+            val price = MarketSync.number(row.optString("z"))?.takeIf { it > 0 } ?: return@mapNotNull null
+            code to MantraAccount.MantraSession(
+                prevClose = prevClose,
+                open = MarketSync.number(row.optString("o"))?.takeIf { it > 0 },
+                high = MarketSync.number(row.optString("h"))?.takeIf { it > 0 },
+                low = MarketSync.number(row.optString("l"))?.takeIf { it > 0 },
+                price = price,
+            )
+        }.toMap()
+    }
+
+    private fun fallbackSession(
+        store: MarketStore, today: LocalDate, code: String, price: Double?,
+    ): MantraAccount.MantraSession? {
+        val prevClose = store.stockBars(code).lastOrNull { it.date < today }?.close ?: return null
+        val close = price ?: return null
+        return MantraAccount.MantraSession(prevClose, null, null, null, close)
     }
 
     /**

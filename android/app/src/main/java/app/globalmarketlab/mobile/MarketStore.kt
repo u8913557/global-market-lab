@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 12) {
+    SQLiteOpenHelper(context, name, null, 13) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -26,6 +26,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createTradeTables(db)
         createSimTables(db)
         createMethodParamTables(db)
+        createMantraStateTable(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
         db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
@@ -155,6 +156,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
         if (oldVersion < 11) createSimTables(db)
         if (oldVersion < 12) createMethodParamTables(db)
+        if (oldVersion < 13) createMantraStateTable(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -597,13 +599,19 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
     }
 
+    /** 口訣帳戶的跨日待買清單（口訣 02 次日買訊；與 sim_accounts 分開存，key 為 "mantra"）。 */
+    private fun createMantraStateTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE mantra_state (key TEXT PRIMARY KEY, pending_buy TEXT NOT NULL DEFAULT '', pending_buy_date TEXT)")
+    }
+
     /** 七本帳戶的現況（現金、部位、今日已買進、交易筆數、最後檢查點日期）。 */
     fun simAccounts(): List<SimAccounts.SimAccountState> {
         val db = readableDatabase
         val rows = db.rawQuery("SELECT key,cash,start_day,last_day FROM sim_accounts ORDER BY key", null).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
-                    val key = SimAccounts.SimAccountKey.entries.first { it.key == cursor.getString(0) }
+                    // 口訣帳戶（key "mantra"）不在 SimAccountKey 列舉內，跳過（由 mantraAccount() 讀取）。
+                    val key = SimAccounts.SimAccountKey.entries.firstOrNull { it.key == cursor.getString(0) } ?: continue
                     val lastDay = if (cursor.isNull(3)) LocalDate.parse(cursor.getString(2))
                     else LocalDate.parse(cursor.getString(3))
                     add(Triple(key, cursor.getDouble(1), lastDay))
@@ -662,12 +670,137 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             }
         }
 
-    /** 該日期＋檢查點是否已執行過（七本帳戶在同一交易內一起寫入，只需看任一本的標記）。 */
-    fun simCheckpointDone(day: LocalDate, checkpoint: SimAccounts.SimCheckpoint): Boolean =
-        readableDatabase.rawQuery(
+    /** 該日期＋檢查點是否已執行過：已開局帳戶（start_day <= 該日）皆有該檢查點標記才算完成。 */
+    fun simCheckpointDone(day: LocalDate, checkpoint: SimAccounts.SimCheckpoint): Boolean {
+        val db = readableDatabase
+        val expected = db.rawQuery(
+            "SELECT COUNT(*) FROM sim_accounts WHERE start_day<=?",
+            arrayOf(day.toString()),
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        if (expected == 0) return false
+        return db.rawQuery(
             "SELECT COUNT(*) FROM sim_accounts WHERE last_day=? AND last_checkpoint=?",
             arrayOf(day.toString(), checkpoint.name),
-        ).use { it.moveToFirst() && it.getInt(0) >= SimAccounts.SimAccountKey.entries.size }
+        ).use { it.moveToFirst() && it.getInt(0) >= expected }
+    }
+
+    // ------------------------------------------------------------------
+    // 口訣帳戶 era 2（key "mantra"，與七本帳戶共用 sim_accounts /
+    // sim_positions / sim_trades / sim_snapshots；待買清單另存 mantra_state）
+    // ------------------------------------------------------------------
+    /** 口訣帳戶第一次開啟時自動開局：現金與七本帳戶相同起跑點、零持股，開局日 2026-12-10。已開局時不動。 */
+    fun ensureMantraAccount() = transaction { db ->
+        db.execSQL("INSERT OR IGNORE INTO sim_accounts(key,cash,start_day) VALUES (?,?,?)",
+            arrayOf(MantraAccount.KEY, SimAccounts.STARTING_CASH, MantraAccount.START_DATE.toString()))
+    }
+
+    /** 口訣帳戶現況（現金、部位、今日已買進、交易筆數、待買清單）；尚未開局回傳 null。 */
+    fun mantraAccount(): MantraAccount.MantraAccountState? {
+        val db = readableDatabase
+        val row = db.rawQuery(
+            "SELECT cash,start_day,last_day FROM sim_accounts WHERE key=?",
+            arrayOf(MantraAccount.KEY),
+        ).use {
+            if (!it.moveToFirst()) return null
+            Triple(it.getDouble(0), it.getString(1), if (it.isNull(2)) it.getString(1) else it.getString(2))
+        }
+        val (cash, _, lastDayText) = row
+        val lastDay = LocalDate.parse(lastDayText)
+        val positions = db.rawQuery(
+            "SELECT code,shares,avg_cost FROM sim_positions WHERE account_key=?",
+            arrayOf(MantraAccount.KEY),
+        ).use { cursor ->
+            buildMap {
+                while (cursor.moveToNext()) put(cursor.getString(0),
+                    SimAccounts.SimPosition(cursor.getString(0), cursor.getLong(1), cursor.getDouble(2)))
+            }
+        }
+        val tradeCount = db.rawQuery(
+            "SELECT COUNT(*) FROM sim_trades WHERE account_key=?", arrayOf(MantraAccount.KEY),
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val today = taipeiToday()
+        val boughtToday = if (lastDay == today) {
+            db.rawQuery(
+                """SELECT code,SUM(shares) FROM sim_trades
+                    WHERE account_key=? AND day=? AND side='BUY' GROUP BY code""",
+                arrayOf(MantraAccount.KEY, today.toString()),
+            ).use { cursor ->
+                buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
+            }
+        } else emptyMap()
+        val (pendingBuy, pendingBuyDate) = db.rawQuery(
+            "SELECT pending_buy,pending_buy_date FROM mantra_state WHERE key=?",
+            arrayOf(MantraAccount.KEY),
+        ).use {
+            if (!it.moveToFirst()) emptySet<String>() to null
+            else MantraAccount.decodePendingBuy(it.getString(0)) to
+                if (it.isNull(1)) null else LocalDate.parse(it.getString(1))
+        }
+        return MantraAccount.MantraAccountState(
+            cash = cash, positions = positions, boughtToday = boughtToday,
+            tradeCount = tradeCount, lastDate = lastDay,
+            openingTotal = SimAccounts.STARTING_CASH,
+            pendingBuy = pendingBuy, pendingBuyDate = pendingBuyDate,
+        )
+    }
+
+    /** 口訣帳戶最近的交易紀錄（依日期、序號倒序）。 */
+    fun mantraTrades(limit: Int = 20): List<MantraAccount.MantraTrade> =
+        readableDatabase.rawQuery(
+            """SELECT day,checkpoint,code,side,shares,price,cash_after,realized_pnl,signal
+                FROM sim_trades WHERE account_key=? ORDER BY day DESC,id DESC LIMIT ?""",
+            arrayOf(MantraAccount.KEY, limit.toString()),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val shares = cursor.getLong(4)
+                    val price = cursor.getDouble(5)
+                    val signal = cursor.getString(8)
+                    add(MantraAccount.MantraTrade(
+                        LocalDate.parse(cursor.getString(0)),
+                        SimAccounts.SimCheckpoint.valueOf(cursor.getString(1)),
+                        cursor.getString(2),
+                        if (cursor.getString(3) == "BUY") SimAccounts.SimSide.BUY else SimAccounts.SimSide.SELL,
+                        shares, price, SimAccounts.round2(shares * price),
+                        cursor.getDouble(6),
+                        if (cursor.isNull(7)) null else cursor.getDouble(7),
+                        signal,
+                        signal.substringBefore("：").takeIf { it.length == 2 && it.all { c -> c.isDigit() } } ?: "",
+                    ))
+                }
+            }
+        }
+
+    /** 寫入口訣帳戶一個檢查點的結果：現金、部位、交易、總值快照、待買清單（費稅皆為 0）。 */
+    fun saveMantraCheckpoint(
+        state: MantraAccount.MantraAccountState,
+        trades: List<MantraAccount.MantraTrade>,
+        date: LocalDate,
+        checkpoint: SimAccounts.SimCheckpoint,
+        prices: Map<String, Double>,
+    ) = transaction { db ->
+        db.execSQL("UPDATE sim_accounts SET cash=?,last_day=?,last_checkpoint=? WHERE key=?",
+            arrayOf(state.cash, date.toString(), checkpoint.name, MantraAccount.KEY))
+        db.delete("sim_positions", "account_key=?", arrayOf(MantraAccount.KEY))
+        for (pos in state.positions.values) {
+            db.execSQL("INSERT INTO sim_positions VALUES (?,?,?,?)",
+                arrayOf(MantraAccount.KEY, pos.code, pos.shares, pos.avgCost))
+        }
+        for (trade in trades) {
+            db.execSQL(
+                """INSERT INTO sim_trades(day,checkpoint,account_key,code,side,shares,price,
+                    commission,tax,cash_after,realized_pnl,signal) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                arrayOf(trade.date.toString(), trade.checkpoint.name, MantraAccount.KEY,
+                    trade.code, trade.side.name, trade.shares, trade.price, 0.0, 0.0,
+                    trade.cashAfter, trade.realizedPnl, trade.signal),
+            )
+        }
+        db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?)",
+            arrayOf(MantraAccount.KEY, date.toString(), state.totalValue(prices)))
+        db.execSQL("INSERT OR REPLACE INTO mantra_state VALUES (?,?,?)",
+            arrayOf(MantraAccount.KEY, MantraAccount.encodePendingBuy(state),
+                state.pendingBuyDate?.toString()))
+    }
 
     /** 最近一次執行的檢查點（日期、時段、該檢查點的交易筆數）；尚未執行回傳 null。 */
     fun simLastCheckpoint(): Triple<LocalDate, SimAccounts.SimCheckpoint, Int>? {

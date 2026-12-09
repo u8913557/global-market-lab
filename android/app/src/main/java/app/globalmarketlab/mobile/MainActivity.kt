@@ -1624,17 +1624,25 @@ class MainActivity : Activity() {
     private fun simComparison() {
         val today = taipeiToday()
         store.ensureSimAccounts(today)
+        store.ensureMantraAccount()
         val states = store.simAccounts()
         val prices = SimAccounts.TRADABLE_UNIVERSE.mapNotNull { code ->
             store.quote(code)?.let { code to it.close }
         }.toMap()
         val ranked = SimAccounts.rankAccounts(states, prices)
+        val mantraRow = store.mantraAccount()?.let { MantraAccount.rankRow(it, prices, today) }
+        val merged = MantraAccount.mergeRanking(ranked, mantraRow)
         val last = store.simLastCheckpoint()
-        card("策略比較（七本模擬帳戶）") {
-            addView(label("各 NT$1,000,000 開局 · 同一批 09:05／12:10／13:20 檢查點 · 同一套真實成本（手續費 0.1425%×0.6 折、低消 NT$20，賣出稅 ETF 0.1%／股票 0.3%）", 14, muted))
+        card("策略比較（八本模擬帳戶）") {
+            addView(label("各 NT$1,000,000 開局 · 同一批 09:05／12:10／13:20 檢查點 · 口訣帳戶 2026-12-10 開局、費稅 0；其餘七本同一套真實成本（手續費 0.1425%×0.6 折、低消 NT$20，賣出稅 ETF 0.1%／股票 0.3%）", 14, muted))
             addView(label(last?.let { "上次檢查點：${it.first} ${it.second.label} · ${it.third} 筆交易" }
                 ?: "尚未執行檢查點", 14, muted))
             addView(label("依開局報酬率排序；點一本帳戶展開明細與參數。", 14, muted))
+        }
+        if (!MantraAccount.isLive(today)) {
+            card("口訣策略 · 預告") {
+                addView(label(MantraAccount.previewMessage(today), 15, muted))
+            }
         }
         val slot = SimCheckpointRunner.currentCheckpoint(taipeiNow())
         action(if (slot == null) "執行檢查點（09:05 後開放）" else "執行檢查點（${slot.label}）") {
@@ -1642,16 +1650,21 @@ class MainActivity : Activity() {
                 SimCheckpointRunner.run(applicationContext, store)
             }
         }
-        ranked.forEach { entry ->
-            val key = entry.key
-            val expanded = expandedSim == key.key
+        merged.forEach { row ->
+            val expanded = expandedSim == row.key
             body.addView(control(
-                "${key.label}　總值 ${fmt(entry.totalValue)}　${pct(entry.returnPct)}${if (expanded) " ▲" else " ▼"}",
+                "${row.label}　總值 ${fmt(row.totalValue)}　${pct(row.returnPct)}${if (expanded) " ▲" else " ▼"}",
             ) {
-                expandedSim = if (expanded) null else key.key
+                expandedSim = if (expanded) null else row.key
                 render()
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-            if (expanded) simAccountDetail(key, entry, prices)
+            if (expanded) {
+                if (row.key == MantraAccount.KEY) mantraAccountDetail(row, prices)
+                else {
+                    val key = SimAccounts.SimAccountKey.entries.first { it.key == row.key }
+                    simAccountDetail(key, ranked.first { it.key == key }, prices)
+                }
+            }
         }
     }
 
@@ -1681,6 +1694,37 @@ class MainActivity : Activity() {
             }
         }
         simParamPanel(key, store.simParams())
+    }
+
+    /** 口訣帳戶的展開明細：總值、部位、最近 10 筆交易、口訣 02 待買清單。 */
+    private fun mantraAccountDetail(
+        row: MantraAccount.RankedRow,
+        prices: Map<String, Double>,
+    ) {
+        val state = store.mantraAccount() ?: return
+        card("${MantraAccount.LABEL} · 明細") {
+            addView(label("總值 ${fmt(row.totalValue)} · 現金 ${fmt(row.cash)} · 部位市值 ${fmt(row.positionsValue)} · 報酬 ${pct(row.returnPct)}", 15))
+            if (state.positions.isEmpty()) addView(label("目前無持股。", 14, muted))
+            state.positions.values.forEach { pos ->
+                val price = prices[pos.code]
+                val value = (price ?: pos.avgCost) * pos.shares
+                addView(label("${pos.code}　${pos.shares} 股 @ 均價 ${fmt(pos.avgCost)}" +
+                    (price?.let { " · 現價 ${fmt(it)} · 市值 ${fmt(value)}" } ?: " · 尚無報價"), 15))
+            }
+            if (state.pendingBuy.isNotEmpty()) {
+                addView(label("口訣 02 待買（次一交易日執行）：${state.pendingBuy.sorted().joinToString("、")}", 15))
+            }
+            val trades = store.mantraTrades(10)
+            if (trades.isEmpty()) addView(label("尚無交易紀錄。", 14, muted))
+            trades.forEach { trade ->
+                addView(label("${trade.date} ${trade.checkpoint.label} · ${trade.side.label} ${trade.code} ${trade.shares} 股 @ ${fmt(trade.price)}" +
+                    (trade.realizedPnl?.let { " · 已實現 ${fmt(it)}" } ?: ""), 14))
+                addView(label(trade.signal, 13, muted))
+            }
+        }
+        card("${MantraAccount.LABEL} · 參數") {
+            addView(label("門檻依口訣原文固定：大漲／大跌 ±1%、橫盤 ±0.3%，無可調參數。成績頁方法二面板的門檻只影響口訣歷史回測，不影響本帳戶的即時判斷。", 14, muted))
+        }
     }
 
     /** 一本帳戶的參數面板：範圍驗證後存檔並寫入變更紀錄，只影響之後的檢查點。 */
