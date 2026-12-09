@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 16) {
+    SQLiteOpenHelper(context, name, null, 17) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -29,6 +29,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createMethodParamTables(db)
         createMethodParamProposalsTable(db)
         createBacktestMultiRunsTable(db)
+        createTargetPricesTable(db)
         createMantraStateTable(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
@@ -163,6 +164,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 14) createBoardsTables(db)
         if (oldVersion < 15) createMethodParamProposalsTable(db)
         if (oldVersion < 16) createBacktestMultiRunsTable(db)
+        if (oldVersion < 17) createTargetPricesTable(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -690,6 +692,46 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
 
     /** 清除全部多策略回測紀錄（舊 backtests 表不受影響）。回傳刪除筆數。 */
     fun clearBacktestMultiRuns(): Int = writableDatabase.delete("backtest_multi_runs", null, null)
+
+    /**
+     * 使用者自填的目標價（研究紀錄，非投資建議；只存於本機資料庫）：
+     * 每檔一列（code 為主鍵），沒填就沒有資料列；note 是可選的一句備註／理由。
+     * v17 新增，不動既有持股／觀察名單資料。
+     */
+    data class TargetPrice(val code: String, val price: Double, val note: String = "")
+
+    private fun createTargetPricesTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE target_prices (code TEXT PRIMARY KEY, price REAL NOT NULL, note TEXT NOT NULL DEFAULT '')")
+    }
+
+    /** 單一檔的目標價；未設定回傳 null。 */
+    fun targetPrice(code: String): TargetPrice? =
+        readableDatabase.rawQuery(
+            "SELECT price,note FROM target_prices WHERE code=?", arrayOf(code),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) TargetPrice(code, cursor.getDouble(0), cursor.getString(1)) else null
+        }
+
+    /** 全部目標價（以代號為 key）。 */
+    fun targetPrices(): Map<String, TargetPrice> =
+        readableDatabase.rawQuery("SELECT code,price,note FROM target_prices", null).use { cursor ->
+            buildMap {
+                while (cursor.moveToNext()) {
+                    put(cursor.getString(0), TargetPrice(cursor.getString(0), cursor.getDouble(1), cursor.getString(2)))
+                }
+            }
+        }
+
+    /** 儲存（或覆寫）一檔目標價。 */
+    fun saveTargetPrice(target: TargetPrice) {
+        writableDatabase.insertWithOnConflict("target_prices", null, ContentValues().apply {
+            put("code", target.code); put("price", target.price); put("note", target.note)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    /** 清除一檔目標價；回傳是否真的刪到資料列。 */
+    fun clearTargetPrice(code: String): Boolean =
+        writableDatabase.delete("target_prices", "code=?", arrayOf(code)) > 0
 
     private fun readBacktestMultiRun(cursor: android.database.Cursor): BacktestMultiRun =
         BacktestMultiRun(

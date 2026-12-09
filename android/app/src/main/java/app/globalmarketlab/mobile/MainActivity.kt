@@ -567,6 +567,7 @@ class MainActivity : Activity() {
 
     private fun holdings() {
         heading("我的持有總覽")
+        body.addView(label("目標價為自行設定的研究紀錄，非投資建議。", 13, muted))
         action("更新收盤行情") { refreshHoldingQuotes(force = true) }
         action("下載個股週預測日線") {
             runTask("正在下載持股日線…") {
@@ -578,6 +579,7 @@ class MainActivity : Activity() {
         val dividendTotals = DividendSummary.summarize(store.dividends())
         if (dividendTotals.totalCount > 0) dividendSummaryCard(dividendTotals)
         val positions = store.holdings()
+        val targets = store.targetPrices()
         if (positions.isEmpty()) card("尚無持股") {
             addView(label("記錄買進交易後，持股會出現在這裡。", 15, muted))
         }
@@ -609,11 +611,15 @@ class MainActivity : Activity() {
                         "$position\n${quote.date} · 損益 ${signedWhole(stockGain)}"
                     }
                     val weekly = weeklyCallText(holding.code)
-                    val fullDetail = if (weekly == null) detail else "$detail\n$weekly"
+                    val fullDetail = listOfNotNull(detail, weekly, targetPriceLine(holding.code, quote?.close, targets))
+                        .joinToString("\n")
                     stockRow(this, WatchSymbol(holding.code, holding.name), quote?.let { fmt(it.close) } ?: "—",
                         quote?.changePct?.let(::pct), trendColor(quote?.changePct),
                         fullDetail,
-                        trailing = control("編輯") { editHolding(holding) },
+                        trailing = rowButtons(
+                            control("編輯") { editHolding(holding) },
+                            control("目標價") { editTargetPrice(WatchSymbol(holding.code, holding.name), quote?.close) },
+                        ),
                     )
                 }
             }
@@ -677,6 +683,7 @@ class MainActivity : Activity() {
 
     private fun watchlist() {
         heading("觀察名單")
+        body.addView(label("目標價為自行設定的研究紀錄，非投資建議。", 13, muted))
         action("搜尋並新增觀察股") { searchStock(addToWatch = true) }
         action("下載個股週預測日線") {
             runTask("正在下載觀察股日線…") {
@@ -689,6 +696,7 @@ class MainActivity : Activity() {
             }
         }
         val watched = store.watchlist()
+        val targets = store.targetPrices()
         if (watched.isEmpty()) {
             card("尚無觀察股") { addView(label("下載行情後，可用上市及上櫃股票代號或名稱搜尋。", 15, muted)) }
         } else {
@@ -697,9 +705,11 @@ class MainActivity : Activity() {
                     val quote = store.quote(symbol.code)
                     val weekly = weeklyCallText(symbol.code)
                     val detail = quote?.let { "${it.market.label} · ${it.date}" }
-                    val fullDetail = if (weekly == null) detail else if (detail == null) weekly else "$detail\n$weekly"
+                    val fullDetail = listOfNotNull(detail, weekly, targetPriceLine(symbol.code, quote?.close, targets))
+                        .joinToString("\n")
                     stockRow(this, symbol, quote?.let { fmt(it.close) } ?: "—", quote?.changePct?.let(::pct),
-                        trendColor(quote?.changePct), fullDetail)
+                        trendColor(quote?.changePct), fullDetail,
+                        trailing = control("目標價") { editTargetPrice(symbol, quote?.close) })
                 }
             }
         }
@@ -718,7 +728,9 @@ class MainActivity : Activity() {
                     else -> "${last.date} · 美元\n$weekly"
                 }
                 stockRow(this, WatchSymbol(symbol, name), last?.let { fmt(it.close) } ?: "—",
-                    changePct?.let(::pct), trendColor(changePct), detail)
+                    changePct?.let(::pct), trendColor(changePct),
+                    "$detail\n${targetPriceLine(symbol, last?.close, targets)}",
+                    trailing = control("目標價") { editTargetPrice(WatchSymbol(symbol, name), last?.close) })
             }
         }
     }
@@ -1127,6 +1139,53 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    /** 目標價顯示行：未設定顯示「未設定」；有現價時一併顯示與現價的差距百分比。 */
+    private fun targetPriceLine(code: String, close: Double?, targets: Map<String, MarketStore.TargetPrice>): String {
+        val target = targets[code] ?: return "目標價 未設定"
+        val gap = if (close != null && close > 0) "（${pct((target.price / close - 1) * 100)}）" else ""
+        val note = target.note.trim().takeIf { it.isNotEmpty() }?.let { "・$it" }.orEmpty()
+        return "目標價 ${fmt(target.price)}$gap$note"
+    }
+
+    /** 設定／清除一檔目標價：數字必填且須為正數，備註／理由可選填一句。 */
+    private fun editTargetPrice(symbol: WatchSymbol, close: Double?) {
+        val existing = store.targetPrice(symbol.code)
+        val fields = column().apply { setPadding(dp(20), 0, dp(20), 0) }
+        val decimal = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val price = field("目標價（元）", existing?.price?.toString().orEmpty(), decimal)
+        val note = field("備註／理由（可選）", existing?.note.orEmpty())
+        val hint = label("設定後會即時顯示目前價位與目標的差距。", 13, muted)
+        listOf(price, note, hint).forEach { fields.addView(it) }
+        val builder = AlertDialog.Builder(this).setTitle("設定目標價")
+            .setMessage("${symbol.code}  ${symbol.name}${close?.let { " · 現價 ${fmt(it)}" }.orEmpty()}\n目標價為自行設定的研究紀錄，非投資建議。")
+            .setView(fields).setNegativeButton("取消", null).setPositiveButton("儲存", null)
+        if (existing != null) {
+            builder.setNeutralButton("清除") { _, _ ->
+                confirm("清除 ${symbol.code} 的目標價？", "之後會顯示為「未設定」。") {
+                    store.clearTargetPrice(symbol.code); render()
+                }
+            }
+        }
+        val dialog = builder.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val value = price.text.toString().toDoubleOrNull()
+            when {
+                value == null || value <= 0 || value > 1_000_000 -> price.error = "請輸入有效目標價（大於 0）"
+                else -> {
+                    store.saveTargetPrice(MarketStore.TargetPrice(symbol.code, value, note.text.toString().trim().take(200)))
+                    dialog.dismiss()
+                    render()
+                }
+            }
+        }
+    }
+
+    /** 一列放兩個並排按鈕（例如持股列的「編輯」「目標價」）。 */
+    private fun rowButtons(vararg buttons: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        buttons.forEach { addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) }) }
     }
 
     /** 股息合計卡（DividendSummary.kt）：已入帳／待入帳合計與各帳戶小計。 */
