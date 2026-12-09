@@ -34,6 +34,9 @@ class AppState(val activity: MainActivity) {
     var confirm by mutableStateOf<ConfirmSpec?>(null)
         private set
 
+    /** 是否顯示股票搜尋對話框（頂欄「搜尋」按鈕）。 */
+    var showSearch by mutableStateOf(false)
+
     /** 內容區捲動狀態。 */
     val scrollState = ScrollState(0)
 

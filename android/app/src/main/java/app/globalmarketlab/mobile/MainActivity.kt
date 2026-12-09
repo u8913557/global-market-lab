@@ -2222,7 +2222,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private companion object {
+    internal companion object {
         const val CERTIFICATE_REQUEST = 19
         const val BACKUP_WRITE_REQUEST = 20
         const val BACKUP_READ_REQUEST = 21

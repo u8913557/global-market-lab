@@ -74,6 +74,9 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
                     Page.SECTORS -> SectorsPage(activity)
                     Page.DIVIDENDS -> DividendsPage(activity)
                     Page.REPORT -> ReportsPage(activity)
+                    Page.SYNC -> SyncPage(activity)
+                    Page.BACKUP -> BackupPage(activity)
+                    Page.SETTINGS -> SettingsPage(activity)
                     // 各頁遷移完成後，把對應分支換成該頁的 Compose 寫法。
                     else -> LegacyPageView(activity, page)
                 }
@@ -97,6 +100,9 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
                 TextButton(onClick = { state.dismissConfirm() }) { Text("取消") }
             },
         )
+    }
+    if (state.showSearch) {
+        SearchStockDialog(activity) { state.showSearch = false }
     }
 }
 
@@ -126,7 +132,7 @@ private fun AppHeader(activity: MainActivity, state: AppState) {
                 letterSpacing = 0.13.em,
             )
         }
-        OutlineButton("搜尋", onClick = { if (!busy) activity.searchStock() })
+        OutlineButton("搜尋", onClick = { if (!busy) state.showSearch = true })
         Spacer(Modifier.width(8.dp))
         Box {
             OutlineButton("更多", onClick = { if (!busy) menuExpanded = true })
