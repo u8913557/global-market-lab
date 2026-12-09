@@ -186,7 +186,8 @@ private fun SimComparisonSection(activity: MainActivity, today: java.time.LocalD
     val store = activity.store
     val busy = activity.busy
     val states = store.simAccounts()
-    val prices = SimAccounts.TRADABLE_UNIVERSE.mapNotNull { code ->
+    // 比較區報價：口訣帳戶可持有 32 檔，七本帳戶只持有 21 檔，取 32 檔的聯集才夠估值。
+    val prices = MantraAccount.UNIVERSE.mapNotNull { code ->
         store.quote(code)?.let { code to it.close }
     }.toMap()
     val ranked = SimAccounts.rankAccounts(states, prices)
@@ -196,7 +197,7 @@ private fun SimComparisonSection(activity: MainActivity, today: java.time.LocalD
 
     AppCard("策略比較（八本模擬帳戶）") {
         Text(
-            "各 NT$1,000,000 開局 · 同一批 09:05／12:10／13:20 檢查點 · 口訣帳戶 2026-12-10 開局、費稅 0；其餘七本同一套真實成本（手續費 0.1425%×0.6 折、低消 NT$20，賣出稅 ETF 0.1%／股票 0.3%）",
+            "各 NT$1,000,000 開局 · 同一批 09:05／12:10／13:20 檢查點 · 口訣帳戶 2026-12-10 開局、費稅 0；口訣任選最多 10 檔（自選池為觀察名單 32 檔）、換股須先全賣；其餘七本同一套真實成本（手續費 0.1425%×0.6 折、低消 NT$20，賣出稅 ETF 0.1%／股票 0.3%）",
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

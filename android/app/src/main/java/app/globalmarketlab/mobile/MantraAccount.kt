@@ -27,8 +27,8 @@ import kotlin.math.min
  *   整張買賣（1 張＝1,000 股）、不買零股、每次買訊只買 1 張（現金不
  *   夠買 1 張就不買）、費稅 0、當日買進當日不可賣；16 檔核心賣出時
  *   只賣超出 1 張的部分（建立部位後才適用——部位為 1 張時不賣），
- *   5 檔任選賣出時全數賣出可賣股數、賣光即空出換股名額（同時最多
- *   持有 5 檔任選）；同一檔同一檢查點最多一筆交易。
+ *   16 檔任選賣出時全數賣出可賣股數、賣光即空出換股名額（同時最多
+ *   持有 10 檔任選）；同一檔同一檢查點最多一筆交易。
  * - 訊號依八條口訣（見 [TEXTS]），大漲／大跌為相對昨日收盤 ±1%、
  *   小漲／小跌 ±0.3%～1%、橫盤 ±0.3% 內；檢查點與其他七本相同
  *   （09:05／12:10／13:20）。各檢查點的口訣分工與優先順序見 [decide]。
@@ -52,7 +52,7 @@ object MantraAccount {
     const val LOT_SHARES = 1000L
 
     /** 任選標的同時持有上限（檔數）；換股須先全賣一檔、空出名額。 */
-    const val MAX_PICK_SLOTS = 5
+    const val MAX_PICK_SLOTS = 10
 
     /** 大漲／大跌門檻：相對昨日收盤 ±1%。 */
     const val BIG_MOVE_PCT = 1.0
@@ -82,11 +82,15 @@ object MantraAccount {
         "00927", "00937B", "009800", "1101", "2884",
     )
 
-    /** 5 檔任選（與 Space 的 PICK_STOCKS 相同；只取代號）。 */
-    val PICK_5: List<String> = listOf("2330", "2454", "2317", "2382", "3231")
+    /** 16 檔任選（觀察名單 32 檔扣除 16 檔核心；與 Space 的 MANTRA_PICK_SYMBOLS 相同，只取代號，含 ETF 00713／00929；名單外代號不開放）。 */
+    val PICK_16: List<String> = listOf(
+        "2330", "2454", "2317", "2382", "3231",
+        "2303", "2603", "2881", "2412", "6669",
+        "3017", "2308", "3711", "2408", "00713", "00929",
+    )
 
-    /** 口訣帳戶可交易宇宙：16 檔核心＋5 檔任選（與七本帳戶的 21 檔宇宙同一組代號）。 */
-    val UNIVERSE: List<String> = CORE_16 + PICK_5
+    /** 口訣帳戶可交易宇宙：16 檔核心＋16 檔任選＝觀察名單 32 檔（七本帳戶的 21 檔宇宙不動）。 */
+    val UNIVERSE: List<String> = CORE_16 + PICK_16
 
     /** 該日期是否已到 era 2 開局日（已到才交易、才列入排名）。 */
     fun isLive(date: LocalDate): Boolean = !date.isBefore(START_DATE)
@@ -230,7 +234,7 @@ object MantraAccount {
     // 檢查點執行
     // ------------------------------------------------------------------
     /**
-     * 執行一個檢查點：依序評估 21 檔，各檔的評估失敗只影響該檔（訊號
+     * 執行一個檢查點：依序評估 32 檔，各檔的評估失敗只影響該檔（訊號
      * 寫入 signals，不中斷其他檔，與七本帳戶的 try/catch 相同）。
      * 開局日之前回傳預告（preview = true），現況原封不動、不交易。
      */
@@ -463,11 +467,11 @@ object MantraAccount {
          * 手續費為 0，均價＝（原成本＋本次金額）／總股數。
          */
         fun buy(code: String, price: Double, signal: String, mantra: String): MantraTrade? {
-            // 任選換股名額：未持有該任選、且已持有 5 檔任選時不買（與 Space
+            // 任選換股名額：未持有該任選、且已持有 10 檔任選時不買（與 Space
             // executeBuy 的 MAX_PICK_SLOTS 檢查相同；換股須先全賣一檔）。
-            if (code in PICK_5 && (positions[code]?.shares ?: 0L) <= 0L) {
+            if (code in PICK_16 && (positions[code]?.shares ?: 0L) <= 0L) {
                 val heldPicks = positions.count { (heldCode, pos) ->
-                    heldCode in PICK_5 && pos.shares > 0L
+                    heldCode in PICK_16 && pos.shares > 0L
                 }
                 if (heldPicks >= MAX_PICK_SLOTS) {
                     signals.add("$signal：任選名額已滿（最多同時持有 $MAX_PICK_SLOTS 檔），須先全賣一檔任選空出名額才能買進 $code。")
@@ -501,7 +505,7 @@ object MantraAccount {
         /**
          * 賣出可賣股數（與 Space executeSell 相同：先扣今日剛買進的股數，
          * 當日買進不可賣；16 檔核心只賣超出 1 張的部分——部位建立後每檔
-         * 最少保留 1 張；5 檔任選賣出全部可賣股數，賣光即空出換股名額）。
+         * 最少保留 1 張；16 檔任選賣出全部可賣股數，賣光即空出換股名額）。
          * 費稅為 0；已實現損益＝（賣價 − 均價）× 股數。
          */
         fun sell(code: String, price: Double, signal: String, mantra: String): MantraTrade? {
