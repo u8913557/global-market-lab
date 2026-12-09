@@ -15065,6 +15065,54 @@ async function yahooDailyCloses(
   return rows;
 }
 
+// US-listed symbols: Yahoo Finance daily closes with no exchange
+// suffix, 1y of sessions so the 120-session 方法六 window is
+// comfortably covered. Dates are America/New_York session dates,
+// the same convention as the US watchlist quotes. A symbol with no
+// series simply yields no rows — it must never abort the run.
+const yahooUsClosesCache = new Map<
+  string,
+  { at: number; rows: Array<{ date: string; close: number }> }
+>();
+
+async function yahooUsDailyCloses(
+  symbol: string,
+): Promise<Array<{ date: string; close: number }>> {
+  const cached = yahooUsClosesCache.get(symbol);
+  if (cached && Date.now() - cached.at < 30 * 60 * 1000) return cached.rows;
+  let rows: Array<{ date: string; close: number }> = [];
+  try {
+    const data = (await fetchJson(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1y&interval=1d`,
+      20000,
+    )) as {
+      chart?: {
+        result?: Array<{
+          timestamp?: number[];
+          indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+        }>;
+      };
+    };
+    const result = data.chart?.result?.[0];
+    const stamps = result?.timestamp ?? [];
+    const closes = result?.indicators?.quote?.[0]?.close ?? [];
+    const byDate = new Map<string, number>();
+    for (let i = 0; i < stamps.length; i++) {
+      const ts = stamps[i];
+      const close = closes[i];
+      if (ts == null || close == null || close <= 0) continue;
+      byDate.set(tzDateIso(ts, "America/New_York"), close);
+    }
+    rows = [...byDate.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([date, close]) => ({ date, close }));
+  } catch {
+    // no rows -> the caller renders 資料不足
+  }
+  yahooUsClosesCache.set(symbol, { at: Date.now(), rows });
+  return rows;
+}
+
 function smaOf(values: number[], period: number): number | null {
   if (values.length < period) return null;
   const slice = values.slice(-period);
@@ -16606,7 +16654,7 @@ export const Actions = {
 
   getStockWeeklyExpectations: defineAction({
     description:
-      "Returns 方法六・週期望值預測 for individual stocks: for each requested code, the mean weekly change of that stock's own close history over the method-6 trailing windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default, from the method-6 parameters) as the expected change for next week, with the up/down/flat call under the same ±0.3% flat band. Listed stocks use TWSE STOCK_DAY monthly reports (~7 months); the three OTC bond ETFs (00679B / 00687B / 00937B) use the shared 66-session full-market history, so their 120-session window is honestly null. Read-only trial — no locks, no grading, no writes. A window with too few weekly changes returns null (the page shows 資料不足）. Computed live and cached 30 minutes per latest session, parameter set and code set.",
+      "Returns 方法六・週期望值預測 for individual stocks: for each requested code, the mean weekly change of that stock's own close history over the method-6 trailing windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default, from the method-6 parameters) as the expected change for next week, with the up/down/flat call under the same ±0.3% flat band. Listed Taiwan stocks use TWSE STOCK_DAY monthly reports (~7 months); the three OTC bond ETFs (00679B / 00687B / 00937B) use the shared 66-session full-market history, so their 120-session window is honestly null; US-listed symbols (alphabetic codes, e.g. NVDA) use Yahoo Finance 1y daily bars in USD. Read-only trial — no locks, no grading, no writes. A window with too few weekly changes returns null (the page shows 資料不足）. Computed live and cached 30 minutes per latest session, parameter set and code set.",
     request: z.object({ codes: z.array(z.string()).min(1).max(64) }),
     response: stockWeeklyExpectationsResponse,
     async handler(
@@ -16674,11 +16722,14 @@ export const Actions = {
           // leave empty -> windows come back null (資料不足)
         }
       }
-      // Listed stocks: STOCK_DAY bars in chunks of 6 (the 7 monthly
-      // reports per stock are already fetched in parallel inside
-      // fetchListedFocusBars and cached 30 min per symbol+month).
+      // Listed Taiwan stocks: STOCK_DAY bars in chunks of 6 (the 7
+      // monthly reports per stock are already fetched in parallel
+      // inside fetchListedFocusBars and cached 30 min per
+      // symbol+month). Taiwan codes always start with a digit.
       const listedDays = new Map<string, IndexDay[]>();
-      const listedCodes = codes.filter((c) => !OTC_SYMBOLS.has(c));
+      const listedCodes = codes.filter(
+        (c) => !OTC_SYMBOLS.has(c) && /^[0-9]/.test(c),
+      );
       for (let i = 0; i < listedCodes.length; i += 6) {
         const chunk = listedCodes.slice(i, i + 6);
         const settled = await Promise.all(
@@ -16696,22 +16747,41 @@ export const Actions = {
         );
         for (const r of settled) listedDays.set(r.code, r.days);
       }
+      // US-listed symbols (alphabetic codes): Yahoo Finance 1y daily
+      // bars in USD, fetched in chunks of 4.
+      const usDays = new Map<string, IndexDay[]>();
+      const usCodes = codes.filter(
+        (c) => !OTC_SYMBOLS.has(c) && !/^[0-9]/.test(c),
+      );
+      for (let i = 0; i < usCodes.length; i += 4) {
+        const chunk = usCodes.slice(i, i + 4);
+        const settled = await Promise.all(
+          chunk.map(async (code) => {
+            try {
+              const bars = await yahooUsDailyCloses(code);
+              return { code, days: toDays(bars) };
+            } catch {
+              return { code, days: [] as IndexDay[] };
+            }
+          }),
+        );
+        for (const r of settled) usDays.set(r.code, r.days);
+      }
+      const daysFor = (code: string): IndexDay[] => {
+        if (OTC_SYMBOLS.has(code)) return otcDays.get(code) ?? [];
+        if (!/^[0-9]/.test(code)) return usDays.get(code) ?? [];
+        return listedDays.get(code) ?? [];
+      };
       const stocks = codes.map((code) => ({
         code,
-        windows: windowsFor(
-          OTC_SYMBOLS.has(code)
-            ? (otcDays.get(code) ?? [])
-            : (listedDays.get(code) ?? []),
-        ),
+        windows: windowsFor(daysFor(code)),
       }));
       // asOf is the newest close date actually present across the
       // returned series (not just the snapshot's trade date).
       let newest = "";
       for (const code of codes) {
-        const days = OTC_SYMBOLS.has(code)
-          ? otcDays.get(code)
-          : listedDays.get(code);
-        const last = days && days.length > 0 ? (days[days.length - 1]?.date ?? "") : "";
+        const days = daysFor(code);
+        const last = days.length > 0 ? (days[days.length - 1]?.date ?? "") : "";
         if (last > newest) newest = last;
       }
       const value: z.infer<typeof stockWeeklyExpectationsResponse> = {

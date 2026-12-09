@@ -1158,6 +1158,11 @@ export function WatchlistPage({
   const weeklyCodes = useMemo(() => WATCHLIST.map((w) => w.code), []);
   const weekly = useStockWeekly(weeklyCodes);
 
+  // 方法六・個股週期望值（美股）：11 檔各用自己的 Yahoo Finance
+  // 日線（美元計價）算下週方向，跟台股同一套邏輯。
+  const usWeeklyCodes = useMemo(() => US_WATCHLIST.map((w) => w.code), []);
+  const usWeekly = useStockWeekly(usWeeklyCodes);
+
   // Same sorting control as the 持股 tables: default watchlist
   // order, or by daily change high→low / low→high.
   const [sort, setSort] = useState<"default" | "desc" | "asc">("default");
@@ -1323,7 +1328,7 @@ export function WatchlistPage({
             <InfoTip text="11 檔美股觀察股（2026-12-08 加入）：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。僅供觀察報價，不進模擬交易、口訣組合與專注頁；台股 32 檔觀察名單與 21 檔可交易範圍不變。頁面開啟時每 15 分鐘自動更新。" />
           </h2>
           <p className="sub">
-            美股 11 檔・最新價為美元・資料日期與狀態依美東時間標示
+            美股 11 檔・最新價為美元・資料日期與狀態依美東時間標示・下週預測為方法六週期望值（各股自己的 Yahoo 日線，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）
           </p>
           {usLoading ? (
             <p style={{ fontSize: 14 }}>美股報價載入中…</p>
@@ -1336,6 +1341,7 @@ export function WatchlistPage({
                   <th className="r">最新價（US$）</th>
                   <th className="r">漲跌幅</th>
                   <th className="r">狀態</th>
+                  <th className="r">下週預測</th>
                 </tr>
               </thead>
               <tbody>
@@ -1370,6 +1376,9 @@ export function WatchlistPage({
                         </span>
                       ) : null}
                     </td>
+                    <td className="r">
+                      <WeeklyExpectCell windows={usWeekly.byCode.get(r.code)} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -1378,6 +1387,11 @@ export function WatchlistPage({
           {usMissing ? (
             <p className="sub" style={{ marginTop: 8 }}>
               美股報價暫時無法取得（Yahoo Finance 無回應），稍後會自動再試。
+            </p>
+          ) : null}
+          {usWeekly.isError ? (
+            <p className="sub" style={{ marginTop: 8 }}>
+              美股下週預測暫時無法取得，稍後會自動再試。
             </p>
           ) : null}
         </section>
