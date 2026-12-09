@@ -1,5 +1,7 @@
 package app.globalmarketlab.mobile
 
+import kotlin.math.abs
+
 /**
  * 七法的方法參數：定義、預設值、驗證與夾取（對照 Space 版
  * server/src/actions.ts 的 METHOD_PARAM_DEFS / sanitizeMethodParams）。
@@ -187,6 +189,25 @@ object MethodParams {
                 "${def.label}：${formatParam(old, def.decimals)} → ${formatParam(new, def.decimals)}"
             } else null
         }
+
+    /** 正規化參數移動量（與 Space paramMoveSize 相同，供自動優化用）。 */
+    data class ParamMove(val total: Double, val maxSingle: Double, val large: Boolean)
+
+    /**
+     * 兩組參數間的移動量：每欄移動占其允許範圍的比例。
+     * 大幅變動（需使用者確認才套用）的定義：任一欄移動 ≥ 範圍的 25%，
+     * 或各欄移動比例總和 ≥ 0.5。
+     */
+    fun paramMoveSize(method: MethodKey, a: Map<String, Double>, b: Map<String, Double>): ParamMove {
+        var total = 0.0
+        var maxSingle = 0.0
+        for (def in defs(method)) {
+            val dist = abs((a[def.key] ?: def.def) - (b[def.key] ?: def.def)) / (def.max - def.min)
+            total += dist
+            if (dist > maxSingle) maxSingle = dist
+        }
+        return ParamMove(total, maxSingle, maxSingle >= 0.25 || total >= 0.5)
+    }
 
     /** 依小數位數格式化一個參數值（面板顯示用）。 */
     fun formatParam(value: Double, decimals: Int): String =

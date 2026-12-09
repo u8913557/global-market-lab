@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 14) {
+    SQLiteOpenHelper(context, name, null, 15) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -27,6 +27,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createTradeTables(db)
         createSimTables(db)
         createMethodParamTables(db)
+        createMethodParamProposalsTable(db)
         createMantraStateTable(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
@@ -159,6 +160,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 12) createMethodParamTables(db)
         if (oldVersion < 13) createMantraStateTable(db)
         if (oldVersion < 14) createBoardsTables(db)
+        if (oldVersion < 15) createMethodParamProposalsTable(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -1002,6 +1004,75 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
                 ))
             }
         }
+
+    /** 待確認的自動優化提案（一法至多一筆）。 */
+    data class MethodParamProposal(
+        val method: MethodParams.MethodKey,
+        val params: Map<String, Double>,
+        val note: String,
+        val createdAt: String,
+    )
+
+    private fun createMethodParamProposalsTable(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE method_param_proposals (
+            method TEXT PRIMARY KEY, params TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)""")
+    }
+
+    /** 寫入／覆寫一法的待確認提案（參數先經 sanitize 夾取）。 */
+    fun saveMethodParamProposal(
+        method: MethodParams.MethodKey,
+        values: Map<String, Double>,
+        note: String,
+    ) = transaction { db ->
+        val saved = MethodParams.sanitize(method, values)
+        val json = JSONObject().apply { saved.forEach { (key, value) -> put(key, value) } }.toString()
+        val now = LocalDateTime.now(ZoneId.of("Asia/Taipei")).toString()
+        db.execSQL(
+            "INSERT OR REPLACE INTO method_param_proposals VALUES (?,?,?,?)",
+            arrayOf(method.name, json, note, now),
+        )
+    }
+
+    /** 全部待確認提案（依提出時間排序）。 */
+    fun methodParamProposals(): List<MethodParamProposal> =
+        readableDatabase.rawQuery(
+            "SELECT method,params,note,created_at FROM method_param_proposals ORDER BY created_at", null,
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val method = MethodParams.MethodKey.entries.firstOrNull { it.name == cursor.getString(0) }
+                        ?: continue
+                    add(MethodParamProposal(
+                        method,
+                        MethodParams.sanitize(method, jsonToParamValues(cursor.getString(1))),
+                        cursor.getString(2), cursor.getString(3),
+                    ))
+                }
+            }
+        }
+
+    /** 刪除一法的待確認提案（核准或拒絕後呼叫）。回傳是否確實刪到一筆。 */
+    fun clearMethodParamProposal(method: MethodParams.MethodKey): Boolean = transaction { db ->
+        db.delete("method_param_proposals", "method=?", arrayOf(method.name)) > 0
+    }
+
+    /** 只寫參數變更紀錄行（不改 method_params 現行值；供「待確認提案」等未套用事件用）。 */
+    fun logMethodParamChange(
+        method: MethodParams.MethodKey,
+        before: Map<String, Double>,
+        after: Map<String, Double>,
+        source: String,
+        note: String,
+    ) = transaction { db ->
+        val beforeJson = JSONObject().apply { before.forEach { (key, value) -> put(key, value) } }.toString()
+        val afterJson = JSONObject().apply { after.forEach { (key, value) -> put(key, value) } }.toString()
+        val now = LocalDateTime.now(ZoneId.of("Asia/Taipei")).toString()
+        db.execSQL(
+            "INSERT INTO method_param_log(method,source,changed_at,before_json,after_json,note) VALUES (?,?,?,?,?,?)",
+            arrayOf(method.name, source, now, beforeJson, afterJson, note),
+        )
+    }
 
     /** 記錄本週的個股週預測（INSERT OR IGNORE：同一檔、同一目標週五、同一窗口只記一次）。回傳新記錄筆數。 */
     fun recordStockWeeklyPredictions(predictions: List<StockWeeklyScores.StockWeeklyPrediction>): Int =

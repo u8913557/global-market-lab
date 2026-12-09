@@ -62,6 +62,9 @@ internal object ForecastRuns {
             return "目前不在初估或定案時段。"
         }
         if (started.dayOfWeek.value > 5) return "週末沒有鎖定排程。"
+        // 每週一早上：方法參數自動優化（walk-forward；與鎖定無關，休市的週一也跑；
+        // 非週一或本週已跑過時為空操作，見 ParamOptimizer）。
+        ParamOptimizer.maybeRunWeeklyOptimization(context)
         val day = started.toLocalDate()
         val holidays = runCatching {
             setOf(day.minusDays(10).year, day.year, day.plusDays(10).year)
