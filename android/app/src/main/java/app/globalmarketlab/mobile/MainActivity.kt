@@ -82,6 +82,41 @@ class MainActivity : Activity() {
     private var multiSeason: BacktestMulti.SeasonalityResult? = null
     private var multiExpanded: String? = null
     private var busy = false
+    private val boardsUi by lazy {
+        BoardsUi(
+            store = store,
+            card = ::card,
+            label = ::label,
+            column = ::column,
+            row = { LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL } },
+            control = ::control,
+            action = ::action,
+            stockRow = ::stockRow,
+            heading = ::heading,
+            toggle = ::toggle,
+            runTask = { working, task -> runTask(working, task) },
+            rerender = ::render,
+            openFocus = { symbol -> if (!busy) openFocus(symbol) },
+            downloadBars = {
+                runTask("正在下載個股日線…") {
+                    val done = downloadStockBars(store.holdings().map { it.code } + store.watchlist().map { it.code })
+                    val us = downloadUsBars()
+                    "$done $us"
+                }
+            },
+            addBody = { view, params ->
+                if (params == null) body.addView(view) else body.addView(view, params)
+            },
+            primaryText = primaryText,
+            muted = muted,
+            upColor = upColor,
+            downColor = downColor,
+            fmt = ::fmt,
+            pct = ::pct,
+            trendColor = ::trendColor,
+            dp = ::dp,
+        )
+    }
     private val accounts = listOf("帳號一", "帳號二")
 
     private enum class Page(val title: String) {
@@ -107,6 +142,7 @@ class MainActivity : Activity() {
         scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
         todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
         expandedSim = savedInstanceState?.getString("expandedSim")
+        BoardsEnhance.restoreState(savedInstanceState)
         certificateAddress = savedInstanceState?.getString("certificateAddress")
         root = column().apply { setBackgroundColor(baseColor) }
         setContentView(root)
@@ -161,6 +197,7 @@ class MainActivity : Activity() {
         outState.putInt("scoreMethod", scoreMethod)
         outState.putInt("todayMethod", todayMethod)
         outState.putString("expandedSim", expandedSim)
+        BoardsEnhance.saveState(outState)
         outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)
     }
@@ -748,7 +785,12 @@ class MainActivity : Activity() {
             quote.changePct?.let { quote to it }
         }.filter { (_, change) -> if (rankLosers) change < 0.0 else change > 0.0 }
         val entries = if (rankLosers) sorted.sortedBy { it.second } else sorted.sortedByDescending { it.second }
-        heading("漲跌排行", latest.firstOrNull()?.date?.let { "$it · ${rankMarket.label}收盤" })
+        if (BoardsEnhance.rankTab == 0) heading("漲跌排行", latest.firstOrNull()?.date?.let { "$it · ${rankMarket.label}收盤" })
+        BoardsEnhance.renderRankTabs(boardsUi)
+        if (BoardsEnhance.rankTab != 0) {
+            BoardsEnhance.renderRankTab(boardsUi)
+            return
+        }
         toggle(StockMarket.LISTED.label, StockMarket.OTC.label, rankMarket == StockMarket.LISTED) {
             rankMarket = if (it) StockMarket.LISTED else StockMarket.OTC
             render()
@@ -775,24 +817,8 @@ class MainActivity : Activity() {
             action("更新行情") { refresh() }
             return
         }
-        for ((title, rows) in listOf(
-            "上漲類股" to sectors.filter { it.changePct > 0 },
-            "下跌與平盤" to sectors.filter { it.changePct <= 0 },
-        )) {
-            if (rows.isEmpty()) continue
-            card("$title · ${rows.size}") {
-                rows.forEach { sector ->
-                    val entry = LinearLayout(this@MainActivity).apply {
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(0, dp(9), 0, dp(9))
-                    }
-                    entry.addView(label(sector.name, 15, primaryText, true), LinearLayout.LayoutParams(0, -2, 1f))
-                    entry.addView(label(fmt(sector.close), 14, muted).apply { setPadding(0, 0, dp(10), 0) })
-                    entry.addView(label(pct(sector.changePct), 15, trendColor(sector.changePct), true))
-                    addView(entry)
-                }
-            }
-        }
+        BoardsEnhance.renderSectorRotation(boardsUi)
+        BoardsEnhance.renderMoneyFlow(boardsUi)
     }
 
     private fun calendar() {
@@ -821,6 +847,7 @@ class MainActivity : Activity() {
             }
         }
         if (calendarLimit < ordered.size) action("顯示更多日期") { calendarLimit += 30; render() }
+        BoardsEnhance.renderCalendarExtra(boardsUi)
     }
 
     private fun scores() {
