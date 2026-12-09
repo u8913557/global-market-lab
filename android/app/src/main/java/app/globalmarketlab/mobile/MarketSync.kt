@@ -19,6 +19,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import kotlin.math.abs
 
 private val TAIPEI = ZoneId.of("Asia/Taipei")
 fun taipeiToday(): LocalDate = LocalDate.now(TAIPEI)
@@ -93,19 +94,30 @@ object MarketSync {
             }
         }
         try {
-            val monthStart = month.atDay(1).toString().replace("-", "")
-            val rows = JSONObject(readPublicJson("$TURNOVER_URL?date=$monthStart&response=json"))
-                .getJSONArray("data")
-            val values = (0 until rows.length()).mapNotNull { index ->
-                val row = rows.getJSONArray(index)
-                val date = marketDate(row.optString(0))
-                val amount = number(row.optString(2))
-                if (date != null && date <= today && amount != null && amount >= 0) date to amount else null
-            }
+            val values = fetchTurnoverSeries(today)
             require(values.isNotEmpty())
             store.putTurnover(values)
         } catch (error: Exception) {
             errors.add("上市成交值未更新。")
+        }
+        // a10 背景同步：成交量榜（上市＋上櫃）與 BWIBBU，每 2 小時隨 refresh() 跑一次；
+        // 寫入資料庫後排行／板塊頁優先讀快取，按需抓取只留作備援。
+        val target = lastPossibleClose(taipeiNow())
+        for (market in StockMarket.entries) {
+            try {
+                val rows = fetchVolume(market, target)
+                require(rows.isNotEmpty())
+                store.putVolumeRows(market, target, rows)
+            } catch (error: Exception) {
+                errors.add("${market.label}成交量榜未更新。")
+            }
+        }
+        try {
+            val (bwibbuDate, byCode) = fetchBwibbu()
+            require(byCode.isNotEmpty())
+            store.putBwibbu(bwibbuDate, byCode)
+        } catch (error: Exception) {
+            errors.add("本益比與殖利率未更新。")
         }
         errors.addAll(OverviewFeeds.refresh(store, today))
         return errors
@@ -131,6 +143,101 @@ object MarketSync {
                 else -> null
             }
         }
+    }
+
+    /**
+     * 成交量榜／成交金額榜：本機收盤表沒有量能欄位，向證交所 MI_INDEX（上市）
+     * 與櫃買 dailyQuotes（上櫃）抓取，欄位以名稱對照（與 dailyClosingTable
+     * 同一套寫法），抓不到欄位時回傳空清單、由呼叫端顯示原因，不編造數字。
+     * 背景同步（refresh）與開頁按需抓取（BoardsEnhance.refreshVolume）共用。
+     */
+    internal fun fetchVolume(market: StockMarket, date: LocalDate): List<VolumeRow> {
+        val listed = market == StockMarket.LISTED
+        val url = if (listed) {
+            "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${date.format(DateTimeFormatter.BASIC_ISO_DATE)}&type=ALLBUT0999&response=json"
+        } else {
+            "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?date=${date.toString().replace('-', '/')}&response=json"
+        }
+        val payload = JSONObject(readPublicJson(url))
+        if (!payload.optString("stat").equals("ok", ignoreCase = true)) return emptyList()
+        if (marketDate(payload.optString("date")) != date) return emptyList()
+        val tables = payload.optJSONArray("tables") ?: return emptyList()
+        val codeLabel = if (listed) "證券代號" else "代號"
+        val table = (0 until tables.length()).mapNotNull { tables.optJSONObject(it) }
+            .firstOrNull { it.optJSONArray("fields")?.optString(0) == codeLabel } ?: return emptyList()
+        val fields = table.optJSONArray("fields") ?: return emptyList()
+        val columns = (0 until fields.length()).associateBy(fields::getString)
+        val codeColumn = columns[codeLabel] ?: return emptyList()
+        val nameColumn = columns[if (listed) "證券名稱" else "名稱"] ?: return emptyList()
+        val closeColumn = columns[if (listed) "收盤價" else "收盤"] ?: return emptyList()
+        val changeColumn = columns[if (listed) "漲跌價差" else "漲跌"] ?: return emptyList()
+        val signColumn = columns["漲跌(+/-)"]
+        val volumeColumn = columns["成交股數"] ?: return emptyList()
+        val valueColumn = columns["成交金額"] ?: return emptyList()
+        val rows = table.optJSONArray("data") ?: return emptyList()
+        val tags = Regex("<[^>]*>")
+        return (0 until rows.length()).mapNotNull { offset ->
+            val row = rows.optJSONArray(offset) ?: return@mapNotNull null
+            val code = row.optString(codeColumn).trim()
+            val name = row.optString(nameColumn).trim()
+            if (code.isBlank() || name.isBlank()) return@mapNotNull null
+            if (!listed && (name.contains('購') || name.contains('售'))) return@mapNotNull null
+            val close = number(row.optString(closeColumn))?.takeIf { it > 0 }
+                ?: return@mapNotNull null
+            val volume = number(row.optString(volumeColumn)) ?: return@mapNotNull null
+            val value = number(row.optString(valueColumn)) ?: return@mapNotNull null
+            val change = number(row.optString(changeColumn).replace('−', '-'))
+            val sign = signColumn?.let { row.optString(it).replace(tags, "").trim() }
+            val signedChange = if (sign == "-" || sign == "−") change?.let { -abs(it) } else change
+            val changePct = if (signedChange != null && close - signedChange > 0) {
+                signedChange / (close - signedChange) * 100
+            } else {
+                null
+            }
+            VolumeRow(code, name, market, close, changePct, volume, value)
+        }
+    }
+
+    /** BWIBBU_ALL（證交所公開彙總，僅含個股）：本益比／股價淨值比／殖利率。背景同步與按需抓取共用。 */
+    internal fun fetchBwibbu(): Pair<LocalDate?, Map<String, Bwibbu>> {
+        val rows = JSONArray(readPublicJson(
+            "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL"))
+        val byCode = mutableMapOf<String, Bwibbu>()
+        var date: LocalDate? = null
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val code = row.optString("Code").trim()
+            if (code.isEmpty()) continue
+            if (date == null) date = marketDate(row.optString("Date"))
+            byCode[code] = Bwibbu(
+                number(row.optString("PEratio")),
+                number(row.optString("PBratio")),
+                number(row.optString("DividendYield")),
+            )
+        }
+        return date to byCode
+    }
+
+    /**
+     * 上市成交值序列（證交所 FMTQIK，與 refresh 原有抓取同一端點與欄位）：
+     * 當月與上月；putTurnover 逐日 upsert，跨月累積寫入 market_turnover。
+     * 資金流向卡片取最近 20 日均值，故需兩個月。
+     */
+    internal fun fetchTurnoverSeries(today: LocalDate): List<Pair<LocalDate, Double>> {
+        val months = listOf(YearMonth.from(today), YearMonth.from(today).minusMonths(1))
+        val values = months.flatMap { month ->
+            val param = month.atDay(1).toString().replace("-", "")
+            val rows = JSONObject(readPublicJson(
+                "$TURNOVER_URL?date=$param&response=json"))
+                .optJSONArray("data") ?: return@flatMap emptyList<Pair<LocalDate, Double>>()
+            (0 until rows.length()).mapNotNull { index ->
+                val row = rows.optJSONArray(index) ?: return@mapNotNull null
+                val date = marketDate(row.optString(0))
+                val amount = number(row.optString(2))
+                if (date != null && date <= today && amount != null && amount >= 0) date to amount else null
+            }
+        }
+        return values.distinctBy { it.first }.sortedBy { it.first }
     }
 
     private fun closingSnapshot(market: StockMarket, target: LocalDate): List<Quote> {

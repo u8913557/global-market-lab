@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 13) {
+    SQLiteOpenHelper(context, name, null, 14) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -20,6 +20,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createPersonalTables(db)
         createPaperSettings(db)
         createMarketTables(db)
+        createBoardsTables(db)
         createReferenceTables(db)
         createOverviewTables(db)
         createForecastTable(db)
@@ -157,6 +158,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 11) createSimTables(db)
         if (oldVersion < 12) createMethodParamTables(db)
         if (oldVersion < 13) createMantraStateTable(db)
+        if (oldVersion < 14) createBoardsTables(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -274,6 +276,76 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     fun latestTurnover(): Pair<LocalDate, Double>? = readableDatabase.rawQuery(
         "SELECT day,value FROM market_turnover ORDER BY day DESC LIMIT 1", null,
     ).use { if (it.moveToFirst()) LocalDate.parse(it.getString(0)) to it.getDouble(1) else null }
+
+    fun turnoverSeries(): List<Pair<LocalDate, Double>> = readableDatabase.rawQuery(
+        "SELECT day,value FROM market_turnover ORDER BY day", null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(LocalDate.parse(cursor.getString(0)) to cursor.getDouble(1))
+        }
+    }
+
+    private fun createBoardsTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE volume_rows (market TEXT NOT NULL, day TEXT NOT NULL,
+            code TEXT NOT NULL, name TEXT NOT NULL, close REAL NOT NULL, change_pct REAL,
+            volume REAL NOT NULL, value REAL NOT NULL, PRIMARY KEY(market,day,code))""")
+        db.execSQL("""CREATE TABLE bwibbu (code TEXT PRIMARY KEY, day TEXT NOT NULL,
+            pe REAL, pb REAL, yield REAL)""")
+    }
+
+    fun putVolumeRows(market: StockMarket, date: LocalDate, rows: List<VolumeRow>) = transaction { db ->
+        db.delete("volume_rows", "market=? AND day=?", arrayOf(market.name, date.toString()))
+        for (row in rows) {
+            db.insertWithOnConflict("volume_rows", null, ContentValues().apply {
+                put("market", market.name); put("day", date.toString())
+                put("code", row.code); put("name", row.name); put("close", row.close)
+                put("change_pct", row.changePct); put("volume", row.volume); put("value", row.value)
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun volumeBoard(market: StockMarket): Pair<LocalDate, List<VolumeRow>>? = readableDatabase.rawQuery(
+        """SELECT code,name,day,close,change_pct,volume,value FROM volume_rows
+            WHERE market=? AND day=(SELECT max(day) FROM volume_rows WHERE market=?) ORDER BY volume DESC""",
+        arrayOf(market.name, market.name),
+    ).use { cursor ->
+        var day: LocalDate? = null
+        val rows = buildList {
+            while (cursor.moveToNext()) {
+                if (day == null) day = LocalDate.parse(cursor.getString(2))
+                add(VolumeRow(cursor.getString(0), cursor.getString(1), market, cursor.getDouble(3),
+                    if (cursor.isNull(4)) null else cursor.getDouble(4),
+                    cursor.getDouble(5), cursor.getDouble(6)))
+            }
+        }
+        day?.let { it to rows }
+    }
+
+    fun putBwibbu(date: LocalDate?, rows: Map<String, Bwibbu>) = transaction { db ->
+        if (date == null || rows.isEmpty()) return@transaction
+        db.delete("bwibbu", null, null)
+        for ((code, bw) in rows) {
+            db.insertWithOnConflict("bwibbu", null, ContentValues().apply {
+                put("code", code); put("day", date.toString())
+                put("pe", bw.pe); put("pb", bw.pb); put("yield", bw.yield)
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun bwibbu(): Pair<LocalDate?, Map<String, Bwibbu>> = readableDatabase.rawQuery(
+        "SELECT code,day,pe,pb,yield FROM bwibbu", null,
+    ).use { cursor ->
+        var day: LocalDate? = null
+        val map = mutableMapOf<String, Bwibbu>()
+        while (cursor.moveToNext()) {
+            if (day == null) day = LocalDate.parse(cursor.getString(1))
+            map[cursor.getString(0)] = Bwibbu(
+                if (cursor.isNull(2)) null else cursor.getDouble(2),
+                if (cursor.isNull(3)) null else cursor.getDouble(3),
+                if (cursor.isNull(4)) null else cursor.getDouble(4))
+        }
+        day to map
+    }
 
     fun putSectors(values: List<SectorClose>) = transaction { db ->
         for (row in values) db.execSQL("INSERT OR REPLACE INTO sector_closes VALUES (?,?,?,?)",

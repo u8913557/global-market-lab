@@ -6,15 +6,11 @@ import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import org.json.JSONArray
-import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -24,9 +20,11 @@ import kotlin.math.min
  * 本檔只新增、不改既有檔。資料來源分三層，皆以本機可取得者為準：
  * 1. 本機資料庫（MarketStore 公開函式）：最新收盤、類股收盤、除權息預告、
  *    持股公告、加權日線、個股日線（stockBars）、上市成交值最新值。
- * 2. 公開逐日行情（與 MarketSync 現有同步機制同一批證交所／櫃買中心
- *    JSON 端點，改為開頁時按需抓取）：MI_INDEX ALLBUT0999（成交量／成交金額）、
- *    櫃買 dailyQuotes、BWIBBU_ALL（本益比／股價淨值比／殖利率）、FMTQIK（上市成交值序列）。
+ * 2. 背景同步進本機資料庫的序列（MarketSync.refresh，每 2 小時）：
+ *    MI_INDEX ALLBUT0999（成交量／成交金額）、櫃買 dailyQuotes、
+ *    BWIBBU_ALL（本益比／股價淨值比／殖利率）、FMTQIK（上市成交值序列）。
+ *    UI 優先讀資料庫快取；快取為空或未同步時，開頁按需抓取仍保留為備援
+ *    （refreshVolume／refreshBwibbu／refreshTurnover，抓到後亦寫回資料庫）。
  * 3. 固定規則推算的循環事件：台指期結算日（每月第三個週三）、美國非農就業公布
  *    （慣例每月第一個週五）。
  *
@@ -109,7 +107,7 @@ internal object BoardsEnhance {
     var etfUp = true
     var calKind = 0 // 0 全部・1 法說會・2 公告・3 國內外事件
 
-    // ---- 按需抓取的快取（程序結束即消失，下次開頁重新下載） ----
+    // ---- 程序內快取（背景同步寫入資料庫為主；此為按需抓取的備援，程序結束即消失） ----
     private var volumeRows: List<VolumeRow> = emptyList()
     private var volumeDate: LocalDate? = null
     private var volumeMarketCached: StockMarket? = null
@@ -214,66 +212,19 @@ internal object BoardsEnhance {
     }
 
     // ------------------------------------------------------------------
-    // 成交量榜／成交金額榜：逐日行情表本機收盤表沒有量能欄位，
-    // 向證交所 MI_INDEX（上市）與櫃買 dailyQuotes（上櫃）按需抓取，
-    // 欄位以名稱對照（與 MarketSync.dailyClosingTable 同一套寫法），
-    // 抓不到欄位時回傳空清單、由 UI 顯示原因，不編造數字。
+    // 成交量榜／成交金額榜：背景同步（MarketSync.refresh）寫入資料庫，
+    // UI 優先讀庫；此處 refreshVolume 只在快取為空時按需抓取（備援）。
     // ------------------------------------------------------------------
-    fun refreshVolume(market: StockMarket, date: LocalDate): String {
-        val rows = runCatching { fetchVolume(market, date) }.getOrNull()
+    // 按需抓取備援：背景同步尚未寫入快取時由 UI 手動下載，抓到後亦寫回資料庫。
+    fun refreshVolume(store: MarketStore, market: StockMarket, date: LocalDate): String {
+        val rows = runCatching { MarketSync.fetchVolume(market, date) }.getOrNull()
             ?: return "成交量榜暫時無法取得，請稍後再試。"
         if (rows.isEmpty()) return "該日無收盤成交量資料，請先更新行情。"
         volumeRows = rows
         volumeDate = date
         volumeMarketCached = market
+        runCatching { store.putVolumeRows(market, date, rows) }
         return "已下載 ${rows.size} 檔 ${date}成交量榜。"
-    }
-
-    private fun fetchVolume(market: StockMarket, date: LocalDate): List<VolumeRow> {
-        val listed = market == StockMarket.LISTED
-        val url = if (listed) {
-            "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${date.format(DateTimeFormatter.BASIC_ISO_DATE)}&type=ALLBUT0999&response=json"
-        } else {
-            "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes?date=${date.toString().replace('-', '/')}&response=json"
-        }
-        val payload = JSONObject(MarketSync.readPublicJson(url))
-        if (!payload.optString("stat").equals("ok", ignoreCase = true)) return emptyList()
-        if (MarketSync.marketDate(payload.optString("date")) != date) return emptyList()
-        val tables = payload.optJSONArray("tables") ?: return emptyList()
-        val codeLabel = if (listed) "證券代號" else "代號"
-        val table = (0 until tables.length()).mapNotNull { tables.optJSONObject(it) }
-            .firstOrNull { it.optJSONArray("fields")?.optString(0) == codeLabel } ?: return emptyList()
-        val fields = table.optJSONArray("fields") ?: return emptyList()
-        val columns = (0 until fields.length()).associateBy(fields::getString)
-        val codeColumn = columns[codeLabel] ?: return emptyList()
-        val nameColumn = columns[if (listed) "證券名稱" else "名稱"] ?: return emptyList()
-        val closeColumn = columns[if (listed) "收盤價" else "收盤"] ?: return emptyList()
-        val changeColumn = columns[if (listed) "漲跌價差" else "漲跌"] ?: return emptyList()
-        val signColumn = columns["漲跌(+/-)"]
-        val volumeColumn = columns["成交股數"] ?: return emptyList()
-        val valueColumn = columns["成交金額"] ?: return emptyList()
-        val rows = table.optJSONArray("data") ?: return emptyList()
-        val tags = Regex("<[^>]*>")
-        return (0 until rows.length()).mapNotNull { offset ->
-            val row = rows.optJSONArray(offset) ?: return@mapNotNull null
-            val code = row.optString(codeColumn).trim()
-            val name = row.optString(nameColumn).trim()
-            if (code.isBlank() || name.isBlank()) return@mapNotNull null
-            if (!listed && (name.contains('購') || name.contains('售'))) return@mapNotNull null
-            val close = MarketSync.number(row.optString(closeColumn))?.takeIf { it > 0 }
-                ?: return@mapNotNull null
-            val volume = MarketSync.number(row.optString(volumeColumn)) ?: return@mapNotNull null
-            val value = MarketSync.number(row.optString(valueColumn)) ?: return@mapNotNull null
-            val change = MarketSync.number(row.optString(changeColumn).replace('−', '-'))
-            val sign = signColumn?.let { row.optString(it).replace(tags, "").trim() }
-            val signedChange = if (sign == "-" || sign == "−") change?.let { -abs(it) } else change
-            val changePct = if (signedChange != null && close - signedChange > 0) {
-                signedChange / (close - signedChange) * 100
-            } else {
-                null
-            }
-            VolumeRow(code, name, market, close, changePct, volume, value)
-        }
     }
 
     // ------------------------------------------------------------------
@@ -282,32 +233,15 @@ internal object BoardsEnhance {
     // 新聞情緒無 AI 評分來源，股息殖利率需近一年配息歷史（本機行事曆
     // 只存未來除權息預告），皆不參與計分。
     // ------------------------------------------------------------------
-    fun refreshBwibbu(): String {
-        val parsed = runCatching { fetchBwibbu() }.getOrNull()
+    // 按需抓取備援：背景同步尚未寫入快取時由 UI 手動下載，抓到後亦寫回資料庫。
+    fun refreshBwibbu(store: MarketStore): String {
+        val parsed = runCatching { MarketSync.fetchBwibbu() }.getOrNull()
             ?: return "本益比與殖利率暫時無法取得，請稍後再試。"
         if (parsed.second.isEmpty()) return "本益比與殖利率暫時無法取得，請稍後再試。"
         bwibbuDate = parsed.first
         bwibbuByCode = parsed.second
+        runCatching { store.putBwibbu(parsed.first, parsed.second) }
         return "已下載本益比與殖利率${parsed.first?.let { "（$it）" }.orEmpty()}，共 ${parsed.second.size} 檔。"
-    }
-
-    private fun fetchBwibbu(): Pair<LocalDate?, Map<String, Bwibbu>> {
-        val rows = JSONArray(MarketSync.readPublicJson(
-            "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL"))
-        val byCode = mutableMapOf<String, Bwibbu>()
-        var date: LocalDate? = null
-        for (index in 0 until rows.length()) {
-            val row = rows.optJSONObject(index) ?: continue
-            val code = row.optString("Code").trim()
-            if (code.isEmpty()) continue
-            if (date == null) date = MarketSync.marketDate(row.optString("Date"))
-            byCode[code] = Bwibbu(
-                MarketSync.number(row.optString("PEratio")),
-                MarketSync.number(row.optString("PBratio")),
-                MarketSync.number(row.optString("DividendYield")),
-            )
-        }
-        return date to byCode
     }
 
     /** RSI（14）：近 14 個交易日漲跌平均的簡化版（Cutler 算法）。 */
@@ -326,8 +260,24 @@ internal object BoardsEnhance {
         }
     }
 
+    /** 價值因子來源：優先讀資料庫快取（背景同步寫入），未同步時用程序內快取。 */
+    private fun bwibbuFor(store: MarketStore): Map<String, Bwibbu> {
+        val cached = runCatching { store.bwibbu() }.getOrNull()
+        return when {
+            cached != null && cached.second.isNotEmpty() -> cached.second
+            bwibbuByCode.isNotEmpty() -> bwibbuByCode
+            else -> emptyMap()
+        }
+    }
+
+    private fun bwibbuDateFor(store: MarketStore): LocalDate? {
+        val cached = runCatching { store.bwibbu() }.getOrNull()
+        return cached?.first ?: bwibbuDate
+    }
+
     fun factorRows(store: MarketStore): List<FactorRow> {
         val codes = (store.holdings().map { it.code } + store.watchlist().map { it.code }).distinct()
+        val bwibbu = bwibbuFor(store)
         val raws = codes.mapNotNull { code ->
             val quote = store.quote(code) ?: return@mapNotNull null
             if (quote.market != StockMarket.LISTED) return@mapNotNull null
@@ -343,7 +293,7 @@ internal object BoardsEnhance {
                 if (closes.size >= sessions) closes.takeLast(sessions).average() else null
             val ma20 = ma(20)
             val ma60 = ma(60)
-            val bw = bwibbuByCode[code]
+            val bw = bwibbu[code]
             var peak = closes.first()
             var maxDrawdown = 0.0
             for (close in closes) {
@@ -442,32 +392,16 @@ internal object BoardsEnhance {
 
     // ------------------------------------------------------------------
     // 資金流向：板塊別需三大法人 T86 報表，手機未同步；此處以證交所
-    // FMTQIK 上市成交值序列呈現（與 MarketSync 現有抓取同一端點與欄位）。
+    // FMTQIK 上市成交值序列呈現（背景同步寫入 market_turnover，UI 優先讀庫）。
     // ------------------------------------------------------------------
-    fun refreshTurnover(): String {
-        val series = runCatching { fetchTurnover() }.getOrNull()
+    // 按需抓取備援：背景同步尚未寫入快取時由 UI 手動下載，抓到後亦寫回資料庫。
+    fun refreshTurnover(store: MarketStore): String {
+        val series = runCatching { MarketSync.fetchTurnoverSeries(taipeiToday()) }.getOrNull()
             ?: return "成交值變化暫時無法取得，請稍後再試。"
         if (series.isEmpty()) return "成交值變化暫時無法取得，請稍後再試。"
         turnoverSeries = series
+        runCatching { store.putTurnover(series) }
         return "已下載上市成交值（${series.first().first} 至 ${series.last().first}，共 ${series.size} 個交易日）。"
-    }
-
-    private fun fetchTurnover(): List<Pair<LocalDate, Double>> {
-        val today = taipeiToday()
-        val months = listOf(YearMonth.from(today), YearMonth.from(today).minusMonths(1))
-        val values = months.flatMap { month ->
-            val param = month.atDay(1).toString().replace("-", "")
-            val rows = JSONObject(MarketSync.readPublicJson(
-                "https://www.twse.com.tw/rwd/zh/afterTrading/FMTQIK?date=$param&response=json"))
-                .optJSONArray("data") ?: return@flatMap emptyList<Pair<LocalDate, Double>>()
-            (0 until rows.length()).mapNotNull { index ->
-                val row = rows.optJSONArray(index) ?: return@mapNotNull null
-                val date = MarketSync.marketDate(row.optString(0))
-                val amount = MarketSync.number(row.optString(2))
-                if (date != null && date <= today && amount != null && amount >= 0) date to amount else null
-            }
-        }
-        return values.distinctBy { it.first }.sortedBy { it.first }
     }
 
     // ------------------------------------------------------------------
@@ -575,23 +509,34 @@ internal object BoardsEnhance {
             volumeMarket = if (it) StockMarket.LISTED else StockMarket.OTC
             ui.rerender()
         }
-        val cached = volumeRows.takeIf {
+        // 優先讀資料庫快取（背景同步寫入）；未同步時用程序內快取；都沒有才顯示下載入口。
+        // 資料庫快取若非最新收盤日，仍照其日期顯示（背景同步每 2 小時會補上）。
+        val dbBoard = runCatching { ui.store.volumeBoard(market) }.getOrNull()
+        val dbRows = dbBoard?.second.orEmpty()
+        val dbDate = dbBoard?.first
+        val memRows = volumeRows.takeIf {
             it.isNotEmpty() && volumeDate == latest?.date && volumeMarketCached == market
+        }
+        val cached = when {
+            dbRows.isNotEmpty() -> dbRows to dbDate
+            memRows != null -> memRows to volumeDate
+            else -> null
         }
         if (cached == null) {
             ui.card("尚未下載本榜") {
-                addView(ui.label("成交量與成交金額不在本機收盤行情表內，需向證交所／櫃買中心逐日行情另外抓取。", 15, ui.muted))
+                addView(ui.label("背景同步尚未寫入本榜（每 2 小時更新一次），可手動下載一次。", 15, ui.muted))
             }
             ui.action("下載${market.label}成交量榜（${latest?.date ?: "最新收盤日"}）") {
                 ui.runTask("正在下載成交量榜…") {
-                    if (latest == null) "請先更新行情。" else refreshVolume(market, latest.date)
+                    if (latest == null) "請先更新行情。" else refreshVolume(ui.store, market, latest.date)
                 }
             }
             return
         }
-        val sorted = if (byValue) cached.sortedByDescending { it.value }
-        else cached.sortedByDescending { it.volume }
-        ui.card("${if (byValue) "成交金額" else "成交量"}前 20 · ${volumeDate}") {
+        val (rows, boardDate) = cached
+        val sorted = if (byValue) rows.sortedByDescending { it.value }
+        else rows.sortedByDescending { it.volume }
+        ui.card("${if (byValue) "成交金額" else "成交量"}前 20 · ${boardDate ?: volumeDate}") {
             sorted.take(20).forEach { row ->
                 val detail = "成交量 ${ui.fmt(row.volume.toLong())} 股 · 成交金額 ${ui.fmt(row.value / 100_000_000)} 億"
                 ui.stockRow(this, WatchSymbol(row.code, row.name), ui.fmt(row.close),
@@ -600,7 +545,7 @@ internal object BoardsEnhance {
         }
         ui.action("重新下載成交量榜") {
             ui.runTask("正在下載成交量榜…") {
-                if (latest == null) "請先更新行情。" else refreshVolume(market, latest.date)
+                if (latest == null) "請先更新行情。" else refreshVolume(ui.store, market, latest.date)
             }
         }
     }
@@ -614,20 +559,21 @@ internal object BoardsEnhance {
         controlRow(ui, listOf("複合分數", "本益比低→高", "殖利率高→低", "動能 20 日"), factorSort) {
             factorSort = it
         }
-        if (bwibbuByCode.isEmpty()) {
+        val bwibbu = bwibbuFor(ui.store)
+        if (bwibbu.isEmpty()) {
             ui.card("尚未下載本益比與殖利率") {
-                addView(ui.label("價值因子需證交所 BWIBBU 彙總（本益比、股價淨值比、殖利率）；未下載時只顯示動能與風險因子。", 15, ui.muted))
+                addView(ui.label("價值因子需證交所 BWIBBU 彙總（本益比、股價淨值比、殖利率）；背景同步每 2 小時更新一次，未下載時只顯示動能與風險因子。", 15, ui.muted))
             }
             ui.action("下載本益比與殖利率") {
-                ui.runTask("正在下載本益比與殖利率…") { refreshBwibbu() }
+                ui.runTask("正在下載本益比與殖利率…") { refreshBwibbu(ui.store) }
             }
         } else {
             ui.card("價值因子資料") {
                 addView(ui.label(
-                    "BWIBBU ${bwibbuDate ?: "—"}・共 ${bwibbuByCode.size} 檔", 14, ui.muted))
+                    "BWIBBU ${bwibbuDateFor(ui.store) ?: "—"}・共 ${bwibbu.size} 檔", 14, ui.muted))
             }
             ui.action("重新下載本益比與殖利率") {
-                ui.runTask("正在下載本益比與殖利率…") { refreshBwibbu() }
+                ui.runTask("正在下載本益比與殖利率…") { refreshBwibbu(ui.store) }
             }
         }
         val rows = factorRows(ui.store)
@@ -741,7 +687,9 @@ internal object BoardsEnhance {
 
     fun renderMoneyFlow(ui: BoardsUi) {
         ui.card("資金流向・大盤成交值變化") {
-            val series = turnoverSeries
+            // 優先讀資料庫快取（背景同步寫入 market_turnover），未同步時用程序內快取。
+            val dbSeries = runCatching { ui.store.turnoverSeries() }.getOrNull().orEmpty()
+            val series = if (dbSeries.isNotEmpty()) dbSeries else turnoverSeries
             if (series.isEmpty()) {
                 addView(ui.label("板塊別資金流向需三大法人買賣超資料，手機未同步；此處以大盤成交值變化呈現。", 15, ui.muted))
             } else {
@@ -771,7 +719,7 @@ internal object BoardsEnhance {
             addView(ui.label("資料：證交所 FMTQIK 上市成交值・門檻 ±10% 為本頁自訂顯示規則。", 13, ui.muted))
         }
         ui.action("下載成交值變化") {
-            ui.runTask("正在下載上市成交值…") { refreshTurnover() }
+            ui.runTask("正在下載上市成交值…") { refreshTurnover(ui.store) }
         }
     }
 
