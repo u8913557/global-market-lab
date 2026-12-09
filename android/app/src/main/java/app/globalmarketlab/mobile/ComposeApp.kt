@@ -74,6 +74,7 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
                     Page.RANKING -> RankingPage(activity)
                     Page.CALENDAR -> CalendarPage(activity)
                     Page.SECTORS -> SectorsPage(activity)
+                    Page.SCORES -> ScoresPage(activity)
                     Page.DIVIDENDS -> DividendsPage(activity)
                     Page.REPORT -> ReportsPage(activity)
                     Page.SYNC -> SyncPage(activity)
