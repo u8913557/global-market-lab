@@ -97,6 +97,178 @@ function EquityCurve({ account }: { account: SimAccount }) {
   );
 }
 
+const SIM_PARAM_SOURCE_LABELS: Record<string, string> = {
+  manual: "手動調整",
+};
+
+function simParamDiffLines(
+  account: SimAccount,
+  from: Record<string, number>,
+  to: Record<string, number>,
+): string[] {
+  return account.paramDefs
+    .filter((d) => (from[d.key] ?? d.def) !== (to[d.key] ?? d.def))
+    .map(
+      (d) =>
+        `${d.label}：${(from[d.key] ?? d.def).toFixed(d.decimals)} → ${(to[d.key] ?? d.def).toFixed(d.decimals)}`,
+    );
+}
+
+/** Per-account parameter panel （帳戶參數）: manual edits of the
+ *  account's key parameters, saved through updateSimAccountParams.
+ *  New values steer future checkpoints only; the change log below
+ *  lists every saved adjustment with before/after values. */
+function SimParamsPanel({ account }: { account: SimAccount }) {
+  const queryClient = useQueryClient();
+  const [draftText, setDraftText] = useState<Record<string, string> | null>(
+    null,
+  );
+  const [msg, setMsg] = useState("");
+  const [showLog, setShowLog] = useState(false);
+
+  const save = useMutation({
+    mutationFn: async (params: Record<string, number>) =>
+      await api.updateSimAccountParams({
+        accountKey: account.key as
+          | "gp_model"
+          | "ma_cross"
+          | "dca"
+          | "buyhold"
+          | "weekly"
+          | "hht"
+          | "bbands",
+        params,
+      }),
+    onSuccess: (result) => {
+      setMsg(result.message);
+      setDraftText(null);
+      void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
+    },
+    onError: (error) =>
+      setMsg(error instanceof Error ? error.message : "儲存失敗，請稍後再試。"),
+  });
+
+  const onSave = () => {
+    const params: Record<string, number> = {};
+    for (const d of account.paramDefs) {
+      const text = draftText?.[d.key] ?? String(account.params[d.key] ?? d.def);
+      const v = Number(text);
+      if (text.trim() === "" || !Number.isFinite(v)) {
+        setMsg(`「${d.label}」不是有效數字，請修正後再儲存。`);
+        return;
+      }
+      params[d.key] = v;
+    }
+    save.mutate(params);
+  };
+  const onReset = () => {
+    const params: Record<string, number> = {};
+    for (const d of account.paramDefs) params[d.key] = d.def;
+    save.mutate(params);
+  };
+
+  return (
+    <div className="params-panel">
+      <h3>帳戶參數</h3>
+      <p className="sub">{account.paramNote}</p>
+      {account.paramDefs.length > 0 && (
+        <>
+          <div className="strat-grid">
+            {account.paramDefs.map((d) => (
+              <label className="strat-field" key={d.key}>
+                <span>{d.label}</span>
+                <input
+                  type="number"
+                  min={d.min}
+                  max={d.max}
+                  step={d.step}
+                  value={
+                    draftText?.[d.key] ??
+                    String(account.params[d.key] ?? d.def)
+                  }
+                  aria-label={d.label}
+                  onChange={(e) =>
+                    setDraftText((prev) => ({
+                      ...(prev ?? {}),
+                      [d.key]: e.target.value,
+                    }))
+                  }
+                />
+                <span className="param-hint">
+                  預設 {d.def}・範圍 {d.min}–{d.max}
+                </span>
+              </label>
+            ))}
+          </div>
+          <div className="params-btnrow">
+            <button
+              type="button"
+              className="refresh-btn"
+              disabled={save.isPending}
+              onClick={onSave}
+            >
+              {save.isPending ? "儲存中…" : "儲存參數"}
+            </button>
+            <button
+              type="button"
+              className="refresh-btn"
+              disabled={save.isPending}
+              onClick={onReset}
+            >
+              恢復預設
+            </button>
+            {msg && (
+              <span style={{ fontSize: 13 }} role="status">
+                {msg}
+              </span>
+            )}
+          </div>
+          <p className="sub" style={{ marginTop: 6 }}>
+            存檔後自下一個交易檢查點起生效；過去已執行的交易、快照與歷史紀錄不重算。
+          </p>
+        </>
+      )}
+      {account.paramLog.length > 0 && (
+        <>
+          <button
+            type="button"
+            className="params-logtoggle"
+            aria-expanded={showLog}
+            onClick={() => setShowLog((v) => !v)}
+          >
+            參數調整紀錄（{account.paramLog.length} 筆）{showLog ? "▾" : "▸"}
+          </button>
+          {showLog && (
+            <ul className="params-log">
+              {account.paramLog.map((l) => {
+                const diffs = simParamDiffLines(account, l.before, l.after);
+                return (
+                  <li key={l.id}>
+                    <b>
+                      {l.createdAt.slice(0, 16).replace("T", " ")}・
+                      {SIM_PARAM_SOURCE_LABELS[l.source] ?? l.source}
+                    </b>
+                    {diffs.length > 0 ? (
+                      diffs.map((line) => (
+                        <span className="log-note" key={line}>
+                          {line}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="log-note">（參數值未變動）</span>
+                    )}
+                    {l.note && <span className="log-note">{l.note}</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function TemplateAccountDetail({ account }: { account: SimAccount }) {
   const trades = account.trades;
   const realized = trades.reduce((s, t) => s + (t.realizedPnl ?? 0), 0);
@@ -149,6 +321,8 @@ function TemplateAccountDetail({ account }: { account: SimAccount }) {
         </b>
         ，交易 {trades.length} 筆。
       </p>
+
+      <SimParamsPanel account={account} />
 
       <h4 className="sim-h">持股</h4>
       {account.positions.length > 0 ? (
@@ -260,7 +434,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       <section className="card" aria-label="模擬交易說明">
         <h2>模擬交易・事後實盤演練</h2>
         <p className="sub">
-          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。本頁分兩區，題目不同、不互相排名：<b>策略比較</b>用同一套規則（現金 NT$1,000,000 開局、同三個檢查點、同一套真實成本），只比策略本身；<b>實盤對照</b>是用口訣操作範例部位的帳本。這裡的數字與「回測」頁的回測結果、「成績」頁的命中率分開計算、永不混算。
+          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。本頁分兩區，題目不同、不互相排名：<b>策略比較</b>用同一套規則（現金 NT$1,000,000 開局、同三個檢查點、同一套真實成本），只比策略本身；七本策略帳的關鍵參數可在各自帳本明細的參數面板調整，存檔後只影響之後的檢查點。<b>實盤對照</b>是用口訣操作範例部位的帳本。這裡的數字與「回測」頁的回測結果、「成績」頁的命中率分開計算、永不混算。
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           {sim.data && !sim.data.seeded && (

@@ -14523,11 +14523,165 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
 // order; sell tax by tickKindOf (stock 0.3% / ETF 0.1%). Buy cost
 // basis includes the commission, as in the backtest.
 const SIM_FEE_DISCOUNT = 0.6;
-const SIM_DCA_AMOUNT = DEFAULT_STRATEGY_PARAMS.dcaAmount;
-const SIM_DMAC_FAST = DEFAULT_STRATEGY_PARAMS.fastPeriod;
-const SIM_DMAC_SLOW = DEFAULT_STRATEGY_PARAMS.slowPeriod;
-const SIM_BB_PERIOD = DEFAULT_STRATEGY_PARAMS.bbPeriod;
-const SIM_BB_MULT = DEFAULT_STRATEGY_PARAMS.bbMult;
+
+// ---------------------------------------------------------------------------
+// Sim-account parameters （模擬帳戶參數・手動調整， added 2026-12-09)
+//
+// Each strategy-comparison account's key parameters are tunable from
+// its own panel on the 模擬交易 page (updateSimAccountParams),
+// stored in sim_account_params and logged in sim_account_param_log
+// — the same shape as the 成績 page's method parameters, but a
+// separate layer: these steer the paper accounts only, never the
+// prediction methods or the backtest templates. Defaults below are
+// exactly the values the accounts have always run with (they mirror
+// DEFAULT_STRATEGY_PARAMS), so an untouched artifact behaves
+// identically. runSimCheckpoint reads the active set at each
+// checkpoint, so a saved change steers FUTURE checkpoints only —
+// executed trades, snapshots and history are never recomputed.
+// The weekly account's flat band falls back to 方法六's own flat
+// band (method_params) until the account has a stored value of its
+// own; the hht account's follow thresholds gate the account's trades
+// on top of 方法七's locks, whose own thresholds are untouched.
+// Buy-and-hold has no tunable parameters by definition.
+
+type SimAccountKey =
+  | "gp_model"
+  | "ma_cross"
+  | "dca"
+  | "buyhold"
+  | "weekly"
+  | "hht"
+  | "bbands";
+const SIM_ACCOUNT_KEYS: SimAccountKey[] = [
+  "gp_model",
+  "ma_cross",
+  "dca",
+  "buyhold",
+  "weekly",
+  "hht",
+  "bbands",
+];
+
+const SIM_PARAM_DEFS: Record<
+  SimAccountKey,
+  { label: string; note: string; defs: ParamDef[] }
+> = {
+  gp_model: {
+    label: "gp_model 策略",
+    note: "技術子模型上漲機率達到進場門檻時現金全數買進 0050、跌到出場門檻時全數賣出轉現金，介於中間維持現狀。門檻調整只影響之後的檢查點。",
+    defs: [
+      { key: "gpEntry", label: "進場門檻（上漲機率 ≥ %）", min: 51, max: 95, step: 1, def: 55, decimals: 0 },
+      { key: "gpExit", label: "出場門檻（上漲機率 ≤ %）", min: 5, max: 49, step: 1, def: 45, decimals: 0 },
+    ],
+  },
+  ma_cross: {
+    label: "DMAC 策略（雙均線交叉）",
+    note: "21 檔逐檔以短／長均線交叉決定進出：黃金交叉買進至等權重目標、死亡交叉全數賣出。天數調整後均線改用新天數計算，只影響之後的檢查點。",
+    defs: [
+      { key: "fastPeriod", label: "短均線天數（SMA）", min: 2, max: 60, step: 1, def: 10, decimals: 0 },
+      { key: "slowPeriod", label: "長均線天數（SMA）", min: 10, max: 250, step: 1, def: 50, decimals: 0 },
+    ],
+  },
+  dca: {
+    label: "DCA 策略（定期定額）",
+    note: "每月第一個交易日的 09:05 檢查點以此金額買進 0050（整數股數、餘額留現金）。金額調整自下一個月的月投起適用，本月已買進的不重算。",
+    defs: [
+      { key: "dcaAmount", label: "每月投入金額（NT$）", min: 1000, max: 200000, step: 500, def: 10000, decimals: 0 },
+    ],
+  },
+  buyhold: {
+    label: "買進持有（對照基準）",
+    note: "買進持有沒有可調參數：開局第一個檢查點把現金全數買進 0050、之後不再交易——不再交易正是它的定義，因此本帳戶不開放參數調整。",
+    defs: [],
+  },
+  weekly: {
+    label: "週期望值策略（方法六）",
+    note: "本帳戶以兩窗口平均期望值對持平帶判方向：超過 +帶寬判偏漲（買進持有）、低於 −帶寬判偏跌（轉現金）、帶內維持現狀。未在本面板儲存過時，帶寬跟隨成績頁方法六的持平帶；在此儲存後本帳戶改用自己儲存的值，方法六本身的鎖定與驗收不受影響。",
+    defs: [
+      { key: "flatBand", label: "持平帶寬（±%）", min: 0.05, max: 1, step: 0.05, def: 0.3, decimals: 2 },
+    ],
+  },
+  hht: {
+    label: "HHT 策略（方法七）",
+    note: "本帳戶跟隨方法七每日鎖定的方向，但另有跟進門檻：偏漲鎖定的機率未達買進門檻、或偏跌鎖定的機率未達賣出門檻時，該日維持現狀不交易。方法七本身的鎖定與門檻（成績頁）不受影響；鎖定未記錄機率時只依方向跟進。",
+    defs: [
+      { key: "buyThreshold", label: "偏漲跟進門檻（鎖定機率 ≥ %）", min: 51, max: 90, step: 1, def: 55, decimals: 0 },
+      { key: "sellThreshold", label: "偏跌跟進門檻（鎖定機率 ≤ %）", min: 10, max: 49, step: 1, def: 45, decimals: 0 },
+    ],
+  },
+  bbands: {
+    label: "布林帶均值回歸策略",
+    note: "以 0050 日線收盤計算布林帶：檢查點價格下穿下軌買進、上穿上軌賣出。天數與標準差倍數調整只影響之後的檢查點。",
+    defs: [
+      { key: "bbPeriod", label: "均線天數", min: 5, max: 60, step: 1, def: 20, decimals: 0 },
+      { key: "bbMult", label: "標準差倍數（σ）", min: 0.5, max: 4, step: 0.1, def: 2, decimals: 1 },
+    ],
+  },
+};
+
+/** The merge base for one sim account: the declared defaults, with
+ *  the weekly account's flat band defaulting to 方法六's active
+ *  flat band until the account stores its own value. */
+async function simParamBase(
+  ctx: Ctx,
+  key: SimAccountKey,
+): Promise<Record<string, number>> {
+  const base: Record<string, number> = {};
+  for (const d of SIM_PARAM_DEFS[key].defs) base[d.key] = d.def;
+  if (key === "weekly") {
+    const mp = await loadMethodParams(ctx);
+    base.flatBand = mp.weekly.flatBand ?? FLAT_BAND;
+  }
+  return base;
+}
+
+/** Clamp / snap an arbitrary stored or submitted sim-parameter
+ *  object to the account's declared ranges over the given base;
+ *  unknown keys are dropped. DMAC keeps fast < slow. */
+function sanitizeSimParams(
+  key: SimAccountKey,
+  raw: unknown,
+  base: Record<string, number>,
+): Record<string, number> {
+  const out = { ...base };
+  if (raw && typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    for (const d of SIM_PARAM_DEFS[key].defs) {
+      const v = rec[d.key];
+      if (typeof v === "number" && Number.isFinite(v)) {
+        const clamped = clamp(v, d.min, d.max);
+        const steps = Math.round((clamped - d.min) / d.step);
+        out[d.key] = Math.round((d.min + steps * d.step) * 1000) / 1000;
+      }
+    }
+  }
+  if (key === "ma_cross") {
+    const fast = out.fastPeriod ?? 10;
+    const slow = out.slowPeriod ?? 50;
+    if (fast >= slow) out.fastPeriod = Math.max(2, slow - 1);
+  }
+  return out;
+}
+
+/** The active parameter set of every sim account (stored values
+ *  merged over the defaults / fallbacks). */
+async function loadSimAccountParams(
+  ctx: Ctx,
+): Promise<Record<SimAccountKey, Record<string, number>>> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.simAccountParams);
+  const out = {} as Record<SimAccountKey, Record<string, number>>;
+  for (const key of SIM_ACCOUNT_KEYS) {
+    const base = await simParamBase(ctx, key);
+    const row = rows.find((r) => r.accountKey === key);
+    out[key] = sanitizeSimParams(
+      key,
+      row ? parseParamsJson(row.params) : null,
+      base,
+    );
+  }
+  return out;
+}
 
 const simPositionOut = z.object({
   symbol: z.string(),
@@ -14576,6 +14730,13 @@ const simAccountOut = z.object({
   positions: z.array(simPositionOut),
   trades: z.array(simTradeOut),
   curve: z.array(z.object({ date: z.string(), total: z.number() })),
+  // Per-account parameter panel （模擬帳戶參數）: definitions, the
+  // active values, the panel note and the recent change log. Empty
+  // for the mantra account (its rules are the mantras themselves).
+  paramDefs: z.array(methodParamDefOut),
+  params: z.record(z.string(), z.number()),
+  paramNote: z.string(),
+  paramLog: z.array(methodParamLogOut),
 });
 
 const simAccountsResponse = z.object({
@@ -21332,7 +21493,7 @@ export const Actions = {
 
   getSimAccounts: defineAction({
     description:
-      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法六・週期望值 and hht = 方法七・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs) and the mantra account （口訣策略， 實盤對照， using sample positions, never ranked with the comparison accounts). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
+      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法六・週期望值 and hht = 方法七・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs, and each carries its tunable parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions, never ranked with the comparison accounts). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
     request: z.object({}),
     response: simAccountsResponse,
     async handler(ctx): Promise<z.infer<typeof simAccountsResponse>> {
@@ -21395,9 +21556,26 @@ export const Actions = {
           note: t.note,
         })),
         curve: mantraCurve,
+        paramDefs: [],
+        params: {},
+        paramNote: "",
+        paramLog: [],
       });
 
       const accountRows = await db.select().from(schema.simAccounts);
+      const simParams = await loadSimAccountParams(ctx);
+      const simParamLogRows = await db
+        .select()
+        .from(schema.simAccountParamLog)
+        .orderBy(desc(schema.simAccountParamLog.id))
+        .limit(80);
+      const simParamBases = {} as Record<
+        SimAccountKey,
+        Record<string, number>
+      >;
+      for (const key of SIM_ACCOUNT_KEYS) {
+        simParamBases[key] = await simParamBase(ctx, key);
+      }
       const watchOrder = new Map(
         ALL_STOCKS.map((s, i) => [s.symbol as string, i]),
       );
@@ -21486,6 +21664,30 @@ export const Actions = {
             note: t.note,
           })),
           curve,
+          paramDefs:
+            SIM_PARAM_DEFS[acc.key as SimAccountKey]?.defs ?? [],
+          params: simParams[acc.key as SimAccountKey] ?? {},
+          paramNote:
+            SIM_PARAM_DEFS[acc.key as SimAccountKey]?.note ?? "",
+          paramLog: simParamLogRows
+            .filter((l) => l.accountKey === acc.key)
+            .slice(0, 8)
+            .map((l) => ({
+              id: l.id,
+              source: l.source,
+              note: l.note,
+              before: sanitizeSimParams(
+                acc.key as SimAccountKey,
+                parseParamsJson(l.before),
+                simParamBases[acc.key as SimAccountKey] ?? {},
+              ),
+              after: sanitizeSimParams(
+                acc.key as SimAccountKey,
+                parseParamsJson(l.after),
+                simParamBases[acc.key as SimAccountKey] ?? {},
+              ),
+              createdAt: l.createdAt.toISOString(),
+            })),
         });
       }
       return {
@@ -21496,9 +21698,75 @@ export const Actions = {
     },
   }),
 
+  updateSimAccountParams: defineAction({
+    description:
+      "Manually sets one 模擬交易 strategy-comparison account's parameters from its panel on the 模擬交易 page: gp_model entry/exit probability thresholds, DMAC fast/slow SMA periods, DCA monthly amount, the weekly account's flat band, the hht account's follow thresholds, and the Bollinger period/multiplier (buy-and-hold has no tunable parameters and returns a no-change message). Values are validated against the account's declared ranges and snapped to its steps server-side; the change is appended to sim_account_param_log with before/after values. Only future checkpoints use the new values — executed trades, snapshots and history are never recomputed.",
+    request: z.object({
+      accountKey: z.enum([
+        "gp_model",
+        "ma_cross",
+        "dca",
+        "buyhold",
+        "weekly",
+        "hht",
+        "bbands",
+      ]),
+      params: z.record(z.string(), z.number()),
+    }),
+    response: methodParamWriteResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof methodParamWriteResponse>> {
+      const key = args.accountKey as SimAccountKey;
+      const def = SIM_PARAM_DEFS[key];
+      if (def.defs.length === 0) {
+        return {
+          ok: true,
+          message:
+            "買進持有沒有可調參數（開局全數買進 0050 後不再交易，這正是它的定義），本次未變更任何參數。",
+        };
+      }
+      const db = ctx.db<typeof schema>();
+      const before = (await loadSimAccountParams(ctx))[key];
+      const base = await simParamBase(ctx, key);
+      const next = sanitizeSimParams(key, args.params, base);
+      const now = new Date();
+      const existing = await db
+        .select()
+        .from(schema.simAccountParams)
+        .where(eq(schema.simAccountParams.accountKey, key))
+        .limit(1);
+      if (existing[0]) {
+        await db
+          .update(schema.simAccountParams)
+          .set({ params: JSON.stringify(next), updatedAt: now })
+          .where(eq(schema.simAccountParams.accountKey, key));
+      } else {
+        await db.insert(schema.simAccountParams).values({
+          accountKey: key,
+          params: JSON.stringify(next),
+          updatedAt: now,
+        });
+      }
+      await db.insert(schema.simAccountParamLog).values({
+        accountKey: key,
+        source: "manual",
+        before: JSON.stringify(before),
+        after: JSON.stringify(next),
+        note: "模擬交易頁手動調整參數",
+      });
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        message: `${def.label}參數已儲存，自下一個交易檢查點起生效（過去已執行的交易與歷史紀錄不重算）。`,
+      };
+    },
+  }),
+
   runSimCheckpoint: defineAction({
     description:
-      "Run one 模擬交易 checkpoint (09:05 / 12:10 / 13:20) for the seven strategy-comparison paper accounts: refresh quotes, evaluate each account's own strategy (gp_model all-in/all-out on 0050 by the technical sub-model probability, DMAC per-stock 10/50 crosses to equal-weight targets, DCA fixed NT$10,000 into 0050 on the month's first session, buy-and-hold fully into 0050 at its first checkpoint then never, weekly all-in/all-out on 0050 by the Friday-locked 方法六 weekly call — the mean of the two windows' expected changes against the flat band, hht all-in/all-out on 0050 by today's locked 方法七 HHT call — final lock preferred, preliminary as fallback, data-quality-flagged locks ignored, bbands all-in/all-out on 0050 by the strategy library's Bollinger mean-reversion template — 20-session 2σ bands on 0050 closes, buy on a cross below the lower band, sell on a cross above the upper band), execute integer-share trades at live prices under the backtest's real-mode costs, and upsert today's equity snapshot for every account including 口訣策略. The mantra account's own trades are NOT made here — they stay with the assistant's mantra checkpoints. No-ops outside a live trading session.",
+      "Run one 模擬交易 checkpoint (09:05 / 12:10 / 13:20) for the seven strategy-comparison paper accounts: refresh quotes, evaluate each account's own strategy with its active panel parameters (gp_model all-in/all-out on 0050 by the technical sub-model probability against its entry/exit thresholds, DMAC per-stock fast/slow crosses to equal-weight targets, DCA its monthly amount into 0050 on the month's first session, buy-and-hold fully into 0050 at its first checkpoint then never, weekly all-in/all-out on 0050 by the Friday-locked 方法六 weekly call — the mean of the two windows' expected changes against the account's flat band, hht all-in/all-out on 0050 by today's locked 方法七 HHT call gated by the account's follow thresholds — final lock preferred, preliminary as fallback, data-quality-flagged locks ignored, bbands all-in/all-out on 0050 by the Bollinger mean-reversion rule — its period/multiplier bands on 0050 closes, buy on a cross below the lower band, sell on a cross above the upper band), execute integer-share trades at live prices under the backtest's real-mode costs, and upsert today's equity snapshot for every account including 口訣策略. The mantra account's own trades are NOT made here — they stay with the assistant's mantra checkpoints. No-ops outside a live trading session.",
     request: z.object({
       checkpoint: z.enum(["09:05", "12:10", "13:20"]).optional(),
     }),
@@ -21531,6 +21799,10 @@ export const Actions = {
         (hm < 11 * 60 ? "09:05" : hm < 12 * 60 + 45 ? "12:10" : "13:20");
       const actions: string[] = [];
       const accountRows = await db.select().from(schema.simAccounts);
+      // Each account's active panel parameters, read once per
+      // checkpoint: a saved change steers this and later checkpoints
+      // only — past trades are never recomputed.
+      const simParams = await loadSimAccountParams(ctx);
       const priceOf = (symbol: string): number | null =>
         quotes.get(symbol)?.latest ?? null;
 
@@ -21579,18 +21851,21 @@ export const Actions = {
             if (!isFirstSession) continue;
             const price = priceOf("0050");
             if (price == null) continue;
+            const dcaAmount = simParams.dca.dcaAmount ?? 10000;
             const line = await simBuy(ctx, acc, {
               date: today,
               checkpoint,
               symbol: "0050",
               price,
-              shares: Math.floor(SIM_DCA_AMOUNT / price),
-              signal: `DCA 月投：每月第一個交易日固定 NT$${SIM_DCA_AMOUNT.toLocaleString("zh-TW")} 買進 0050`,
+              shares: Math.floor(dcaAmount / price),
+              signal: `DCA 月投：每月第一個交易日固定 NT$${dcaAmount.toLocaleString("zh-TW")} 買進 0050`,
             });
             if (line) actions.push(line);
           } else if (tpl.key === "ma_cross") {
             // Equal-weight target across the 21-symbol pool, valued
             // once per checkpoint from live quotes.
+            const dmacFast = simParams.ma_cross.fastPeriod ?? 10;
+            const dmacSlow = simParams.ma_cross.slowPeriod ?? 50;
             const positions = await simAccountPositions(ctx, acc.key);
             let equity = acc.cash;
             for (const p of positions) {
@@ -21605,12 +21880,12 @@ export const Actions = {
                 (r) => r.date < today,
               );
               const closes = rows.map((r) => r.close);
-              if (closes.length < SIM_DMAC_SLOW + 1) continue;
-              const fastPrev = smaOf(closes, SIM_DMAC_FAST);
-              const slowPrev = smaOf(closes, SIM_DMAC_SLOW);
+              if (closes.length < dmacSlow + 1) continue;
+              const fastPrev = smaOf(closes, dmacFast);
+              const slowPrev = smaOf(closes, dmacSlow);
               const withNow = [...closes, price];
-              const fastNow = smaOf(withNow, SIM_DMAC_FAST);
-              const slowNow = smaOf(withNow, SIM_DMAC_SLOW);
+              const fastNow = smaOf(withNow, dmacFast);
+              const slowNow = smaOf(withNow, dmacSlow);
               if (
                 fastPrev == null ||
                 slowPrev == null ||
@@ -21632,7 +21907,7 @@ export const Actions = {
                   symbol: s.symbol,
                   price,
                   shares: want,
-                  signal: `DMAC 黃金交叉（SMA${SIM_DMAC_FAST} ${fastNow.toFixed(2)} 上穿 SMA${SIM_DMAC_SLOW} ${slowNow.toFixed(2)}）：買進至等權重目標`,
+                  signal: `DMAC 黃金交叉（SMA${dmacFast} ${fastNow.toFixed(2)} 上穿 SMA${dmacSlow} ${slowNow.toFixed(2)}）：買進至等權重目標`,
                 });
                 if (line) actions.push(line);
               } else if (fastPrev >= slowPrev && fastNow < slowNow) {
@@ -21642,7 +21917,7 @@ export const Actions = {
                   symbol: s.symbol,
                   price,
                   shares: null,
-                  signal: `DMAC 死亡交叉（SMA${SIM_DMAC_FAST} ${fastNow.toFixed(2)} 下穿 SMA${SIM_DMAC_SLOW} ${slowNow.toFixed(2)}）：全數賣出`,
+                  signal: `DMAC 死亡交叉（SMA${dmacFast} ${fastNow.toFixed(2)} 下穿 SMA${dmacSlow} ${slowNow.toFixed(2)}）：全數賣出`,
                 });
                 if (line) actions.push(line);
               }
@@ -21654,24 +21929,26 @@ export const Actions = {
             const probTxt = `技術子模型上漲機率 ${prob.toFixed(1)}%`;
             const price = priceOf("0050");
             if (price == null) continue;
-            if (prob >= DEFAULT_STRATEGY_PARAMS.gpEntry) {
+            const gpEntry = simParams.gp_model.gpEntry ?? 55;
+            const gpExit = simParams.gp_model.gpExit ?? 45;
+            if (prob >= gpEntry) {
               const line = await simBuy(ctx, acc, {
                 date: today,
                 checkpoint,
                 symbol: "0050",
                 price,
                 shares: maxAffordableShares(acc.cash, price),
-                signal: `${probTxt} ≥ ${DEFAULT_STRATEGY_PARAMS.gpEntry}%：現金全數買進 0050`,
+                signal: `${probTxt} ≥ ${gpEntry}%：現金全數買進 0050`,
               });
               if (line) actions.push(line);
-            } else if (prob <= DEFAULT_STRATEGY_PARAMS.gpExit) {
+            } else if (prob <= gpExit) {
               const line = await simSell(ctx, acc, {
                 date: today,
                 checkpoint,
                 symbol: "0050",
                 price,
                 shares: null,
-                signal: `${probTxt} ≤ ${DEFAULT_STRATEGY_PARAMS.gpExit}%：0050 全數賣出轉現金`,
+                signal: `${probTxt} ≤ ${gpExit}%：0050 全數賣出轉現金`,
               });
               if (line) actions.push(line);
             }
@@ -21681,7 +21958,8 @@ export const Actions = {
             // Friday (targetWeekEnd = this week's Friday). The
             // account's direction is the MEAN of the two windows'
             // expected weekly changes (3-month and 6-month),
-            // classified with 方法六's flat band (±0.3% by default):
+            // classified with the account's flat band (panel
+            // parameter, defaulting to 方法六's ±0.3% band):
             // mean up → hold 0050, mean down → cash, flat or a
             // missing window keeps the current position. The two
             // windows themselves are still computed and scored
@@ -21697,9 +21975,10 @@ export const Actions = {
               .from(schema.weeklyPredictions)
               .where(eq(schema.weeklyPredictions.targetWeekEnd, weekEnd));
             if (lockRows.length > 0) {
-              const band =
-                (await loadMethodParams(ctx)).weekly.flatBand ??
-                FLAT_BAND;
+              // The account's own flat band (panel parameter; until
+              // the account stores one, loadSimAccountParams falls
+              // back to 方法六's active flat band).
+              const band = simParams.weekly.flatBand ?? FLAT_BAND;
               const meanExpected =
                 lockRows.reduce((s, r) => s + r.expectedPct, 0) /
                 lockRows.length;
@@ -21750,7 +22029,12 @@ export const Actions = {
             // HHT call — the 07:30 final lock when present, else
             // last night's 21:30 preliminary. Data-quality-flagged
             // locks are never traded on; no lock for today → no
-            // trade. Flat keeps the current position.
+            // trade. Flat keeps the current position. The account's
+            // own follow thresholds (panel parameters) gate the
+            // trade on top of the lock: an up lock whose probability
+            // is below the buy threshold, or a down lock above the
+            // sell threshold, leaves the position unchanged (a lock
+            // without a recorded probability follows direction only).
             const lockRows = await db
               .select()
               .from(schema.methodPredictions)
@@ -21765,7 +22049,15 @@ export const Actions = {
               lockRows.find((r) => r.kind === "final") ??
               lockRows.find((r) => r.kind === "preliminary") ??
               null;
-            if (lock && lock.direction !== "flat") {
+            const hhtBuyTh = simParams.hht.buyThreshold ?? 55;
+            const hhtSellTh = simParams.hht.sellThreshold ?? 45;
+            const gatedOut =
+              lock != null &&
+              lock.probability != null &&
+              ((lock.direction === "up" && lock.probability < hhtBuyTh) ||
+                (lock.direction === "down" &&
+                  lock.probability > hhtSellTh));
+            if (lock && lock.direction !== "flat" && !gatedOut) {
               const price = priceOf("0050");
               if (price != null) {
                 const probTxt =
@@ -21781,7 +22073,7 @@ export const Actions = {
                     symbol: "0050",
                     price,
                     shares: maxAffordableShares(acc.cash, price),
-                    signal: `方法七 HHT ${today} ${kindTxt}偏漲（${probTxt}）：現金全數買進 0050`,
+                    signal: `方法七 HHT ${today} ${kindTxt}偏漲（${probTxt}，跟進門檻 ≥${hhtBuyTh}%）：現金全數買進 0050`,
                   });
                   if (line) actions.push(line);
                 } else if (lock.direction === "down") {
@@ -21791,7 +22083,7 @@ export const Actions = {
                     symbol: "0050",
                     price,
                     shares: null,
-                    signal: `方法七 HHT ${today} ${kindTxt}偏跌（${probTxt}）：0050 全數賣出轉現金`,
+                    signal: `方法七 HHT ${today} ${kindTxt}偏跌（${probTxt}，跟進門檻 ≤${hhtSellTh}%）：0050 全數賣出轉現金`,
                   });
                   if (line) actions.push(line);
                 }
@@ -21811,16 +22103,14 @@ export const Actions = {
             );
             const closes = rows.map((r) => r.close);
             const price = priceOf("0050");
-            if (price != null && closes.length >= SIM_BB_PERIOD + 1) {
-              const prevBb = bbandsSeries(
-                closes,
-                SIM_BB_PERIOD,
-                SIM_BB_MULT,
-              );
+            const bbPeriod = simParams.bbands.bbPeriod ?? 20;
+            const bbMult = simParams.bbands.bbMult ?? 2;
+            if (price != null && closes.length >= bbPeriod + 1) {
+              const prevBb = bbandsSeries(closes, bbPeriod, bbMult);
               const nowBb = bbandsSeries(
                 [...closes, price],
-                SIM_BB_PERIOD,
-                SIM_BB_MULT,
+                bbPeriod,
+                bbMult,
               );
               const lastClose = closes[closes.length - 1] ?? NaN;
               const prevLower =
@@ -21835,7 +22125,7 @@ export const Actions = {
                   Number.isFinite,
                 )
               ) {
-                const bandTxt = `${SIM_BB_PERIOD} 日・${SIM_BB_MULT}σ（上軌 ${nowUpper.toFixed(2)}／中軌 ${nowMid.toFixed(2)}／下軌 ${nowLower.toFixed(2)}）`;
+                const bandTxt = `${bbPeriod} 日・${bbMult}σ（上軌 ${nowUpper.toFixed(2)}／中軌 ${nowMid.toFixed(2)}／下軌 ${nowLower.toFixed(2)}）`;
                 if (lastClose >= prevLower && price < nowLower) {
                   const line = await simBuy(ctx, acc, {
                     date: today,

@@ -738,6 +738,45 @@ export const simSnapshots = sqliteTable("sim_snapshots", {
     .$defaultFn(() => new Date()),
 });
 
+// sim_account_params / sim_account_param_log: the 模擬交易 page's
+// per-account tunable parameters (added 2026-12-09, user request).
+// Each of the seven strategy-comparison accounts exposes its key
+// parameters on its own panel (Bollinger period / multiplier, DMAC
+// fast / slow periods, DCA monthly amount, gp_model entry / exit
+// probability thresholds, weekly flat band, hht follow thresholds);
+// buy-and-hold has none by definition. sim_account_params holds one
+// row per account with the active set as JSON ({} = the built-in
+// defaults declared in actions.ts, which are exactly the values the
+// accounts have always run with). sim_account_param_log is the
+// append-only change history (manual edits, with before/after JSON).
+// Parameters are read by runSimCheckpoint at each checkpoint, so a
+// saved change steers FUTURE checkpoints only — executed trades,
+// snapshots and history are never recomputed.
+export const simAccountParams = sqliteTable("sim_account_params", {
+  // Sim account key: "gp_model" | "ma_cross" | "dca" | "buyhold" |
+  // "weekly" | "hht" | "bbands".
+  accountKey: text("account_key").primaryKey(),
+  // Active parameters as JSON { key: number }; merged over defaults.
+  params: text("params").notNull().default("{}"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const simAccountParamLog = sqliteTable("sim_account_param_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  accountKey: text("account_key").notNull(),
+  // manual (the only source for sim accounts; no optimizer here).
+  source: text("source").notNull(),
+  // Parameter JSON before / after the change.
+  before: text("before").notNull().default("{}"),
+  after: text("after").notNull().default("{}"),
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // real_trades: the user's own REAL buy/sell trades, entered by hand
 // on the 持股 page (added 2026-12-08). The holdings overview starts
 // from the opening portfolio positions (client constants) and applies

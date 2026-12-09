@@ -162,6 +162,13 @@
       "when": 1796707930706,
       "tag": "0023_add_real_trade_fees",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1796781000000,
+      "tag": "0024_add_sim_account_params",
+      "breakpoints": true
     }
   ]
 }
