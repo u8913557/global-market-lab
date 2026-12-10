@@ -92,7 +92,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("site", type=Path, help="Directory containing the Pages snapshot")
     parser.add_argument("--date", type=date.fromisoformat, help="Test the public feeds for a past session")
+    parser.add_argument("--use-published", action="store_true", help="Stage the current public snapshot for an interface-only deployment")
     args = parser.parse_args()
+    path = args.site / "market-snapshot.json"
+    if args.use_published:
+        published = read_json(PUBLISHED)
+        seed = json.loads(path.read_text(encoding="utf-8-sig"))
+        rows = published["sectors"]["rows"]
+        if (len(rows) != 37 or {row["name"] for row in rows} != {row["name"] for row in seed["sectors"]["rows"]}
+                or [row["name"] for row in published["indices"]] != [row["name"] for row in seed["indices"]]):
+            raise ValueError("The deployed snapshot does not match the expected public indices and sectors")
+        snapshot = {
+            "indices": [
+                index_record(row["name"], date.fromisoformat(row["date"]), row["close"], row["changePct"])
+                for row in published["indices"]
+            ],
+            "sectors": {
+                "date": date.fromisoformat(published["sectors"]["date"]).isoformat(),
+                "rows": [{"name": row["name"], "changePct": number(row["changePct"])} for row in rows],
+            },
+        }
+        path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return
     now = datetime.now(ZoneInfo("Asia/Taipei"))
     session = args.date or now.date()
     if session > now.date() or (session == now.date() and now.time() < time(13, 30)):
@@ -102,7 +123,6 @@ def main():
         print("Taipei: weekend. No publication.")
         return
 
-    path = args.site / "market-snapshot.json"
     seed = json.loads(path.read_text(encoding="utf-8-sig"))
     sector_names = {row["name"] for row in seed["sectors"]["rows"]}
     if len(sector_names) != 37:

@@ -2,6 +2,9 @@ import { cp, mkdir } from "node:fs/promises";
 import { Actions } from "../server/src/actions";
 import { z } from "zod";
 
+const publicDemo = process.argv.includes("--public-demo");
+const outdir = publicDemo ? "client/pages-dist" : "client/dist";
+
 const actions = {
   addDividendRecord: Actions.addDividendRecord,
   addRealTrade: Actions.addRealTrade,
@@ -49,19 +52,28 @@ const formFields = Object.fromEntries(Object.entries(actions).map(([name, action
 ));
 await Bun.write("client/src/fields.generated.ts", "export const FIELDS = " + JSON.stringify(formFields, null, 2) + ";\n");
 
-await mkdir("client/dist", { recursive: true });
-await cp("client/index.html", "client/dist/index.html");
+await mkdir(outdir, { recursive: true });
+if (publicDemo) {
+  const html = await Bun.file("client/index.html").text();
+  await Bun.write(`${outdir}/index.html`, html
+    .replace('href="/theme.css"', 'href="./theme.css"')
+    .replace('src="/main.js"', 'src="./main.js"')
+    .replace("<title>", `<meta http-equiv="Content-Security-Policy" content="connect-src 'self'; form-action 'none'; object-src 'none'; base-uri 'none'" /><title>`));
+} else {
+  await cp("client/index.html", `${outdir}/index.html`);
+}
 const css = Bun.spawnSync([
-  "bun", "node_modules/@tailwindcss/cli/dist/index.mjs", "-i", "client/src/theme.css", "-o", "client/dist/theme.css", "--minify",
+  "bun", "node_modules/@tailwindcss/cli/dist/index.mjs", "-i", "client/src/theme.css", "-o", `${outdir}/theme.css`, "--minify",
 ], { stdout: "inherit", stderr: "inherit" });
 if (css.exitCode !== 0) process.exit(css.exitCode);
 
-await Bun.build({
+const result = await Bun.build({
   entrypoints: ["client/src/main.tsx"],
-  outdir: "client/dist",
+  outdir,
   target: "browser",
   splitting: true,
   minify: true,
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: { "process.env.NODE_ENV": '"production"', __PUBLIC_DEMO__: String(publicDemo) },
   naming: { entry: "main.js", chunk: "chunk-[hash].js" },
 });
+if (!result.success) throw new Error("Client build failed");

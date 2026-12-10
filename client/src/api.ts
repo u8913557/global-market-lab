@@ -11,8 +11,13 @@ export type ApiRequest<T, K extends keyof T> = T[K] extends (args: infer A) => u
 export type ApiResponse<T, K extends keyof T> = T[K] extends (args: never) => Promise<infer R> ? R : never;
 export const queryClient = new QueryClient();
 
+declare const __PUBLIC_DEMO__: boolean;
+
 export const api = new Proxy({} as Client, {
   get(_target, action: string) {
+    if (typeof __PUBLIC_DEMO__ !== "undefined" && __PUBLIC_DEMO__) {
+      return async () => { throw new Error("Action unavailable in the public demo"); };
+    }
     return async (args: unknown) => {
       const response = await fetch("/actions", {
         method: "POST",

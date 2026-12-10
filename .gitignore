@@ -7,3 +7,5 @@ client/dist/
 server/dist/
 client/src/fields.generated.ts
 *.tsbuildinfo*
+
+/client/pages-dist/

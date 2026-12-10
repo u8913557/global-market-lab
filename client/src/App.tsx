@@ -6,6 +6,8 @@ useQuery,
 useQueryClient,
 } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { publicDemo } from "./public-mode";
+import { PublicHoldings, PublicSectors, usePublicSnapshot } from "./public-pages";
 import {
 PAGES,
 WATCHLIST,
@@ -189,12 +191,19 @@ function TodayPage({
   // All figures come from the live MIS quotes / market snapshot /
   // FMTQIK history — no fixed snapshot constants. Missing data shows
   // as — (待更新） rather than a frozen value.
+  const snapshot = usePublicSnapshot();
   const todayMarket = useQuery({
+    enabled: !publicDemo,
     queryKey: ["today-market"],
     queryFn: () => api.getTodayMarket({}),
     placeholderData: keepPreviousData,
   }).data;
-  const idx = todayMarket?.indexQuote ?? ledger?.indexQuote ?? null;
+  const closingQuote = (entry: NonNullable<typeof snapshot.data>["indices"][number] | undefined) => entry ? {
+    latest: entry.close, changePct: entry.changePct, change: entry.change ?? null,
+    tradeDate: entry.date, tradeTime: "收盤", open: null, high: null, low: null, prevClose: null,
+  } : null;
+  const idx = publicDemo ? closingQuote(snapshot.data?.indices.find((entry) => entry.name === "加權指數"))
+    : todayMarket?.indexQuote ?? ledger?.indexQuote ?? null;
   const live = idx != null;
   const index = {
     close: idx?.latest ?? null,
@@ -207,7 +216,8 @@ function TodayPage({
     tradeDate: idx?.tradeDate ?? "",
     tradeTime: idx?.tradeTime ?? "",
   };
-  const otcIdx = todayMarket?.otcIndexQuote ?? ledger?.otcIndexQuote ?? null;
+  const otcIdx = publicDemo ? closingQuote(snapshot.data?.indices.find((entry) => entry.name === "櫃買指數"))
+    : todayMarket?.otcIndexQuote ?? ledger?.otcIndexQuote ?? null;
   const mstats = preview?.marketStats ?? null;
 
   const upcomingEvents = events.filter(
@@ -438,7 +448,7 @@ function TodayPage({
             <span className="up">紅漲</span>／<span className="down">綠跌</span>
           </span>
         </div>
-        <dl className="today-freshness" aria-label="資料更新時間">
+        {!publicDemo && <dl className="today-freshness" aria-label="資料更新時間">
           <div>
             <dt>全市場快照</dt>
             <dd>
@@ -448,7 +458,7 @@ function TodayPage({
           </div>
           <div><dt>行事曆</dt><dd>{fmtFetchedAt(dataStatus?.calendar.updatedAt)}</dd></div>
           <div><dt>國際指數</dt><dd>{fmtFetchedAt(dataStatus?.intl.fetchedAt)}</dd></div>
-        </dl>
+        </dl>}
       </div>
 
       {/* ======= Market summary ======= */}
@@ -465,7 +475,7 @@ function TodayPage({
       >
         <h2>
           大盤總覽
-          <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；取不到的格子恆顯示「—・待更新」，不放佔位數字，格子不會因缺值消失。" />
+          {!publicDemo && <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；取不到的格子恆顯示「—・待更新」，不放佔位數字，格子不會因缺值消失。" />}
         </h2>
         {/* Six tiles only: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 /
             週線. Open/high/low and the intraday range fold into the
@@ -479,11 +489,11 @@ function TodayPage({
             {index.tradeDate && (
               <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
             )}
-            <div className="lab">加權指數{live ? "・最新" : "・待更新"}</div>
+            <div className="lab">加權指數{live ? (publicDemo ? "・收盤" : "・最新") : "・待更新"}</div>
             <div className="val num">
               {index.close != null ? fmtPrice(index.close) : "—"}
             </div>
-            <div className="note">
+            {!publicDemo && <div className="note">
               開 {index.open != null ? fmtPrice(index.open) : "—"}・高{" "}
               {index.high != null ? fmtPrice(index.high) : "—"}・低{" "}
               {index.low != null ? fmtPrice(index.low) : "—"}
@@ -491,14 +501,16 @@ function TodayPage({
                 ? `・震盪 ${fmtInt(index.high - index.low)} 點`
                 : ""}
               ・昨收 {index.prevClose != null ? fmtPrice(index.prevClose) : "—"}
-            </div>
+            </div>}
           </div>
           <div className="tile">
             {index.tradeDate && (
               <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
             )}
             <div className="lab">漲跌</div>
-            {index.change != null ? (
+            {publicDemo && index.change == null && index.changePct != null ? (
+              <div className={`val num ${chgCls(index.changePct)}`}>{arrow(index.changePct)}{fmtPct(index.changePct)}</div>
+            ) : index.change != null ? (
               <>
                 <div className={`val num ${chgCls(index.change)}`}>
                   {arrow(index.change)}
@@ -509,7 +521,7 @@ function TodayPage({
                   <span className={`num ${chgCls(index.changePct)}`}>
                     {fmtPct(index.changePct)}
                   </span>
-                  ・{live ? "最新成交" : "收盤"}對昨收
+                  ・{live && !publicDemo ? "最新成交" : "收盤"}對昨收
                 </div>
               </>
             ) : (
@@ -519,7 +531,7 @@ function TodayPage({
               </>
             )}
           </div>
-          <div className="tile">
+          {!publicDemo && <div className="tile">
             {preview?.asOf && (
               <span className="tdate">{preview.asOf.slice(5).replace("-", "/")}</span>
             )}
@@ -545,6 +557,7 @@ function TodayPage({
               </>
             )}
           </div>
+          }
           <div className="tile">
             {otcIdx?.latest != null && (
               <span className="tdate">{otcIdx.tradeDate.slice(5).replace("-", "/")}</span>
@@ -568,6 +581,7 @@ function TodayPage({
               </>
             )}
           </div>
+          {!publicDemo && <>
           <div className="tile">
             {market != null && (
               <span className="tdate">{market.tradeDate.slice(5).replace("-", "/")}</span>
@@ -631,9 +645,11 @@ function TodayPage({
               </>
             )}
           </div>
+          </>}
         </div>
       </section>
 
+      {publicDemo ? <PublicSectors compact onShowAll={onGoSectors} /> : <>
       <div
         className="today-grid"
         aria-busy={refreshing}
@@ -1021,11 +1037,12 @@ function TodayPage({
           所有數字開啟時自動連線更新，連線未取得時顯示待更新，不放固定快照值。
         </p>
       </section>
+      </>}
 
-      <footer className="pagefoot">
+      {!publicDemo && <footer className="pagefoot">
         研究聲明：本頁為個人投資研究與口訣觀察紀錄，所有內容（包含大盤預測模型與口訣模擬交易）皆為假設性推演，
         不構成任何投資建議或買賣邀約。模擬交易頁的各策略帳本為現金紙上交易，未涉及真實資金。
-      </footer>
+      </footer>}
     </div>
   );
 }
@@ -1229,6 +1246,7 @@ export function App() {
 
   const ledger = useQuery({
     queryKey: ["ledger"],
+    enabled: !publicDemo,
     queryFn: () => api.getLedger({}),
     // A refetch never blanks the page: the previous ledger stays on
     // screen until the new one lands, then values swap in place.
@@ -1236,20 +1254,24 @@ export function App() {
   });
   const preview = useQuery({
     queryKey: ["prediction-preview"],
+    enabled: !publicDemo,
     queryFn: () => api.getPredictionPreview({}),
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   });
   const calendar = useQuery({
     queryKey: ["calendar"],
+    enabled: !publicDemo,
     queryFn: () => api.getCalendar({}),
   });
   const holdingsNews = useQuery({
     queryKey: ["holdings-news"],
+    enabled: !publicDemo,
     queryFn: () => api.getHoldingsNews({}),
   });
   const dataStatus = useQuery({
     queryKey: ["data-status"],
+    enabled: !publicDemo,
     queryFn: () => api.getDataStatus({}),
     staleTime: 60 * 1000,
     placeholderData: keepPreviousData,
@@ -1315,7 +1337,7 @@ export function App() {
   });
   const refreshedOnce = useRef(false);
   useEffect(() => {
-    if (refreshedOnce.current) return;
+    if (publicDemo || refreshedOnce.current) return;
     refreshedOnce.current = true;
     refreshQuoteMut.mutate(undefined);
     refreshMarketMut.mutate(undefined);
@@ -1334,7 +1356,7 @@ export function App() {
   refreshQuoteRef.current = refreshQuoteMut;
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
-    if (page !== "holdings" && page !== "watchlist") return;
+    if (publicDemo || (page !== "holdings" && page !== "watchlist")) return;
     const tick = window.setInterval(() => setNowTick(Date.now()), 30_000);
     const poll = window.setInterval(() => {
       if (document.hidden) return;
@@ -1363,6 +1385,9 @@ export function App() {
   }, [page]);
 
   const refreshing = refreshQuoteMut.isPending;
+  const navigation = publicDemo
+    ? PAGES.filter(({ key }) => key === "today" || key === "holdings" || key === "sectors")
+    : PAGES;
 
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
@@ -1372,7 +1397,7 @@ export function App() {
             我的台股<small>TAIWAN MARKET</small>
           </div>
           <nav className="topnav" aria-label="主要頁面">
-            {PAGES.map((p) => (
+            {navigation.map((p) => (
               <button
                 key={p.key}
                 type="button"
@@ -1387,7 +1412,7 @@ export function App() {
               </button>
             ))}
           </nav>
-          <div className="top-right">
+          {!publicDemo && <div className="top-right">
             <GlobalSearch onPick={onSearchPick} />
             <button
               type="button"
@@ -1401,9 +1426,15 @@ export function App() {
             >
               {refreshing ? "更新中…" : "更新行情"}
             </button>
-          </div>
+          </div>}
         </div>
       </header>
+
+      {publicDemo && (
+        <aside className="wrap" style={{ paddingBottom: 0 }}>
+          <p className="disclaimer">公開展示版・指數與類股使用證交所及櫃買中心收盤快照，持股與股息使用虛構示範資料。</p>
+        </aside>
+      )}
 
       {refreshError && (
         <div className="wrap" style={{ paddingTop: 10, paddingBottom: 0 }}>
@@ -1453,7 +1484,7 @@ export function App() {
             }}
           />
         )}
-        {page === "holdings" && (
+        {page === "holdings" && (publicDemo ? <PublicHoldings /> : (
           <HoldingsPage
             ledger={ledger.data}
             refreshing={refreshing}
@@ -1465,7 +1496,7 @@ export function App() {
               window.scrollTo({ top: 0 });
             }}
           />
-        )}
+        ))}
         {page === "watchlist" && (
           <WatchlistPage
             ledger={ledger.data}
@@ -1511,7 +1542,7 @@ export function App() {
             }}
           />
         )}
-        {page === "sectors" && <SectorsPage />}
+        {page === "sectors" && (publicDemo ? <div className="wrap"><PublicSectors /></div> : <SectorsPage />)}
         {page === "calendar" && (
           <CalendarPage
             onGoStock={(code) => goStock(code, "listed")}
@@ -1548,7 +1579,7 @@ export function App() {
 
       <nav className="bottomnav" aria-label="主要頁面">
         <div className="bottomnav-in" ref={bottomNavRef}>
-          {PAGES.map((p) => (
+          {navigation.map((p) => (
             <button
               key={p.key}
               type="button"

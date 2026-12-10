@@ -6,6 +6,10 @@ Global Market Lab 是一套以台股為核心的市場觀察與策略研究工�
 
 ![Docker 自架版今日頁的大盤總覽，包含加權指數、漲跌、成交值、櫃買指數、漲跌家數及週線表現](docs/dashboard-preview.png)
 
+## GitHub Pages 公開展示
+
+[開啟公開展示](https://u8913557.github.io/global-market-lab/)可瀏覽沿用自架版 React 介面的今日、持股及板塊頁。GitHub Actions 在台灣交易日收盤後驗證證交所及櫃買中心的公開行情。持股與股息為唯讀示範資料。交易紀錄、日報、回測、模擬帳本及 Android 同步由自架伺服器提供。
+
 ## 功能
 
 | 功能 | 內容 |
