@@ -147,8 +147,8 @@ const PRED_METHODS = [
   },
   {
     key: "bbands",
-    label: "布林通道策略（方法8・布林帶均值回歸）",
-    note: "布林通道策略（方法8・布林帶均值回歸）（與模擬交易布林通道策略帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
+    label: "方法 8・布林帶均值回歸",
+    note: "方法 8・布林帶均值回歸（與模擬交易布林通道策略帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
   },
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];
@@ -252,18 +252,19 @@ function TodayPage({
   const sectorBottom = sectorsSorted.slice(-3).reverse();
 
   const predictions = ledger?.predictions ?? [];
-  const finalPredictions = predictions.filter((p) => p.kind === "final");
-  const latestFinal = finalPredictions[0] ?? null;
+  const todayIso = taipeiTodayIso();
   const pv = preview ?? null;
 
-  // ----- 大盤預測 hero: the selected method's headline -----
-  // gp keeps its long-standing behavior (latest final lock, else the
-  // live preview). The other methods read ONLY their own track:
-  // newest final lock from method_predictions (data-quality-flagged
-  // rows excluded), else their live trial (tech / arima) or latest
-  // lock of either kind (lstm, which has no live trial). No method
-  // ever borrows another method's numbers; a method with nothing to
-  // show gets an honest empty note.
+  // Prefer a final lock over a preliminary one for the same target only.
+  function newestLockFirst(a: { date: string; kind: string }, b: { date: string; kind: string }) {
+    return b.date.localeCompare(a.date) || Number(b.kind === "final") - Number(a.kind === "final");
+  }
+  function lockStatus(date: string, kind: string) {
+    const history = date < todayIso ? "歷史紀錄・" : "";
+    return kind === "final"
+      ? `${history}定案鎖定・目標日 ${date}（07:30 開盤前鎖定）`
+      : `${history}初估鎖定・目標日 ${date}（21:30 鎖定）`;
+  }
   type PredHead = {
     direction: string;
     probability: number | null;
@@ -279,22 +280,19 @@ function TodayPage({
   const methodLocks = (mf?.locks ?? [])
     .filter((l) => l.method === predMethod && l.dataQuality == null)
     .slice()
-    .sort((a, b) => {
-      if (a.date !== b.date) return b.date.localeCompare(a.date);
-      if (a.kind === b.kind) return 0;
-      return a.kind === "final" ? -1 : 1;
-    });
-  const methodFinal = methodLocks.find((l) => l.kind === "final") ?? null;
+    .sort(newestLockFirst);
+  const marketLock = [...predictions].sort(newestLockFirst)[0] ?? null;
+  const methodLock = methodLocks[0] ?? null;
   let selHead: PredHead | null = null;
   let selLock: PredLock | null = null;
   let selEmpty: string | null = null;
   if (predMethod === "gp") {
-    selLock = latestFinal;
-    selHead = latestFinal
+    selLock = marketLock;
+    selHead = marketLock
       ? {
-          direction: latestFinal.direction,
-          probability: latestFinal.probability,
-          status: `定案鎖定・目標日 ${latestFinal.date}（07:30 開盤前鎖定）`,
+          direction: marketLock.direction,
+          probability: marketLock.probability,
+          status: lockStatus(marketLock.date, marketLock.kind),
         }
       : pv?.ok && pv.probability != null && pv.direction != null && pv.asOf != null
         ? {
@@ -309,12 +307,12 @@ function TodayPage({
           ? `大盤預測試算暫時無法取得（${pv.message}）。`
           : "大盤預測試算中…（彙整大盤歷史、法人籌碼與期權訊號）";
     }
-  } else if (methodFinal) {
-    selLock = methodFinal;
+  } else if (methodLock) {
+    selLock = methodLock;
     selHead = {
-      direction: methodFinal.direction,
-      probability: methodFinal.probability,
-      status: `定案鎖定・目標日 ${methodFinal.date}（07:30 開盤前鎖定）`,
+      direction: methodLock.direction,
+      probability: methodLock.probability,
+      status: lockStatus(methodLock.date, methodLock.kind),
     };
   } else if (predMethod === "lstm" && mf?.lstm) {
     const l = mf.lstm;
@@ -322,10 +320,7 @@ function TodayPage({
     selHead = {
       direction: l.direction,
       probability: l.probability,
-      status:
-        l.kind === "final"
-          ? `定案鎖定・目標日 ${l.targetDate}（07:30 開盤前鎖定）`
-          : `初估鎖定・目標日 ${l.targetDate}（21:30 鎖定；定案於開盤前 07:30 更新）`,
+      status: lockStatus(l.targetDate, l.kind),
     };
   } else if (predMethod !== "lstm" && mf?.asOf) {
     const t =
@@ -362,7 +357,6 @@ function TodayPage({
   // lock) wins; before that grading runs, the same rule is applied
   // to the live index quote's closing change so the badge appears
   // right after the close instead of the next morning.
-  const todayIso = taipeiTodayIso();
   let verify: {
     outcome: "right" | "wrong" | "unclear";
     actualChangePct: number;
