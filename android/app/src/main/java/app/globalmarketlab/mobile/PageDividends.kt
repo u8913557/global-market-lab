@@ -40,13 +40,22 @@ import org.json.JSONObject
  * 與舊版唯一的結構差異：明細改為可收合的「股息紀錄明細」卡片
  * （收合只收明細，合計／年度／依股票彙總永遠顯示）；舊版明細是
  * 每筆一張卡片、沒有收合控制。
+ *
+ * 明細內每筆紀錄對照 Space dividends.tsx 手機版（.mkt-cards）堆疊卡片：
+ * 第一行代號＋名稱、右邊粗體實收金額與明細按鈕；第二行帳戶・每單位
+ * 金額 × 單位數；第三行除息日・發放日，未到期標「待入帳」；點明細在
+ * 卡片下方展開與 Space 相同的完整明細（帳戶、民國日期、扣項算式、
+ * 所得類別明細、單位數差異提醒、備註／來源、刪除）；清單底部另有
+ * 已入帳合計列。明細內容抽在 DividendDetail，卡片共用同一份。
  */
 @Composable
 fun DividendsPage(activity: MainActivity) {
     val rows = activity.store.dividends()
+    val holdings = activity.store.holdings()
     val busy = activity.busy
     var showAddDialog by remember { mutableStateOf(false) }
     var detailsExpanded by remember { mutableStateOf(true) }
+    var expandedKey by remember { mutableStateOf<String?>(null) }
 
     Column(
         Modifier
@@ -109,10 +118,36 @@ fun DividendsPage(activity: MainActivity) {
                 },
             ) {
                 if (detailsExpanded) {
+                    val totals = DividendSummary.summarize(rows)
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         rows.forEachIndexed { index, row ->
                             if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            DividendRow(activity, row)
+                            val key = dividendKey(row)
+                            DividendRecordCard(
+                                activity = activity,
+                                row = row,
+                                holdings = holdings,
+                                expanded = expandedKey == key,
+                                onToggle = { expandedKey = if (expandedKey == key) null else key },
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "已入帳合計（${totals.paidCount} 筆）",
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                activity.fmt(totals.paidNet),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
                     }
                 } else {
@@ -167,34 +202,171 @@ private fun DividendSummaryCard(activity: MainActivity, rows: List<JSONObject>) 
     }
 }
 
-/** 單筆股息紀錄（舊版 dividends() 內每筆 card 的內容）。 */
+/** 展開狀態用的穩定鍵：本地新增列有 key，同步列以伺服器 id 為 key。 */
+private fun dividendKey(row: JSONObject): String =
+    row.optString("key").ifBlank { row.optString("id") }
+        .ifBlank { "${row.optString("symbol")}|${row.optString("payDate")}|${row.optDouble("units")}" }
+
+/** 民國115年11月17日 — 通知書自己的紀年寫法（對照 Space dividends.tsx fmtRocDate）。 */
+private fun fmtRocDate(date: String): String {
+    val parts = date.split("-").mapNotNull { it.toIntOrNull() }
+    if (parts.size != 3) return date
+    return "民國${parts[0] - 1911}年${parts[1]}月${parts[2]}日"
+}
+
+/**
+ * 單筆股息紀錄卡片（對照 Space DividendRecordsCard 手機版 .mkt-card）。
+ * 第一行代號＋名稱、右邊粗體實收金額與明細按鈕；第二行帳戶・每單位
+ * 金額 × 單位數；第三行除息日・發放日，未到期標「待入帳」；點明細在
+ * 卡片下方展開 DividendDetail。
+ */
 @Composable
-private fun DividendRow(activity: MainActivity, row: JSONObject) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun DividendRecordCard(
+    activity: MainActivity,
+    row: JSONObject,
+    holdings: List<Holding>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val payDate = runCatching { LocalDate.parse(row.optString("payDate")) }.getOrNull()
+    val pending = payDate?.let { it.isAfter(taipeiToday()) } ?: true
+    val account = row.optString("account")
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                row.optString("symbol") + "  " + row.optString("name"),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                activity.fmt(row.optDouble("netAmount")),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            TextBtn(if (expanded) "收合" else "明細", onClick = onToggle)
+        }
         Text(
-            row.optString("symbol") + "  " + row.optString("name"),
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            "${row.optString("account").ifBlank { "未指定帳戶" }} · 發放 ${row.optString("payDate")}",
-            fontSize = 15.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            "分配 ${activity.fmt(row.optDouble("grossAmount"))} · 實收 ${activity.fmt(row.optDouble("netAmount"))}",
-            fontSize = 16.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            "除息 ${row.optString("exDate")} · ${activity.fmt(row.optDouble("units"))} 單位",
-            fontSize = 14.sp,
+            (if (account.isBlank()) "" else "$account・") +
+                "每單位 ${activity.fmt(row.optDouble("perUnit"))} 元 × ${activity.fmt(row.optDouble("units"))} 單位",
+            fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "除息日 ${row.optString("exDate")}・發放日 ${row.optString("payDate")}",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (pending) {
+                Text(
+                    "待入帳",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(6.dp, 0.dp, 0.dp, 0.dp),
+                )
+            }
+        }
+        if (expanded) {
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(6.dp))
+            DividendDetail(activity, row, holdings)
+        }
+    }
+}
+
+/**
+ * 單筆股息完整明細（對照 Space dividends.tsx 的 DividendDetail，
+ * 桌機／手機共用的那一份；Android 只有手機版面，直接用同一份）。
+ * 扣項、給付方式、入帳帳號、所得類別明細、備註／來源只在伺服器同步
+ * 紀錄才有，本地新增列沒有這些欄位時以 0／空白帶過，不顯示對應列；
+ * 單位數差異對照現有持股合計，紀錄本身數字不動。
+ */
+@Composable
+private fun DividendDetail(activity: MainActivity, row: JSONObject, holdings: List<Holding>) {
+    val symbol = row.optString("symbol")
+    val gross = row.optDouble("grossAmount")
+    val tax = row.optDouble("taxWithheld")
+    val nhi = row.optDouble("nhiPremium")
+    val unclaimed = row.optDouble("unclaimed")
+    val fee = row.optDouble("fee")
+    val net = row.optDouble("netAmount")
+    val deduction = tax + nhi + fee - unclaimed
+    val paymentMethod = row.optString("paymentMethod")
+    val bankAccount = row.optString("bankAccount")
+    val note = row.optString("note")
+    val source = row.optString("source")
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            "券商帳戶：${row.optString("account").ifBlank { "未註明（通知書未載券商帳戶）" }}" +
+                "・除息日 ${fmtRocDate(row.optString("exDate"))}（${row.optString("exDate")}）" +
+                "・發放日 ${fmtRocDate(row.optString("payDate"))}（${row.optString("payDate")}）" +
+                (if (paymentMethod.isBlank()) "" else "・給付方式：$paymentMethod") +
+                (if (bankAccount.isBlank()) "" else "・入帳：$bankAccount"),
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            "分配金額 ${activity.fmt(gross)} 元 − 扣補繳稅額 ${activity.fmt(tax)}" +
+                " − 補充保費 ${activity.fmt(nhi)} + 未領息 ${activity.fmt(unclaimed)}" +
+                " − 郵／匯費 ${activity.fmt(fee)} ＝ 實付 ${activity.fmt(net)} 元" +
+                (if (deduction == 0.0) "（本筆無扣項）" else ""),
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        val breakdown = row.optJSONArray("breakdown")
+        if (breakdown != null && breakdown.length() > 0) {
+            var subtotal = 0.0
+            Text(
+                "所得類別明細",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            for (i in 0 until breakdown.length()) {
+                val item = breakdown.optJSONObject(i) ?: continue
+                val amount = item.optDouble("amount")
+                subtotal += amount
+                KvRow(
+                    "${item.optString("code")} ${item.optString("label")}".trim(),
+                    activity.fmt(amount),
+                )
+            }
+            KvRow("小計", activity.fmt(subtotal))
+        }
+        val units = row.optDouble("units")
+        val held = holdings.filter { it.code == symbol }
+        val heldTotal = held.sumOf { it.shares }
+        if (heldTotal > 0 && heldTotal.toDouble() != units) {
+            Text(
+                "注意：通知書上的持有單位為 ${activity.fmt(units)} 單位，與持股合計 " +
+                    "${activity.fmt(heldTotal)} 股（${held.joinToString("＋") { "${it.account} ${activity.fmt(it.shares)} 股" }}）" +
+                    "不同；本紀錄以通知書數字為準，持股紀錄未更動。",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        if (note.isNotBlank()) {
+            Text(
+                "備註：$note",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        if (source.isNotBlank()) {
+            Text(
+                "來源：$source",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
             OutlineButton(
-                "刪除",
+                "刪除這筆紀錄",
                 onClick = {
                     activity.confirm("刪除這筆股息？", "已同步的紀錄會在下次同步時從伺服器移除。") {
                         activity.store.deleteDividend(row)
