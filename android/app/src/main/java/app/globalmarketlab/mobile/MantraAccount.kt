@@ -27,8 +27,10 @@ import kotlin.math.min
  *   整張買賣（1 張＝1,000 股）、不買零股、每次買訊只買 1 張（現金不
  *   夠買 1 張就不買）、費稅 0、當日買進當日不可賣；16 檔核心賣出時
  *   只賣超出 1 張的部分（建立部位後才適用——部位為 1 張時不賣），
- *   16 檔任選賣出時全數賣出可賣股數、賣光即空出換股名額（同時最多
+ *   任選賣出時全數賣出可賣股數、賣光即空出換股名額（同時最多
  *   持有 10 檔任選）；同一檔同一檢查點最多一筆交易。
+ * - 任選池由當下觀察名單動態推導：觀察名單扣除 16 檔核心（見 [pickPool]），
+ *   觀察名單增減股票時任選池跟著變；觀察名單為空時才用 [DEFAULT_PICK_16] 備援。
  * - 訊號依八條口訣（見 [TEXTS]），大漲／大跌為相對昨日收盤 ±1%、
  *   小漲／小跌 ±0.3%～1%、橫盤 ±0.3% 內；檢查點與其他七本相同
  *   （09:05／12:10／13:20）。各檢查點的口訣分工與優先順序見 [decide]。
@@ -82,15 +84,37 @@ object MantraAccount {
         "00927", "00937B", "009800", "1101", "2884",
     )
 
-    /** 16 檔任選（觀察名單 32 檔扣除 16 檔核心；與 Space 的 MANTRA_PICK_SYMBOLS 相同，只取代號，含 ETF 00713／00929；名單外代號不開放）。 */
-    val PICK_16: List<String> = listOf(
+    /**
+     * 備援任選池：原寫死的 16 檔任選（與 Space 的 MANTRA_PICK_SYMBOLS 相同，
+     * 只取代號，含 ETF 00713／00929）。僅在觀察名單為空時使用（見 [pickPool]），
+     * 平時不參與推導；觀察名單有任何一檔時一律以觀察名單為準。
+     */
+    val DEFAULT_PICK_16: List<String> = listOf(
         "2330", "2454", "2317", "2382", "3231",
         "2303", "2603", "2881", "2412", "6669",
         "3017", "2308", "3711", "2408", "00713", "00929",
     )
 
-    /** 口訣帳戶可交易宇宙：16 檔核心＋16 檔任選＝觀察名單 32 檔（七本帳戶的 21 檔宇宙不動）。 */
-    val UNIVERSE: List<String> = CORE_16 + PICK_16
+    /**
+     * 任選池：當下觀察名單扣除 16 檔核心（與 Space 相同推導：任選＝觀察名單 − 核心）。
+     * - watchlistCodes：呼叫端傳入的當下觀察名單代號（MarketStore.watchlist()，
+     *   SQLite watchlist 表，執行期可新增／移除；去重後使用，順序不重要）。
+     * - 觀察名單增減股票時任選池跟著變：新增一檔非核心 → 進任選池；
+     *   移除一檔任選 → 離開任選池。已持有部位不受影響（部位仍列在明細，
+     *   唯離開宇宙的代號不再被評估、不再發出新訊號）。
+     * - 備援：觀察名單為空（全新安裝尚未加入任何觀察股、或讀取失敗）時，
+     *   改用 [DEFAULT_PICK_16]，口訣帳戶仍可交易；觀察名單有任何一檔時不用備援。
+     */
+    fun pickPool(watchlistCodes: List<String>): List<String> {
+        val picks = watchlistCodes.filter { it !in CORE_16 }.distinct()
+        return if (picks.isEmpty()) DEFAULT_PICK_16 else picks
+    }
+
+    /**
+     * 口訣帳戶可交易宇宙：16 檔核心＋任選池（任選池由觀察名單動態推導，見 [pickPool]；
+     * 七本帳戶的 21 檔宇宙 [SimAccounts.TRADABLE_UNIVERSE] 不動）。
+     */
+    fun universe(watchlistCodes: List<String>): List<String> = CORE_16 + pickPool(watchlistCodes)
 
     /** 該日期是否已到 era 2 開局日（已到才交易、才列入排名）。 */
     fun isLive(date: LocalDate): Boolean = !date.isBefore(START_DATE)
@@ -226,21 +250,27 @@ object MantraAccount {
     fun encodePendingBuy(state: MantraAccountState): String =
         state.pendingBuy.sorted().joinToString(",")
 
-    /** 還原待買清單（未知代號忽略；格式錯誤不拋錯、回傳空集合）。 */
-    fun decodePendingBuy(text: String?): Set<String> =
-        text.orEmpty().split(",").map { it.trim() }.filter { it in UNIVERSE }.toSet()
+    /**
+     * 還原待買清單（未知代號忽略；格式錯誤不拋錯、回傳空集合）。
+     * universe 為當下觀察名單推導出的宇宙（見 [universe]）：已離開觀察名單的
+     * 代號不再是可交易宇宙，待買一併失效。
+     */
+    fun decodePendingBuy(text: String?, universe: List<String>): Set<String> =
+        text.orEmpty().split(",").map { it.trim() }.filter { it in universe }.toSet()
 
     // ------------------------------------------------------------------
     // 檢查點執行
     // ------------------------------------------------------------------
     /**
-     * 執行一個檢查點：依序評估 32 檔，各檔的評估失敗只影響該檔（訊號
-     * 寫入 signals，不中斷其他檔，與七本帳戶的 try/catch 相同）。
+     * 執行一個檢查點：依序評估宇宙各檔（universe 由呼叫端以當下觀察名單
+     * 推導，見 [universe]），各檔的評估失敗只影響該檔（訊號寫入 signals，
+     * 不中斷其他檔，與七本帳戶的 try/catch 相同）。
      * 開局日之前回傳預告（preview = true），現況原封不動、不交易。
      */
     fun runMantraCheckpoint(
         input: MantraCheckpointInput,
         state: MantraAccountState,
+        universe: List<String>,
     ): MantraCheckpointResult {
         if (!isLive(input.date)) {
             return MantraCheckpointResult(
@@ -249,8 +279,8 @@ object MantraAccount {
                 preview = true,
             )
         }
-        val book = MantraBook(state, input)
-        for (code in UNIVERSE) {
+        val book = MantraBook(state, input, universe)
+        for (code in universe) {
             runCatching { evalCode(book, input, code) }.onFailure { error ->
                 book.signals.add("口訣策略：$code 本檢查點評估失敗（${error.message}），未交易。")
             }
@@ -436,7 +466,10 @@ object MantraAccount {
     private class MantraBook(
         initial: MantraAccountState,
         input: MantraCheckpointInput,
+        universe: List<String>,
     ) {
+        /** 任選集合：宇宙扣除 16 檔核心（由當下觀察名單推導，見 [pickPool]）。 */
+        private val pickSet: Set<String> = universe.filter { it !in CORE_16 }.toSet()
         var cash = initial.cash
         val positions = initial.positions.toMutableMap()
         // 換日清空今日已買進紀錄（當日買進不可當日賣出）。
@@ -469,9 +502,10 @@ object MantraAccount {
         fun buy(code: String, price: Double, signal: String, mantra: String): MantraTrade? {
             // 任選換股名額：未持有該任選、且已持有 10 檔任選時不買（與 Space
             // executeBuy 的 MAX_PICK_SLOTS 檢查相同；換股須先全賣一檔）。
-            if (code in PICK_16 && (positions[code]?.shares ?: 0L) <= 0L) {
+            // pickSet 由當下觀察名單推導，觀察名單增減時跟著變。
+            if (code in pickSet && (positions[code]?.shares ?: 0L) <= 0L) {
                 val heldPicks = positions.count { (heldCode, pos) ->
-                    heldCode in PICK_16 && pos.shares > 0L
+                    heldCode in pickSet && pos.shares > 0L
                 }
                 if (heldPicks >= MAX_PICK_SLOTS) {
                     signals.add("$signal：任選名額已滿（最多同時持有 $MAX_PICK_SLOTS 檔），須先全賣一檔任選空出名額才能買進 $code。")
@@ -505,7 +539,7 @@ object MantraAccount {
         /**
          * 賣出可賣股數（與 Space executeSell 相同：先扣今日剛買進的股數，
          * 當日買進不可賣；16 檔核心只賣超出 1 張的部分——部位建立後每檔
-         * 最少保留 1 張；16 檔任選賣出全部可賣股數，賣光即空出換股名額）。
+         * 最少保留 1 張；任選賣出全部可賣股數，賣光即空出換股名額）。
          * 費稅為 0；已實現損益＝（賣價 − 均價）× 股數。
          */
         fun sell(code: String, price: Double, signal: String, mantra: String): MantraTrade? {

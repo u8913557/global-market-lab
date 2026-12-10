@@ -59,7 +59,10 @@ internal object SimCheckpointRunner {
             .onFailure { warnings.add("加權指數日線未更新") }
         runCatching { MarketSync.refreshClosingQuotes(context) }
             .onFailure { warnings.add("收盤行情未更新") }
-        downloadUniverseBars(store)
+        // 口訣宇宙由當下觀察名單動態推導（見 MantraAccount.universe），本檢查點
+        // 內各處共用同一份，避免中途觀察名單異動造成不一致。
+        val mantraUniverse = MantraAccount.universe(store.watchlist().map { it.code })
+        downloadUniverseBars(store, mantraUniverse)
         val prices = SimAccounts.TRADABLE_UNIVERSE.mapNotNull { code ->
             store.quote(code)?.let { code to it.close }
         }.toMap()
@@ -86,13 +89,12 @@ internal object SimCheckpointRunner {
         val states = store.simAccounts().associateBy { it.key }
         val result = SimAccounts.runSimCheckpoint(input, states, store.simParams())
         // 口訣帳戶（同一檢查點；MIS 逐檔盤中行情，取不到時以 quotes 表備援）。
-        // 口訣宇宙是觀察名單 32 檔（MantraAccount.UNIVERSE），七本帳戶仍用 21 檔：
-        // 報價、日線收盤（口訣 08 用）都按 32 檔另外備齊。
+        // 七本帳戶仍用 21 檔。報價、日線收盤（口訣 08 用）都按口訣宇宙另外備齊。
         // 開局日之前只回傳預告，不交易、不寫入。
-        val mantraPrices = MantraAccount.UNIVERSE.mapNotNull { code ->
+        val mantraPrices = mantraUniverse.mapNotNull { code ->
             store.quote(code)?.let { code to it.close }
         }.toMap()
-        val mantraStockCloses = MantraAccount.UNIVERSE.associateWith { code ->
+        val mantraStockCloses = mantraUniverse.associateWith { code ->
             store.stockBars(code).filter { it.date < today }.map { it.close }
         }
         val mantraState = store.mantraAccount() ?: MantraAccount.newAccount()
@@ -100,10 +102,11 @@ internal object SimCheckpointRunner {
             MantraAccount.MantraCheckpointInput(
                 date = today,
                 checkpoint = checkpoint,
-                sessions = mantraSessions(store, today, mantraPrices),
+                sessions = mantraSessions(store, today, mantraPrices, mantraUniverse),
                 stockCloses = mantraStockCloses,
             ),
             mantraState,
+            mantraUniverse,
         )
         store.saveSimCheckpoint(result, prices)
         if (!mantraResult.preview) {
@@ -125,24 +128,28 @@ internal object SimCheckpointRunner {
 
     /**
      * 口訣檢查點的逐檔盤中行情：MIS getStockInfo 逐檔（昨收 y／開盤 o／
-     * 逐檔範圍為口訣 32 檔宇宙（MantraAccount.UNIVERSE），七本帳戶仍用 21 檔。
-     * 最高 h／最低 l／現價 z）；MIS 取不到或非當日資料時，以 quotes 表
-     * 備援（昨收取最近一日收盤、現價取最新收盤價、開高低為 null）。
+     * 逐檔範圍為口訣宇宙（當下觀察名單推導，見 [MantraAccount.universe]），
+     * 七本帳戶仍用 21 檔。最高 h／最低 l／現價 z）；MIS 取不到或非當日
+     * 資料時，以 quotes 表備援（昨收取最近一日收盤、現價取最新收盤價、
+     * 開高低為 null）。
      */
     private fun mantraSessions(
         store: MarketStore, today: LocalDate, prices: Map<String, Double>,
+        universe: List<String>,
     ): Map<String, MantraAccount.MantraSession> {
-        val mis = runCatching { fetchMisSessions(today) }.getOrNull().orEmpty()
-        return MantraAccount.UNIVERSE.mapNotNull { code ->
+        val mis = runCatching { fetchMisSessions(today, universe) }.getOrNull().orEmpty()
+        return universe.mapNotNull { code ->
             val session = mis[code] ?: fallbackSession(store, today, code, prices[code])
                 ?: return@mapNotNull null
             code to session
         }.toMap()
     }
 
-    private fun fetchMisSessions(today: LocalDate): Map<String, MantraAccount.MantraSession> {
+    private fun fetchMisSessions(
+        today: LocalDate, universe: List<String>,
+    ): Map<String, MantraAccount.MantraSession> {
         // 上櫃債券 ETF（00687B／00679B／00937B）走 otc_ 通道，其餘走 tse_ 通道。
-        val channels = MantraAccount.UNIVERSE.joinToString("%7C") { code ->
+        val channels = universe.joinToString("%7C") { code ->
             val market = if (code in setOf("00687B", "00679B", "00937B")) "otc" else "tse"
             "${market}_${code.lowercase()}.tw"
         }
@@ -153,7 +160,7 @@ internal object SimCheckpointRunner {
         return (0 until rows.length()).mapNotNull { index ->
             val row = rows.optJSONObject(index) ?: return@mapNotNull null
             val code = row.optString("c").uppercase()
-            if (code !in MantraAccount.UNIVERSE) return@mapNotNull null
+            if (code !in universe) return@mapNotNull null
             val date = MarketSync.marketDate(row.optString("d")) ?: return@mapNotNull null
             if (date != today) return@mapNotNull null
             val prevClose = MarketSync.number(row.optString("y"))?.takeIf { it > 0 } ?: return@mapNotNull null
@@ -177,13 +184,14 @@ internal object SimCheckpointRunner {
     }
 
     /**
-     * 補齊口訣 32 檔宇宙的個股日線（七本帳戶只用其中 21 檔）（上市股走 STOCK_DAY，上櫃股無此端點，
-     * 由引擎自動跳過）。已存的月份會跳過，只補當月與缺口。
+     * 補齊口訣宇宙的個股日線（當下觀察名單推導；七本帳戶只用其中 21 檔）
+     * （上市股走 STOCK_DAY，上櫃股無此端點，由引擎自動跳過）。
+     * 已存的月份會跳過，只補當月與缺口。
      */
-    private fun downloadUniverseBars(store: MarketStore) {
+    private fun downloadUniverseBars(store: MarketStore, universe: List<String>) {
         val pool = Executors.newFixedThreadPool(4)
         try {
-            val futures = MantraAccount.UNIVERSE.map { code ->
+            val futures = universe.map { code ->
                 pool.submit(Callable {
                     val market = store.quote(code)?.market ?: StockMarket.LISTED
                     if (market == StockMarket.LISTED) StockHistory.loadListed(store, code)

@@ -1022,7 +1022,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             arrayOf(MantraAccount.KEY),
         ).use {
             if (!it.moveToFirst()) emptySet<String>() to null
-            else MantraAccount.decodePendingBuy(it.getString(0)) to
+            else MantraAccount.decodePendingBuy(
+                it.getString(0), MantraAccount.universe(watchlist().map { symbol -> symbol.code }),
+            ) to
                 if (it.isNull(1)) null else LocalDate.parse(it.getString(1))
         }
         return MantraAccount.MantraAccountState(
