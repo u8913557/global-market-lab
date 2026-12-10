@@ -227,7 +227,11 @@ private fun SimComparisonSection(activity: MainActivity, today: java.time.LocalD
     }
     val slot = SimCheckpointRunner.currentCheckpoint(taipeiNow())
     PrimaryButton(
-        if (slot == null) "執行檢查點（09:05 後開放）" else "執行檢查點（${slot.label}）",
+        when {
+            slot != null -> "執行檢查點（${slot.label}）"
+            taipeiNow().toLocalTime() < java.time.LocalTime.of(9, 5) -> "執行檢查點（09:05 後開放）"
+            else -> "執行檢查點（今日時段已過）"
+        },
         onClick = {
             activity.runTask(
                 "正在執行檢查點…",
@@ -389,7 +393,9 @@ private fun MantraAccountDetail(
         }
         if (state.pendingBuy.isNotEmpty()) {
             Text(
-                "口訣 02 待買（次一交易日執行）：${state.pendingBuy.sorted().joinToString("、")}",
+                "口訣 02 待買（次一交易日執行）：${state.pendingBuy.sorted().joinToString("、") { code ->
+                    state.pendingBuyDates[code]?.let { "$code（${it.monthValue}/${it.dayOfMonth} 排入）" } ?: code
+                }}",
                 fontSize = 15.sp,
             )
         }

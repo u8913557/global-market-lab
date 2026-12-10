@@ -87,11 +87,19 @@ object SimAccounts {
     // ------------------------------------------------------------------
     // 帳戶、檢查點與參數
     // ------------------------------------------------------------------
+    /**
+     * 七本帳戶的編號（a48：只有真正對應新制預測方法編號的帳戶才掛
+     * 「方法 N」——方法 1 大盤預測、方法 6 週期望值、方法 7 HHT、
+     * 方法 8 布林帶；雙均線交叉、定期定額、買進持有不是八方法之一，
+     * 舊版誤掛的方法 3／4／5 正好撞上方法 3 技術指標投票、方法 4
+     * ARIMAX、方法 5 LSTM，已拿掉。口訣帳戶另見 MantraAccount.LABEL
+     *「方法 2・口訣策略」。）
+     */
     enum class SimAccountKey(val key: String, val label: String) {
-        GP_MODEL("gp_model", "方法 1・大盤預測技術模型"),
-        MA_CROSS("ma_cross", "方法 3・雙均線交叉"),
-        DCA("dca", "方法 4・定期定額"),
-        BUYHOLD("buyhold", "方法 5・買進持有"),
+        GP_MODEL("gp_model", "方法 1・大盤預測模型"),
+        MA_CROSS("ma_cross", "雙均線交叉"),
+        DCA("dca", "定期定額"),
+        BUYHOLD("buyhold", "買進持有"),
         WEEKLY("weekly", "方法 6・週期望值"),
         HHT("hht", "方法 7・HHT 策略"),
         BBANDS("bbands", "方法 8・布林帶均值回歸"),
@@ -339,7 +347,9 @@ object SimAccounts {
      *   當作當日收盤接上去，判斷前一根與當根的穿越；資料不足 slow+1／period+1
      *   筆的代號跳過，絕不中斷整個檢查點）。
      * - isFirstSessionOfMonth：今日是否為本月第一個交易日（DCA 用；整合層
-     *   以指數日線判斷：上一筆收盤的月份與本月不同即為是）。
+     *   以指數日線判斷：上一筆收盤的月份與本月不同即為是）。日線逾 10 天
+     *   未更新或完全沒有時，上一筆收盤的月份不可信（見 [indexBarsStale]），
+     *   isFirstSessionOfMonth 一律為 false，寧可跳過本月 DCA 也不月中誤買。
      */
     data class SimCheckpointInput(
         val date: LocalDate,
@@ -350,6 +360,13 @@ object SimAccounts {
         val weeklyLock: WeeklyLock?,
         val hhtLock: HhtLock?,
         val isFirstSessionOfMonth: Boolean,
+        /**
+         * 加權指數日線是否逾 10 天未更新／完全沒有（a48，架構檢視）：
+         * 為 true 時 isFirstSessionOfMonth 不可信，evalDca 直接不動作。
+         * 10 天是上限：台灣最長休市（春節含週末）不到 10 天，超過即
+         * 代表日線同步已斷，不是假日間隔。
+         */
+        val indexBarsStale: Boolean = false,
         /**
          * DCA 本月是否已買過（a46，架構檢視第 29 項）：整合層以 SQL 查
          * 本月該帳戶是否已有 0050 買進；為 true 時 evalDca 直接不動作，
@@ -612,6 +629,13 @@ object SimAccounts {
      */
     private fun evalDca(book: AccountBook, input: SimCheckpointInput, params: DcaParams) {
         if (input.checkpoint != SimCheckpoint.C0905) return
+        // a48：指數日線過期時無法確認是否為本月第一個交易日——不猜，
+        // 本檢查點不動作（日線補齊後若仍是本月首個交易日，下一個
+        // 09:05 檢查點會再判斷；本月已買過另有 dcaAlreadyBoughtThisMonth 守門）。
+        if (input.indexBarsStale) {
+            book.signals.add("DCA：加權指數日線逾 10 天未更新，無法確認是否為本月第一個交易日，本檢查點不動作。")
+            return
+        }
         if (!input.isFirstSessionOfMonth) {
             book.signals.add("DCA：非本月第一個交易日，本檢查點不動作。")
             return

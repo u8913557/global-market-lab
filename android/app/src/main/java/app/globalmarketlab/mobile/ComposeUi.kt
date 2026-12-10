@@ -37,6 +37,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import android.graphics.Paint
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -314,12 +317,16 @@ data class ChartSeries(val label: String, val values: List<Double>, val color: C
 /**
  * 多序列折線圖（舊版 FocusEnhance.CloseLineView 的等價物）。
  * 只有收盤價一條時傳一條序列即可；MA 等疊加序列照樣傳入。
+ * 座標軸（a48）：右側 4 檔價格刻度＋橫格線、左／底軸線；x 軸首末標籤
+ * 由呼叫端傳入（首／末點日期），不傳則只畫格線與價格刻度。
  */
 @Composable
 fun TrendChart(
     series: List<ChartSeries>,
     modifier: Modifier = Modifier,
     heightDp: Int = 180,
+    xStartLabel: String? = null,
+    xEndLabel: String? = null,
 ) {
     val all = series.flatMap { it.values }
     if (all.size < 2) {
@@ -329,16 +336,50 @@ fun TrendChart(
     val lo = all.min()
     val hi = all.max()
     val span = (hi - lo).takeIf { it > 0 } ?: 1.0
+    // 極值內縮 5%（舊版 CloseLineView 同款做法），最高／最低點不貼邊。
+    val padLo = lo - span * 0.05
+    val padHi = hi + span * 0.05
+    val padSpan = padHi - padLo
+    val gridColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier.fillMaxWidth().height(heightDp.dp)) {
-        val pad = 8.dp.toPx()
-        val width = size.width
-        val height = size.height
+        val labelW = 48.dp.toPx()
+        val bottomPad = if (xStartLabel != null || xEndLabel != null) 16.dp.toPx() else 8.dp.toPx()
+        val padL = 4.dp.toPx()
+        val padT = 6.dp.toPx()
+        val plotW = size.width - padL - labelW
+        val plotH = size.height - padT - bottomPad
+        fun y(v: Double): Float = (padT + (1 - (v - padLo) / padSpan) * plotH).toFloat()
+        fun x(i: Int, n: Int): Float = padL + plotW * i / (n - 1).coerceAtLeast(1)
+        val textPaint = Paint().apply {
+            color = labelColor.toArgb()
+            textSize = 10.sp.toPx()
+            isAntiAlias = true
+        }
+        // 橫格線＋右側價格刻度（hi、2/3、1/3、lo 四檔，標籤為實際值）。
+        for (v in listOf(hi, lo + span * 2 / 3, lo + span / 3, lo)) {
+            drawLine(gridColor, Offset(padL, y(v)), Offset(padL + plotW, y(v)), strokeWidth = 1f)
+            textPaint.textAlign = Paint.Align.LEFT
+            drawContext.canvas.nativeCanvas.drawText(
+                fmt2(v), padL + plotW + 4.dp.toPx(), y(v) + 3.dp.toPx(), textPaint)
+        }
+        // 左 y 軸與底 x 軸。
+        drawLine(axisColor, Offset(padL, padT), Offset(padL, padT + plotH), strokeWidth = 1.5f)
+        drawLine(axisColor, Offset(padL, padT + plotH), Offset(padL + plotW, padT + plotH), strokeWidth = 1.5f)
+        // x 軸首末標籤。
+        xStartLabel?.let {
+            textPaint.textAlign = Paint.Align.LEFT
+            drawContext.canvas.nativeCanvas.drawText(it, padL, size.height - 4.dp.toPx(), textPaint)
+        }
+        xEndLabel?.let {
+            textPaint.textAlign = Paint.Align.RIGHT
+            drawContext.canvas.nativeCanvas.drawText(it, padL + plotW, size.height - 4.dp.toPx(), textPaint)
+        }
         for (s in series) {
             if (s.values.size < 2) continue
             val points = s.values.mapIndexed { i, v ->
-                val x = pad + (width - pad * 2) * i / (s.values.size - 1).coerceAtLeast(1)
-                val y = pad + (height - pad * 2) * (1 - (v - lo) / span)
-                Offset(x, y.toFloat())
+                Offset(x(i, s.values.size), y(v))
             }
             val path = Path().apply {
                 moveTo(points[0].x, points[0].y)
@@ -353,3 +394,5 @@ fun TrendChart(
         }
     }
 }
+
+private fun fmt2(v: Double) = String.format(java.util.Locale.TAIWAN, "%.2f", v)

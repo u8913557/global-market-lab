@@ -165,7 +165,9 @@ object MantraAccount {
      * - boughtToday：今日已買進股數——當日買進的股不可當日賣出；換日
      *   （lastDate 與檢查點日期不同）時由引擎自動清空。
      * - pendingBuy：口訣 02「下午大跌次日買」排入的待買代號；
-     *   pendingBuyDate 為排入日期，須為次一交易日才執行。
+     *   pendingBuyDates 為每檔各自的排入日期（a48：舊版共用單一
+     *   pendingBuyDate 時，後排入的檔會把先排入檔的執行日往後推；
+     *   每檔須在自己排入日的次一交易日執行）。
      */
     data class MantraAccountState(
         val key: String = KEY,
@@ -176,7 +178,7 @@ object MantraAccount {
         val lastDate: LocalDate? = null,
         val openingTotal: Double = SimAccounts.STARTING_CASH,
         val pendingBuy: Set<String> = emptySet(),
-        val pendingBuyDate: LocalDate? = null,
+        val pendingBuyDates: Map<String, LocalDate> = emptyMap(),
     ) {
         /** 部位市值（無即時價時以均價估，與七本帳戶的 fallback 相同）。 */
         fun positionsValue(prices: Map<String, Double>): Double =
@@ -258,6 +260,34 @@ object MantraAccount {
     fun decodePendingBuy(text: String?, universe: List<String>): Set<String> =
         text.orEmpty().split(",").map { it.trim() }.filter { it in universe }.toSet()
 
+    /** 待買清單逐檔排入日的持久化字串（`代號:YYYY-MM-DD` 逗號分隔；空為空字串）。 */
+    fun encodePendingBuyDates(state: MantraAccountState): String =
+        state.pendingBuyDates.entries.sortedBy { it.key }
+            .joinToString(",") { (code, date) -> "$code:$date" }
+
+    /**
+     * 還原待買逐檔排入日（未知代號／格式錯誤的段忽略）。舊版資料只有單一
+     * pending_buy_date、沒有逐檔日期時，以 fallbackDate 補齊各檔（舊語義）；
+     * 新寫入後一律為逐檔日期。
+     */
+    fun decodePendingBuyDates(
+        text: String?,
+        pendingBuy: Set<String>,
+        fallbackDate: LocalDate? = null,
+    ): Map<String, LocalDate> {
+        val parsed = text.orEmpty().split(",").mapNotNull { segment ->
+            val parts = segment.trim().split(":")
+            if (parts.size != 2) return@mapNotNull null
+            val code = parts[0].trim()
+            val date = runCatching { LocalDate.parse(parts[1].trim()) }.getOrNull()
+            if (code in pendingBuy && date != null) code to date else null
+        }.toMap()
+        if (fallbackDate == null) return parsed
+        val out = parsed.toMutableMap()
+        for (code in pendingBuy) out.putIfAbsent(code, fallbackDate)
+        return out
+    }
+
     // ------------------------------------------------------------------
     // 檢查點執行
     // ------------------------------------------------------------------
@@ -307,8 +337,9 @@ object MantraAccount {
             book.signals.add("口訣策略：$code 盤中行情異常（現價或昨收 ≤ 0），未交易。")
             return
         }
+        val pendingDate = book.pendingBuyDates[code]
         val pending = code in book.pendingBuy &&
-            book.pendingBuyDate != null && input.date > book.pendingBuyDate!!
+            pendingDate != null && input.date > pendingDate
         val closes = input.stockCloses[code] ?: emptyList()
         val decision = decide(code, session, closes, input.checkpoint)
         when {
@@ -476,7 +507,7 @@ object MantraAccount {
         val boughtToday = (if (initial.lastDate == input.date) initial.boughtToday else emptyMap())
             .toMutableMap()
         val pendingBuy = initial.pendingBuy.toMutableSet()
-        var pendingBuyDate = initial.pendingBuyDate
+        val pendingBuyDates = initial.pendingBuyDates.toMutableMap()
         var tradeCount = initial.tradeCount
         val trades = mutableListOf<MantraTrade>()
         val signals = mutableListOf<String>()
@@ -486,12 +517,12 @@ object MantraAccount {
 
         fun setPending(code: String) {
             pendingBuy.add(code)
-            pendingBuyDate = date
+            pendingBuyDates[code] = date
         }
 
         fun dropPending(code: String) {
             pendingBuy.remove(code)
-            if (pendingBuy.isEmpty()) pendingBuyDate = null
+            pendingBuyDates.remove(code)
         }
 
         /**
@@ -578,7 +609,7 @@ object MantraAccount {
             key = KEY, cash = cash, positions = positions.toMap(),
             boughtToday = boughtToday.toMap(), tradeCount = tradeCount,
             lastDate = date, openingTotal = openingTotal,
-            pendingBuy = pendingBuy.toSet(), pendingBuyDate = pendingBuyDate,
+            pendingBuy = pendingBuy.toSet(), pendingBuyDates = pendingBuyDates.toMap(),
         )
     }
 

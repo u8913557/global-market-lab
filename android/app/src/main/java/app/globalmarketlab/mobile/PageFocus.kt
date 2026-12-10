@@ -154,6 +154,8 @@ fun FocusPage(activity: MainActivity) {
                             ChartSeries("MA20", alignedMovingAverage(closes, 20), Ma20Blue),
                         ),
                         heightDp = 190,
+                        xStartLabel = bars60.first().date.toString(),
+                        xEndLabel = bars60.last().date.toString(),
                     )
                     val first = bars60.first()
                     val last = bars60.last()
@@ -250,8 +252,9 @@ private fun downloadFocusBars(activity: MainActivity, code: String): String {
 }
 
 /**
- * 均線序列（與 FocusEnhance.movingAverage 相同算法），但補齊到與收盤序列
- * 等長：前 period−1 點以第一個均線值平補，讓 TrendChart 的 x 位置對齊
+ * 均線序列（舊版 FocusEnhance.movingAverage 的算法，a48 已隨 View 版
+ * 一併刪除、此處為唯一實作），但補齊到與收盤序列等長：前 period−1 點
+ * 以第一個均線值平補，讓 TrendChart 的 x 位置對齊
  * （舊版 CloseLineView 的 MA 點從第 period 個交易日才開始畫）。
  */
 private fun alignedMovingAverage(values: List<Double>, period: Int): List<Double> {

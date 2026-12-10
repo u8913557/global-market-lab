@@ -217,7 +217,7 @@ fun HoldingsPage(activity: MainActivity) {
                     val fullDetail = listOfNotNull(
                         detail,
                         weekly,
-                        targetPriceLine(activity, holding.code, quote?.close, targets),
+                        activity.targetPriceLine(holding.code, quote?.close, targets),
                     ).joinToString("\n")
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
@@ -553,15 +553,3 @@ fun HoldingsPage(activity: MainActivity) {
     }
 }
 
-/** 目標價顯示行：未設定顯示「未設定」；有現價時一併顯示與現價的差距百分比。 */
-private fun targetPriceLine(
-    activity: MainActivity,
-    code: String,
-    close: Double?,
-    targets: Map<String, MarketStore.TargetPrice>,
-): String {
-    val target = targets[code] ?: return "目標價 未設定"
-    val gap = if (close != null && close > 0) "（${activity.pct((target.price / close - 1) * 100)}）" else ""
-    val note = target.note.trim().takeIf { it.isNotEmpty() }?.let { "・$it" }.orEmpty()
-    return "目標價 ${activity.fmt(target.price)}$gap$note"
-}

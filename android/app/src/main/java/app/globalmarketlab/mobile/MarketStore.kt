@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 21) {
+    SQLiteOpenHelper(context, name, null, 22) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -416,6 +416,12 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 19) createSignalTables(db)
         if (oldVersion < 20) createUsCalendarTable(db)
         if (oldVersion < 21) migrateArchitectureV21(db)
+        // a48：口訣 02 待買改逐檔排入日，mantra_state 新增 pending_buy_dates
+        //（`代號:YYYY-MM-DD` 逗號分隔）；舊欄 pending_buy_date 續寫最早
+        // 排入日，僅供 a48 之前資料的讀取 fallback。
+        if (oldVersion < 22 && !hasColumn(db, "mantra_state", "pending_buy_dates")) {
+            db.execSQL("ALTER TABLE mantra_state ADD COLUMN pending_buy_dates TEXT")
+        }
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -1169,7 +1175,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
                 db.delete("sim_archives", "id=?", arrayOf(archive.id.toString()))
                 repaired++
             } else {
-                db.execSQL("UPDATE sim_accounts SET cash=?,start_day=?,era=? WHERE key=?",
+                // a48：翻 era 時一併清空 last_day／last_checkpoint——新 era
+                // 尚未執行任何檢查點，舊 era 的最後檢查點日期不可留作現況。
+                db.execSQL("UPDATE sim_accounts SET cash=?,start_day=?,era=?,last_day=NULL,last_checkpoint=NULL WHERE key=?",
                     arrayOf(SimAccounts.STARTING_CASH, archive.end.toString(), archive.era + 1, accountKey))
                 db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?,?,?)",
                     arrayOf(accountKey, archive.end.toString(), SimAccounts.STARTING_CASH, archive.era + 1, 0))
@@ -1184,7 +1192,8 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
      * 重新開局（a46 重排，架構檢視第 1 項；整段包在單一 transaction）：
      * 1) 先修復可能的中斷殘留；2) 寫封存列（舊 era）；3) 舊交易／部位／
      * 快照改掛封存 key 並標舊 era；4) 帳戶翻 era（現金重開、開局日
-     * 更新）；5) 寫新 era 開局快照（當日總值＝開局現金）；6) 口訣待買
+     * 更新、last_day／last_checkpoint 清空——新 era 尚未執行任何檢查點，
+     * a48）；5) 寫新 era 開局快照（當日總值＝開局現金）；6) 口訣待買
      * 清單最後刪除。刪持股（改掛封存）之後才翻 era，順序顛倒的中間態
      * 不會對外可見。
      */
@@ -1207,7 +1216,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             db.execSQL("UPDATE $table SET account_key=?,era=? WHERE account_key=?",
                 arrayOf("archive:$archived", oldEra, key))
         }
-        db.execSQL("UPDATE sim_accounts SET cash=?,start_day=?,era=? WHERE key=?",
+        db.execSQL("UPDATE sim_accounts SET cash=?,start_day=?,era=?,last_day=NULL,last_checkpoint=NULL WHERE key=?",
             arrayOf(SimAccounts.STARTING_CASH, date.toString(), oldEra + 1, key))
         db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?,?,?)",
             arrayOf(key, date.toString(), SimAccounts.STARTING_CASH, oldEra + 1, 0))
@@ -1217,7 +1226,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
 
     /** 口訣帳戶的跨日待買清單（口訣 02 次日買訊；與 sim_accounts 分開存，key 為 "mantra"）。 */
     private fun createMantraStateTable(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE mantra_state (key TEXT PRIMARY KEY, pending_buy TEXT NOT NULL DEFAULT '', pending_buy_date TEXT)")
+        db.execSQL("CREATE TABLE mantra_state (key TEXT PRIMARY KEY, pending_buy TEXT NOT NULL DEFAULT '', pending_buy_date TEXT, pending_buy_dates TEXT)")
     }
 
     /** 七本帳戶的現況（現金、部位、今日已買進、交易筆數、最後檢查點日期）。 */
@@ -1355,21 +1364,25 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
                 buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
             }
         } else emptyMap()
-        val (pendingBuy, pendingBuyDate) = db.rawQuery(
-            "SELECT pending_buy,pending_buy_date FROM mantra_state WHERE key=?",
+        val (pendingBuy, pendingBuyDates) = db.rawQuery(
+            "SELECT pending_buy,pending_buy_date,pending_buy_dates FROM mantra_state WHERE key=?",
             arrayOf(MantraAccount.KEY),
         ).use {
-            if (!it.moveToFirst()) emptySet<String>() to null
-            else MantraAccount.decodePendingBuy(
-                it.getString(0), MantraAccount.universe(watchlist().map { symbol -> symbol.code }),
-            ) to
-                if (it.isNull(1)) null else LocalDate.parse(it.getString(1))
+            if (!it.moveToFirst()) emptySet<String>() to emptyMap()
+            else {
+                val buy = MantraAccount.decodePendingBuy(
+                    it.getString(0), MantraAccount.universe(watchlist().map { symbol -> symbol.code }),
+                )
+                val fallback = if (it.isNull(1)) null else LocalDate.parse(it.getString(1))
+                buy to MantraAccount.decodePendingBuyDates(
+                    if (it.isNull(2)) null else it.getString(2), buy, fallback)
+            }
         }
         return MantraAccount.MantraAccountState(
             cash = cash, positions = positions, boughtToday = boughtToday,
             tradeCount = tradeCount, lastDate = lastDay,
             openingTotal = SimAccounts.STARTING_CASH,
-            pendingBuy = pendingBuy, pendingBuyDate = pendingBuyDate,
+            pendingBuy = pendingBuy, pendingBuyDates = pendingBuyDates,
         )
     }
 
@@ -1432,9 +1445,10 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?,?,?)",
             arrayOf(MantraAccount.KEY, date.toString(), state.totalValue(prices), era,
                 if (stale) 1 else 0))
-        db.execSQL("INSERT OR REPLACE INTO mantra_state VALUES (?,?,?)",
+        db.execSQL("INSERT OR REPLACE INTO mantra_state VALUES (?,?,?,?)",
             arrayOf(MantraAccount.KEY, MantraAccount.encodePendingBuy(state),
-                state.pendingBuyDate?.toString()))
+                state.pendingBuyDates.values.minOrNull()?.toString(),
+                MantraAccount.encodePendingBuyDates(state)))
     }
 
     /** 最近一次執行的檢查點（日期、時段、該檢查點的交易筆數）；尚未執行回傳 null。 */

@@ -26,13 +26,19 @@ import java.util.concurrent.Executors
  *   未記錄時補記本週方法六個股週預測。需在編譯環境／手機上驗證。
  */
 internal object SimCheckpointRunner {
-    /** 依目前台北時間判斷應執行的檢查點；09:05 前回傳 null。 */
+    /**
+     * 依目前台北時間判斷應執行的檢查點；時段外回傳 null。
+     * 每個檢查點只有起算 60 分鐘的寬限（09:05–10:05、12:10–13:10、
+     * 13:20–14:20），與 [SimCheckpointJob.dueCheckpoint] 的判定一致
+     *（a48：舊版無上界，23:00 手動執行仍會跑 13:20 檢查點並以該時段
+     * 記帳；時段外不補跑，錯過等明日）。
+     */
     fun currentCheckpoint(now: LocalDateTime): SimAccounts.SimCheckpoint? {
         val time = now.toLocalTime()
         return when {
-            time >= LocalTime.of(13, 20) -> SimAccounts.SimCheckpoint.C1320
-            time >= LocalTime.of(12, 10) -> SimAccounts.SimCheckpoint.C1210
-            time >= LocalTime.of(9, 5) -> SimAccounts.SimCheckpoint.C0905
+            time >= LocalTime.of(13, 20) && time < LocalTime.of(14, 20) -> SimAccounts.SimCheckpoint.C1320
+            time >= LocalTime.of(12, 10) && time < LocalTime.of(13, 10) -> SimAccounts.SimCheckpoint.C1210
+            time >= LocalTime.of(9, 5) && time < LocalTime.of(10, 5) -> SimAccounts.SimCheckpoint.C0905
             else -> null
         }
     }
@@ -53,8 +59,13 @@ internal object SimCheckpointRunner {
     fun run(context: Context, store: MarketStore): String {
         val today = taipeiToday()
         if (today.dayOfWeek.value > 5) return "今日非交易日，不執行檢查點。"
-        val checkpoint = currentCheckpoint(taipeiNow())
-            ?: return "今日第一個檢查點 09:05 尚未到，請稍後再執行。"
+        val now = taipeiNow()
+        val checkpoint = currentCheckpoint(now)
+            ?: return if (now.toLocalTime() < LocalTime.of(9, 5)) {
+                "今日第一個檢查點 09:05 尚未到，請稍後再執行。"
+            } else {
+                "今日三個檢查點時段皆已過（09:05–10:05、12:10–13:10、13:20–14:20），不補跑，請明日再執行。"
+            }
         store.ensureSimAccounts(today)
         store.ensureMantraAccount()
         if (store.simCheckpointDone(today, checkpoint)) {
@@ -100,6 +111,16 @@ internal object SimCheckpointRunner {
         }
         val hhtLock = SimAccounts.hhtLockFromForecasts(store.forecasts(), today)
         val prevClose = bars.lastOrNull { it.date < today }
+        // DCA 月首判定依賴指數日線的上一筆收盤月份（與 Space 相同算法，
+        // Space 每次現抓歷史、Android 用本機 index_bars）：上一筆收盤逾
+        // 10 天前或完全沒有時，日線已斷、月份不可信（a48）——isFirstSessionOfMonth
+        // 不猜、直接 false，evalDca 另以 indexBarsStale 報明原因；寧可跳過
+        // 本月 DCA，也不拿月中誤判當月首買進。
+        val indexBarsStale = prevClose == null ||
+            java.time.temporal.ChronoUnit.DAYS.between(prevClose.date, today) > 10
+        if (indexBarsStale) {
+            warnings.add("加權指數日線逾 10 天未更新（上一筆 ${prevClose?.date ?: "無"}），DCA 月首判定暫停")
+        }
         val input = SimAccounts.SimCheckpointInput(
             date = today,
             checkpoint = checkpoint,
@@ -110,7 +131,8 @@ internal object SimCheckpointRunner {
             },
             weeklyLock = weeklyLock,
             hhtLock = hhtLock,
-            isFirstSessionOfMonth = prevClose != null && prevClose.date.month != today.month,
+            isFirstSessionOfMonth = !indexBarsStale && prevClose != null && prevClose.date.month != today.month,
+            indexBarsStale = indexBarsStale,
             // DCA 本月已買過就不再買（SQL 查本月既有買進，見 MarketStore.hasSimTradeThisMonth）。
             dcaAlreadyBoughtThisMonth = store.hasSimTradeThisMonth(
                 SimAccounts.SimAccountKey.DCA.key, SimAccounts.INDEX_PROXY,
