@@ -42,7 +42,9 @@ import androidx.compose.ui.unit.sp
  * 舊版 watchlist() 本身沒有移除觀察股的操作（移除在專注頁），
  * 所以本頁也不提供移除。
  *
- * 訊號燈（a42）：台股 32 檔與美股 13 檔每檔都有燈號欄（本頁卡片列），
+ * 訊號燈（a47）：燈號池從觀察名單動態推導（台股池＝觀察名單台股形狀代號、
+ * 美股池＝觀察名單全字母代號；該市場為空時備援舊靜態清單——台股 32 檔、
+ * 美股 13 檔），每檔都有燈號欄（本頁卡片列），
  * 點「燈號」開對話框看逐條條件與指標快照；基準日美股標美東、台股
  * 標台灣。燈號來自本機 signal_bars 日線（Yahoo 1 年 OHLC），開頁
  * 時用已存日線即算，「更新燈號」按鈕才抓網路；每日寫入由背景
@@ -79,6 +81,13 @@ fun WatchlistPage(activity: MainActivity) {
     }
     val twLights = remember(activity.appState.tick) {
         SignalLights.cachedLights(store, SignalLights.MARKET_TW)
+    }
+    // 燈號池（a47）：與燈號引擎同一份動態推導（觀察名單 → 池；為空時備援靜態清單）。
+    val usPool = remember(activity.appState.tick) {
+        SignalLights.pool(store, SignalLights.MARKET_US)
+    }
+    val twPool = remember(activity.appState.tick) {
+        SignalLights.pool(store, SignalLights.MARKET_TW)
     }
     val usBySymbol = usLights.associateBy { it.symbol }
     val twBySymbol = twLights.associateBy { it.symbol }
@@ -189,10 +198,10 @@ fun WatchlistPage(activity: MainActivity) {
                 }
             }
             item {
-                AppCard("台股燈號 · ${SignalLights.TW_WATCH.size} 檔") {
+                AppCard("台股燈號 · ${twPool.size} 檔") {
                     EmptyHint("燈號來自 Yahoo Finance 日線（台幣計價，基準日為台灣交易日）。點「燈號」看逐條條件。")
                     Spacer(Modifier.height(4.dp))
-                    SignalLights.TW_WATCH.forEach { (symbol, name) ->
+                    twPool.forEach { (symbol, name) ->
                         val row = twBySymbol[symbol]
                         val close = row?.result?.indicators?.close
                         val lines = listOfNotNull(
@@ -217,10 +226,10 @@ fun WatchlistPage(activity: MainActivity) {
                 }
             }
             item {
-                AppCard("美股觀察 · ${StockHistory.US_WATCH.size} 檔") {
+                AppCard("美股觀察 · ${usPool.size} 檔") {
                     EmptyHint("美股報價與週預測來自 Yahoo Finance（美元計價）。燈號基準日為美東交易日。")
                     Spacer(Modifier.height(4.dp))
-                    StockHistory.US_WATCH.forEach { (symbol, name) ->
+                    usPool.forEach { (symbol, name) ->
                         val bars = store.stockBars(symbol)
                         val last = bars.lastOrNull()
                         val prev = bars.getOrNull(bars.size - 2)

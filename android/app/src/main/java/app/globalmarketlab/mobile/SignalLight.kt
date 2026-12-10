@@ -12,7 +12,13 @@ import java.util.concurrent.CompletableFuture
 import kotlin.math.sqrt
 
 /**
- * 訊號燈系統 Android 版（a42）。
+ * 訊號燈系統 Android 版（a47）。
+ *
+ * a47：燈號池改為動態推導（比照 a42 口訣自選股的 pickPool／universe）：
+ * 美股池與台股池皆從當下觀察名單（SQLite watchlist 表）推導，見
+ * [SignalLights.pool]；觀察名單該市場為空時沿用既有靜態清單備援。
+ * 已移出觀察名單的股會離開燈號池、不再評估（Space 行為一致）；
+ * 門檻常數與回放邏輯不動。
  *
  * Space＋自架版的燈號已上線（Phase 1 美股、Phase 3 台股），本檔是同一套
  * 規則的 Kotlin 移植，唯一依據是研究報告
@@ -518,7 +524,11 @@ fun roundSignal(value: SignalLightResult): SignalLightResult {
 }
 
 // ---------------------------------------------------------------------------
-// 燈號池子（與 Space 的 US_WATCH_STOCKS／WATCHLIST_STOCKS 相同順序）
+// 燈號池子（a47：從當下觀察名單動態推導，比照 a42 MantraAccount.pickPool／
+// universe；靜態清單只剩備援。Space 對照：台股池＝Space WATCHLIST_STOCKS
+//（32 檔觀察名單本身）；美股池＝Space US_WATCH_STOCKS（固定 13 檔，
+// Space 沒有美股觀察名單表可推導，Android 這邊以 watchlist 表的全字母
+// 代號推導、無此類代號時沿用備援）。
 // ---------------------------------------------------------------------------
 
 object SignalLights {
@@ -526,7 +536,22 @@ object SignalLights {
     const val MARKET_TW = "TW"
     const val CACHE_MS = 10L * 60 * 1000
 
-    /** 美股觀察 13 檔（Space Phase 0 已加 BIIB、FTNT；StockHistory.US_WATCH 指向同一份清單）。 */
+    /** 台股代號形狀：4–6 位數字＋可選尾字母（如 2330、00687B、009800）。 */
+    private val TW_CODE_REGEX = Regex("^\\d{4,6}[A-Z]?$")
+    /** 美股代號形狀：全為英文字母的 ticker（如 NVDA、BRK.B 除外——含點號的不算）。 */
+    private val US_CODE_REGEX = Regex("^[A-Z]{1,5}$")
+
+    /** 該代號是否為台股形狀（4–6 位數字＋可選尾字母）。 */
+    fun isTwCode(code: String): Boolean = TW_CODE_REGEX.matches(code)
+
+    /** 該代號是否為美股形狀（全為英文字母的 ticker）。 */
+    fun isUsCode(code: String): Boolean = US_CODE_REGEX.matches(code)
+
+    /**
+     * 美股觀察 13 檔備援（Space Phase 0 已加 BIIB、FTNT；StockHistory.US_WATCH
+     * 指向同一份清單；回放驗證 SignalLightReplay 也用這份清單，不動）。
+     * 平時不參與推導，僅在觀察名單中沒有任何美股形狀代號時使用（見 [pool]）。
+     */
     val US_WATCH: List<Pair<String, String>> = listOf(
         "NVDA" to "NVIDIA 輝達",
         "GOOGL" to "Alphabet（Google）",
@@ -543,7 +568,10 @@ object SignalLights {
         "FTNT" to "飛塔 Fortinet",
     )
 
-    /** 台股觀察 32 檔（Space WATCHLIST_STOCKS：16 檔持股＋5 檔精選＋11 檔觀察）。 */
+    /**
+     * 台股觀察 32 檔備援（Space WATCHLIST_STOCKS：16 檔持股＋5 檔精選＋11 檔觀察）。
+     * 平時不參與推導，僅在觀察名單中沒有任何台股形狀代號時使用（見 [pool]）。
+     */
     val TW_WATCH: List<Pair<String, String>> = listOf(
         "0050" to "元大台灣50",
         "0056" to "元大高股息",
@@ -579,7 +607,37 @@ object SignalLights {
         "00929" to "復華台灣科技優息",
     )
 
-    fun pool(market: String): List<Pair<String, String>> =
+    /**
+     * 燈號池：從當下觀察名單動態推導（a47，比照 a42 MantraAccount.pickPool／
+     * universe 從 store.watchlist() 推導；Space 台股池本來就是觀察名單本身）。
+     * - 台股池：觀察名單中台股形狀的代號（4–6 位數字＋可選尾字母）。
+     * - 美股池：觀察名單中美股形狀的代號（全字母 ticker）。
+     * - 觀察名單增減股票時燈號池跟著變：新增一檔 → 進池、開始算燈號；
+     *   移除一檔 → 離開燈號池、不再評估（與 Space 行為一致；已寫入的
+     *   signal_lights 歷史紀錄不受影響，留著可查）。
+     * - 順序：watchlist() 本身 ORDER BY code，推導池沿用該順序（代號排序），
+     *   不再是舊靜態清單的自訂順序。
+     * - 備援（a42 的 DEFAULT 做法）：該市場在觀察名單中一檔都沒有時
+     *   （全新安裝尚未加入任何觀察股、或讀取失敗），沿用既有靜態清單
+     *   [TW_WATCH]／[US_WATCH]，燈號仍可算；觀察名單有任何一檔該市場
+     *   的股票時一律以觀察名單為準。
+     * 注意：Android watchlist 表目前只收台股（搜尋新增只搜本機台股行情，
+     * 美股 ticker 尚無寫入路徑），故現階段美股池實際上仍走備援 13 檔；
+     * 一旦美股可加入觀察名單，美股池即自動跟著變，無需改碼。
+     */
+    fun pool(watchlist: List<WatchSymbol>, market: String): List<Pair<String, String>> {
+        val derived = watchlist.distinctBy { it.code }
+            .filter { if (market == MARKET_TW) isTwCode(it.code) else isUsCode(it.code) }
+            .map { it.code to it.name }
+        return if (derived.isEmpty()) poolFallback(market) else derived
+    }
+
+    /** 燈號池：從 MarketStore 的 watchlist 表讀取後推導（見 [pool]）。 */
+    fun pool(store: MarketStore, market: String): List<Pair<String, String>> =
+        runCatching { pool(store.watchlist(), market) }.getOrElse { poolFallback(market) }
+
+    /** 燈號池備援：既有靜態清單（觀察名單該市場為空或讀取失敗時用）。 */
+    fun poolFallback(market: String): List<Pair<String, String>> =
         if (market == MARKET_TW) TW_WATCH else US_WATCH
 
     /** 基準日要標的時區文字（UI 顯示用，避免台北時間誤解）。 */
@@ -743,9 +801,9 @@ object SignalLights {
     // 計算與歷史寫入
     // ------------------------------------------------------------------
 
-    /** 用本機已存的日線（signal_bars）算一整個市場的燈號，不碰網路。 */
+    /** 用本機已存的日線（signal_bars）算一整個市場的燈號，不碰網路。燈號池由當下觀察名單動態推導（a47）。 */
     fun computeFromStoredBars(store: MarketStore, market: String): List<LightRow> {
-        return pool(market).map { (symbol, name) ->
+        return pool(store, market).map { (symbol, name) ->
             val bars = store.signalBars(symbol)
             val (usable, stale) = completedBars(bars, market)
             if (stale || usable.isEmpty()) {
@@ -786,7 +844,7 @@ object SignalLights {
      */
     fun updateDaily(store: MarketStore, market: String): Int {
         var inserted = 0
-        for ((symbol, _) in pool(market)) {
+        for ((symbol, _) in pool(store, market)) {
             runCatching {
                 val bars = fetchYearBars(symbol, market)
                 if (bars.isNotEmpty()) store.putSignalBars(symbol, bars)
