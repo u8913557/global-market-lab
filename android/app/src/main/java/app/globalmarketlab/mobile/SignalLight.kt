@@ -8,6 +8,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.concurrent.CompletableFuture
 import kotlin.math.sqrt
 
 /**
@@ -610,20 +611,74 @@ object SignalLights {
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 
     /**
+     * Yahoo 日線共用 bar-store（a46，架構檢視第 6 項）：
+     * 以 Yahoo 代號（含 .TW／.TWO 後綴）為鍵、10 分鐘 TTL、in-flight 去重。
+     * 燈號、週期望值（經 StockHistory.loadUs）、回放、排行／板塊（經
+     * fetchYearBars）全部讀同一份，不再每處各抓一次 Yahoo 1 年日線。
+     * 快取只放已解析好的日線；失敗抓取也以空清單快取一個 TTL，避免
+     * 短時間內對同一代號反覆重試打爆 Yahoo。
+     */
+    internal object YahooBarStore {
+        private const val TTL_MS = 10L * 60 * 1000
+        private data class Entry(val at: Long, val bars: List<Bar>)
+        private val cache = mutableMapOf<String, Entry>()
+        private val inflight = mutableMapOf<String, CompletableFuture<List<Bar>>>()
+
+        fun get(
+            yahooSymbol: String,
+            zone: ZoneId,
+            fetch: (String, ZoneId) -> List<Bar>,
+        ): List<Bar> {
+            synchronized(cache) {
+                val hit = cache[yahooSymbol]
+                if (hit != null && System.currentTimeMillis() - hit.at < TTL_MS) return hit.bars
+            }
+            val future: CompletableFuture<List<Bar>>
+            var owner = false
+            synchronized(inflight) {
+                val existing = inflight[yahooSymbol]
+                if (existing != null) {
+                    future = existing
+                } else {
+                    future = CompletableFuture()
+                    inflight[yahooSymbol] = future
+                    owner = true
+                }
+            }
+            if (!owner) return runCatching { future.get() }.getOrDefault(emptyList())
+            val bars: List<Bar>
+            try {
+                bars = runCatching { fetch(yahooSymbol, zone) }.getOrDefault(emptyList())
+            } finally {
+                synchronized(inflight) { inflight.remove(yahooSymbol) }
+            }
+            synchronized(cache) { cache[yahooSymbol] = Entry(System.currentTimeMillis(), bars) }
+            future.complete(bars)
+            return bars
+        }
+
+        fun invalidate() {
+            synchronized(cache) { cache.clear() }
+        }
+    }
+
+    /**
      * 一檔過去 1 年的日線 OHLCV（`range=1y&interval=1d`，約 250 根）。
      * 美股：代號不加後綴，日期是美東；台股：先試 `.TW`、再試 `.TWO`
      * （上櫃債券 ETF），日期是台灣。任一 OHLC 缺值的那根日線整根跳過，
      * 與 Space 相同。抓不到回傳空清單，呼叫端顯示資料不足。
+     * 抓取走 [YahooBarStore]：同一代號 10 分鐘內只抓一次，併發呼叫
+     * 共用同一趟 in-flight 請求（a46）。
      */
     fun fetchYearBars(symbol: String, market: String): List<Bar> {
         if (market == MARKET_TW) {
             for (suffix in listOf(".TW", ".TWO")) {
-                val bars = fetchYahooBars("$symbol$suffix", ZoneId.of("Asia/Taipei"))
+                val bars = YahooBarStore.get("$symbol$suffix", ZoneId.of("Asia/Taipei"), ::fetchYahooBars)
                 if (bars.isNotEmpty()) return bars
             }
             return emptyList()
         }
-        return fetchYahooBars(symbol, ZoneId.of("America/New_York"))
+        return YahooBarStore.get(symbol, ZoneId.of("America/New_York"), ::fetchYahooBars)
     }
 
     private fun fetchYahooBars(yahooSymbol: String, zone: ZoneId): List<Bar> {

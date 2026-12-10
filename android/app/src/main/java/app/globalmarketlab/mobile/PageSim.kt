@@ -290,7 +290,7 @@ private fun SimAccountHistory(activity: MainActivity, accountKey: String, label:
             }
         })
         for (archive in archives) {
-            OutlineButton("封存 #${archive.id} · ${archive.start} ～ ${archive.end}", onClick = {
+            OutlineButton("封存 #${archive.id} · era ${archive.era} · ${archive.start} ～ ${archive.end}", onClick = {
                 expanded = if (expanded == archive.id) null else archive.id
             })
             if (expanded == archive.id) {

@@ -30,8 +30,8 @@ import java.util.concurrent.Future
  *   是 INSERT OR IGNORE，本週已記過不會重複寫入。
  * - 假日：App 內沒有可共用的假日表（ForecastRuns 的休市表是 private，
  *   且任務規定不動 ForecastRuns.kt），故這裡只判斷週六日；國定假日當天
- *   若檢查點被觸發，run 內部會因無新收盤行情而自然不交易（0050 無報價
- *   時不執行、不標記已執行），不會寫入錯誤的檢查點。
+ *   若檢查點被觸發，run 內部會因 0050 報價非當日而整點不執行、連快照
+ *   都不寫（a46），不會用舊價寫入錯誤的檢查點。
  * - 訊號燈每日寫入（a42）：同一支 Job 兼跑，不另開 Job（JobScheduler
  *   週期間隔下限 15 分鐘，另開一支 Job 也只能 15 分鐘檢查一次，且要多
  *   一個 Manifest service 與排程入口）。美股 05:45–06:45、台股

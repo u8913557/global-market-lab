@@ -1,9 +1,7 @@
 package app.globalmarketlab.mobile
 
 import org.json.JSONObject
-import java.time.Instant
 import java.time.YearMonth
-import java.time.ZoneId
 
 /** Per-stock daily closes for the 方法六個股週預測.
  *
@@ -24,25 +22,14 @@ internal object StockHistory {
     /** Download the last year of daily closes for a US [symbol] from Yahoo
      *  Finance (chart API, 1y range — about 250 sessions, enough for the
      *  120-session weekly window). Returns how many daily closes were
-     *  stored; 0 when the fetch or the payload is unusable. */
+     *  stored; 0 when the fetch or the payload is unusable.
+     *  抓取走 [SignalLights.fetchYearBars] 的共用 bar-store（a46）：與燈號／
+     *  回放／排行共用同一份 1 年日線、同一 10 分鐘 TTL，不再另起一條
+     *  Yahoo 請求；日期解析沿用 bar-store 的美東時區。 */
     fun loadUs(store: MarketStore, symbol: String): Int {
-        val payload = runCatching {
-            JSONObject(MarketSync.readPublicJson(
-                "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?range=1y&interval=1d",
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"))
-        }.getOrNull() ?: return 0
-        val result = payload.optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0) ?: return 0
-        val stamps = result.optJSONArray("timestamp") ?: return 0
-        val closes = result.optJSONObject("indicators")?.optJSONArray("quote")
-            ?.optJSONObject(0)?.optJSONArray("close") ?: return 0
-        val zone = ZoneId.of("America/New_York")
-        val bars = (0 until stamps.length()).mapNotNull { index ->
-            val ts = stamps.optLong(index, 0L)
-            val close = closes.optDouble(index, Double.NaN)
-            if (ts <= 0 || !close.isFinite() || close <= 0) return@mapNotNull null
-            Instant.ofEpochSecond(ts).atZone(zone).toLocalDate() to close
-        }
-        return store.putStockBars(symbol, bars)
+        val bars = SignalLights.fetchYearBars(symbol, SignalLights.MARKET_US)
+        if (bars.isEmpty()) return 0
+        return store.putStockBars(symbol, bars.map { it.date to it.close })
     }
 
     /** Download the last [MONTHS_BACK] months of closes for a listed [code].

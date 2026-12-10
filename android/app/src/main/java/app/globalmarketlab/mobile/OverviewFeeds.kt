@@ -7,6 +7,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 
 internal data class IndexDefinition(
@@ -67,7 +68,48 @@ internal object OverviewFeeds {
 
     fun international(def: IndexDefinition): IndexReference? = internationalSeries(def, "1mo").lastOrNull()
 
+    /**
+     * 國際指數日線（a46，架構檢視第 7 項）：以 ticker＋range 為鍵、10 分鐘
+     * TTL、in-flight 去重，快取檢查在抓取之前。ForecastRuns.inputs 一次
+     * 會對 5 檔各抓 1 年線，開頁 refresh 又抓 1 月線；同一趟不再重複付
+     * Yahoo 請求。`before` 不同時不共用快取（鎖定用的 before＝目標日
+     * 與開頁用的無 before 是不同查詢）。
+     */
+    private const val SERIES_TTL_MS = 10L * 60 * 1000
+    private val seriesCache = mutableMapOf<String, Pair<Long, List<IndexReference>>>()
+    private val seriesInflight = mutableMapOf<String, CompletableFuture<List<IndexReference>>>()
+
     fun internationalSeries(def: IndexDefinition, range: String, before: LocalDate? = null): List<IndexReference> {
+        val key = "${def.ticker}|$range|${before ?: ""}"
+        synchronized(seriesCache) {
+            val hit = seriesCache[key]
+            if (hit != null && System.currentTimeMillis() - hit.first < SERIES_TTL_MS) return hit.second
+        }
+        val future: CompletableFuture<List<IndexReference>>
+        var owner = false
+        synchronized(seriesInflight) {
+            val existing = seriesInflight[key]
+            if (existing != null) {
+                future = existing
+            } else {
+                future = CompletableFuture()
+                seriesInflight[key] = future
+                owner = true
+            }
+        }
+        if (!owner) return runCatching { future.get() }.getOrDefault(emptyList())
+        val result: List<IndexReference>
+        try {
+            result = runCatching { fetchInternationalSeries(def, range, before) }.getOrDefault(emptyList())
+        } finally {
+            synchronized(seriesInflight) { seriesInflight.remove(key) }
+        }
+        synchronized(seriesCache) { seriesCache[key] = System.currentTimeMillis() to result }
+        future.complete(result)
+        return result
+    }
+
+    private fun fetchInternationalSeries(def: IndexDefinition, range: String, before: LocalDate?): List<IndexReference> {
         val url = "https://query1.finance.yahoo.com/v8/finance/chart/${def.ticker}?range=$range&interval=1d"
         val payload = JSONObject(MarketSync.readPublicJson(url, "GlobalMarketLab-Android/0.2.6")).getJSONObject("chart")
             .getJSONArray("result").getJSONObject(0)

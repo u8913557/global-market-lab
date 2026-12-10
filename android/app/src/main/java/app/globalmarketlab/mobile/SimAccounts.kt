@@ -350,6 +350,12 @@ object SimAccounts {
         val weeklyLock: WeeklyLock?,
         val hhtLock: HhtLock?,
         val isFirstSessionOfMonth: Boolean,
+        /**
+         * DCA 本月是否已買過（a46，架構檢視第 29 項）：整合層以 SQL 查
+         * 本月該帳戶是否已有 0050 買進；為 true 時 evalDca 直接不動作，
+         * 不靠檢查點「同一日＋時段只跑一次」的單一防線擋重複買進。
+         */
+        val dcaAlreadyBoughtThisMonth: Boolean = false,
     )
 
     /** 一本帳戶在一個檢查點的結果：更新後現況、本檢查點的交易、訊號文字。 */
@@ -608,6 +614,12 @@ object SimAccounts {
         if (input.checkpoint != SimCheckpoint.C0905) return
         if (!input.isFirstSessionOfMonth) {
             book.signals.add("DCA：非本月第一個交易日，本檢查點不動作。")
+            return
+        }
+        // a46：本月已買過（DB 查到的既有買進）就不再買，防檢查點重跑／
+        // 手動重跑造成同月兩筆 DCA 買進；DB 層另有 sim_trades 唯一索引背書。
+        if (input.dcaAlreadyBoughtThisMonth) {
+            book.signals.add("DCA：本月已有 0050 買進紀錄，本檢查點不重複買進。")
             return
         }
         val price = input.prices[INDEX_PROXY]

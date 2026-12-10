@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 20) {
+    SQLiteOpenHelper(context, name, null, 21) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -240,39 +240,120 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
 
     /**
-     * 七本模擬帳戶的表（v11 新增）：
-     * - sim_accounts：每本帳戶的現金、開局日、最後執行的檢查點（日期＋時段）。
+     * 七本模擬帳戶的表（v11 新增；v21 加 era／stale 欄位與唯一索引）：
+     * - sim_accounts：每本帳戶的現金、開局日、最後執行的檢查點（日期＋時段）、era。
+     *   era＝重開局次數＋1（口訣帳戶 era 2 開局，見 MantraAccount.START_DATE）；
+     *   重開局時 era＋1，舊 era 的交易／部位／快照改掛封存 key，讀端一律只計現行 era。
      * - sim_positions：每本帳戶的部位（均價已含買進手續費）。
-     * - sim_trades：每筆交易（金額可由股數 × 價還原，不另存）。
-     * - sim_snapshots：每本帳戶每日的總值快照。
+     * - sim_trades：每筆交易（金額可由股數 × 價還原，不另存）；唯一索引
+     *   (account_key, era, day, checkpoint, code, side) 擋重複買進／重跑寫入。
+     * - sim_snapshots：每本帳戶每日的總值快照；stale＝1 表示快照估值沿用了
+     *   非當日報價（缺價／舊價），不是當日價。
      * - sim_account_params：每本帳戶的參數（JSON）；sim_account_param_log：
      *   每次參數變更的紀錄（變更時間＋變更後的值）。
      */
     private fun createSimTables(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE sim_accounts (key TEXT PRIMARY KEY, cash REAL NOT NULL,
-            start_day TEXT NOT NULL, last_day TEXT, last_checkpoint TEXT)""")
+            start_day TEXT NOT NULL, last_day TEXT, last_checkpoint TEXT,
+            era INTEGER NOT NULL DEFAULT 1)""")
         db.execSQL("""CREATE TABLE sim_positions (account_key TEXT NOT NULL, code TEXT NOT NULL,
-            shares INTEGER NOT NULL, avg_cost REAL NOT NULL, PRIMARY KEY(account_key, code))""")
+            shares INTEGER NOT NULL, avg_cost REAL NOT NULL, era INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY(account_key, code))""")
         db.execSQL("""CREATE TABLE sim_trades (id INTEGER PRIMARY KEY, day TEXT NOT NULL,
             checkpoint TEXT NOT NULL, account_key TEXT NOT NULL, code TEXT NOT NULL,
             side TEXT NOT NULL, shares INTEGER NOT NULL, price REAL NOT NULL,
             commission REAL NOT NULL, tax REAL NOT NULL, cash_after REAL NOT NULL,
-            realized_pnl REAL, signal TEXT NOT NULL)""")
+            realized_pnl REAL, signal TEXT NOT NULL, era INTEGER NOT NULL DEFAULT 1)""")
         db.execSQL("""CREATE TABLE sim_snapshots (account_key TEXT NOT NULL, day TEXT NOT NULL,
-            total_value REAL NOT NULL, PRIMARY KEY(account_key, day))""")
+            total_value REAL NOT NULL, era INTEGER NOT NULL DEFAULT 1,
+            stale INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account_key, day))""")
         db.execSQL("CREATE TABLE sim_account_params (account_key TEXT PRIMARY KEY, params TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE sim_account_param_log (id INTEGER PRIMARY KEY,
             account_key TEXT NOT NULL, changed_at TEXT NOT NULL, params TEXT NOT NULL)""")
+        db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_sim_trades_dedup
+            ON sim_trades(account_key, era, day, checkpoint, code, side)""")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS idx_sim_trades_account_day
+            ON sim_trades(account_key, day)""")
     }
 
     private fun createSimArchives(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE sim_archives (id INTEGER PRIMARY KEY, account_key TEXT NOT NULL,
-            start_day TEXT NOT NULL, end_day TEXT NOT NULL, cash REAL NOT NULL)""")
+            start_day TEXT NOT NULL, end_day TEXT NOT NULL, cash REAL NOT NULL,
+            era INTEGER NOT NULL DEFAULT 1)""")
+        db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_sim_archives_account_era_end
+            ON sim_archives(account_key, era, end_day)""")
         db.execSQL("CREATE TABLE IF NOT EXISTS etf_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL)")
         db.execSQL("""CREATE TABLE IF NOT EXISTS paper_runs (id INTEGER PRIMARY KEY, strategy TEXT NOT NULL,
             start_day TEXT NOT NULL, archived_day TEXT)""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS paper_run_days (run_id INTEGER NOT NULL, day TEXT NOT NULL,
             cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL, PRIMARY KEY(run_id,day))""")
+    }
+
+    /** 某表是否已有某欄（v21 遷移的 ALTER 守門：新安裝建表已含欄位時不重複加）。 */
+    private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == column) found = true
+            }
+            found
+        }
+
+    /**
+     * v21 遷移（a46，架構檢視第 2／9 項）：
+     * - sim_accounts／sim_positions／sim_trades／sim_snapshots／sim_archives
+     *   補 era 欄位（sim_snapshots 另補 stale）；舊列回填：口訣帳戶 era 2、
+     *   其餘 era 1；已封存列的 era 跟封存列走。
+     * - 建 sim_trades 唯一索引前先清掉既有重複交易（同帳戶＋日＋檢查點＋
+     *   代號＋方向只留 id 最小的一筆），否則唯一索引建不起來。
+     * - 建 sim_trades (account_key, era, day, checkpoint, code, side) 唯一
+     *   索引與 sim_archives (account_key, era, end_day) 唯一索引。
+     */
+    private fun migrateArchitectureV21(db: SQLiteDatabase) {
+        if (!hasColumn(db, "sim_accounts", "era")) {
+            db.execSQL("ALTER TABLE sim_accounts ADD COLUMN era INTEGER NOT NULL DEFAULT 1")
+        }
+        if (!hasColumn(db, "sim_positions", "era")) {
+            db.execSQL("ALTER TABLE sim_positions ADD COLUMN era INTEGER NOT NULL DEFAULT 1")
+        }
+        if (!hasColumn(db, "sim_trades", "era")) {
+            db.execSQL("ALTER TABLE sim_trades ADD COLUMN era INTEGER NOT NULL DEFAULT 1")
+        }
+        if (!hasColumn(db, "sim_snapshots", "era")) {
+            db.execSQL("ALTER TABLE sim_snapshots ADD COLUMN era INTEGER NOT NULL DEFAULT 1")
+        }
+        if (!hasColumn(db, "sim_snapshots", "stale")) {
+            db.execSQL("ALTER TABLE sim_snapshots ADD COLUMN stale INTEGER NOT NULL DEFAULT 0")
+        }
+        if (!hasColumn(db, "sim_archives", "era")) {
+            db.execSQL("ALTER TABLE sim_archives ADD COLUMN era INTEGER NOT NULL DEFAULT 1")
+        }
+        db.execSQL("UPDATE sim_accounts SET era=2 WHERE key=?", arrayOf(MantraAccount.KEY))
+        db.execSQL("UPDATE sim_archives SET era=2 WHERE account_key=?", arrayOf(MantraAccount.KEY))
+        db.execSQL("UPDATE sim_trades SET era=2 WHERE account_key=?", arrayOf(MantraAccount.KEY))
+        db.execSQL("UPDATE sim_positions SET era=2 WHERE account_key=?", arrayOf(MantraAccount.KEY))
+        db.execSQL("UPDATE sim_snapshots SET era=2 WHERE account_key=?", arrayOf(MantraAccount.KEY))
+        db.execSQL("""UPDATE sim_trades SET era=COALESCE((SELECT era FROM sim_archives
+            WHERE sim_archives.id=CAST(substr(sim_trades.account_key,9) AS INTEGER)),1)
+            WHERE account_key LIKE 'archive:%'""")
+        db.execSQL("""UPDATE sim_positions SET era=COALESCE((SELECT era FROM sim_archives
+            WHERE sim_archives.id=CAST(substr(sim_positions.account_key,9) AS INTEGER)),1)
+            WHERE account_key LIKE 'archive:%'""")
+        db.execSQL("""UPDATE sim_snapshots SET era=COALESCE((SELECT era FROM sim_archives
+            WHERE sim_archives.id=CAST(substr(sim_snapshots.account_key,9) AS INTEGER)),1)
+            WHERE account_key LIKE 'archive:%'""")
+        db.execSQL("""DELETE FROM sim_trades WHERE id NOT IN
+            (SELECT MIN(id) FROM sim_trades
+             GROUP BY account_key, day, checkpoint, code, side)""")
+        db.execSQL("""DELETE FROM sim_archives WHERE id NOT IN
+            (SELECT MIN(id) FROM sim_archives
+             GROUP BY account_key, era, end_day)""")
+        db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_sim_trades_dedup
+            ON sim_trades(account_key, era, day, checkpoint, code, side)""")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS idx_sim_trades_account_day
+            ON sim_trades(account_key, day)""")
+        db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_sim_archives_account_era_end
+            ON sim_archives(account_key, era, end_day)""")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -334,6 +415,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 18) createSimArchives(db)
         if (oldVersion < 19) createSignalTables(db)
         if (oldVersion < 20) createUsCalendarTable(db)
+        if (oldVersion < 21) migrateArchitectureV21(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -982,9 +1064,12 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
     }
 
-    internal data class SimArchive(val id: Long, val start: LocalDate, val end: LocalDate, val cash: Double)
+    internal data class SimArchive(
+        val id: Long, val start: LocalDate, val end: LocalDate, val cash: Double,
+        val era: Int = 1,
+    )
     internal data class ArchivedSimTrade(val date: String, val checkpoint: String, val side: String,
-        val code: String, val shares: Long, val price: Double, val signal: String)
+        val code: String, val shares: Long, val price: Double, val signal: String, val era: Int = 1)
 
     internal fun previousPaperTrades(strategy: String): List<Pair<String, List<String>>> {
         val db = readableDatabase
@@ -1007,39 +1092,125 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     }
 
     internal fun simArchives(key: String): List<SimArchive> = readableDatabase.rawQuery(
-        "SELECT id,start_day,end_day,cash FROM sim_archives WHERE account_key=? ORDER BY id DESC", arrayOf(key),
+        "SELECT id,start_day,end_day,cash,era FROM sim_archives WHERE account_key=? ORDER BY id DESC", arrayOf(key),
     ).use { rows -> buildList {
         while (rows.moveToNext()) add(SimArchive(rows.getLong(0), LocalDate.parse(rows.getString(1)),
-            LocalDate.parse(rows.getString(2)), rows.getDouble(3)))
+            LocalDate.parse(rows.getString(2)), rows.getDouble(3), rows.getInt(4)))
     } }
 
     internal fun archivedSimTrades(archive: Long): List<ArchivedSimTrade> = readableDatabase.rawQuery(
-        """SELECT day,checkpoint,side,code,shares,price,signal FROM sim_trades
+        """SELECT day,checkpoint,side,code,shares,price,signal,era FROM sim_trades
             WHERE account_key=? ORDER BY day DESC,id DESC""", arrayOf("archive:$archive"),
     ).use { rows -> buildList {
         while (rows.moveToNext()) add(ArchivedSimTrade(rows.getString(0),
             SimAccounts.SimCheckpoint.valueOf(rows.getString(1)).label,
             SimAccounts.SimSide.valueOf(rows.getString(2)).label, rows.getString(3),
-            rows.getLong(4), rows.getDouble(5), rows.getString(6)))
+            rows.getLong(4), rows.getDouble(5), rows.getString(6), rows.getInt(7)))
     } }
 
+    /** 一本帳戶的現行 era（sim_accounts.era；口訣帳戶為 2，其餘為重開局次數＋1）。 */
+    fun simEra(key: String): Int = readableDatabase.rawQuery(
+        "SELECT era FROM sim_accounts WHERE key=?", arrayOf(key),
+    ).use { if (it.moveToFirst()) it.getInt(0) else 1 }
+
+    /** 口訣帳戶的現行 era（同 simEra("mantra")；口訣統計與鎖定天數只計
+     *  此 era，歷史以封存列透出 era，不篩除）。 */
+    fun mantraEra(): Int = simEra(MantraAccount.KEY)
+
+    private fun eraOf(db: SQLiteDatabase, key: String): Int =
+        db.rawQuery("SELECT era FROM sim_accounts WHERE key=?", arrayOf(key)).use {
+            if (it.moveToFirst()) it.getInt(0) else 1
+        }
+
+    /**
+     * 中斷偵測／修復（a46，架構檢視第 1 項）：重啟若在封存列寫入後、
+     * 帳戶翻 era 前中斷，帳本會停在非法中間態（交易雖包在 transaction
+     * 內，舊版／外部中斷仍可能留下半成品）。
+     * - 孤兒封存：封存列存在、帳戶 start_day 與 era 仍等於封存列的
+     *   start_day／era，且沒有任何交易／部位／快照改掛該封存 key →
+     *   刪掉孤兒封存列（帳戶現況未動，不用重建）。
+     * - 已改掛未翻 era：交易等已改掛封存 key，但帳戶仍是舊 start_day／
+     *   舊 era → 補翻 era、補開局快照、口訣待買清單最後刪除，完成重啟。
+     * - 已完成的重啟（帳戶 era 已是封存 era＋1，或空帳重啟）不動。
+     * 回傳修復筆數；重啟前一定先跑一次。
+     */
+    fun repairInterruptedRestarts(): Int = transaction { db -> repairInterruptedRestarts(db) }
+
+    private fun repairInterruptedRestarts(db: SQLiteDatabase): Int {
+        var repaired = 0
+        val archives = db.rawQuery(
+            "SELECT id,account_key,start_day,end_day,cash,era FROM sim_archives ORDER BY id",
+            null,
+        ).use { rows ->
+            buildList {
+                while (rows.moveToNext()) add(
+                    SimArchive(
+                        rows.getLong(0), LocalDate.parse(rows.getString(2)),
+                        LocalDate.parse(rows.getString(3)), rows.getDouble(4), rows.getInt(5),
+                    ) to rows.getString(1),
+                )
+            }
+        }
+        for ((archive, accountKey) in archives) {
+            val renamed = db.rawQuery(
+                "SELECT (SELECT COUNT(*) FROM sim_trades WHERE account_key=?) + " +
+                    "(SELECT COUNT(*) FROM sim_positions WHERE account_key=?) + " +
+                    "(SELECT COUNT(*) FROM sim_snapshots WHERE account_key=?)",
+                arrayOf("archive:${archive.id}", "archive:${archive.id}", "archive:${archive.id}"),
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            val account = db.rawQuery(
+                "SELECT start_day,era FROM sim_accounts WHERE key=?", arrayOf(accountKey),
+            ).use {
+                if (it.moveToFirst()) LocalDate.parse(it.getString(0)) to it.getInt(1) else null
+            } ?: continue
+            val (accountStart, accountEra) = account
+            if (accountStart != archive.start || accountEra != archive.era) continue
+            if (renamed == 0) {
+                db.delete("sim_archives", "id=?", arrayOf(archive.id.toString()))
+                repaired++
+            } else {
+                db.execSQL("UPDATE sim_accounts SET cash=?,start_day=?,era=? WHERE key=?",
+                    arrayOf(SimAccounts.STARTING_CASH, archive.end.toString(), archive.era + 1, accountKey))
+                db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?,?,?)",
+                    arrayOf(accountKey, archive.end.toString(), SimAccounts.STARTING_CASH, archive.era + 1, 0))
+                if (accountKey == MantraAccount.KEY) db.delete("mantra_state", "key=?", arrayOf(accountKey))
+                repaired++
+            }
+        }
+        return repaired
+    }
+
+    /**
+     * 重新開局（a46 重排，架構檢視第 1 項；整段包在單一 transaction）：
+     * 1) 先修復可能的中斷殘留；2) 寫封存列（舊 era）；3) 舊交易／部位／
+     * 快照改掛封存 key 並標舊 era；4) 帳戶翻 era（現金重開、開局日
+     * 更新）；5) 寫新 era 開局快照（當日總值＝開局現金）；6) 口訣待買
+     * 清單最後刪除。刪持股（改掛封存）之後才翻 era，順序顛倒的中間態
+     * 不會對外可見。
+     */
     internal fun restartSimAccount(key: String, expectedArchive: Long?, date: LocalDate): Boolean = transaction { db ->
         require(key == MantraAccount.KEY || SimAccounts.SimAccountKey.entries.any { it.key == key })
+        repairInterruptedRestarts(db)
         if (simArchives(key).firstOrNull()?.id != expectedArchive) return@transaction false
         val previous = db.rawQuery("SELECT start_day,cash FROM sim_accounts WHERE key=?", arrayOf(key)).use {
             if (it.moveToFirst()) it.getString(0) to it.getDouble(1) else null
         } ?: return@transaction false
+        val oldEra = eraOf(db, key)
         val archived = db.insertOrThrow("sim_archives", null, ContentValues().apply {
             put("account_key", key)
             put("start_day", previous.first)
             put("end_day", date.toString())
             put("cash", previous.second)
+            put("era", oldEra)
         })
         for (table in listOf("sim_trades", "sim_positions", "sim_snapshots")) {
-            db.execSQL("UPDATE $table SET account_key=? WHERE account_key=?", arrayOf("archive:$archived", key))
+            db.execSQL("UPDATE $table SET account_key=?,era=? WHERE account_key=?",
+                arrayOf("archive:$archived", oldEra, key))
         }
-        db.execSQL("UPDATE sim_accounts SET cash=?,start_day=? WHERE key=?",
-            arrayOf(SimAccounts.STARTING_CASH, date.toString(), key))
+        db.execSQL("UPDATE sim_accounts SET cash=?,start_day=?,era=? WHERE key=?",
+            arrayOf(SimAccounts.STARTING_CASH, date.toString(), oldEra + 1, key))
+        db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?,?,?)",
+            arrayOf(key, date.toString(), SimAccounts.STARTING_CASH, oldEra + 1, 0))
         if (key == MantraAccount.KEY) db.delete("mantra_state", "key=?", arrayOf(key))
         true
     }
@@ -1074,15 +1245,19 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
                         SimAccounts.SimPosition(cursor.getString(0), cursor.getLong(1), cursor.getDouble(2)))
                 }
             }
+            // 交易筆數只計現行 era（a46）：舊 era 交易已改掛封存 key，
+            // 再加 era 條件是第二道防線，封存列永遠不混進現行統計。
+            val era = eraOf(db, key.key)
             val tradeCount = db.rawQuery(
-                "SELECT COUNT(*) FROM sim_trades WHERE account_key=?", arrayOf(key.key),
+                "SELECT COUNT(*) FROM sim_trades WHERE account_key=? AND era=?",
+                arrayOf(key.key, era.toString()),
             ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
             // 當日買進不可當日賣出：只在最後檢查點就是今天時重建今日已買進紀錄。
             val boughtToday = if (lastDay == today) {
                 db.rawQuery(
                     """SELECT code,SUM(shares) FROM sim_trades
-                        WHERE account_key=? AND day=? AND side='BUY' GROUP BY code""",
-                    arrayOf(key.key, today.toString()),
+                        WHERE account_key=? AND era=? AND day=? AND side='BUY' GROUP BY code""",
+                    arrayOf(key.key, era.toString(), today.toString()),
                 ).use { cursor ->
                     buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
                 }
@@ -1091,12 +1266,18 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
     }
 
-    /** 一本帳戶最近的交易紀錄（依日期、序號倒序；金額由股數 × 價還原）。 */
-    fun simTrades(key: SimAccounts.SimAccountKey, limit: Int = 20): List<SimAccounts.SimTrade> =
+    /** 一本帳戶最近的交易紀錄（依日期、序號倒序；金額由股數 × 價還原）。
+     *  預設只讀現行 era；傳 era 可讀指定 era（歷史透出 era、不篩除的
+     *  讀法見 archivedSimTrades）。 */
+    fun simTrades(
+        key: SimAccounts.SimAccountKey,
+        limit: Int = 20,
+        era: Int? = null,
+    ): List<SimAccounts.SimTrade> =
         readableDatabase.rawQuery(
             """SELECT day,checkpoint,code,side,shares,price,commission,tax,cash_after,realized_pnl,signal
-                FROM sim_trades WHERE account_key=? ORDER BY day DESC,id DESC LIMIT ?""",
-            arrayOf(key.key, limit.toString()),
+                FROM sim_trades WHERE account_key=? AND era=? ORDER BY day DESC,id DESC LIMIT ?""",
+            arrayOf(key.key, (era ?: simEra(key.key)).toString(), limit.toString()),
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -1133,9 +1314,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     // 口訣帳戶 era 2（key "mantra"，與七本帳戶共用 sim_accounts /
     // sim_positions / sim_trades / sim_snapshots；待買清單另存 mantra_state）
     // ------------------------------------------------------------------
-    /** 口訣帳戶第一次開啟時自動開局：現金與七本帳戶相同起跑點、零持股，開局日 2026-12-10。已開局時不動。 */
+    /** 口訣帳戶第一次開啟時自動開局：現金與七本帳戶相同起跑點、零持股，開局日 2026-12-10，era 2。已開局時不動。 */
     fun ensureMantraAccount() = transaction { db ->
-        db.execSQL("INSERT OR IGNORE INTO sim_accounts(key,cash,start_day) VALUES (?,?,?)",
+        db.execSQL("INSERT OR IGNORE INTO sim_accounts(key,cash,start_day,era) VALUES (?,?,?,2)",
             arrayOf(MantraAccount.KEY, SimAccounts.STARTING_CASH, MantraAccount.START_DATE.toString()))
     }
 
@@ -1161,14 +1342,15 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             }
         }
         val tradeCount = db.rawQuery(
-            "SELECT COUNT(*) FROM sim_trades WHERE account_key=?", arrayOf(MantraAccount.KEY),
+            "SELECT COUNT(*) FROM sim_trades WHERE account_key=? AND era=?",
+            arrayOf(MantraAccount.KEY, mantraEra().toString()),
         ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         val today = taipeiToday()
         val boughtToday = if (lastDay == today) {
             db.rawQuery(
                 """SELECT code,SUM(shares) FROM sim_trades
-                    WHERE account_key=? AND day=? AND side='BUY' GROUP BY code""",
-                arrayOf(MantraAccount.KEY, today.toString()),
+                    WHERE account_key=? AND era=? AND day=? AND side='BUY' GROUP BY code""",
+                arrayOf(MantraAccount.KEY, mantraEra().toString(), today.toString()),
             ).use { cursor ->
                 buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getLong(1)) }
             }
@@ -1191,12 +1373,13 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         )
     }
 
-    /** 口訣帳戶最近的交易紀錄（依日期、序號倒序）。 */
-    fun mantraTrades(limit: Int = 20): List<MantraAccount.MantraTrade> =
+    /** 口訣帳戶最近的交易紀錄（依日期、序號倒序）。預設只讀現行 era；
+     *  傳 era 可讀指定 era。 */
+    fun mantraTrades(limit: Int = 20, era: Int? = null): List<MantraAccount.MantraTrade> =
         readableDatabase.rawQuery(
             """SELECT day,checkpoint,code,side,shares,price,cash_after,realized_pnl,signal
-                FROM sim_trades WHERE account_key=? ORDER BY day DESC,id DESC LIMIT ?""",
-            arrayOf(MantraAccount.KEY, limit.toString()),
+                FROM sim_trades WHERE account_key=? AND era=? ORDER BY day DESC,id DESC LIMIT ?""",
+            arrayOf(MantraAccount.KEY, (era ?: mantraEra()).toString(), limit.toString()),
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -1218,32 +1401,37 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             }
         }
 
-    /** 寫入口訣帳戶一個檢查點的結果：現金、部位、交易、總值快照、待買清單（費稅皆為 0）。 */
+    /** 寫入口訣帳戶一個檢查點的結果：現金、部位、交易、總值快照、待買清單（費稅皆為 0）。
+     *  交易寫入為 INSERT OR IGNORE（唯一索引背書，重跑不重複寫）；快照帶
+     *  現行 era，`stale` 為 true 時表示估值沿用了非當日報價。 */
     fun saveMantraCheckpoint(
         state: MantraAccount.MantraAccountState,
         trades: List<MantraAccount.MantraTrade>,
         date: LocalDate,
         checkpoint: SimAccounts.SimCheckpoint,
         prices: Map<String, Double>,
+        stale: Boolean = false,
     ) = transaction { db ->
+        val era = eraOf(db, MantraAccount.KEY)
         db.execSQL("UPDATE sim_accounts SET cash=?,last_day=?,last_checkpoint=? WHERE key=?",
             arrayOf(state.cash, date.toString(), checkpoint.name, MantraAccount.KEY))
         db.delete("sim_positions", "account_key=?", arrayOf(MantraAccount.KEY))
         for (pos in state.positions.values) {
-            db.execSQL("INSERT INTO sim_positions VALUES (?,?,?,?)",
-                arrayOf(MantraAccount.KEY, pos.code, pos.shares, pos.avgCost))
+            db.execSQL("INSERT OR REPLACE INTO sim_positions VALUES (?,?,?,?,?)",
+                arrayOf(MantraAccount.KEY, pos.code, pos.shares, pos.avgCost, era))
         }
         for (trade in trades) {
             db.execSQL(
-                """INSERT INTO sim_trades(day,checkpoint,account_key,code,side,shares,price,
-                    commission,tax,cash_after,realized_pnl,signal) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT OR IGNORE INTO sim_trades(day,checkpoint,account_key,code,side,shares,price,
+                    commission,tax,cash_after,realized_pnl,signal,era) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 arrayOf(trade.date.toString(), trade.checkpoint.name, MantraAccount.KEY,
                     trade.code, trade.side.name, trade.shares, trade.price, 0.0, 0.0,
-                    trade.cashAfter, trade.realizedPnl, trade.signal),
+                    trade.cashAfter, trade.realizedPnl, trade.signal, era),
             )
         }
-        db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?)",
-            arrayOf(MantraAccount.KEY, date.toString(), state.totalValue(prices)))
+        db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?,?,?)",
+            arrayOf(MantraAccount.KEY, date.toString(), state.totalValue(prices), era,
+                if (stale) 1 else 0))
         db.execSQL("INSERT OR REPLACE INTO mantra_state VALUES (?,?,?)",
             arrayOf(MantraAccount.KEY, MantraAccount.encodePendingBuy(state),
                 state.pendingBuyDate?.toString()))
@@ -1515,29 +1703,67 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     /**
      * 寫入一個檢查點的全部結果（單一交易）：帳戶現金與部位、交易紀錄、
      * 當日總值快照，並標記七本帳戶最後執行的檢查點（供重複執行檢查用）。
+     * 交易寫入為 INSERT OR IGNORE（唯一索引背書，檢查點重跑／DCA 重跑
+     * 不會寫出第二筆）；快照帶現行 era，`staleByAccount` 標 true 的帳戶
+     * 快照估值沿用了非當日報價，標 stale＝1。
      */
-    fun saveSimCheckpoint(result: SimAccounts.SimCheckpointResult, prices: Map<String, Double>) =
+    fun saveSimCheckpoint(
+        result: SimAccounts.SimCheckpointResult,
+        prices: Map<String, Double>,
+        staleByAccount: Map<String, Boolean> = emptyMap(),
+    ) =
         transaction { db ->
             for (account in result.results) {
                 val state = account.state
+                val era = eraOf(db, state.key.key)
                 db.execSQL("UPDATE sim_accounts SET cash=?,last_day=?,last_checkpoint=? WHERE key=?",
                     arrayOf(state.cash, result.date.toString(), result.checkpoint.name, state.key.key))
                 db.delete("sim_positions", "account_key=?", arrayOf(state.key.key))
                 for (pos in state.positions.values) {
-                    db.execSQL("INSERT INTO sim_positions VALUES (?,?,?,?)",
-                        arrayOf(state.key.key, pos.code, pos.shares, pos.avgCost))
+                    db.execSQL("INSERT OR REPLACE INTO sim_positions VALUES (?,?,?,?,?)",
+                        arrayOf(state.key.key, pos.code, pos.shares, pos.avgCost, era))
                 }
                 for (trade in account.trades) {
                     db.execSQL(
-                        """INSERT INTO sim_trades(day,checkpoint,account_key,code,side,shares,price,
-                            commission,tax,cash_after,realized_pnl,signal) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        """INSERT OR IGNORE INTO sim_trades(day,checkpoint,account_key,code,side,shares,price,
+                            commission,tax,cash_after,realized_pnl,signal,era) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         arrayOf(trade.date.toString(), trade.checkpoint.name, trade.accountKey.key,
                             trade.code, trade.side.name, trade.shares, trade.price, trade.commission,
-                            trade.tax, trade.cashAfter, trade.realizedPnl, trade.signal),
+                            trade.tax, trade.cashAfter, trade.realizedPnl, trade.signal, era),
                     )
                 }
-                db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?)",
-                    arrayOf(state.key.key, result.date.toString(), state.totalValue(prices)))
+                db.execSQL("INSERT OR REPLACE INTO sim_snapshots VALUES (?,?,?,?,?)",
+                    arrayOf(state.key.key, result.date.toString(), state.totalValue(prices), era,
+                        if (staleByAccount[state.key.key] == true) 1 else 0))
+            }
+        }
+
+    /** 某帳戶某月是否已有某代號某方向的交易（DCA 防重買的 SQL 層檢查，
+     *  取代全量拉回記憶體再過濾；month 為 YearMonth，查 day >= 當月 1 日）。 */
+    fun hasSimTradeThisMonth(
+        accountKey: String,
+        code: String,
+        side: SimAccounts.SimSide,
+        month: YearMonth,
+    ): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM sim_trades WHERE account_key=? AND code=? AND side=? AND day>=? LIMIT 1",
+        arrayOf(accountKey, code, side.name, month.atDay(1).toString()),
+    ).use { it.moveToFirst() }
+
+    /** 一本帳戶某 era 的每日總值快照（日期、總值、是否沿用舊價）；預設現行 era。 */
+    fun simSnapshotsForEra(
+        key: String,
+        era: Int? = null,
+    ): List<Triple<LocalDate, Double, Boolean>> =
+        readableDatabase.rawQuery(
+            "SELECT day,total_value,stale FROM sim_snapshots WHERE account_key=? AND era=? ORDER BY day",
+            arrayOf(key, (era ?: simEra(key)).toString()),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(Triple(
+                    LocalDate.parse(cursor.getString(0)), cursor.getDouble(1),
+                    cursor.getInt(2) != 0,
+                ))
             }
         }
 

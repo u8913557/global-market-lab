@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.time.Duration
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -82,13 +83,30 @@ internal object ForecastRuns {
         }
         store.gradeForecasts(bars, methodParams)
         val basis = bars.lastOrNull()?.date ?: return "尚無本機加權指數日線。"
+        // 鎖定新鮮度閘門（a46，架構檢視第 3 項；方法 1 等價路徑）：
+        // 基準日落後今天超過 14 天就拒絕，不拿舊基準鎖今日定案／初估。
+        // Android 五法共用同一趟鎖定，閘門一次擋全部方法。
+        if (ChronoUnit.DAYS.between(basis, day) > 14) {
+            return "加權指數日線基準日 $basis 已逾 14 天未更新，本次未鎖定。"
+        }
         val window = ForecastEngine.window(started, basis, holidays)
             ?: return "最近收盤日期與鎖定目標尚未對齊。"
+        // 目標日已是過去就拒絕（a46，同第 3 項反向缺口）：歷史截斷在數
+        // 日前時 target 仍可能算出已過去的日期，鎖了會一直停在未驗收。
+        if (window.target < day) {
+            return "鎖定目標日 ${window.target} 已是過去，本次未鎖定。"
+        }
         val existing = store.forecasts().filter { it.target == window.target && it.stage == window.stage }.map { it.method }
         val ai = runCatching { ForecastAi.credentials(context).read() }.getOrNull()
         val methods = ForecastMethod.entries.filter { it !in existing && (it != ForecastMethod.LSTM || ai != null) }
         if (methods.isEmpty()) return "${window.target} 的${window.stage.title}已鎖定。"
         val inputs = inputs(basis, window)
+        // asOf 交叉檢查（a46，同第 3 項）：取外部資料期間若本機日線被
+        // 別的 Job 更新、基準日已變，舊基準算出的預測不得鎖成今日定案。
+        val basisNow = store.bars().lastOrNull()?.date
+        if (basisNow != basis) {
+            return "鎖定作業期間加權指數日線已更新（基準日 $basis → $basisNow），本次未鎖定，請重跑。"
+        }
         if (Thread.currentThread().isInterrupted) return "鎖定作業已中止。"
         val now = taipeiNow()
         if (ForecastEngine.window(now, basis, holidays) != window) return "資料取得時已超過鎖定時段，本次未鎖定。"
