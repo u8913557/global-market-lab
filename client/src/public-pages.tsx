@@ -90,3 +90,35 @@ export function PublicHoldings() {
     </div>
   );
 }
+
+const exampleOrders = [
+  { date: "2026-11-24", side: "買進", shares: 500, price: 45 },
+  { date: "2026-12-02", side: "賣出", shares: 500, price: 48 },
+] as const;
+
+export function PublicSimulation() {
+  const [buy, sell] = exampleOrders;
+  const profit = sell.shares * sell.price - buy.shares * buy.price;
+  return (
+    <div className="wrap">
+      <section className="card">
+        <h2>模擬交易</h2>
+        <h3>示範帳戶・歷史交易紀錄</h3>
+        <p className="sub">虛構帳本・新台幣</p>
+        <div className="tiles">
+          <div className="tile"><div className="lab">期初現金</div><div className="val num">{fmtInt(1_000_000)}</div></div>
+          <div className="tile"><div className="lab">帳戶總值</div><div className="val num">{fmtInt(1_000_000 + profit)}</div></div>
+          <div className="tile"><div className="lab">已實現價差（未計費用）</div><div className="val num up">+{fmtInt(profit)}</div></div>
+        </div>
+        <div className="mkt-scroll">
+          <table className="hold mkt">
+            <thead className="band-sim"><tr><th>日期</th><th>動作</th><th>標的</th><th>股數</th><th>成交價</th></tr></thead>
+            <tbody>{exampleOrders.map((row) => (
+              <tr key={row.date}><td>{row.date}</td><td>{row.side}</td><td>示範 ETF A</td><td>{fmtInt(row.shares)}</td><td>{fmtPrice(row.price)}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

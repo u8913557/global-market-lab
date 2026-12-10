@@ -8,7 +8,7 @@ Global Market Lab 是一套以台股為核心的市場觀察與策略研究工�
 
 ## GitHub Pages 公開展示
 
-[開啟公開展示](https://u8913557.github.io/global-market-lab/)可瀏覽沿用自架版 React 介面的今日、持股及板塊頁。GitHub Actions 在台灣交易日收盤後驗證證交所及櫃買中心的公開行情。持股與股息為唯讀示範資料。交易紀錄、日報、回測、模擬帳本及 Android 同步由自架伺服器提供。
+[開啟公開展示](https://u8913557.github.io/global-market-lab/)可瀏覽沿用自架版 React 介面的今日、持股、板塊及模擬交易頁。GitHub Actions 在台灣交易日收盤後驗證證交所及櫃買中心的公開行情。持股、股息與模擬帳本為唯讀示範資料。交易登錄、日報、回測、運行模擬策略及 Android 同步由自架伺服器提供。
 
 ## 功能
 

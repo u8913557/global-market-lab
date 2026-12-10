@@ -7,7 +7,7 @@ useQueryClient,
 } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { publicDemo } from "./public-mode";
-import { PublicHoldings, PublicSectors, usePublicSnapshot } from "./public-pages";
+import { PublicHoldings, PublicSectors, PublicSimulation, usePublicSnapshot } from "./public-pages";
 import {
 PAGES,
 WATCHLIST,
@@ -1386,7 +1386,7 @@ export function App() {
 
   const refreshing = refreshQuoteMut.isPending;
   const navigation = publicDemo
-    ? PAGES.filter(({ key }) => key === "today" || key === "holdings" || key === "sectors")
+    ? PAGES.filter(({ key }) => key === "today" || key === "holdings" || key === "sectors" || key === "sim")
     : PAGES;
 
   return (
@@ -1432,7 +1432,7 @@ export function App() {
 
       {publicDemo && (
         <aside className="wrap" style={{ paddingBottom: 0 }}>
-          <p className="disclaimer">公開展示版・指數與類股使用證交所及櫃買中心收盤快照，持股與股息使用虛構示範資料。</p>
+          <p className="disclaimer">公開展示版・指數與類股使用證交所及櫃買中心收盤快照，持股、股息與模擬帳本使用虛構示範資料。</p>
         </aside>
       )}
 
@@ -1573,7 +1573,7 @@ export function App() {
           />
         )}
         {page === "backtest" && <BacktestPage />}
-        {page === "sim" && <SimTradingPage ledger={ledger.data} />}
+        {page === "sim" && (publicDemo ? <PublicSimulation /> : <SimTradingPage ledger={ledger.data} />)}
         </Suspense>
       </main>
 
