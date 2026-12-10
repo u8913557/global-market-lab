@@ -2737,7 +2737,7 @@ function CompareSummary({
       status: "EMD＋希爾伯特轉換的週期方向合成；與其他方法分開計分",
     },
     {
-      name: "布林通道策略（方法8・布林帶均值回歸）",
+      name: "方法 8・布林帶均值回歸",
       lock: "不適用（條件交易）",
       backtest: bollingerRunText(bollingerRun, bollingerLoading),
       status: bollinger
@@ -2852,14 +2852,14 @@ export function ScoresPage({
             onChange={(e) => setMethodSel(e.target.value)}
           >
             <option value="all">全部方法</option>
-            <option value="method-1">方法 1・大盤預測模型</option>
+            <option value="method-1">方法 1・gp 式大盤預測模型</option>
             <option value="method-2">方法 2・口訣預測</option>
             <option value="method-3">方法 3・技術指標投票</option>
             <option value="method-4">方法 4・ARIMAX 統計基準</option>
             <option value="method-5">方法 5・LSTM 深度學習</option>
             <option value="method-6">方法 6・週期望值預測</option>
             <option value="method-7">方法 7・HHT 週期預測</option>
-            <option value="method-8">布林通道策略（方法8・布林帶均值回歸）</option>
+            <option value="method-8">方法 8・布林帶均值回歸</option>
           </select>
         </label>
         <div className="seg" role="group" aria-label="預測中樞視圖">
@@ -2964,7 +2964,7 @@ export function ScoresPage({
           )}
           {showBollinger && (
             <section id="method-8" className="card">
-              <h2>布林通道策略（方法8・布林帶均值回歸）</h2>
+              <h2>方法 8・布林帶均值回歸</h2>
               <p className="sub">模擬帳戶以 0050 執行，價格下穿下軌時買進，上穿上軌時賣出。策略依價格條件產生交易訊號。</p>
               {effView === "backtest" ? (
                 <>
