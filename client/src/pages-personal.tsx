@@ -284,50 +284,21 @@ function quoteAgeLabel(iso: string | null, nowMs: number): string {
   return `${Math.floor(mins / 60)} 小時前更新`;
 }
 
-// The quote toolbar atop the 持股 / 觀察名單 pages: when the
-// displayed prices were last fetched (absolute + relative), the
-// in-session auto-refresh note, and an optional page refresh button.
-// App displays refresh failures in an alert under the header.
+// Quote freshness for the holdings and watchlist pages.
 function QuoteBar({
   quoteFetchedAt,
   nowMs,
-  refreshing = false,
-  onRefresh,
 }: {
   quoteFetchedAt: string | null;
   nowMs: number;
-  refreshing?: boolean;
-  onRefresh?: () => void;
 }) {
   const marketOpen = isTwMarketOpen(new Date(nowMs));
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 12,
-        flexWrap: "wrap",
-        marginBottom: 12,
-      }}
-    >
-      <p className="sub" style={{ margin: 0 }}>
-        上次更新 {fmtQuoteFetchedAt(quoteFetchedAt)}・
-        {quoteAgeLabel(quoteFetchedAt, nowMs)}
-        {marketOpen ? "・盤中每 60 秒自動更新" : ""}
-      </p>
-      {onRefresh && (
-        <button
-          type="button"
-          className="refresh-btn"
-          disabled={refreshing}
-          onClick={onRefresh}
-          aria-label="更新行情"
-        >
-          {refreshing ? "更新中…" : "更新行情"}
-        </button>
-      )}
-    </div>
+    <p className="sub" style={{ margin: "0 0 12px" }}>
+      上次更新 {fmtQuoteFetchedAt(quoteFetchedAt)}・
+      {quoteAgeLabel(quoteFetchedAt, nowMs)}
+      {marketOpen ? "・盤中每 60 秒自動更新" : ""}
+    </p>
   );
 }
 
@@ -1228,7 +1199,6 @@ export function WatchlistPage({
   refreshing,
   quoteFetchedAt,
   nowMs,
-  onRefresh,
   onGoFocus,
 }: {
   ledger: Ledger | undefined;
@@ -1237,7 +1207,6 @@ export function WatchlistPage({
   quoteFetchedAt: string | null;
   /** Ticking clock from App, for the 上次更新 relative label. */
   nowMs: number;
-  onRefresh: () => void;
   onGoFocus: (code: string) => void;
 }) {
   const stockQuotes = useStockQuotes();
@@ -1394,12 +1363,7 @@ export function WatchlistPage({
             : { transition: "opacity .2s" }
         }
       >
-        <QuoteBar
-          quoteFetchedAt={quoteFetchedAt}
-          nowMs={nowMs}
-          refreshing={refreshing}
-          onRefresh={onRefresh}
-        />
+        <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
         <section className="card" aria-label="觀察名單">
           <h2>
             觀察名單{" "}
