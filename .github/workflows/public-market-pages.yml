@@ -1,0 +1,57 @@
+name: Public market snapshot
+
+on:
+  schedule:
+    # Taiwan UTC+8. The evening retry covers delayed official reports.
+    - cron: "37 7 * * 1-5"
+    - cron: "23 11 * * 1-5"
+  workflow_dispatch:
+
+concurrency:
+  group: public-market-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      publish: ${{ steps.snapshot.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: pages-source
+          persist-credentials: false
+      - name: Stage public site
+        run: |
+          mkdir public
+          cp pages-source/{.nojekyll,index.html,style.css,app.js,market-snapshot.json} public/
+      - name: Fetch and validate official closing reports
+        id: snapshot
+        run: python3 scripts/update_pages_snapshot.py public
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.snapshot.outputs.publish == 'true'
+        with:
+          path: public
+
+  deploy:
+    needs: snapshot
+    if: needs.snapshot.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
