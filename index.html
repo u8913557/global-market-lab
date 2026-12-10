@@ -11,47 +11,72 @@
 <body>
   <header class="site-header">
     <div class="wrap topbar">
-      <a class="brand" href="#today">Global Market Lab</a>
+      <a class="brand" href="#today">我的台股 <small>TAIWAN MARKET</small></a>
       <nav aria-label="展示內容">
         <a href="#today">今日</a>
-        <a href="#holdings">示範持股</a>
-        <a href="#dividends">示範股息</a>
-        <a href="#simulation">模擬帳本</a>
+        <a href="#holdings">持股</a>
+        <a href="#boards">板塊</a>
+        <a href="#simulation">模擬交易</a>
       </nav>
+      <span class="badge">公開展示</span>
     </div>
   </header>
   <main class="wrap">
-    <section id="today" aria-labelledby="today-title">
-      <h1 id="today-title">台股市場概覽</h1>
-      <p class="intro">公開行情快照。各區塊標示資料日期，持股、股息和交易皆為合成示範。</p>
+    <section id="today" class="view" aria-labelledby="today-title">
+      <div class="session">
+        <h1 id="today-title">今日行情</h1>
+        <span id="session-date" class="badge">公開行情快照</span>
+        <span class="muted"><span class="up">紅漲</span> ／ <span class="down">綠跌</span></span>
+      </div>
       <p id="market-status" role="status">載入行情快照…</p>
-      <div id="indices" class="metrics" aria-label="市場指數"></div>
-      <div class="card">
-        <h2>類股強弱</h2>
-        <p class="muted" id="sector-status">證交所類股指數收盤快照</p>
-        <div id="sectors" class="sector-grid"></div>
+      <div class="today-grid">
+        <article class="card board-card">
+          <h2>大盤總覽</h2>
+          <div id="indices" class="metrics" aria-label="市場指數"></div>
+        </article>
+        <article class="card">
+          <h2>類股強弱</h2>
+          <p class="muted" id="sector-status">證交所類股指數收盤快照</p>
+          <div id="sectors" class="sector-grid"></div>
+          <a class="card-link" href="#boards">看完整輪動 → 板塊頁</a>
+        </article>
+        <article class="card">
+          <h2>資料來源</h2>
+          <p class="muted">行情依台北日期標示。持股、股息和模擬交易使用合成資料。</p>
+          <ul class="sources">
+            <li><a href="https://www.twse.com.tw/zh/trading/historical/mi-index.html">證券交易所</a> · 加權與類股收盤</li>
+            <li><a href="https://www.tpex.org.tw/zh-tw/mainboard/trading/info/indices-pricing.html">證券櫃檯買賣中心</a> · 上櫃指數收盤</li>
+          </ul>
+        </article>
       </div>
     </section>
 
-    <section id="holdings" aria-labelledby="holdings-title">
-      <h2 id="holdings-title">示範持股</h2>
+    <section id="holdings" class="view" aria-labelledby="holdings-title" hidden>
+      <h1 id="holdings-title">我的持有總覽 <span class="badge">示範帳戶</span></h1>
       <p class="muted">股數、成本和價格均為合成資料，金額以新台幣顯示。</p>
       <div id="holding-metrics" class="metrics"></div>
       <div class="card table-wrap">
         <table><caption>示範部位</caption><thead><tr><th scope="col">標的</th><th scope="col">股數</th><th scope="col">平均成本</th><th scope="col">參考價</th><th scope="col">市值</th><th scope="col">未實現損益</th></tr></thead><tbody id="holding-rows"></tbody></table>
       </div>
-    </section>
-
-    <section id="dividends" aria-labelledby="dividends-title">
+    <section id="dividends" class="subsection" aria-labelledby="dividends-title">
       <h2 id="dividends-title">示範股息</h2>
       <p class="muted">以下為合成的股息入帳紀錄。</p>
       <div class="card table-wrap">
         <table><caption>示範入帳</caption><thead><tr><th scope="col">標的</th><th scope="col">發放日</th><th scope="col">每股配息</th><th scope="col">持有股數</th><th scope="col">分配金額</th></tr></thead><tbody id="dividend-rows"></tbody></table>
       </div>
     </section>
+    </section>
 
-    <section id="simulation" aria-labelledby="simulation-title">
-      <h2 id="simulation-title">模擬帳本</h2>
+    <section id="boards" class="view" aria-labelledby="boards-title" hidden>
+      <h1 id="boards-title">板塊</h1>
+      <p class="muted" id="boards-date">證交所類股指數收盤快照</p>
+      <div class="card table-wrap">
+        <table><caption>類股漲跌排行</caption><thead><tr><th scope="col">類股</th><th scope="col">當日漲跌幅</th></tr></thead><tbody id="sector-rows"></tbody></table>
+      </div>
+    </section>
+
+    <section id="simulation" class="view" aria-labelledby="simulation-title" hidden>
+      <h1 id="simulation-title">模擬交易</h1>
       <p class="muted">以下為方法 8 的合成交易，用來展示帳本格式。</p>
       <div class="card table-wrap">
         <table><caption>方法 8・布林帶均值回歸</caption><thead><tr><th scope="col">日期</th><th scope="col">動作</th><th scope="col">標的</th><th scope="col">股數</th><th scope="col">成交價</th></tr></thead><tbody id="simulation-rows"></tbody></table>

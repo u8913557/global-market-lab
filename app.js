@@ -1,5 +1,19 @@
 const integer = new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat("zh-TW", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const viewIds = ["today", "holdings", "boards", "simulation"];
+
+function showView() {
+  const fragment = window.location.hash.slice(1);
+  const view = fragment === "dividends" ? "holdings" : viewIds.includes(fragment) ? fragment : "today";
+  for (const id of viewIds) document.getElementById(id).hidden = id !== view;
+  for (const link of document.querySelectorAll("nav a")) {
+    if (link.hash === "#" + view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+}
+
+window.addEventListener("hashchange", showView);
+showView();
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -68,10 +82,15 @@ async function showMarket() {
     const response = await fetch("./market-snapshot.json");
     if (!response.ok) throw new Error("Snapshot unavailable");
     const { indices, sectors } = await response.json();
-    for (const index of indices) {
-      const note = index.date + " " + index.time + "（台北）・" + signed(index.changePct, decimal) + "%";
-      document.getElementById("indices").append(tile(index.name, decimal.format(index.close), note));
-    }
+    const addIndex = (index) => tile(index.name, decimal.format(index.close),
+      index.date + " " + index.time + "（台北）・" + signed(index.changePct, decimal) + "%");
+    const [listed, otc] = indices;
+    document.getElementById("session-date").textContent = listed.date + "・公開行情快照";
+    document.getElementById("indices").append(
+      addIndex(listed),
+      tile("加權指數漲跌幅", signed(listed.changePct, decimal) + "%", listed.date, numberClass(listed.changePct)),
+      addIndex(otc),
+    );
     const ranked = [...sectors.rows].sort((a, b) => b.changePct - a.changePct);
     for (const [label, rows] of [
       ["收盤最強", ranked.slice(0, 3)],
@@ -88,6 +107,10 @@ async function showMarket() {
       document.getElementById("sectors").append(group);
     }
     document.getElementById("sector-status").textContent = sectors.date + " 收盤・證交所類股指數";
+    document.getElementById("boards-date").textContent = sectors.date + " 收盤・證交所類股指數";
+    for (const sector of ranked) {
+      row("sector-rows", [sector.name, signed(sector.changePct, decimal) + "%"], { index: 1, value: sector.changePct });
+    }
     status.hidden = true;
   } catch {
     status.textContent = "公開行情快照目前無法讀取。";
