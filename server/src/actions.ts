@@ -12343,7 +12343,7 @@ async function buildDailyReport(
   const gpFor = (kind: "final" | "preliminary") =>
     gpRows.find((r) => r.date === reportDate && r.kind === kind);
   const methodFor = (
-    method: "tech" | "arima" | "lstm" | "hht",
+    method: "tech" | "arima" | "lstm" | "hht" | "bbands",
     kind: "final" | "preliminary",
   ) => methodRows.find((r) => r.date === reportDate && r.method === method && r.kind === kind);
 
@@ -12403,11 +12403,12 @@ async function buildDailyReport(
   });
 
   let trials: MethodTrials | null = null;
-  const methodLabels: Array<["tech" | "arima" | "lstm" | "hht", string]> = [
+  const methodLabels: Array<["tech" | "arima" | "lstm" | "hht" | "bbands", string]> = [
     ["tech", "方法 3・技術指標投票"],
     ["arima", "方法 4・ARIMAX 統計基準"],
     ["lstm", "方法 5・LSTM 深度學習"],
     ["hht", "方法 7・HHT 週期預測"],
+    ["bbands", "布林通道策略（方法8・布林帶均值回歸）"],
   ];
   for (const [method, label] of methodLabels) {
     const fin = methodFor(method, "final");
@@ -12454,9 +12455,20 @@ async function buildDailyReport(
         reportParams.tech,
         reportParams.arima,
         reportParams.hht,
+        reportParams.bbands,
       ).catch(() => null);
     }
-    if (method === "tech" && trials?.tech) {
+    if (method === "bbands" && trials?.bbands) {
+      const b = trials.bbands;
+      predictions.push({
+        method,
+        label,
+        probability: b.probability,
+        direction: b.direction,
+        status: "即時試算（尚未鎖定）",
+        basis: `布林帶（${b.period} 日、${b.mult}σ）試算：收盤 ${fmtNum(b.close, 2)}、上軌 ${fmtNum(b.upper, 2)}、中線 ${fmtNum(b.mid, 2)}、下軌 ${fmtNum(b.lower, 2)}，${b.cross === "down" ? "下穿下軌（超賣，預期反彈）" : b.cross === "up" ? "上穿上軌（超買，預期拉回）" : "未穿越軌道（無訊號）"}`,
+      });
+    } else if (method === "tech" && trials?.tech) {
       const t = trials.tech;
       predictions.push({
         method,
@@ -12539,6 +12551,7 @@ async function buildDailyReport(
       arima: "方法 4・ARIMAX 統計基準",
       lstm: "方法 5・LSTM 深度學習",
       hht: "方法 7・HHT 週期預測",
+      bbands: "布林通道策略（方法8・布林帶均值回歸）",
     };
     for (const r of gradedMethods.filter((x) => x.date === verifyDate)) {
       yesterday.push({
