@@ -19,11 +19,21 @@
 //      against the actual close. This track never reads the mantra
 //      daily records.
 //
-// The paper portfolio uses 21 sample symbols. Opening: 1 lot of each of the 16 granted as
-// starting holdings (NOT deducted from cash) plus NT$1,000,000 cash.
-// Each of the 16 keeps at least 1 lot; pick sells liquidate the whole
-// holding; at most 5 picks at once. Whole lots only, zero fees,
-// long-only, no day trading (server-enforced).
+// Paper-portfolio rules: the mantra ledger trades the whole
+// watchlist. Era 1 (2026-11-26 opening): 1 lot of each of
+// the 16 core holdings granted as starting holdings (NOT deducted
+// from cash) plus NT$1,000,000 cash; each of the 16 keeps at least
+// 1 lot once a position exists. Free picks come from the non-core
+// watchlist names (originally just 2330 / 2454 / 2317 /
+// 2382 / 3231); pick sells liquidate the whole holding and free
+// the slot. Pick slots: at most 5 in era 1; from 2026-12-10 (user
+// decision, applied to era 2, which had zero holdings and no
+// trades yet) the pool is the watchlist minus the 16 core
+// holdings — derived from the current watchlist, never a fixed
+// list — and at most 10 picks may be held at once. Whole lots only, zero fees,
+// long-only, no day trading (server-enforced). The seven sim
+// accounts keep the original 21-symbol universe (ALL_STOCKS /
+// TRADABLE_SYMBOLS).
 
 import { defineAction, z, type ActionsModule, type Ctx } from "./runtime";
 import { gt } from "drizzle-orm";
@@ -117,9 +127,13 @@ const PICK_STOCKS = [
 ] as const;
 
 const CORE_SAMPLE_SYMBOLS = new Set<string>(CORE_SAMPLE_STOCKS.map((s) => s.symbol));
-const PICK_SYMBOLS = new Set<string>(PICK_STOCKS.map((s) => s.symbol));
 const MIN_HOLDING_SHARES = 1_000;
-const MAX_PICK_SLOTS = 5;
+// Mantra free-pick slots held at once: 5 in era 1; from 2026-12-10
+// (user decision) 10, with the pick pool widened to every non-core
+// name on the watchlist (MANTRA_PICK_SYMBOLS below). Era 2
+// had zero holdings and no trades when the change landed, so the
+// new limit applies to it directly.
+const MAX_PICK_SLOTS = 10;
 
 const ALL_STOCKS = [...CORE_SAMPLE_STOCKS, ...PICK_STOCKS] as const;
 type StockSymbol = (typeof ALL_STOCKS)[number]["symbol"];
@@ -129,13 +143,17 @@ const STOCK_SYMBOLS = ALL_STOCKS.map((s) => s.symbol) as [
 ];
 
 // Watch-only stocks added 2026-12-03 at the user's direction: the
-// 11 below join the OBSERVATION scope only. The watchlist is now 32
+// 11 below joined the OBSERVATION scope first. The watchlist is 32
 // stocks (WATCHLIST_STOCKS): quotes, the watchlist page, focus mode,
 // the factor screener, seasonality and the strategy backtests span
-// all 32. The TRADABLE universe stays exactly the 21 in ALL_STOCKS —
-// the mantra ledger (recordPortfolioTrade / recordOpeningHoldings
-// validate against STOCK_SYMBOLS), runSimCheckpoint's DMAC pool and
-// recordSimTrade (TRADABLE_SYMBOLS) never see the watch-only 11.
+// all 32. The sim accounts' TRADABLE universe stays exactly the 21
+// in ALL_STOCKS — runSimCheckpoint's DMAC pool and recordSimTrade
+// (TRADABLE_SYMBOLS) never see the watch-only 11, and
+// recordOpeningHoldings still validates against STOCK_SYMBOLS.
+// Exception (user decision 2026-12-10): the MANTRA ledger
+// (recordPortfolioTrade) now trades the whole watchlist — the
+// non-core names form its free-pick pool (ETFs included), at most
+// MAX_PICK_SLOTS of them held at once.
 const WATCH_ONLY_STOCKS = [
   { symbol: "2303", name: "聯電" },
   { symbol: "2603", name: "長榮" },
@@ -152,6 +170,24 @@ const WATCH_ONLY_STOCKS = [
 
 const WATCHLIST_STOCKS = [...ALL_STOCKS, ...WATCH_ONLY_STOCKS] as const;
 const TRADABLE_SYMBOLS = new Set<string>(STOCK_SYMBOLS);
+
+type WatchSymbol = (typeof WATCHLIST_STOCKS)[number]["symbol"];
+const WATCHLIST_SYMBOLS = WATCHLIST_STOCKS.map((s) => s.symbol) as [
+  WatchSymbol,
+  ...WatchSymbol[],
+];
+// The mantra ledger's free-pick pool, DERIVED from the watchlist
+// (user clarification 2026-12-10): the watchlist is variable, so
+// the pool is computed as WATCHLIST_STOCKS minus the 16 core
+// holdings — never a fixed candidate list or a fixed-size
+// universe. Adding or removing a watchlist name changes this pool
+// automatically. Core holdings never consume pick slots; they
+// keep their own min-1-lot rule.
+const MANTRA_PICK_SYMBOLS = new Set<string>(
+  WATCHLIST_STOCKS.filter((s) => !CORE_SAMPLE_SYMBOLS.has(s.symbol)).map(
+    (s) => s.symbol,
+  ),
+);
 
 const NAME_BY_SYMBOL = new Map<string, string>(
   WATCHLIST_STOCKS.map((s) => [s.symbol, s.name]),
@@ -1303,7 +1339,7 @@ async function executeBuy(
 ): Promise<ExecResult> {
   const db = ctx.db<typeof schema>();
   const state = await ensurePortfolioState(ctx);
-  if (PICK_SYMBOLS.has(args.symbol)) {
+  if (MANTRA_PICK_SYMBOLS.has(args.symbol)) {
     const positionRows = await db
       .select()
       .from(schema.positions)
@@ -1313,7 +1349,7 @@ async function executeBuy(
     if (!alreadyHeld) {
       const allPositions = await db.select().from(schema.positions);
       const heldPicks = allPositions.filter(
-        (p) => PICK_SYMBOLS.has(p.symbol) && p.shares > 0,
+        (p) => MANTRA_PICK_SYMBOLS.has(p.symbol) && p.shares > 0,
       ).length;
       if (heldPicks >= MAX_PICK_SLOTS) {
         return {
@@ -1715,7 +1751,7 @@ function outcomeClass(changePct: number): "up" | "down" | "flat" {
 }
 
 // ---------------------------------------------------------------------------
-// Method parameters （六法參數・手動調整＋自動優化， added 2026-12-08)
+// Method parameters （八法參數・手動調整＋自動優化， added 2026-12-08)
 //
 // Every prediction method on the 成績 page exposes its key numeric
 // parameters: the user can edit them by hand (updateMethodParams),
@@ -1745,7 +1781,8 @@ type MethodKey =
   | "arima"
   | "lstm"
   | "weekly"
-  | "hht";
+  | "hht"
+  | "bbands";
 const METHOD_KEYS: MethodKey[] = [
   "gp",
   "mantra",
@@ -1754,6 +1791,7 @@ const METHOD_KEYS: MethodKey[] = [
   "lstm",
   "weekly",
   "hht",
+  "bbands",
 ];
 
 type ParamDef = {
@@ -1838,6 +1876,14 @@ const METHOD_PARAM_DEFS: Record<
       { key: "probScale", label: "機率映射幅度（分數 ×N）", min: 10, max: 50, step: 5, def: 30, decimals: 0 },
       { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: 55, decimals: 0 },
       { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: 45, decimals: 0 },
+    ],
+  },
+  bbands: {
+    label: "方法 8・布林帶均值回歸",
+    note: "與模擬交易的布林帶帳戶同一套規則（範本預設 20 日、2σ，母體標準差）：加權指數收盤下穿下軌視為超賣、預期反彈記偏漲；上穿上軌視為超買、預期拉回記偏跌；未穿越記持平（機率 50%）。穿越日的機率依收盤超出軌道的距離（以 σ 為單位）縮放。週期與倍數可在模擬帳戶與本方法各自調整，互不影響；已鎖定的紀錄不因參數變更重算。",
+    defs: [
+      { key: "bbPeriod", label: "布林帶週期（交易日）", min: 5, max: 60, step: 1, def: 20, decimals: 0 },
+      { key: "bbMult", label: "標準差倍數（σ）", min: 0.5, max: 4, step: 0.1, def: 2, decimals: 1 },
     ],
   },
 };
@@ -1999,6 +2045,7 @@ async function countLockedDays(
     lstm: mpCount("lstm"),
     weekly: weeklyRows.length * 5,
     hht: mpCount("hht"),
+    bbands: mpCount("bbands"),
   };
 }
 
@@ -2722,6 +2769,179 @@ async function searchMantraParams(
   };
 }
 
+/** Bollinger band-cross call for one session's closes: the previous
+ *  close vs the current close against the previous / current bands
+ *  (bbandsSeries, population σ). A cross below the lower band reads
+ *  oversold (expect a rebound → higher probability); a cross above
+ *  the upper band reads overbought (expect a pullback → lower
+ *  probability); no cross is flat at 50%. The cross day's
+ *  probability scales with how far the close overshoots the band
+ *  (in σ units). Copied verbatim from the Space implementation. */
+function bbandsCallFor(
+  closes: number[],
+  period: number,
+  mult: number,
+): {
+  probability: number;
+  cross: "down" | "up" | "none";
+  close: number;
+  mid: number;
+  upper: number;
+  lower: number;
+  pctB: number;
+} | null {
+  const n = closes.length;
+  if (n < period + 1) return null;
+  const bb = bbandsSeries(closes, period, mult);
+  const now = n - 1;
+  const prev = n - 2;
+  const nowClose = closes[now] ?? NaN;
+  const prevClose = closes[prev] ?? NaN;
+  const nowUpper = bb.upper[now] ?? NaN;
+  const nowLower = bb.lower[now] ?? NaN;
+  const nowMid = bb.mid[now] ?? NaN;
+  const prevUpper = bb.upper[prev] ?? NaN;
+  const prevLower = bb.lower[prev] ?? NaN;
+  if (
+    !Number.isFinite(nowClose) ||
+    !Number.isFinite(prevClose) ||
+    !Number.isFinite(nowUpper) ||
+    !Number.isFinite(nowLower) ||
+    !Number.isFinite(prevUpper) ||
+    !Number.isFinite(prevLower)
+  ) {
+    return null;
+  }
+  const sd = (nowUpper - nowLower) / (2 * mult);
+  let cross: "down" | "up" | "none" = "none";
+  let probability = 50;
+  if (prevClose >= prevLower && nowClose < nowLower) {
+    cross = "down";
+    const overshoot = sd > 0 ? (nowLower - nowClose) / sd : 0;
+    probability = 50 + Math.min(30, 20 + overshoot * 10);
+  } else if (prevClose <= prevUpper && nowClose > nowUpper) {
+    cross = "up";
+    const overshoot = sd > 0 ? (nowClose - nowUpper) / sd : 0;
+    probability = 50 - Math.min(30, 20 + overshoot * 10);
+  }
+  return {
+    probability: Math.round(probability * 10) / 10,
+    cross,
+    close: nowClose,
+    mid: nowMid,
+    upper: nowUpper,
+    lower: nowLower,
+    pctB: Math.round((bb.pctB[now] ?? 0) * 10000) / 10000,
+  };
+}
+
+/** 方法8 search: grid over (bbPeriod × bbMult) on the last ~120
+ *  sessions of FMTQIK closes; each session's call is the band cross
+ *  at the previous close (bbandsCallFor — the same function the live
+ *  trial uses). Cross days are rare by design, so most samples are
+ *  flat 50% calls and the binary totals stay small — the shared
+ *  walk-forward guard (validation segment needs >= 10 directional
+ *  samples) simply leaves the parameters unchanged until enough
+ *  cross days accumulate. Call thresholds stay fixed at 55 / 45:
+ *  a cross day's probability (70–80 / 20–30) clears any in-range
+ *  threshold pair, so tuning them would change nothing. Grid values
+ *  sit on the declared 0.1 step for bbMult so the sanitized stored
+ *  value matches the validated candidate. */
+async function searchBbandsParams(
+  current: MethodParams,
+): Promise<OptSearchResult | null> {
+  const history = await fetchIndexHistory();
+  if (history.length < 120) return null;
+  const closes = history.map((h) => h.close);
+  const samplesFor = (bbPeriod: number, bbMult: number): ProbSample[] => {
+    const out: ProbSample[] = [];
+    for (let i = history.length - 120; i < history.length; i++) {
+      const day = history[i];
+      if (!day || i < bbPeriod + 1) continue;
+      const call = bbandsCallFor(closes.slice(0, i), bbPeriod, bbMult);
+      if (!call) continue;
+      out.push({
+        date: day.date,
+        probability: call.probability,
+        actualChangePct: day.changePct,
+      });
+    }
+    return out;
+  };
+  const up = 55;
+  const down = 45;
+  const configs: Array<{ bbPeriod: number; bbMult: number }> = [
+    { bbPeriod: 15, bbMult: 1.5 },
+    { bbPeriod: 15, bbMult: 2 },
+    { bbPeriod: 20, bbMult: 1.5 },
+    { bbPeriod: 20, bbMult: 2 },
+    { bbPeriod: 20, bbMult: 2.5 },
+    { bbPeriod: 25, bbMult: 2 },
+    { bbPeriod: 25, bbMult: 2.5 },
+    { bbPeriod: 30, bbMult: 2.5 },
+    {
+      bbPeriod: Math.round(current.bbPeriod ?? 20),
+      bbMult: current.bbMult ?? 2,
+    },
+  ];
+  let best: {
+    params: MethodParams;
+    aBin: number;
+    aThree: number;
+    dist: number;
+  } | null = null;
+  for (const cfg of configs) {
+    const samples = samplesFor(cfg.bbPeriod, cfg.bbMult);
+    if (samples.length < 40) continue;
+    const s = scoreProbSamples(splitSamples(samples).a, up, down);
+    if (s.binaryRate == null) continue;
+    const full: MethodParams = { ...current, bbPeriod: cfg.bbPeriod, bbMult: cfg.bbMult };
+    const dist = paramMoveSize("bbands", current, full).total;
+    const better =
+      best == null ||
+      s.binaryRate > best.aBin ||
+      (s.binaryRate === best.aBin && (s.threeRate ?? 0) > best.aThree) ||
+      (s.binaryRate === best.aBin &&
+        (s.threeRate ?? 0) === best.aThree &&
+        dist < best.dist);
+    if (better) {
+      best = {
+        params: full,
+        aBin: s.binaryRate,
+        aThree: s.threeRate ?? 0,
+        dist,
+      };
+    }
+  }
+  if (!best) return null;
+  const candB = scoreProbSamples(
+    splitSamples(
+      samplesFor(
+        Math.round(best.params.bbPeriod ?? 20),
+        best.params.bbMult ?? 2,
+      ),
+    ).b,
+    up,
+    down,
+  );
+  const currB = scoreProbSamples(
+    splitSamples(
+      samplesFor(Math.round(current.bbPeriod ?? 20), current.bbMult ?? 2),
+    ).b,
+    up,
+    down,
+  );
+  return {
+    candidate: best.params,
+    selectRate: best.aBin,
+    validCandRate: candB.binaryRate,
+    validCurrRate: currB.binaryRate,
+    validCandTotal: candB.binaryTotal,
+    validCurrTotal: currB.binaryTotal,
+    detail: `選參段三向命中率 ${best.aThree}%（穿越日稀少，方向樣本累積較慢）`,
+  };
+}
+
 const methodParamDefOut = z.object({
   key: z.string(),
   label: z.string(),
@@ -3186,7 +3406,8 @@ async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
 // ---------------------------------------------------------------------------
 // US watchlist stocks — DISPLAY ONLY (added 2026-12-08 at the user's
 // direction: add NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META /
-// TSLA / AMD / AVGO / TSM to the watchlist). Eleven US-listed names
+// TSLA / AMD / AVGO / TSM to the watchlist; BIIB / FTNT added
+// 2026-12-09). Thirteen US-listed names
 // shown as a quote-only block on the 觀察名單 page. Source: Yahoo
 // Finance chart API (daily bars, 3mo) — the same source as the
 // international indices above; prices in USD; session dates and
@@ -9322,7 +9543,10 @@ const seedResponse = z.object({
 
 const portfolioTradeRequest = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  symbol: z.enum(STOCK_SYMBOLS),
+  // The mantra ledger trades the whole watchlist since 2026-12-10
+  // (user decision); the sim accounts stay on the 21 in
+  // STOCK_SYMBOLS / TRADABLE_SYMBOLS.
+  symbol: z.enum(WATCHLIST_SYMBOLS),
   side: z.enum(["buy", "sell"]),
   price: z.number().positive(),
   shares: z.number().int().positive().max(10000000).optional(),
@@ -17858,7 +18082,7 @@ export const Actions = {
 
   recordPortfolioTrade: defineAction({
     description:
-      "Executes one paper trade against the cash portfolio (any of the 21 tradable stocks). Buys are paid from cash, whole lots only — no odd-lot buys: shares default to 1,000 (1 lot); a whole-lot count is rounded down to whole lots and to what the cash affords; if cash cannot afford 1 lot the buy is 0 shares (ok=false); a non-lot count is rejected (ok=false). Zero fees; long-only. No day trading: shares bought on the trade date cannot be sold that same day (server-enforced). Sells: for the 16 core holdings, once a position is established each must keep at least 1 lot, so only shares above that minimum are sold; for the 5 picks a sell liquidates the pick's sellable holding and frees its slot when nothing remains. At most 5 pick stocks at once. Returns ok=false with a message when the trade cannot execute.",
+      "Executes one paper trade against the cash portfolio (any watchlist stock). Buys are paid from cash, whole lots only — no odd-lot buys: shares default to 1,000 (1 lot); a whole-lot count is rounded down to whole lots and to what the cash affords; if cash cannot afford 1 lot the buy is 0 shares (ok=false); a non-lot count is rejected (ok=false). Zero fees; long-only. No day trading: shares bought on the trade date cannot be sold that same day (server-enforced). Sells: for the 16 core holdings only shares above the 1-lot minimum are sold — the minimum applies once a position exists (era 1: the granted opening lot; era 2, from the 2026-12-10 restart: a position established by buying); for the picks (the non-core watchlist names — the current watchlist minus the 16 core holdings, derived dynamically so the pool follows watchlist additions/removals, ETFs included) a sell liquidates the pick's sellable holding and frees its slot when nothing remains. At most 10 pick stocks at once (5 in era 1; pool and slots widened 2026-12-10 by user decision, applied to era 2). Returns ok=false with a message when the trade cannot execute.",
     request: portfolioTradeRequest,
     response: portfolioTradeResponse,
     async handler(
@@ -19108,7 +19332,7 @@ export const Actions = {
       "Returns the lock-time input snapshots' summaries for the 成績 page's 快照 section: one row per stored snapshot (method, target date, lock kind, weekly window, input as-of date, the locked probability/direction and the payload's byte size), newest target first. Snapshots exist only for locks made since the snapshot feature landed — earlier locks keep their summary rows only and are never backfilled. Payloads are fetched one at a time via getPredictionSnapshot. Read-only.",
     request: z.object({
       method: z
-        .enum(["gp", "mantra", "tech", "arima", "lstm", "hht", "weekly"])
+        .enum(["gp", "mantra", "tech", "arima", "lstm", "hht", "weekly", "bbands"])
         .nullable()
         .optional(),
       limit: z.number().int().min(1).max(200).default(60),
@@ -19188,7 +19412,7 @@ export const Actions = {
 
   getMethodParams: defineAction({
     description:
-      "Returns the 成績 page's parameter panels for all six prediction methods: each method's parameter definitions (label, allowed range, step, default), its currently active values (stored in method_params, defaults when never changed), any pending optimizer proposal awaiting approval, the graded locked-days count behind the optimizer's 20-day guard, the latest optimizer run note, and the method's recent parameter-change log (manual edits, auto-applied optimizations, proposals, approvals, rejections). Read-only.",
+      "Returns the 成績 page's parameter panels for all eight prediction methods: each method's parameter definitions (label, allowed range, step, default), its currently active values (stored in method_params, defaults when never changed), any pending optimizer proposal awaiting approval, the graded locked-days count behind the optimizer's 20-day guard, the latest optimizer run note, and the method's recent parameter-change log (manual edits, auto-applied optimizations, proposals, approvals, rejections). Read-only.",
     request: z.object({}),
     response: methodParamsResponse,
     async handler(ctx): Promise<z.infer<typeof methodParamsResponse>> {
@@ -19254,7 +19478,7 @@ export const Actions = {
     description:
       "Manually sets one prediction method's parameters from the 成績 page panel. Values are validated against the method's declared ranges and snapped to its steps server-side (the same sanitize the reader uses); unknown keys are dropped. Saving clears any pending optimizer proposal for that method (the manual values supersede it) and writes a 'manual' row to the parameter-change log. Only future trials, locks and backtest replays use the new values — stored prediction records and grades are never rewritten.",
     request: z.object({
-      method: z.enum(["gp", "mantra", "tech", "arima", "lstm", "weekly", "hht"]),
+      method: z.enum(["gp", "mantra", "tech", "arima", "lstm", "weekly", "hht", "bbands"]),
       params: z.record(z.string(), z.number()),
     }),
     response: methodParamWriteResponse,
@@ -19292,7 +19516,7 @@ export const Actions = {
     description:
       "Approves or rejects a pending optimizer proposal for one method. Approving writes the proposed parameters as the active set (logged as 'approve'); rejecting discards the proposal and keeps the current parameters (logged as 'reject'). Either way the pending proposal is cleared.",
     request: z.object({
-      method: z.enum(["gp", "mantra", "tech", "arima", "lstm", "weekly", "hht"]),
+      method: z.enum(["gp", "mantra", "tech", "arima", "lstm", "weekly", "hht", "bbands"]),
       approve: z.boolean(),
     }),
     response: methodParamWriteResponse,
@@ -19359,7 +19583,7 @@ export const Actions = {
 
   runParamOptimization: defineAction({
     description:
-      "Runs the parameter auto-optimizer for the six prediction methods (also scheduled weekly). For each replayable method it grid-searches parameter combinations on historical replays, choosing on the first 60% of the window and requiring the winner to beat the CURRENT parameters on the remaining 40% (walk-forward validation against overfitting). Guards: a method with fewer than 20 graded locked trading days is never changed; a winning move that is large (any parameter travelling >= 25% of its range, or summed normalized distance >= 0.5) is stored as a pending proposal for the user to approve on the 成績 page, while a small validated move applies immediately — both are written to the parameter-change log with the walk-forward evidence. 方法 5 (LSTM / AI) cannot be replayed and is always reported as skipped (manual tuning only). Returns one status line per method; every run also refreshes each method's last-run note shown on its panel.",
+      "Runs the parameter auto-optimizer for the eight prediction methods (also scheduled weekly). For each replayable method it grid-searches parameter combinations on historical replays, choosing on the first 60% of the window and requiring the winner to beat the CURRENT parameters on the remaining 40% (walk-forward validation against overfitting). Guards: a method with fewer than 20 graded locked trading days is never changed; a winning move that is large (any parameter travelling >= 25% of its range, or summed normalized distance >= 0.5) is stored as a pending proposal for the user to approve on the 成績 page, while a small validated move applies immediately — both are written to the parameter-change log with the walk-forward evidence. 方法 5 (LSTM / AI) cannot be replayed and is always reported as skipped (manual tuning only). Returns one status line per method; every run also refreshes each method's last-run note shown on its panel.",
     request: z.object({}),
     response: optimizeResponse,
     async handler(ctx): Promise<z.infer<typeof optimizeResponse>> {
@@ -19389,6 +19613,7 @@ export const Actions = {
             else if (method === "weekly") search = await searchWeeklyParams(current);
             else if (method === "mantra") search = await searchMantraParams(current);
             else if (method === "hht") search = await searchHhtParams(current);
+            else if (method === "bbands") search = await searchBbandsParams(current);
           } catch {
             search = null;
           }
@@ -23608,7 +23833,7 @@ export const Actions = {
           generation: pf.era,
           label: "方法 2・口訣策略",
           ruleNote:
-            "每日 09:05／12:10／13:20 依口訣觀察決定買賣。新帳由現金 NT$1,000,000、零持股起算，列入策略比較。",
+            "每日 09:05／12:10／13:20 依口訣觀察決定買賣。新帳由現金 NT$1,000,000、零持股起算，列入策略比較。自選股池子為觀察名單（16 檔核心以外任選最多 10 檔，ETF 在內；池子隨觀察名單增減自動變動）、換股須先全賣空出名額；16 檔核心建立部位後每檔至少保留 1 張。",
           startDate: pf.openDate,
           startingCash: STARTING_CASH,
           openingTotal: STARTING_CASH,

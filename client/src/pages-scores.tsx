@@ -1,4 +1,4 @@
-// 成績 page module (six prediction methods, scored separately).
+// 成績 page module (eight prediction methods, scored separately).
 // Split out of pages.tsx; pages.tsx re-exports.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -17,7 +17,7 @@ fmtPct,
 fmtPrice,
 fmtSigned
 } from "./shared";
-import { MANTRAS, MANTRA_NOTES } from "./data";
+import { MANTRAS, MANTRA_NOTES, SNAPSHOT_HOLDINGS, WATCHLIST } from "./data";
 import { SnapshotsSection, type ScoreMethod } from "./snapshots";
 import { ScenarioBlocks } from "./scenario";
 
@@ -32,7 +32,15 @@ type QuoteRow = Ledger["quotes"][number];
 type Methods = ApiResponse<typeof api, "getMethodForecasts">;
 type Weekly = ApiResponse<typeof api, "getWeeklyExpectation">;
 
-const PICK_CODES = ["2330", "2454", "2317", "2382", "3231"];
+// Mantra free-pick candidate pool (rule change 2026-12-10):
+// derived from the CURRENT watchlist minus the 16 core holdings
+// — the watchlist is variable, so this is computed, never a
+// fixed candidate list; when the watchlist gains or loses a
+// name, the pool follows. At most 10 may be held at once.
+const CORE_CODE_SET = new Set(SNAPSHOT_HOLDINGS.map((h) => h.code));
+const PICK_CODES = WATCHLIST.filter((w) => !CORE_CODE_SET.has(w.code)).map(
+  (w) => w.code,
+);
 
 function dayOutcome(day: DayRow): "right" | "wrong" | "unclear" {
   if (day.verdict.includes("方向錯")) return "wrong";
@@ -227,7 +235,7 @@ function ScoreLine({ children }: { children: ReactNode }) {
   return <p className="score-line">{children}</p>;
 }
 
-// --- 六法共用：參數面板（手動調整＋自動優化） ------------------------------
+// --- 八法共用：參數面板（手動調整＋自動優化） ------------------------------
 // One panel per method section, all fed by the single getMethodParams
 // query. Parameters steer future trials / locks / backtest replays
 // only; the optimizer (runParamOptimization, also scheduled weekly)
@@ -1422,7 +1430,9 @@ export function MantraLedgerDetail({
               }))}
             />
 
-            <h4 className="sim-h">自選股（5 檔）</h4>
+            <h4 className="sim-h">
+              自選股（候選 {PICK_CODES.length} 檔・最多同時持有 10 檔）
+            </h4>
             <table className="mini">
               <thead>
                 <tr>
@@ -2969,6 +2979,7 @@ export function ScoresPage({
                   <button type="button" className="refresh-btn" onClick={onGoSim}>前往模擬交易</button>
                 </>
               )}
+              <MethodParamsPanel method="bbands" />
             </section>
           )}
         </>
@@ -2989,7 +3000,9 @@ export function ScoresPage({
                       ? "weekly"
                       : methodSel === "method-7"
                         ? "hht"
-                        : null
+                        : methodSel === "method-8"
+                          ? "bbands"
+                          : null
         }
       />}
     </div>

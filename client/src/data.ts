@@ -102,7 +102,7 @@ export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = [
 ];
 
 // US watchlist stocks (added 2026-12-08 at the user's direction):
-// 11 US-listed names shown as a quote-only block on the 觀察名單
+// 13 US-listed names shown as a quote-only block on the 觀察名單
 // page, below the 32 Taiwan stocks. Quotes come from the server's
 // getUsWatchlist action (Yahoo Finance daily bars — the same source
 // as the international indices — priced in USD). Display only:
