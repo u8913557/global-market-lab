@@ -30,7 +30,7 @@
 // in mantra_archives); rows carry an era column so each generation's
 // trades are read in isolation. Each of the 16 must always keep at
 // least 1 lot once a position is established; a pick sell
-// liquidates the pick's whole holding; at most 5 pick stocks at once.
+// liquidates the pick's whole holding; at most 10 pick stocks at once (5 in era 1).
 // Whole lots only, zero fees, long-only, no day trading (shares
 // bought on a day cannot be sold that day, enforced server-side).
 
