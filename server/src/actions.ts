@@ -750,9 +750,15 @@ async function loadMantraStats(
   ctx: Ctx,
 ): Promise<z.infer<typeof mantraStatOut>[]> {
   const db = ctx.db<typeof schema>();
+  // Method 2 scores read only the current era: after a restart the
+  // hit rate counts the new generation's judgments only, never
+  // mixing in the archived era's rows. The aggregation below is
+  // shared — only the data is era-scoped.
+  const state = await ensurePortfolioState(ctx);
   const rows = await db
     .select()
     .from(schema.mantraStats)
+    .where(eq(schema.mantraStats.era, state.era))
     .orderBy(asc(schema.mantraStats.date));
   const byMantra = new Map<string, z.infer<typeof mantraStatOut>>();
   for (const r of rows) {
@@ -2030,7 +2036,10 @@ async function countLockedDays(
         isNull(schema.methodPredictions.dataQuality),
       ),
     );
-  const mantraRows = await db.select().from(schema.mantraStats);
+  const mantraRows = await db
+    .select()
+    .from(schema.mantraStats)
+    .where(eq(schema.mantraStats.era, (await ensurePortfolioState(ctx)).era));
   const weeklyRows = await db
     .select()
     .from(schema.weeklyPredictions)
@@ -3789,18 +3798,26 @@ async function storeSignalLightIfMissing(
     )
     .limit(1);
   if (existing.length > 0) return false;
-  await db.insert(schema.signalLights).values({
-    date: result.date,
-    market,
-    symbol,
-    light: result.light,
-    snapshot: JSON.stringify({
-      indicators: result.indicators,
-      groups: result.groups,
-      barsUsed: result.barsUsed,
-    }),
-  });
-  return true;
+  // Upsert guard: signal_lights carries a unique index on
+  // (date, market, symbol) (migration 0027), so a concurrent writer
+  // racing past the check above still inserts nothing. Returning
+  // tells the caller whether this call actually stored the row.
+  const inserted = await db
+    .insert(schema.signalLights)
+    .values({
+      date: result.date,
+      market,
+      symbol,
+      light: result.light,
+      snapshot: JSON.stringify({
+        indicators: result.indicators,
+        groups: result.groups,
+        barsUsed: result.barsUsed,
+      }),
+    })
+    .onConflictDoNothing()
+    .returning({ id: schema.signalLights.id });
+  return inserted.length > 0;
 }
 
 let signalLightsCache: { at: number; value: SignalLightsOut } | null = null;
@@ -6832,14 +6849,32 @@ const arimaTrialOut = z.object({
     .nullable(),
 });
 
+const bbandsTrialOut = z.object({
+  probability: z.number(),
+  direction: z.enum(["up", "down", "flat"]),
+  // Which band cross the latest close made: "down" = crossed below
+  // the lower band (oversold → 偏漲 call), "up" = crossed above the
+  // upper band (overbought → 偏跌 call), "none" = no cross （持平）.
+  cross: z.enum(["down", "up", "none"]),
+  close: z.number(),
+  mid: z.number(),
+  upper: z.number(),
+  lower: z.number(),
+  pctB: z.number(),
+  period: z.number(),
+  mult: z.number(),
+});
+
 type MethodTrials = {
   asOf: string | null;
   tech: z.infer<typeof techTrialOut> | null;
   arima: z.infer<typeof arimaTrialOut> | null;
   hht: z.infer<typeof hhtTrialOut> | null;
+  bbands: z.infer<typeof bbandsTrialOut> | null;
   techBacktest: MethodBacktest | null;
   arimaBacktest: MethodBacktest | null;
   hhtBacktest: MethodBacktest | null;
+  bbandsBacktest: MethodBacktest | null;
 };
 
 let methodCache: {
@@ -6853,6 +6888,7 @@ async function computeMethodTrials(
   techP?: MethodParams,
   arimaP?: MethodParams,
   hhtP?: MethodParams,
+  bbandsP?: MethodParams,
 ): Promise<MethodTrials> {
   const techUp = techP?.upThreshold ?? 55;
   const techDown = techP?.downThreshold ?? 45;
@@ -6868,7 +6904,13 @@ async function computeMethodTrials(
   };
   const hhtUp = hhtP?.upThreshold ?? 55;
   const hhtDown = hhtP?.downThreshold ?? 45;
-  const cacheKey = `${techP ? paramsFingerprint(techP) : "default"}|${arimaP ? paramsFingerprint(arimaP) : "default"}|${hhtP ? paramsFingerprint(hhtP) : "default"}`;
+  // Method 8 params use the self-hosted def keys (bbPeriod / bbMult);
+  // thresholds are the shared 55 / 45 rule (not separate defs here).
+  const bbPeriod = Math.round(bbandsP?.bbPeriod ?? 20);
+  const bbMult = bbandsP?.bbMult ?? 2;
+  const bbUp = bbandsP?.upThreshold ?? 55;
+  const bbDown = bbandsP?.downThreshold ?? 45;
+  const cacheKey = `${techP ? paramsFingerprint(techP) : "default"}|${arimaP ? paramsFingerprint(arimaP) : "default"}|${hhtP ? paramsFingerprint(hhtP) : "default"}|${bbandsP ? paramsFingerprint(bbandsP) : "default"}`;
   const history = await fetchIndexHistory();
   const asOf = history[history.length - 1]?.date ?? null;
   if (
@@ -6885,9 +6927,11 @@ async function computeMethodTrials(
     tech: null,
     arima: null,
     hht: null,
+    bbands: null,
     techBacktest: null,
     arimaBacktest: null,
     hhtBacktest: null,
+    bbandsBacktest: null,
   };
   if (history.length < 60 || asOf == null) return empty;
   const closes = history.map((h) => h.close);
@@ -7041,14 +7085,56 @@ async function computeMethodTrials(
       ? buildMethodBacktest(hhtSamples, hhtUp, hhtDown)
       : null;
 
+  // Method 8 trial + backtest (Bollinger band-cross call, the same
+  // rule as the sim-trading bbands account and the method-8 index
+  // track: bbandsCallFor on the close series, 60-session backtest).
+  let bbands: MethodTrials["bbands"] = null;
+  const bbNow = bbandsCallFor(closes, bbPeriod, bbMult);
+  if (bbNow) {
+    bbands = {
+      probability: bbNow.probability,
+      direction: callOfP(bbNow.probability, bbUp, bbDown),
+      cross: bbNow.cross,
+      close: bbNow.close,
+      mid: bbNow.mid,
+      upper: bbNow.upper,
+      lower: bbNow.lower,
+      pctB: bbNow.pctB,
+      period: bbPeriod,
+      mult: bbMult,
+    };
+  }
+  const bbSamples: Array<{
+    date: string;
+    probability: number;
+    actualChangePct: number;
+    prevChangePct: number | null;
+  }> = [];
+  for (let i = history.length - 60; i < history.length; i++) {
+    const day = history[i];
+    if (!day || i < bbPeriod + 1) continue;
+    const call = bbandsCallFor(closes.slice(0, i), bbPeriod, bbMult);
+    if (!call) continue;
+    bbSamples.push({
+      date: day.date,
+      probability: call.probability,
+      actualChangePct: day.changePct,
+      prevChangePct: history[i - 1]?.changePct ?? null,
+    });
+  }
+  const bbandsBacktest =
+    bbSamples.length > 0 ? buildMethodBacktest(bbSamples, bbUp, bbDown) : null;
+
   const value: MethodTrials = {
     asOf,
     tech,
     arima,
     hht,
+    bbands,
     techBacktest,
     arimaBacktest,
     hhtBacktest,
+    bbandsBacktest,
   };
   methodCache = { asOf, at: Date.now(), key: cacheKey, value };
   return value;
@@ -7427,6 +7513,7 @@ const methodForecastsResponse = z.object({
   tech: techTrialOut.nullable(),
   arima: arimaTrialOut.nullable(),
   hht: hhtTrialOut.nullable(),
+  bbands: bbandsTrialOut.nullable(),
   lstm: z
     .object({
       probability: z.number().nullable(),
@@ -7439,6 +7526,7 @@ const methodForecastsResponse = z.object({
   techBacktest: methodBacktestOut.nullable(),
   arimaBacktest: methodBacktestOut.nullable(),
   hhtBacktest: methodBacktestOut.nullable(),
+  bbandsBacktest: methodBacktestOut.nullable(),
   locks: z.array(methodLockOut),
 });
 
@@ -9291,7 +9379,8 @@ async function computeYearBoards(ctx: Ctx): Promise<YearBoards> {
 
 // ---------------------------------------------------------------------------
 // ETF basics (TWSE OpenAPI t187ap47_L 上市 ETF 基本資料） — units
-// outstanding per fund, shared by the ETF page and 新手 lists. Scale
+// outstanding per fund, shared by the ETF page and the ETF
+// browser's long/short lists. Scale
 // is estimated as units × latest close and labeled as an estimate.
 // NOTE: TWSE BWIBBU_ALL （殖利率彙總） covers individual stocks only —
 // verified 2026-11-28: 1,088 rows, zero 00-prefixed codes — so it
@@ -9331,7 +9420,7 @@ async function fetchEtfBasics(): Promise<{
 }
 
 // ---------------------------------------------------------------------------
-// 新手 lists — computed from the history + institutional data above.
+// ETF browser lists — computed from the history + institutional data above.
 // Long-term: listed ETFs ranked by 20-day average trade value
 // (liquidity), with estimated scale (units outstanding × close,
 // t187ap47_L), ~60-session return and max drawdown over the fetched
@@ -9460,7 +9549,7 @@ async function computeBeginnerLists(ctx: Ctx): Promise<BeginnerLists> {
   const latest = sessions[latestIdx];
   return {
     ok: true,
-    message: "新手名單已計算",
+    message: "ETF 名單已計算",
     tradeDate: latest?.date ?? latestIso,
     longEtfs: longEtfs.slice(0, 10),
     shortPicks: shortPicks.slice(0, 15),
@@ -16253,7 +16342,11 @@ const SIM_PRICE_DATE = "2026-12-01";
 // Published defaults omit user records.
 const MANTRA_OPEN_TOTAL = 0;
 // Era 1 of the mantra ledger opened 2026-11-26; era 2 (the restart)
-// starts 2026-12-10 with cash only and joins the comparison.
+// started 2026-12-10 with cash only and joins the comparison.
+// MANTRA_RESTART_DATE is only a data fallback for eras whose
+// restartDate was never recorded (openDate / startDate when
+// state.restartDate is null) — it is NOT a date gate: restarts are
+// purely manual, from the 模擬交易 page's restart button.
 const MANTRA_ERA1_START = "2026-11-26";
 const MANTRA_RESTART_DATE = "2026-12-10";
 
@@ -16541,8 +16634,9 @@ const simAccountOut = z.object({
   paramNote: z.string(),
   paramLog: z.array(methodParamLogOut),
   // Comparison-table membership: the seven template accounts are
-  // always in; the mantra account joins from its 2026-12-10
-  // restart (era 2) and is excluded before (restartDate set).
+  // always in; the mantra account joins from its restart (era 2,
+  // restartDate set — era 2 actually restarted 2026-12-10) and is
+  // excluded before.
   inComparison: z.boolean(),
   restartDate: z.string().nullable(),
 });
@@ -17966,7 +18060,7 @@ export const Actions = {
 
   getBeginnerLists: defineAction({
     description:
-      "Returns the 新手 page's two computed lists. Long-term: listed ETFs ranked by 20-day average trade value (liquidity), each with estimated scale (units outstanding from TWSE t187ap47_L × latest close), return over the fetched ~60-session window and the window's maximum drawdown, all computed from real daily quotes. Short-term: stocks passing the published screen — foreign+trust net buying for at least 3 consecutive sessions (T86 / TPEx institutional reports), close above both the 20-day and 60-day means, 20-day average trade value at least NT$50M, price at least NT$10 — computed from the same 66-session full-market history.",
+      "Returns the ETF browser long-term screen's two computed lists. Long-term: listed ETFs ranked by 20-day average trade value (liquidity), each with estimated scale (units outstanding from TWSE t187ap47_L × latest close), return over the fetched ~60-session window and the window's maximum drawdown, all computed from real daily quotes. Short-term: stocks passing the published screen — foreign+trust net buying for at least 3 consecutive sessions (T86 / TPEx institutional reports), close above both the 20-day and 60-day means, 20-day average trade value at least NT$50M, price at least NT$10 — computed from the same 66-session full-market history.",
     request: z.object({}),
     response: beginnerResponse,
     async handler(ctx): Promise<BeginnerLists> {
@@ -17975,7 +18069,7 @@ export const Actions = {
       } catch (err) {
         return {
           ok: false,
-          message: `新手名單計算失敗：${err instanceof Error ? err.message : String(err)}`,
+          message: `ETF 名單計算失敗：${err instanceof Error ? err.message : String(err)}`,
           tradeDate: "",
           longEtfs: [],
           shortPicks: [],
@@ -18264,7 +18358,14 @@ export const Actions = {
         .where(eq(schema.days.date, args.date))
         .limit(1);
       let dayId: number;
+      // New rows belong to the current era; re-recording an old day
+      // keeps that day's era so its judgments stay with their
+      // generation (see migration 0028).
+      const state = await ensurePortfolioState(ctx);
+      const existingRow = existing[0];
+      const era = existingRow?.era ?? state.era;
       const dayValues = {
+        era,
         prevClose: args.prevClose ?? null,
         open: args.open ?? null,
         high: args.high ?? null,
@@ -18277,7 +18378,6 @@ export const Actions = {
         note: args.note ?? null,
         updatedAt: now,
       };
-      const existingRow = existing[0];
       if (existingRow) {
         dayId = existingRow.id;
         await db
@@ -18300,6 +18400,7 @@ export const Actions = {
         for (const o of args.mantraOutcomes) {
           await db.insert(schema.mantraStats).values({
             date: args.date,
+            era,
             mantra: o.mantra,
             outcome: o.outcome,
           });
@@ -18572,9 +18673,11 @@ export const Actions = {
         tech: null,
         arima: null,
         hht: null,
+        bbands: null,
         techBacktest: null,
         arimaBacktest: null,
         hhtBacktest: null,
+        bbandsBacktest: null,
       };
       let ok = true;
       let message = "四種方法試算完成";
@@ -18584,6 +18687,7 @@ export const Actions = {
           allParams.tech,
           allParams.arima,
           allParams.hht,
+          allParams.bbands,
         );
         if (trials.tech == null && trials.arima == null) {
           ok = false;
@@ -18622,6 +18726,7 @@ export const Actions = {
         tech: trials.tech,
         arima: trials.arima,
         hht: trials.hht,
+        bbands: trials.bbands,
         lstm: lstmRow
           ? {
               probability: lstmRow.probability,
@@ -18634,6 +18739,7 @@ export const Actions = {
         techBacktest: trials.techBacktest,
         arimaBacktest: trials.arimaBacktest,
         hhtBacktest: trials.hhtBacktest,
+        bbandsBacktest: trials.bbandsBacktest,
         locks,
       };
     },
@@ -23694,7 +23800,7 @@ export const Actions = {
       ctx.invalidateQueries();
       return {
         ok: restarted,
-        message: restarted ? "口訣帳戶已重新開局，舊帳與歷史交易已封存。" : "口訣帳戶已重新開局。",
+        message: restarted ? "口訣帳戶已重新開局，舊帳與歷史交易已封存。" : "重新開局未完成：帳戶世代不符，請重新整理後確認帳戶狀態。",
       };
     },
   }),

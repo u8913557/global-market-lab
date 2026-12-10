@@ -113,7 +113,8 @@ function dirLabel(direction: string): string {
 // Switchable methods for the Today page's 大盤預測 hero. Only tracks
 // that issue a next-session direction call under the shared
 // >=55% / <=45% rule are listed: gp (方法 1, the default), tech
-// （方法 3）, arima （方法 4）, lstm （方法 5） and hht （方法 7）.
+// （方法 3）, arima （方法 4）, lstm （方法 5）, hht （方法 7） and
+// bbands （方法 8）.
 // 方法 2・口訣 is a same-day scenario record, not a next-session
 // forecast, so it is deliberately NOT offered here. 方法 6・週期望值
 // is a weekly track, not a next-session forecast, so it is not
@@ -143,6 +144,11 @@ const PRED_METHODS = [
     key: "hht",
     label: "方法 7・HHT 週期預測",
     note: "方法 7・HHT 週期預測（EMD 分解＋希爾伯特轉換，抓指數的週期能量方向）",
+  },
+  {
+    key: "bbands",
+    label: "方法 8・布林帶均值回歸",
+    note: "方法 8・布林帶均值回歸（與模擬交易布林通道策略帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
   },
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];
@@ -222,7 +228,7 @@ function TodayPage({
     placeholderData: keepPreviousData,
   });
 
-  // 大盤預測 hero 的方法切換（預設 gp＝方法 1）。方法 3／四／五的
+  // 大盤預測 hero 的方法切換（預設 gp＝方法 1）。方法 3／4／5／7／8 的
   // 鎖定紀錄與即時試算取自 getMethodForecasts（與成績頁同一支
   // action、同一 queryKey 共用快取），只在切到非 gp 方法時才抓，
   // 今日頁預設開啟不增加任何負擔。
@@ -323,7 +329,15 @@ function TodayPage({
     };
   } else if (predMethod !== "lstm" && mf?.asOf) {
     const t =
-      predMethod === "tech" ? mf.tech : predMethod === "arima" ? mf.arima : mf.hht;
+      predMethod === "tech"
+        ? mf.tech
+        : predMethod === "arima"
+          ? mf.arima
+          : predMethod === "hht"
+            ? mf.hht
+            : predMethod === "bbands"
+              ? mf.bbands
+              : mf.arima;
     if (t) {
       selHead = {
         direction: t.direction,

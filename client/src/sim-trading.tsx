@@ -22,11 +22,12 @@
 // The mantra account （口訣策略）: era 1 opened 2026-11-26 with a
 // sample-holdings shape (16 core x 1 lot granted + NT$1,000,000
 // cash, zero fees) and was displayed separately, never ranked.
-// From 2026-12-10 it restarts as era 2 with NT$1,000,000 cash and
+// On 2026-12-10 it restarted as era 2 with NT$1,000,000 cash and
 // zero shares and joins the comparison ranking on the same starting
 // line; era 1 is archived (its summary, final positions, trades
 // and curve render from portfolio.archive) and never deleted or
-// recomputed.
+// recomputed. Later restarts are purely manual, from the restart
+// button below — no date gate.
 //
 // Backtest results never land here; these accounts never feed the
 // backtest or the prediction tallies on 成績.
@@ -282,9 +283,8 @@ function SimParamsPanel({ account }: { account: SimAccount }) {
   );
 }
 
-function SimArchives({ accountKey, olderOnly = false }: {
+function SimArchives({ accountKey }: {
   accountKey: Parameters<typeof api.getSimAccountArchives>[0]["accountKey"];
-  olderOnly?: boolean;
 }) {
   const [showArchives, setShowArchives] = useState(false);
   const archives = useQuery({
@@ -302,7 +302,7 @@ function SimArchives({ accountKey, olderOnly = false }: {
         <div>
           {archives.isPending && <p className="sub">封存紀錄載入中…</p>}
           {archives.isError && <p className="sub">封存紀錄載入失敗。</p>}
-          {(olderOnly ? archives.data?.slice(1) : archives.data)?.map((archive) => (
+          {archives.data?.map((archive) => (
             <details key={archive.id}>
               <summary>{archive.startDate} ～ {archive.endDate}・結算 NT$${fmtInt(archive.finalTotal)}・{archive.trades.length} 筆交易</summary>
               {archive.trades.length === 0 && <p className="sub">這期沒有交易。</p>}
@@ -578,11 +578,11 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         <p className="sub">
           {mantraInComparison ? "八" : "七"}本帳<b>同一起跑點</b>：現金 NT$1,000,000
           開局・持股 0（gp_model／DMAC／DCA／買進持有於
-          2026-12-02 開局；週期望值／HHT／布林帶均值回歸於加入時開局；各帳開局日期見帳本明細）、同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。七本策略帳的成本照回測真實模式（手續費
+          2026-12-02 開局；週期望值／HHT／布林通道於加入時開局；各帳開局日期見帳本明細）、同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。七本策略帳的成本照回測真實模式（手續費
           0.1425%×6 折、最低 NT$20；賣出稅股票 0.3%／ETF
           0.1%）；口訣策略費用為 0（其規則本就如此）。DMAC
           用 21 檔標的池，口訣策略交易觀察名單，其餘帳戶交易
-          0050；週期望值（方法 6）與 HHT（方法 7）預測的對象是加權指數、布林帶均值回歸以
+          0050；週期望值（方法 6）與 HHT（方法 7）預測的對象是加權指數、布林通道（方法 8・布林帶均值回歸）以
           0050 為指數代理，故都只交易
           0050。
           {!mantraInComparison &&
@@ -639,7 +639,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         )}
         <p className="sub" style={{ marginTop: 8 }}>
           報酬率為各帳自其開局日起算（原四帳同為 2026-12-02
-          起點；週期望值、HHT、布林帶均值回歸與口訣策略開局較晚，累積期間較短，排名僅供對照）。最大回撤與總值曲線依每日快照計算，快照自開局日起累積；總值以即時行情重算，與快照曲線可能略有差異。
+          起點；週期望值、HHT、布林通道與口訣策略開局較晚，累積期間較短，排名僅供對照）。最大回撤與總值曲線依每日快照計算，快照自開局日起累積；總值以即時行情重算，與快照曲線可能略有差異。
         </p>
       </section>
 
@@ -719,7 +719,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
             {restartMut.isPending ? "封存舊帳中…" : "重新開局"}
           </button>
         )}
-        {(mantra?.generation ?? 1) > 2 && <SimArchives accountKey="mantra" olderOnly />}
+        {(mantra?.generation ?? 1) > 1 && <SimArchives accountKey="mantra" />}
       </section>
 
       {mantra && (

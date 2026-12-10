@@ -206,7 +206,7 @@ function LatestLockZone({
 }
 
 // --- Prediction Hub -------------------------------------------------------
-// The 成績 page is ONE hub for all five methods: a sticky view switch
+// The 成績 page is ONE hub for all eight methods: a sticky view switch
 // （鎖定 / 回測 / 比較） drives every method card, so each method
 // renders its lock table exactly once and its backtest exactly once.
 // The 比較 view replaces the old 10-row comparison table with one
@@ -2737,7 +2737,7 @@ function CompareSummary({
       status: "EMD＋希爾伯特轉換的週期方向合成；與其他方法分開計分",
     },
     {
-      name: "方法 8・布林帶均值回歸策略",
+      name: "方法 8・布林帶均值回歸",
       lock: "不適用（條件交易）",
       backtest: bollingerRunText(bollingerRun, bollingerLoading),
       status: bollinger
@@ -2859,7 +2859,7 @@ export function ScoresPage({
             <option value="method-5">方法 5・LSTM 深度學習</option>
             <option value="method-6">方法 6・週期望值預測</option>
             <option value="method-7">方法 7・HHT 週期預測</option>
-            <option value="method-8">方法 8・布林帶均值回歸策略</option>
+            <option value="method-8">方法 8・布林帶均值回歸</option>
           </select>
         </label>
         <div className="seg" role="group" aria-label="預測中樞視圖">
@@ -2964,7 +2964,7 @@ export function ScoresPage({
           )}
           {showBollinger && (
             <section id="method-8" className="card">
-              <h2>方法 8・布林帶均值回歸策略</h2>
+              <h2>方法 8・布林帶均值回歸</h2>
               <p className="sub">模擬帳戶以 0050 執行，價格下穿下軌時買進，上穿上軌時賣出。策略依價格條件產生交易訊號。</p>
               {effView === "backtest" ? (
                 <>

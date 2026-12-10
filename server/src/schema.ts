@@ -40,6 +40,11 @@ export const days = sqliteTable("days", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Trading day, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull().unique(),
+  // Generation (era) this record belongs to: 1 = the 2026-11-26
+  // opening, 2 = the 2026-12-09 restart. Method 2 scores read only
+  // the current era (see loadMantraStats); older eras stay readable
+  // as history, never deleted or recomputed.
+  era: integer("era").notNull().default(1),
   prevClose: real("prev_close"),
   open: real("open"),
   high: real("high"),
@@ -64,6 +69,9 @@ export const mantraStats = sqliteTable("mantra_stats", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Trading day, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull(),
+  // Generation (era) this outcome belongs to — same meaning as
+  // days.era; method 2 scores read only the current era.
+  era: integer("era").notNull().default(1),
   // Mantra number, e.g. "01", "07".
   mantra: text("mantra").notNull(),
   outcome: text("outcome", { enum: ["right", "wrong", "unclear"] }).notNull(),
@@ -400,7 +408,7 @@ export const focusTargets = sqliteTable("focus_targets", {
 // morning it is generated, after the 07:30 final prediction locks).
 // payload is the full report as one JSON document: market overview
 // (TAIEX last close, TX night session, TSMC futures CDF day/night),
-// the five methods' latest calls for the target date, the previous
+// the eight methods' latest calls for the target date, the previous
 // session's graded verification, sector-rotation highlights,
 // holdings-news sentiment (AI-scored per item at generation time),
 // the latest mantra daily record, and the AI-written headline +
@@ -871,7 +879,7 @@ export const realTrades = sqliteTable("real_trades", {
 // method_param_log is the append-only change history: every manual
 // edit, small auto-applied optimization, pending proposal, approval
 // and rejection lands here with before/after JSON and the evidence
-// note. The six methods' scoring tables are never touched by this
+// note. The eight methods' scoring tables are never touched by this
 // layer — parameters only steer future trials, locks and backtest
 // replays.
 export const methodParams = sqliteTable("method_params", {
