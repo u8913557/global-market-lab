@@ -147,8 +147,8 @@ const PRED_METHODS = [
   },
   {
     key: "bbands",
-    label: "方法 8・布林帶均值回歸",
-    note: "方法 8・布林帶均值回歸（與模擬交易布林通道策略帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
+    label: "布林通道策略（方法8・布林帶均值回歸）",
+    note: "布林通道策略（方法8・布林帶均值回歸）（與模擬交易布林通道策略帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
   },
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];

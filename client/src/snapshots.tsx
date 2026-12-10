@@ -22,7 +22,7 @@ export const SCORE_METHOD_LABELS: Record<ScoreMethod, string> = {
   lstm: "方法 5・LSTM 深度學習",
   weekly: "方法 6・週期望值預測",
   hht: "方法 7・HHT 週期預測",
-  bbands: "方法 8・布林帶均值回歸",
+  bbands: "布林通道策略（方法8・布林帶均值回歸）",
 };
 
 function dirText(direction: string): string {

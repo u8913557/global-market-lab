@@ -9,7 +9,7 @@
 // hht = 方法 7・HHT, added 2026-12-08) opened with the same
 // NT$1,000,000 cash on the day they were seeded and trade only
 // 0050, because both methods predict the TAIEX itself. A
-// strategy-library template account (bbands = 布林帶均值回歸，
+// strategy-library template account (bbands = 布林通道策略（方法8・布林帶均值回歸），
 // added the same day) opened the same way and also trades only
 // 0050, as the TAIEX proxy. All seven share the same three daily
 // checkpoints (09:05 / 12:10 / 13:20) and the same real-mode costs
@@ -578,11 +578,11 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         <p className="sub">
           {mantraInComparison ? "八" : "七"}本帳<b>同一起跑點</b>：現金 NT$1,000,000
           開局・持股 0（gp_model／DMAC／DCA／買進持有於
-          2026-12-02 開局；週期望值／HHT／布林通道於加入時開局；各帳開局日期見帳本明細）、同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。七本策略帳的成本照回測真實模式（手續費
+          2026-12-02 開局；週期望值／HHT／布林通道策略（方法8・布林帶均值回歸）於加入時開局；各帳開局日期見帳本明細）、同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。七本策略帳的成本照回測真實模式（手續費
           0.1425%×6 折、最低 NT$20；賣出稅股票 0.3%／ETF
           0.1%）；口訣策略費用為 0（其規則本就如此）。DMAC
           用 21 檔標的池，口訣策略交易觀察名單，其餘帳戶交易
-          0050；週期望值（方法 6）與 HHT（方法 7）預測的對象是加權指數、布林通道（方法 8・布林帶均值回歸）以
+          0050；週期望值（方法 6）與 HHT（方法 7）預測的對象是加權指數、布林通道策略（方法8・布林帶均值回歸）以
           0050 為指數代理，故都只交易
           0050。
           {!mantraInComparison &&
@@ -639,7 +639,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         )}
         <p className="sub" style={{ marginTop: 8 }}>
           報酬率為各帳自其開局日起算（原四帳同為 2026-12-02
-          起點；週期望值、HHT、布林通道與口訣策略開局較晚，累積期間較短，排名僅供對照）。最大回撤與總值曲線依每日快照計算，快照自開局日起累積；總值以即時行情重算，與快照曲線可能略有差異。
+          起點；週期望值、HHT、布林通道策略（方法8・布林帶均值回歸）與口訣策略開局較晚，累積期間較短，排名僅供對照）。最大回撤與總值曲線依每日快照計算，快照自開局日起累積；總值以即時行情重算，與快照曲線可能略有差異。
         </p>
       </section>
 

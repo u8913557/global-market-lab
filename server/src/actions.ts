@@ -1885,7 +1885,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   bbands: {
-    label: "方法 8・布林帶均值回歸",
+    label: "布林通道策略（方法8・布林帶均值回歸）",
     note: "與模擬交易的布林帶帳戶同一套規則（範本預設 20 日、2σ，母體標準差）：加權指數收盤下穿下軌視為超賣、預期反彈記偏漲；上穿上軌視為超買、預期拉回記偏跌；未穿越記持平（機率 50%）。穿越日的機率依收盤超出軌道的距離（以 σ 為單位）縮放。週期與倍數可在模擬帳戶與本方法各自調整，互不影響；已鎖定的紀錄不因參數變更重算。",
     defs: [
       { key: "bbPeriod", label: "布林帶週期（交易日）", min: 5, max: 60, step: 1, def: 20, decimals: 0 },
@@ -7179,7 +7179,8 @@ type SnapshotMethod =
   | "arima"
   | "lstm"
   | "hht"
-  | "weekly";
+  | "weekly"
+  | "bbands";
 
 async function savePredictionSnapshot(
   ctx: Ctx,
@@ -7491,7 +7492,7 @@ function nextWeekdayIso(iso: string): string {
 const methodLockOut = z.object({
   id: z.number(),
   date: z.string(),
-  method: z.enum(["tech", "arima", "lstm", "hht"]),
+  method: z.enum(["tech", "arima", "lstm", "hht", "bbands"]),
   kind: z.enum(["preliminary", "final"]),
   probability: z.number().nullable(),
   direction: z.string(),
@@ -12916,7 +12917,7 @@ const STRATEGY_LABELS: Record<StrategyId, string> = {
   ma_cross: "雙均線交叉",
   rsi: "RSI 超買超賣",
   macd: "MACD 趨勢",
-  bbands: "布林帶均值回歸",
+  bbands: "布林通道策略（方法8・布林帶均值回歸）",
   buyhold: "買進持有",
   dca: "定期定額",
   momentum: "動能",
@@ -16328,7 +16329,7 @@ async function doWarmMarketData(
 // strategy differs, so the comparison reflects the strategies
 // themselves. Both method accounts trade only 0050, because methods
 // six and seven predict the TAIEX itself. A strategy-library
-// template account (bbands = 布林帶均值回歸， 20-session 2σ) joined
+// template account (bbands = 布林通道策略（方法8・布林帶均值回歸）， 20-session 2σ) joined
 // the same day under the same opening / checkpoint / cost rules,
 // trading only 0050 as the TAIEX proxy. The 實盤對照 zone is the
 // mantra ledger (positions / portfolio_trades, opened 2026-11-26
@@ -16401,14 +16402,14 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
   {
     key: "bbands",
     // Display name per the user (2026-12-10): 布林通道. This is
-    // the SAME account as 方法8・布林帶均值回歸 (the strategy
+    // the SAME account as 布林通道策略（方法8・布林帶均值回歸） (the strategy
     // library's Bollinger mean-reversion template, 0050 only,
     // 20-session 2σ) — the label leads with 布林通道 so the user
     // recognises it in the comparison table; the rule note keeps
     // the method-8 identity explicit.
     label: "布林通道策略（方法8・布林帶均值回歸）",
     ruleNote:
-      "策略庫「布林帶均值回歸」範本的操作帳（20 日、2σ，比照回測範本預設）：以 0050 日線收盤計算布林帶，檢查點價格下穿下軌時現金全數買進 0050、上穿上軌時 0050 全數賣出轉現金，未穿越維持現狀。策略標的以 0050 為加權指數代理，故只交易 0050。",
+      "策略庫「布林通道策略（方法8・布林帶均值回歸）」範本的操作帳（20 日、2σ，比照回測範本預設）：以 0050 日線收盤計算布林帶，檢查點價格下穿下軌時現金全數買進 0050、上穿上軌時 0050 全數賣出轉現金，未穿越維持現狀。策略標的以 0050 為加權指數代理，故只交易 0050。",
     dynamicStart: true,
   },
 ];
@@ -18829,6 +18830,7 @@ export const Actions = {
         allParams.tech,
         allParams.arima,
         allParams.hht,
+        allParams.bbands,
       ).catch(() => null);
       // Cross-check: the tech/arima trials carry their own asOf from
       // an independent history fetch, and they may only lock when
@@ -18844,7 +18846,7 @@ export const Actions = {
       const trialsFresh = trials != null && trials.asOf === last.date;
       const lockedMethods: string[] = [];
       const upsert = async (values: {
-        method: "tech" | "arima" | "lstm" | "hht";
+        method: "tech" | "arima" | "lstm" | "hht" | "bbands";
         probability: number;
         direction: string;
         basis: string;
@@ -19010,6 +19012,35 @@ export const Actions = {
               residue: r2arr(residue),
             };
           })(),
+        });
+      }
+      if (trialsFresh && trials?.bbands) {
+        const b = trials.bbands;
+        await upsert({
+          method: "bbands",
+          probability: b.probability,
+          direction: b.direction,
+          basis: `布林帶（${b.period} 日、${b.mult}σ，母體標準差）：${last.date} 收盤 ${fmtNum(b.close, 2)}、上軌 ${fmtNum(b.upper, 2)}、中線 ${fmtNum(b.mid, 2)}、下軌 ${fmtNum(b.lower, 2)}、%B ${b.pctB.toFixed(2)}，${b.cross === "down" ? "收盤下穿下軌（前一日收盤仍在下軌之上）——超賣均值回歸，預期反彈" : b.cross === "up" ? "收盤上穿上軌（前一日收盤仍在上軌之下）——超買均值回歸，預期拉回" : "未穿越軌道，無訊號（持平）"}`,
+          detail: JSON.stringify({
+            period: b.period,
+            mult: b.mult,
+            close: b.close,
+            mid: b.mid,
+            upper: b.upper,
+            lower: b.lower,
+            pctB: b.pctB,
+            cross: b.cross,
+          }),
+          snapshotPayload: {
+            params: allParams.bbands,
+            close: b.close,
+            mid: b.mid,
+            upper: b.upper,
+            lower: b.lower,
+            pctB: b.pctB,
+            cross: b.cross,
+            indexSeries: snapshotIndexSeries(history),
+          },
         });
       }
       try {
@@ -20281,7 +20312,7 @@ export const Actions = {
 
   runStrategyBacktest: defineAction({
     description:
-      "Runs one strategy-library template （雙均線交叉 / RSI 超買超賣 / MACD 趨勢 / 布林帶均值回歸 / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）, with the stop-loss/take-profit exit overlay attachable to any signal strategy) over one symbol — the TAIEX index (symbol t00, full history from 1999) or one of the 32 watchlist stocks; the two portfolio strategies run over a basket instead (rotation default 0050/0056/00878/00919/006208, rebalance default 0050 60% / 00679B 40%) — through the vectorbt-style core engine (server/src/engine.ts): indicator-factory columns, crossed_above/crossed_below signal columns, portfolio simulation (long-only all-in/all-out from signals, whole 1,000-share lots for stocks, fractional units for the index, signals computed on the close and executed at the next session's open, fee rate default 0; DCA and dividend reinvestment buy fractional odd lots on their schedules; stops execute intraday at the stop/take price), and portfolio.stats()-equivalent performance metrics against the buy-and-hold benchmark on the same symbol, period and starting cash (for portfolios: the same basket bought and held). Dividend reinvestment uses only the calendar's own ex-dividend records and reports their coverage honestly. Returns the window's price series, indicator overlays, trades, both equity curves and both stat blocks. Layer 4: the run's executions are also recorded into the strategy order book and its end positions replace the strategy's rows in strategy_positions (paper records only; the response figures are computed exactly as before, and it never touches the mantra ledger, prediction locks, daily records or schedules). Paper simulation only — no trading advice. Also returns the FinRL-style multi-objective reward breakdown for the run (annualized return − drawdown/volatility/turnover penalties − real-mode cost ratio + dividend cash-flow bonus, with adjustable weights; an evaluation score only — no existing figure changes).",
+      "Runs one strategy-library template （雙均線交叉 / RSI 超買超賣 / MACD 趨勢 / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）, with the stop-loss/take-profit exit overlay attachable to any signal strategy) over one symbol — the TAIEX index (symbol t00, full history from 1999) or one of the 32 watchlist stocks; the two portfolio strategies run over a basket instead (rotation default 0050/0056/00878/00919/006208, rebalance default 0050 60% / 00679B 40%) — through the vectorbt-style core engine (server/src/engine.ts): indicator-factory columns, crossed_above/crossed_below signal columns, portfolio simulation (long-only all-in/all-out from signals, whole 1,000-share lots for stocks, fractional units for the index, signals computed on the close and executed at the next session's open, fee rate default 0; DCA and dividend reinvestment buy fractional odd lots on their schedules; stops execute intraday at the stop/take price), and portfolio.stats()-equivalent performance metrics against the buy-and-hold benchmark on the same symbol, period and starting cash (for portfolios: the same basket bought and held). Dividend reinvestment uses only the calendar's own ex-dividend records and reports their coverage honestly. Returns the window's price series, indicator overlays, trades, both equity curves and both stat blocks. Layer 4: the run's executions are also recorded into the strategy order book and its end positions replace the strategy's rows in strategy_positions (paper records only; the response figures are computed exactly as before, and it never touches the mantra ledger, prediction locks, daily records or schedules). Paper simulation only — no trading advice. Also returns the FinRL-style multi-objective reward breakdown for the run (annualized return − drawdown/volatility/turnover penalties − real-mode cost ratio + dividend cash-flow bonus, with adjustable weights; an evaluation score only — no existing figure changes).",
     request: z.object({
       symbol: z.string().min(1).max(10),
       strategy: strategyEnum,
@@ -20941,7 +20972,7 @@ export const Actions = {
 
   runGridSearch: defineAction({
     description:
-      "Runs a parameter grid search with multi-symbol broadcasting over the full strategy library （雙均線交叉 / RSI / MACD / 布林帶均值回歸 / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）; the stop-loss/take-profit overlay's two parameters join the grid when the overlay is enabled): one strategy template is run over the cross product of the given symbols (TAIEX t00 and/or any of the 32 watchlist stocks) and the given parameter grid — each parameter is either fixed at one value or swept over min/max/step. For the two portfolio strategies the symbols are the basket and each combination runs once over the whole basket. Every combination goes through the same core engine as runStrategyBacktest (indicator factory, signal columns, portfolio simulation, portfolio stats) on the same data pipelines and caches. A single run is capped at 1,000 combinations; above the cap it refuses with a message asking to narrow the grid. Rows come back sorted by the chosen metric （總報酬率 default, Sharpe, 獲利因子， 最大回撤 where the smallest drawdown ranks first, or the FinRL-style reward score), each with its full stat block and its reward score. With exactly one symbol and exactly two swept parameters it also returns a heatmap matrix of the sort metric. Layer 4: only the best-ranked combination is re-run once and recorded into the strategy order book / positions; all other combinations stay unrecorded. Paper research only, no trading advice.",
+      "Runs a parameter grid search with multi-symbol broadcasting over the full strategy library （雙均線交叉 / RSI / MACD / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）; the stop-loss/take-profit overlay's two parameters join the grid when the overlay is enabled): one strategy template is run over the cross product of the given symbols (TAIEX t00 and/or any of the 32 watchlist stocks) and the given parameter grid — each parameter is either fixed at one value or swept over min/max/step. For the two portfolio strategies the symbols are the basket and each combination runs once over the whole basket. Every combination goes through the same core engine as runStrategyBacktest (indicator factory, signal columns, portfolio simulation, portfolio stats) on the same data pipelines and caches. A single run is capped at 1,000 combinations; above the cap it refuses with a message asking to narrow the grid. Rows come back sorted by the chosen metric （總報酬率 default, Sharpe, 獲利因子， 最大回撤 where the smallest drawdown ranks first, or the FinRL-style reward score), each with its full stat block and its reward score. With exactly one symbol and exactly two swept parameters it also returns a heatmap matrix of the sort metric. Layer 4: only the best-ranked combination is re-run once and recorded into the strategy order book / positions; all other combinations stay unrecorded. Paper research only, no trading advice.",
     request: z.object({
       symbols: z.array(z.string().min(1).max(10)).min(1).max(22),
       strategy: strategyEnum,
@@ -23772,7 +23803,7 @@ export const Actions = {
 
   seedSimAccounts: defineAction({
     description:
-      "Open the strategy-comparison paper accounts of the 模擬交易 page (gp_model / DMAC / DCA / buy-and-hold opened 2026-12-02; weekly = 方法 6・週期望值， hht = 方法 7・HHT and bbands = 布林帶均值回歸 opened on the day they are first seeded), each with NT$1,000,000 cash and zero shares, and record the mantra account's opening and 2026-12-01 baseline snapshots for its equity curve. Idempotent: existing accounts and snapshots are never overwritten.",
+      "Open the strategy-comparison paper accounts of the 模擬交易 page (gp_model / DMAC / DCA / buy-and-hold opened 2026-12-02; weekly = 方法 6・週期望值， hht = 方法 7・HHT and bbands = 布林通道策略（方法8・布林帶均值回歸） opened on the day they are first seeded), each with NT$1,000,000 cash and zero shares, and record the mantra account's opening and 2026-12-01 baseline snapshots for its equity curve. Idempotent: existing accounts and snapshots are never overwritten.",
     request: z.object({}),
     response: simWriteResponse,
     async handler(ctx): Promise<z.infer<typeof simWriteResponse>> {
@@ -23855,7 +23886,7 @@ export const Actions = {
 
   getSimAccounts: defineAction({
     description:
-      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法 6・週期望值 and hht = 方法 7・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs, and each carries its tunable parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions; ranked with the comparison accounts after a confirmed restart — before that it is shown separately and never ranked). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
+      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法 6・週期望值 and hht = 方法 7・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林通道策略（方法8・布林帶均值回歸） — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs, and each carries its tunable parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions; ranked with the comparison accounts after a confirmed restart — before that it is shown separately and never ranked). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
     request: z.object({}),
     response: simAccountsResponse,
     async handler(ctx): Promise<z.infer<typeof simAccountsResponse>> {
@@ -24507,7 +24538,7 @@ export const Actions = {
               }
             }
           } else if (tpl.key === "bbands") {
-            // 策略庫「布林帶均值回歸」範本 (bbandsSeries, population
+            // 策略庫「布林通道策略（方法8・布林帶均值回歸）」範本 (bbandsSeries, population
             // sd — the same columns the backtest template trades):
             // entries = close crossed BELOW the lower band, exits =
             // close crossed ABOVE the upper band. Bands come from
@@ -24550,7 +24581,7 @@ export const Actions = {
                     symbol: "0050",
                     price,
                     shares: maxAffordableShares(acc.cash, price),
-                    signal: `布林帶均值回歸：價格 ${price} 下穿下軌（${bandTxt}）→ 現金全數買進 0050`,
+                    signal: `布林通道策略（方法8・布林帶均值回歸）：價格 ${price} 下穿下軌（${bandTxt}）→ 現金全數買進 0050`,
                   });
                   if (line) actions.push(line);
                 } else if (lastClose <= prevUpper && price > nowUpper) {
@@ -24560,7 +24591,7 @@ export const Actions = {
                     symbol: "0050",
                     price,
                     shares: null,
-                    signal: `布林帶均值回歸：價格 ${price} 上穿上軌（${bandTxt}）→ 0050 全數賣出轉現金`,
+                    signal: `布林通道策略（方法8・布林帶均值回歸）：價格 ${price} 上穿上軌（${bandTxt}）→ 0050 全數賣出轉現金`,
                   });
                   if (line) actions.push(line);
                 }

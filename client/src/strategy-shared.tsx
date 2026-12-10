@@ -58,7 +58,7 @@ export const STRATEGIES: Array<{
   },
   {
     key: "bbands",
-    label: "布林帶均值回歸",
+    label: "布林通道策略（方法8・布林帶均值回歸）",
     desc: "收盤價下穿下軌進場、上穿上軌出場",
     group: "震盪類",
   },

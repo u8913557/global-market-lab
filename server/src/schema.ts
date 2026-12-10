@@ -260,7 +260,7 @@ export const methodPredictions = sqliteTable("method_predictions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Target session being predicted, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull(),
-  method: text("method", { enum: ["tech", "arima", "lstm", "hht"] }).notNull(),
+  method: text("method", { enum: ["tech", "arima", "lstm", "hht", "bbands"] }).notNull(),
   kind: text("kind", { enum: ["preliminary", "final"] })
     .notNull()
     .default("final"),
@@ -664,7 +664,7 @@ export const dividendRecords = sqliteTable("dividend_records", {
 // checkpoints; the hht account follows each day's locked HHT call
 // (final lock preferred, preliminary fallback,
 // data-quality-flagged locks ignored). A strategy-library template
-// account (bbands = 布林帶均值回歸， 20-session 2σ on 0050 closes)
+// account (bbands = 布林通道策略（方法8・布林帶均值回歸）， 20-session 2σ on 0050 closes)
 // joined the same day under the same opening / checkpoint / cost
 // rules, also trading only 0050. No schema change was needed:
 // sim_accounts.key is free text.
@@ -947,7 +947,7 @@ export const methodParamLog = sqliteTable("method_param_log", {
 // change. Snapshot rows are never graded and never feed scoring.
 export const predictionSnapshots = sqliteTable("prediction_snapshots", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  // "gp" | "mantra" | "tech" | "arima" | "lstm" | "hht" | "weekly".
+  // "gp" | "mantra" | "tech" | "arima" | "lstm" | "hht" | "weekly" | "bbands".
   method: text("method").notNull(),
   // Target session being predicted, YYYY-MM-DD (Asia/Taipei);
   // weekly: the target week's Friday; mantra: the record's own date.
