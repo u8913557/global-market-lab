@@ -12,6 +12,7 @@ fmtInt,
 fmtPct,
 fmtPrice,
 fmtSigned,
+useStockQuotes,
 } from "./shared";
 import { FIELDS } from "./fields.generated";
 
@@ -202,11 +203,13 @@ export function FocusPage({
   });
   const d = detail.data;
 
+  const stockQuotes = useStockQuotes();
+  const pricedQuotes = stockQuotes?.quotes ?? ledger?.quotes;
   const quotesBySymbol = useMemo(() => {
     const map = new Map<string, NonNullable<Ledger>["quotes"][number]>();
-    for (const q of ledger?.quotes ?? []) map.set(q.symbol, q);
+    for (const q of pricedQuotes ?? []) map.set(q.symbol, q);
     return map;
-  }, [ledger]);
+  }, [pricedQuotes]);
 
   const symbolMut = useMutation({
     mutationFn: async (s: string) => await api.setFocusSymbol({ symbol: s }),
@@ -244,6 +247,7 @@ export function FocusPage({
     mutationFn: async () => await api.refreshQuote({ force: true }),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
+      queryClient.invalidateQueries({ queryKey: ["holding-quotes"] });
       queryClient.invalidateQueries({ queryKey: ["focus-detail"] });
     },
   });
@@ -256,7 +260,7 @@ export function FocusPage({
     return rangeCount === Infinity ? bars : bars.slice(-rangeCount);
   }, [d, rangeCount]);
 
-  const q = d?.quote ?? quotesBySymbol.get(symbol) ?? null;
+  const q = quotesBySymbol.get(symbol) ?? d?.quote ?? null;
   const price = q?.latest ?? null;
   const real = REAL_HOLDINGS_1[symbol];
   const holdingMv = real && price != null ? real.shares * price : null;
@@ -335,6 +339,23 @@ export function FocusPage({
           })()}
         </div>
       </section>
+
+      {!d?.ok && q?.latest != null && (
+        <section className="card" aria-label="專注標的總覽">
+          <h2>{q.name} <span className="stk-code">{symbol}</span></h2>
+          <div className="tiles">
+            <div className="tile">
+              <div className="lab">最新報價</div>
+              <div className="val num">{fmtPrice(q.latest)}</div>
+              <div className="note">{q.tradeDate} {q.tradeTime}・證交所行情</div>
+            </div>
+            <div className="tile">
+              <div className="lab">漲跌幅</div>
+              <div className={`val num ${chgCls(q.changePct)}`}>{fmtPct(q.changePct)}</div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {detail.isPending && (
         <section className="card">

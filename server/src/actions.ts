@@ -561,18 +561,12 @@ async function ensurePortfolioState(ctx: Ctx) {
 
 async function latestQuoteBySymbol(
   ctx: Ctx,
+  symbols: readonly { symbol: string }[] = [...WATCHLIST_STOCKS, { symbol: "t00" }, { symbol: "o00" }],
 ): Promise<Map<string, z.infer<typeof quoteOut>>> {
   const db = ctx.db<typeof schema>();
   const map = new Map<string, z.infer<typeof quoteOut>>();
-  for (const s of [...WATCHLIST_STOCKS, { symbol: "t00" }, { symbol: "o00" }]) {
-    // The quote itself comes from the newest row whose latest is
-    // non-null: MIS occasionally returns an empty z/pz for a symbol,
-    // and a null-latest row must never shadow the last real price
-    // (older null rows already in the table are skipped the same
-    // way; history rows are never deleted). prevClose / tradeDate
-    // still come from the newest row overall when it carries them,
-    // so the reference close stays current even if that row's price
-    // was empty.
+  for (const s of symbols) {
+    // Keep the price, comparison close, and timestamp from one valid quote.
     const pricedRows = await db
       .select()
       .from(schema.quoteSnapshots)
@@ -582,26 +576,10 @@ async function latestQuoteBySymbol(
           isNotNull(schema.quoteSnapshots.latest),
         ),
       )
-      .orderBy(desc(schema.quoteSnapshots.id))
+      .orderBy(desc(schema.quoteSnapshots.tradeDate), desc(schema.quoteSnapshots.tradeTime), desc(schema.quoteSnapshots.id))
       .limit(1);
     const priced = pricedRows[0];
-    if (!priced) continue;
-    const newestRows = await db
-      .select()
-      .from(schema.quoteSnapshots)
-      .where(eq(schema.quoteSnapshots.symbol, s.symbol))
-      .orderBy(desc(schema.quoteSnapshots.id))
-      .limit(1);
-    const newest = newestRows[0];
-    const merged: QuoteRow =
-      newest && newest.id !== priced.id
-        ? {
-            ...priced,
-            prevClose: newest.prevClose ?? priced.prevClose,
-            tradeDate: newest.tradeDate || priced.tradeDate,
-          }
-        : priced;
-    map.set(s.symbol, toQuoteOut(merged));
+    if (priced) map.set(s.symbol, toQuoteOut(priced));
   }
   return map;
 }
@@ -825,6 +803,23 @@ async function loadMarket(ctx: Ctx): Promise<MarketPayload | null> {
   }
 }
 
+async function loadMarketPredictions(ctx: Ctx): Promise<Ledger["predictions"]> {
+  const rows = await ctx.db<typeof schema>().select().from(schema.marketPredictions)
+    .orderBy(desc(schema.marketPredictions.date));
+  return rows.map((p) => ({
+    id: p.id,
+    date: p.date,
+    kind: p.kind,
+    probability: p.probability,
+    direction: p.direction,
+    basis: p.basis,
+    actualClose: p.actualClose,
+    actualChangePct: p.actualChangePct,
+    outcome: p.outcome,
+    note: p.note,
+  }));
+}
+
 async function loadLedger(ctx: Ctx): Promise<Ledger> {
   const db = ctx.db<typeof schema>();
   const dayRows = await db
@@ -848,10 +843,6 @@ async function loadLedger(ctx: Ctx): Promise<Ledger> {
     .select()
     .from(schema.improvedMantras)
     .orderBy(desc(schema.improvedMantras.id));
-  const predictionRows = await db
-    .select()
-    .from(schema.marketPredictions)
-    .orderBy(desc(schema.marketPredictions.date));
 
   return {
     days: dayRows.map((d) => ({
@@ -883,18 +874,7 @@ async function loadLedger(ctx: Ctx): Promise<Ledger> {
     })),
     mantraStats: await loadMantraStats(ctx),
     market: await loadMarket(ctx),
-    predictions: predictionRows.map((p) => ({
-      id: p.id,
-      date: p.date,
-      kind: p.kind,
-      probability: p.probability,
-      direction: p.direction,
-      basis: p.basis,
-      actualClose: p.actualClose,
-      actualChangePct: p.actualChangePct,
-      outcome: p.outcome,
-      note: p.note,
-    })),
+    predictions: await loadMarketPredictions(ctx),
   };
 }
 
@@ -1189,6 +1169,7 @@ async function doRefreshMarket(
   opts: { force?: boolean } = {},
 ): Promise<{ ok: boolean; message: string; market: MarketPayload | null }> {
   const db = ctx.db<typeof schema>();
+  const stored = await loadMarket(ctx).catch(() => null);
   // Local reuse: the whole-market snapshot is a once-a-day closing
   // dataset. Skip the three OpenAPI fetches when the stored snapshot
   // already IS the latest completed session, or when it was fetched
@@ -1196,7 +1177,6 @@ async function doRefreshMarket(
   // exchange has not published today's file yet, a refetch returns
   // the same older file the snapshot already holds.
   if (!opts.force) {
-    const stored = await loadMarket(ctx).catch(() => null);
     if (stored) {
       const now = taipeiNowParts();
       const completed = latestCompletedSession(
@@ -1327,17 +1307,30 @@ async function doRefreshMarket(
     return {
       ok: false,
       message: `全市場資料更新失敗：${errors.join("；") || "來源無回應"}`,
-      market: await loadMarket(ctx),
+      market: stored,
     };
   }
 
+  if (stored && tradeDate < stored.tradeDate) {
+    return { ok: true, message: `來源資料較舊，沿用 ${stored.tradeDate} 收盤快照`, market: stored };
+  }
+  const sameSession = stored?.tradeDate === tradeDate ? stored : null;
   const payload: MarketPayload = {
     tradeDate,
     fetchedAt: new Date().toISOString(),
-    breadth,
-    sectors,
-    listed,
-    otc,
+    breadth: {
+      listedUp: listed.count ? breadth.listedUp : sameSession?.breadth.listedUp ?? null,
+      listedDown: listed.count ? breadth.listedDown : sameSession?.breadth.listedDown ?? null,
+      listedFlat: listed.count ? breadth.listedFlat : sameSession?.breadth.listedFlat ?? null,
+      listedValueYi: listed.count ? breadth.listedValueYi : sameSession?.breadth.listedValueYi ?? null,
+      otcUp: otc.count ? breadth.otcUp : sameSession?.breadth.otcUp ?? null,
+      otcDown: otc.count ? breadth.otcDown : sameSession?.breadth.otcDown ?? null,
+      otcFlat: otc.count ? breadth.otcFlat : sameSession?.breadth.otcFlat ?? null,
+      otcValueYi: otc.count ? breadth.otcValueYi : sameSession?.breadth.otcValueYi ?? null,
+    },
+    sectors: sectors.some((sector) => sector.changePct != null) ? sectors : sameSession?.sectors ?? [],
+    listed: listed.count ? listed : sameSession?.listed ?? listed,
+    otc: otc.count ? otc : sameSession?.otc ?? otc,
   };
   await db.insert(schema.marketSnapshots).values({
     tradeDate,
@@ -19065,6 +19058,38 @@ export const Actions = {
     response: ledgerResponse,
     async handler(ctx): Promise<Ledger> {
       return loadLedger(ctx);
+    },
+  }),
+
+  getHoldingQuotes: defineAction({
+    description: "Reads cached stock and index quotes for the holdings page.",
+    request: z.object({}),
+    response: z.object({ quotes: z.array(quoteOut), indexQuote: quoteOut.nullable() }),
+    async handler(ctx) {
+      const quotes = await latestQuoteBySymbol(ctx, [...WATCHLIST_STOCKS, { symbol: "t00" }]);
+      const indexQuote = quotes.get("t00") ?? null;
+      quotes.delete("t00");
+      return { quotes: [...quotes.values()], indexQuote };
+    },
+  }),
+
+  getTodayMarket: defineAction({
+    description: "Reads the cached Taiwan indices and market snapshot for the Today page.",
+    request: z.object({}),
+    response: z.object({
+      indexQuote: quoteOut.nullable(),
+      otcIndexQuote: quoteOut.nullable(),
+      market: marketOut.nullable(),
+      predictions: z.array(predictionOut),
+    }),
+    async handler(ctx) {
+      const quotes = await latestQuoteBySymbol(ctx, [{ symbol: "t00" }, { symbol: "o00" }]);
+      return {
+        indexQuote: quotes.get("t00") ?? null,
+        otcIndexQuote: quotes.get("o00") ?? null,
+        market: await loadMarket(ctx),
+        predictions: await loadMarketPredictions(ctx),
+      };
     },
   }),
 

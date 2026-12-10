@@ -43,6 +43,7 @@ fmtPct,
 fmtPrice,
 fmtSigned,
 isTwMarketOpen,
+useStockQuotes,
 } from "./shared";
 import type { WeeklyWindowView } from "./shared";
 
@@ -616,11 +617,13 @@ export function HoldingsPage({
   nowMs: number;
   onGoFocus: (code: string) => void;
 }) {
+  const holdingQuotes = useStockQuotes();
+  const pricedQuotes = holdingQuotes?.quotes ?? ledger?.quotes;
   const quotesBySymbol = useMemo(() => {
     const map = new Map<string, Quote>();
-    for (const q of ledger?.quotes ?? []) map.set(q.symbol, q);
+    for (const q of pricedQuotes ?? []) map.set(q.symbol, q);
     return map;
-  }, [ledger]);
+  }, [pricedQuotes]);
 
   // The user's manually entered real trades (股票交易 card below):
   // applied on top of the screenshot positions, per account.
@@ -643,7 +646,7 @@ export function HoldingsPage({
   const tradesFor = (account: string, symbol: string) =>
     realTrades.filter((t) => t.account === account && t.symbol === symbol);
 
-  const idx = ledger?.indexQuote ?? null;
+  const idx = holdingQuotes?.indexQuote ?? ledger?.indexQuote ?? null;
   const live = idx != null;
   const index = {
     tradeDate: idx?.tradeDate ?? "",
@@ -1237,11 +1240,13 @@ export function WatchlistPage({
   onRefresh: () => void;
   onGoFocus: (code: string) => void;
 }) {
+  const stockQuotes = useStockQuotes();
+  const pricedQuotes = stockQuotes?.quotes ?? ledger?.quotes;
   const quotesBySymbol = useMemo(() => {
     const map = new Map<string, Quote>();
-    for (const q of ledger?.quotes ?? []) map.set(q.symbol, q);
+    for (const q of pricedQuotes ?? []) map.set(q.symbol, q);
     return map;
-  }, [ledger]);
+  }, [pricedQuotes]);
 
   // US watchlist quotes (display only): Yahoo Finance daily bars via
   // getUsWatchlist, USD. Kept on its own query — never merged into
@@ -1260,7 +1265,7 @@ export function WatchlistPage({
     return map;
   }, [usQuery.data]);
 
-  const idx = ledger?.indexQuote ?? null;
+  const idx = stockQuotes?.indexQuote ?? ledger?.indexQuote ?? null;
   const live = idx != null;
   const indexTradeDate = idx?.tradeDate ?? "";
 

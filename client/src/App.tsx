@@ -189,7 +189,12 @@ function TodayPage({
   // All figures come from the live MIS quotes / market snapshot /
   // FMTQIK history — no fixed snapshot constants. Missing data shows
   // as — (待更新） rather than a frozen value.
-  const idx = ledger?.indexQuote ?? null;
+  const todayMarket = useQuery({
+    queryKey: ["today-market"],
+    queryFn: () => api.getTodayMarket({}),
+    placeholderData: keepPreviousData,
+  }).data;
+  const idx = todayMarket?.indexQuote ?? ledger?.indexQuote ?? null;
   const live = idx != null;
   const index = {
     close: idx?.latest ?? null,
@@ -202,7 +207,7 @@ function TodayPage({
     tradeDate: idx?.tradeDate ?? "",
     tradeTime: idx?.tradeTime ?? "",
   };
-  const otcIdx = ledger?.otcIndexQuote ?? null;
+  const otcIdx = todayMarket?.otcIndexQuote ?? ledger?.otcIndexQuote ?? null;
   const mstats = preview?.marketStats ?? null;
 
   const upcomingEvents = events.filter(
@@ -215,18 +220,7 @@ function TodayPage({
   const [newsOpen, setNewsOpen] = useState(false);
   const shownNews = newsOpen ? news : news.slice(0, 7);
 
-  const market = ledger?.market ?? null;
-  // Sector summary reads the SAME getSectorRotation payload as the
-  // 板塊 page (one source, one labeled date) — top / bottom 3 by the
-  // latest session's change.
-  const rotation = useQuery({
-    queryKey: ["sector-rotation"],
-    queryFn: () => api.getSectorRotation({}),
-    staleTime: 5 * 60 * 1000,
-    // Refetches keep the previous sectors on screen until the new
-    // payload lands — never blank the card mid-refresh.
-    placeholderData: keepPreviousData,
-  });
+  const market = todayMarket?.market ?? ledger?.market ?? null;
 
   // 大盤預測 hero 的方法切換（預設 gp＝方法 1）。方法 3／4／5／7／8 的
   // 鎖定紀錄與即時試算取自 getMethodForecasts（與成績頁同一支
@@ -241,17 +235,14 @@ function TodayPage({
     placeholderData: keepPreviousData,
   });
 
-  // Sector card keeps only the day's strongest / weakest three; the
-  // full 37-sector rotation table lives on the 板塊 page.
-  const rotationOk = rotation.data?.ok ? rotation.data : null;
-  const sectorsSorted = (rotationOk?.sectors ?? [])
-    .filter((s) => s.chg1d != null)
-    .slice()
-    .sort((a, b) => (b.chg1d ?? 0) - (a.chg1d ?? 0));
+  const sectorsSorted = (market?.sectors ?? [])
+    .filter((s) => s.changePct != null)
+    .sort((a, b) => (b.changePct ?? 0) - (a.changePct ?? 0));
+  const sectorDate = sectorsSorted.length ? market?.tradeDate : undefined;
   const sectorTop = sectorsSorted.slice(0, 3);
   const sectorBottom = sectorsSorted.slice(-3).reverse();
 
-  const predictions = ledger?.predictions ?? [];
+  const predictions = todayMarket?.predictions ?? ledger?.predictions ?? [];
   const todayIso = taipeiTodayIso();
   const pv = preview ?? null;
 
@@ -834,20 +825,17 @@ function TodayPage({
         </section>
 
         <div className="today-stack">
-          {/* Sector strength — summary only: strongest / weakest 3
-              from the SAME getSectorRotation payload the 板塊 page
-              renders in full (one source, one labeled date). */}
           <section
-            className={rotationOk ? "card" : "card compact-card"}
+            className={sectorDate ? "card" : "card compact-card"}
             aria-label="類股強弱"
           >
             <h3>類股強弱</h3>
             <p className="sub">
-              {rotationOk
-                ? `${rotationOk.tradeDate} 收盤・與板塊頁同一份類股輪動資料・當日最強／最弱各 3 檔`
-                : "類股輪動資料（尚待更新）"}
+              {sectorDate
+                ? `${sectorDate} 收盤・證交所類股指數漲跌幅`
+                : "類股收盤資料待更新"}
             </p>
-            {rotationOk ? (
+            {sectorDate ? (
               <>
                 <h4 className="sim-h" style={{ marginTop: 2 }}>當日最強</h4>
                 {sectorTop.map((s) => (
@@ -862,9 +850,9 @@ function TodayPage({
                     }}
                   >
                     <span className="stk-name">{s.name}</span>
-                    <span className={`num ${chgCls(s.chg1d)}`}>
-                      {arrow(s.chg1d)}
-                      {fmtPct(s.chg1d)}
+                    <span className={`num ${chgCls(s.changePct)}`}>
+                      {arrow(s.changePct)}
+                      {fmtPct(s.changePct)}
                     </span>
                   </div>
                 ))}
@@ -881,9 +869,9 @@ function TodayPage({
                     }}
                   >
                     <span className="stk-name">{s.name}</span>
-                    <span className={`num ${chgCls(s.chg1d)}`}>
-                      {arrow(s.chg1d)}
-                      {fmtPct(s.chg1d)}
+                    <span className={`num ${chgCls(s.changePct)}`}>
+                      {arrow(s.changePct)}
+                      {fmtPct(s.changePct)}
                     </span>
                   </div>
                 ))}
@@ -1002,7 +990,7 @@ function TodayPage({
           <div className="src-row">
             <span className="src-name">證交所逐日指數行情</span>
             <span className="src-data">
-              類股強弱（與板塊頁同一份類股輪動彙整）
+              類股強弱（證交所類股指數收盤快照）
             </span>
             <span className="src-time">開啟時即時取得</span>
           </div>
@@ -1301,6 +1289,8 @@ export function App() {
         return;
       }
       setRefreshError(null);
+      queryClient.invalidateQueries({ queryKey: ["today-market"] });
+      queryClient.invalidateQueries({ queryKey: ["holding-quotes"] });
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
       queryClient.invalidateQueries({ queryKey: ["sector-rotation"] });
@@ -1317,7 +1307,8 @@ export function App() {
     mutationFn: (vars?: { force?: boolean }) =>
       api.refreshMarketData({ force: vars?.force }),
     onSuccess: (res) => {
-      if (!res.ok) return;
+      if (!res.market) return;
+      queryClient.invalidateQueries({ queryKey: ["today-market"] });
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
     },

@@ -2,6 +2,13 @@ import { useEffect, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 
+export function useStockQuotes() {
+  return useQuery({
+    queryKey: ["holding-quotes"],
+    queryFn: () => api.getHoldingQuotes({}),
+  }).data;
+}
+
 export function fmtInt(n: number): string {
   return Math.round(n).toLocaleString("en-US");
 }
