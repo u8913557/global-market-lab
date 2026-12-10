@@ -707,6 +707,11 @@ export const simAccounts = sqliteTable("sim_accounts", {
 export const simPositions = sqliteTable("sim_positions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   accountKey: text("account_key").notNull(),
+  // Account generation this position belongs to (sim_accounts.
+  // generation; mantra rows do not live here). Added by migration
+  // 0029; existing rows were backfilled from the account (live key)
+  // or its archive row (archive:<id> key).
+  era: integer("era").notNull().default(1),
   symbol: text("symbol").notNull(),
   name: text("name").notNull().default(""),
   shares: integer("shares").notNull().default(0),
@@ -729,6 +734,11 @@ export const simAccountArchives = sqliteTable("sim_account_archives", {
 export const simTrades = sqliteTable("sim_trades", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   accountKey: text("account_key").notNull(),
+  // Account generation this trade belongs to (sim_accounts.
+  // generation). Added by migration 0029; existing rows were
+  // backfilled from the account (live key) or its archive row
+  // (archive:<id> key).
+  era: integer("era").notNull().default(1),
   // Trading day, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull(),
   // "09:05" | "12:10" | "13:20" | "開局".
@@ -754,19 +764,27 @@ export const simTrades = sqliteTable("sim_trades", {
     .$defaultFn(() => new Date()),
 });
 
-// sim_snapshots: one row per (account, trading day) with the
+// sim_snapshots: one row per (account, era, trading day) with the
 // account's end-of-checkpoint totals — the equity curve and max
 // drawdown source for every 模擬交易 account, mantra included
 // (account_key "mantra"). Written by runSimCheckpoint (upserted per
 // day, so the 13:20 run leaves the day's final values) and by
-// seedSimAccounts for the opening / baseline rows.
+// seedSimAccounts for the opening / baseline rows. `era` is the
+// account generation (sim_accounts.generation; mantra rows use
+// portfolio_state.era); added by migration 0029. `stale` is 1 when
+// the checkpoint valued at least one held symbol with a quote older
+// than the snapshot date (or no quote at all); staleSymbols lists
+// those symbols as a JSON array.
 export const simSnapshots = sqliteTable("sim_snapshots", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   accountKey: text("account_key").notNull(),
+  era: integer("era").notNull().default(1),
   date: text("date").notNull(),
   cash: real("cash").notNull(),
   positionsValue: real("positions_value").notNull(),
   totalAssets: real("total_assets").notNull(),
+  stale: integer("stale").notNull().default(0),
+  staleSymbols: text("stale_symbols").notNull().default("[]"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -966,6 +984,10 @@ export const predictionSnapshots = sqliteTable("prediction_snapshots", {
   direction: text("direction").notNull().default(""),
   // JSON: the complete lock-time inputs + result (per-method shape).
   payload: text("payload").notNull(),
+  // Mantra only: the account generation the snapshot belongs to
+  // (see portfolio_state.era; era 2 runs from 2026-12-09). Null for
+  // every other method. Added by migration 0029.
+  era: integer("era"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

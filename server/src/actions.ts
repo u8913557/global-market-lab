@@ -307,6 +307,10 @@ const portfolioTradeOut = z.object({
 const dayOut = z.object({
   id: z.number(),
   date: z.string(),
+  // Mantra account generation the day belongs to (era 2 from
+  // 2026-12-09); history rows keep their own era so the UI can
+  // still show era-1 days.
+  era: z.number(),
   prevClose: z.number().nullable(),
   open: z.number().nullable(),
   high: z.number().nullable(),
@@ -678,6 +682,12 @@ async function loadMantraArchive(
 
 async function loadPortfolio(ctx: Ctx): Promise<z.infer<typeof portfolioOut>> {
   const db = ctx.db<typeof schema>();
+  // Integrity repairs first (all no-ops on a healthy ledger): a
+  // restart torn mid-flight is completed, then any cash / position
+  // state that disagrees with the era's trade history is rebuilt
+  // from the trades.
+  await repairInterruptedMantraRestart(ctx);
+  await repairMantraLedgerIfTorn(ctx);
   const state = await ensurePortfolioState(ctx);
   const era = state.era ?? 1;
   const positionRows = await db
@@ -847,6 +857,7 @@ async function loadLedger(ctx: Ctx): Promise<Ledger> {
     days: dayRows.map((d) => ({
       id: d.id,
       date: d.date,
+      era: d.era,
       prevClose: d.prevClose,
       open: d.open,
       high: d.high,
@@ -910,6 +921,25 @@ function taipeiNowParts(): { today: string; minutes: number; dow: number } {
     minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
     dow: d.getUTCDay(),
   };
+}
+
+// Shared freshness gate for every prediction lock: when the stored
+// index history ends more than 14 days before Taipei today, the
+// data feed is presumed stalled and locking is refused (the caller
+// retries after the next refresh). Returns the refusal message, or
+// null when the history is fresh enough.
+function historyFreshnessError(
+  lastDate: string,
+  todayTaipei: string,
+): string | null {
+  const ageDays =
+    (Date.parse(`${todayTaipei}T00:00:00Z`) -
+      Date.parse(`${lastDate}T00:00:00Z`)) /
+    86400000;
+  if (ageDays > 14) {
+    return `大盤歷史最新只到 ${lastDate}，距今 ${Math.round(ageDays)} 天，疑似資料過舊，本次未鎖定（待更新）。`;
+  }
+  return null;
 }
 
 type StoredIndexQuote = {
@@ -1346,6 +1376,35 @@ async function executeBuy(
 ): Promise<ExecResult> {
   const db = ctx.db<typeof schema>();
   const state = await ensurePortfolioState(ctx);
+  // Anti-replay: a trade is a fact keyed by (date, symbol, side,
+  // mantra, era) — re-running the same recorded operation (e.g. a
+  // re-recorded day's ops) returns the stored trade instead of
+  // executing twice. The unique index on that key plus
+  // onConflictDoNothing on the insert below back this pre-check
+  // against races; if a race is ever lost anyway,
+  // repairMantraLedgerIfTorn rebuilds cash / positions from the
+  // trade rows on the next read.
+  const priorBuys = await db
+    .select()
+    .from(schema.portfolioTrades)
+    .where(
+      and(
+        eq(schema.portfolioTrades.date, args.date),
+        eq(schema.portfolioTrades.symbol, args.symbol),
+        eq(schema.portfolioTrades.side, "buy"),
+        eq(schema.portfolioTrades.mantra, args.mantra),
+        eq(schema.portfolioTrades.era, state.era),
+      ),
+    )
+    .limit(1);
+  const priorBuy = priorBuys[0];
+  if (priorBuy) {
+    return {
+      ok: true,
+      message: `${args.date} 買入 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次扣款。`,
+      trade: toPortfolioTradeOut(priorBuy),
+    };
+  }
   if (MANTRA_PICK_SYMBOLS.has(args.symbol)) {
     const positionRows = await db
       .select()
@@ -1441,6 +1500,7 @@ async function executeBuy(
       realizedPnl: null,
       era: state.era ?? 1,
     })
+    .onConflictDoNothing()
     .returning();
   const row = inserted[0];
   return {
@@ -1463,6 +1523,30 @@ async function executeSell(
 ): Promise<ExecResult> {
   const db = ctx.db<typeof schema>();
   const state = await ensurePortfolioState(ctx);
+  // Anti-replay, mirroring executeBuy: the same recorded sell
+  // (date, symbol, side, mantra, era) returns its stored trade
+  // instead of selling twice.
+  const priorSells = await db
+    .select()
+    .from(schema.portfolioTrades)
+    .where(
+      and(
+        eq(schema.portfolioTrades.date, args.date),
+        eq(schema.portfolioTrades.symbol, args.symbol),
+        eq(schema.portfolioTrades.side, "sell"),
+        eq(schema.portfolioTrades.mantra, args.mantra),
+        eq(schema.portfolioTrades.era, state.era),
+      ),
+    )
+    .limit(1);
+  const priorSell = priorSells[0];
+  if (priorSell) {
+    return {
+      ok: true,
+      message: `${args.date} 賣出 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次入帳。`,
+      trade: toPortfolioTradeOut(priorSell),
+    };
+  }
   const existing = await db
     .select()
     .from(schema.positions)
@@ -1539,6 +1623,7 @@ async function executeSell(
       realizedPnl,
       era: state.era ?? 1,
     })
+    .onConflictDoNothing()
     .returning();
   const row = inserted[0];
   const lockNote =
@@ -1608,19 +1693,68 @@ type IndexDay = {
   valueYi: number | null;
 };
 
+// fetchIndexHistory result cache + in-flight dedupe (architecture
+// fix #3): the cache key covers the month count and the exact month
+// list, so a new month rolls the key over on its own. Only a
+// complete series is cached (>= 30 days for the 7-month pull,
+// >= 130 for the 14-month pull) — a truncated pull must not freeze
+// a short series in place for 10 minutes.
+let indexHistoryCache: {
+  key: string;
+  at: number;
+  days: IndexDay[];
+} | null = null;
+const indexHistoryInflight = new Map<string, Promise<IndexDay[]>>();
+
 async function fetchIndexHistory(monthCount = 7): Promise<IndexDay[]> {
   // FMTQIK returns one month per call; pull the last 7 months to
   // cover 100 base-rate days + 60 backtest days + buffers. 方法 6
   // (weekly expectation) passes 14 so its 120-session window still
   // leaves dozens of weekly backtest samples.
-  const now = new Date();
+  // Month list derived from the Taipei calendar (taipeiNowParts is
+  // the canonical "today" source), computed with pure string /
+  // integer arithmetic so the server's own timezone never shifts
+  // the month boundary.
+  const [tpYear = 2026, tpMonth = 1] = taipeiNowParts()
+    .today.slice(0, 7)
+    .split("-")
+    .map(Number);
   const months: string[] = [];
   for (let i = 0; i < monthCount; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    months.push(`${y}${m}01`);
+    const total = tpYear * 12 + (tpMonth - 1) - i;
+    const y = Math.floor(total / 12);
+    const m = (total % 12) + 1;
+    months.push(`${y}${String(m).padStart(2, "0")}01`);
   }
+  const cacheKey = `${monthCount}|${months.join(",")}`;
+  if (
+    indexHistoryCache &&
+    indexHistoryCache.key === cacheKey &&
+    Date.now() - indexHistoryCache.at < INTL_CACHE_MS
+  ) {
+    return indexHistoryCache.days;
+  }
+  const inflight = indexHistoryInflight.get(cacheKey);
+  if (inflight) return inflight;
+  const promise = (async () => {
+    try {
+      const days = await fetchIndexHistoryUncached(months);
+      const minDays = monthCount >= 14 ? 130 : 30;
+      if (days.length >= minDays) {
+        indexHistoryCache = { key: cacheKey, at: Date.now(), days };
+      }
+      return days;
+    } finally {
+      indexHistoryInflight.delete(cacheKey);
+    }
+  })();
+  indexHistoryInflight.set(cacheKey, promise);
+  return promise;
+}
+
+async function fetchIndexHistoryUncached(
+  months: string[],
+): Promise<IndexDay[]> {
   const byDate = new Map<string, IndexDay>();
   // Fetch the months in parallel: sequentially this took ~10s+ and
   // the Today page's prediction card sat on its loading state.
@@ -3419,14 +3553,14 @@ async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
 // TSLA / AMD / AVGO / TSM to the watchlist; BIIB / FTNT added
 // 2026-12-09). Thirteen US-listed names
 // shown as a quote-only block on the 觀察名單 page. Source: Yahoo
-// Finance chart API (daily bars, 3mo) — the same source as the
-// international indices above; prices in USD; session dates and
-// status judged in America/New_York (16:00 ET close), reusing the
-// intl machinery. These tickers are deliberately NOT part of
+// Finance chart API (daily bars, 1y, via the shared bar-store
+// fetchYearBars) — the same source as the international indices
+// above; prices in USD; session dates and status judged in
+// America/New_York (16:00 ET close), reusing the intl machinery. These tickers are deliberately NOT part of
 // WATCHLIST_STOCKS / ALL_STOCKS: they never enter the mantra ledger,
 // the four sim accounts, the focus picker, the factor screener or
 // any strategy scope, and nothing about them is stored — fetched
-// live and cached 10 minutes in memory, like fetchIntlIndices.
+// live through the shared bar-store (10-minute TTL there).
 // ---------------------------------------------------------------------------
 
 const US_WATCH_STOCKS: Array<{ symbol: string; name: string }> = [
@@ -3454,47 +3588,27 @@ type UsWatchStockData = {
   status: IntlSessionStatus;
 };
 
-let usWatchCache: { at: number; data: UsWatchStockData[] } | null = null;
-
 async function fetchUsWatchStocks(): Promise<UsWatchStockData[]> {
-  if (usWatchCache && Date.now() - usWatchCache.at < INTL_CACHE_MS) {
-    return usWatchCache.data;
-  }
+  // Reads the shared 1y bar-store (fetchYearBars) and takes the last
+  // two bars per ticker — the same close / changePct the old
+  // dedicated 3mo fetch computed. There is deliberately no result
+  // cache here any more: the bar-store is the single caching layer,
+  // so TTL semantics cannot disagree between two stacked caches.
   const fetched = await Promise.all(
     US_WATCH_STOCKS.map(async (s) => {
       try {
-        const payload = (await fetchJson(
-          `https://query1.finance.yahoo.com/v8/finance/chart/${s.symbol}?range=3mo&interval=1d`,
-          20000,
-        )) as {
-          chart?: {
-            result?: Array<{
-              timestamp?: number[];
-              indicators?: { quote?: Array<{ close?: Array<number | null> }> };
-            }>;
-          };
-        };
-        const result = payload.chart?.result?.[0];
-        const stamps = result?.timestamp ?? [];
-        const closes = result?.indicators?.quote?.[0]?.close ?? [];
-        const byDate = new Map<string, number>();
-        for (let i = 0; i < stamps.length; i++) {
-          const ts = stamps[i];
-          const close = closes[i];
-          if (ts == null || close == null || !Number.isFinite(close)) continue;
-          byDate.set(tzDateIso(ts, "America/New_York"), close);
-        }
-        const dates = [...byDate.keys()].sort();
-        if (dates.length < 2) return null;
-        const lastDate = dates[dates.length - 1] ?? "";
-        const prevDate = dates[dates.length - 2] ?? "";
-        const close = byDate.get(lastDate) ?? 0;
-        const prev = byDate.get(prevDate) ?? null;
+        const bars = await fetchYearBars(s.symbol, "America/New_York");
+        if (bars.length < 2) return null;
+        const lastBar = bars[bars.length - 1];
+        const prevBar = bars[bars.length - 2];
+        if (!lastBar || !prevBar) return null;
+        const close = lastBar.close;
+        const prev = prevBar.close;
         const last: IntlIndexDay = {
-          date: lastDate,
+          date: lastBar.date,
           close: Math.round(close * 100) / 100,
           changePct:
-            prev != null && prev > 0
+            prev > 0
               ? Math.round(((close - prev) / prev) * 10000) / 100
               : 0,
         };
@@ -3519,9 +3633,7 @@ async function fetchUsWatchStocks(): Promise<UsWatchStockData[]> {
       }
     }),
   );
-  const data = fetched.filter((d): d is UsWatchStockData => d != null);
-  if (data.length > 0) usWatchCache = { at: Date.now(), data };
-  return data;
+  return fetched.filter((d): d is UsWatchStockData => d != null);
 }
 
 type UsYearBar = {
@@ -3533,32 +3645,66 @@ type UsYearBar = {
   volume: number | null;
 };
 
-/** Yahoo daily OHLCV bars for one US ticker over the past year,
- *  parsed exactly like fetchUsWatchStocks parses its 3mo series
- *  (America/New_York session dates). The chart payload always
- *  carried open/high/low/volume alongside close; rows with any
- *  missing OHLC leg are skipped (a partial bar cannot feed the
- *  KD / Bollinger inputs honestly). */
-async function fetchUsYearBars(symbol: string): Promise<UsYearBar[]> {
-  const payload = (await fetchJson(
-    `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?range=1y&interval=1d`,
-    20000,
-  )) as {
-    chart?: {
-      result?: Array<{
-        timestamp?: number[];
-        indicators?: {
-          quote?: Array<{
-            open?: Array<number | null>;
-            high?: Array<number | null>;
-            low?: Array<number | null>;
-            close?: Array<number | null>;
-            volume?: Array<number | null>;
-          }>;
-        };
-      }>;
-    };
+// ---------------------------------------------------------------------------
+// Single bar-store for Yahoo 1-year daily bars (architecture fix
+// #3, 2026-12-10). Before this, the same 1y series was fetched
+// 3–4 times for the 13 US tickers (watch quotes, signal lights,
+// weekly expectations, boards bundle) and 2–3 times for the 32
+// Taiwan tickers, each fetcher carrying its own copy of the parse
+// loop and its own (or no) cache. Now every 1y consumer reads
+// through fetchYearBars: one cache + in-flight layer keyed by the
+// raw Yahoo ticker + range ("NVDA|1y", "2330.TW|1y" — US and TW
+// tickers never collide, so one Map serves both), TTL
+// INTL_CACHE_MS like the other market-data caches. A failed fetch
+// propagates to the caller (US callers rely on the throw) and is
+// never cached; an all-empty result is not cached either, so a
+// transient empty reply retries on the next call. The other Yahoo
+// chart uses in this file (international indices close-only, the
+// 3mo quote series, dividend events, monthly bars, 6mo closes)
+// have different payload shapes and deliberately do NOT go
+// through yahooChart — what is shared is only the fetchJson call
+// for the 1y OHLCV shape below.
+// ---------------------------------------------------------------------------
+
+type YahooChartPayload = {
+  chart?: {
+    result?: Array<{
+      timestamp?: number[];
+      indicators?: {
+        quote?: Array<{
+          open?: Array<number | null>;
+          high?: Array<number | null>;
+          low?: Array<number | null>;
+          close?: Array<number | null>;
+          volume?: Array<number | null>;
+        }>;
+      };
+    }>;
   };
+};
+
+/** Raw Yahoo chart payload for one ticker — fetchJson and nothing
+ *  else; parsing is parseYahooChartBars' job. */
+async function yahooChart(
+  yahooTicker: string,
+  range: string,
+): Promise<YahooChartPayload> {
+  return (await fetchJson(
+    `https://query1.finance.yahoo.com/v8/finance/chart/${yahooTicker}?range=${range}&interval=1d`,
+    20000,
+  )) as YahooChartPayload;
+}
+
+/** Parse a Yahoo chart payload into daily OHLCV bars dated in the
+ *  given session timezone — the loop fetchUsYearBars and
+ *  fetchTwYearBars each used to carry: rows with any missing OHLC
+ *  leg are skipped (a partial bar cannot feed the KD / Bollinger
+ *  inputs honestly), volume may be null, dates dedupe through a
+ *  Map and come out sorted. */
+function parseYahooChartBars(
+  payload: YahooChartPayload,
+  tz: "America/New_York" | "Asia/Taipei",
+): UsYearBar[] {
   const result = payload.chart?.result?.[0];
   const stamps = result?.timestamp ?? [];
   const quote = result?.indicators?.quote?.[0];
@@ -3584,7 +3730,7 @@ async function fetchUsYearBars(symbol: string): Promise<UsYearBar[]> {
       continue;
     }
     const volume = volumes[i];
-    const date = tzDateIso(ts, "America/New_York");
+    const date = tzDateIso(ts, tz);
     byDate.set(date, {
       date,
       open,
@@ -3595,6 +3741,46 @@ async function fetchUsYearBars(symbol: string): Promise<UsYearBar[]> {
     });
   }
   return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+const yearBarsCache = new Map<string, { at: number; bars: UsYearBar[] }>();
+const yearBarsInflight = new Map<string, Promise<UsYearBar[]>>();
+
+/** The one fetch path for Yahoo 1-year daily bars, shared by the
+ *  US and Taiwan consumers. `yahooTicker` is the raw Yahoo symbol
+ *  ("NVDA", "%5EGSPC", "2330.TW"); `tz` is that market's session
+ *  timezone. */
+async function fetchYearBars(
+  yahooTicker: string,
+  tz: "America/New_York" | "Asia/Taipei",
+): Promise<UsYearBar[]> {
+  const key = `${yahooTicker}|1y`;
+  const cached = yearBarsCache.get(key);
+  if (cached && Date.now() - cached.at < INTL_CACHE_MS) return cached.bars;
+  const inflight = yearBarsInflight.get(key);
+  if (inflight) return inflight;
+  const promise = (async () => {
+    try {
+      const payload = await yahooChart(yahooTicker, "1y");
+      const bars = parseYahooChartBars(payload, tz);
+      if (bars.length > 0) {
+        yearBarsCache.set(key, { at: Date.now(), bars });
+      }
+      return bars;
+    } finally {
+      yearBarsInflight.delete(key);
+    }
+  })();
+  yearBarsInflight.set(key, promise);
+  return promise;
+}
+
+/** Yahoo daily OHLCV bars for one US ticker over the past year
+ *  (America/New_York session dates) — a thin shell over the shared
+ *  bar-store; kept under this name so every existing caller is
+ *  untouched. */
+async function fetchUsYearBars(symbol: string): Promise<UsYearBar[]> {
+  return fetchYearBars(symbol, "America/New_York");
 }
 
 const usWatchStockOut = z.object({
@@ -3787,22 +3973,10 @@ async function storeSignalLightIfMissing(
 ): Promise<boolean> {
   if (!result.date || result.light === "insufficient") return false;
   const db = ctx.db<typeof schema>();
-  const existing = await db
-    .select({ id: schema.signalLights.id })
-    .from(schema.signalLights)
-    .where(
-      and(
-        eq(schema.signalLights.date, result.date),
-        eq(schema.signalLights.market, market),
-        eq(schema.signalLights.symbol, symbol),
-      ),
-    )
-    .limit(1);
-  if (existing.length > 0) return false;
-  // Upsert guard: signal_lights carries a unique index on
-  // (date, market, symbol) (migration 0027), so a concurrent writer
-  // racing past the check above still inserts nothing. Returning
-  // tells the caller whether this call actually stored the row.
+  // The (date, market, symbol) unique index is the guard: insert
+  // with onConflictDoNothing and let the RETURNING set say whether
+  // this call actually wrote the row — no pre-select, no swallowed
+  // constraint error.
   const inserted = await db
     .insert(schema.signalLights)
     .values({
@@ -3901,52 +4075,34 @@ const stockWeeklyOut = z.object({
 
 const US_SPX_KEY = "^GSPC";
 
-let usBarsBundleCache: { at: number; map: Map<string, UsYearBar[]> } | null =
-  null;
-let usBarsBundleInflight: Promise<Map<string, UsYearBar[]>> | null = null;
-
 /** 1-year daily bars for the 13 US tickers plus the S&P 500
- *  benchmark (map key "^GSPC"), fetched in parallel and cached as
- *  one bundle — the US boards / sectors / factor views all read
- *  from it. A ticker whose fetch fails maps to an empty series and
- *  its rows honestly degrade （資料不足）, never invented numbers. */
+ *  benchmark (map key "^GSPC"), fetched in parallel — the US
+ *  boards / sectors / factor views all read from it. No
+ *  bundle-level cache here (architecture fix #3): the per-symbol
+ *  bar-store underneath fetchUsYearBars is the single caching
+ *  layer — this map is just the parallel fan-out. A ticker whose
+ *  fetch fails maps to an empty series and its rows honestly
+ *  degrade （資料不足）, never invented numbers. */
 async function fetchUsBarsBundle(): Promise<Map<string, UsYearBar[]>> {
-  if (
-    usBarsBundleCache &&
-    Date.now() - usBarsBundleCache.at < INTL_CACHE_MS
-  ) {
-    return usBarsBundleCache.map;
-  }
-  if (usBarsBundleInflight) return usBarsBundleInflight;
-  usBarsBundleInflight = (async () => {
+  const map = new Map<string, UsYearBar[]>();
+  const jobs: Array<Promise<void>> = US_WATCH_STOCKS.map(async (s) => {
     try {
-      const map = new Map<string, UsYearBar[]>();
-      const jobs: Array<Promise<void>> = US_WATCH_STOCKS.map(async (s) => {
-        try {
-          map.set(s.symbol, await fetchUsYearBars(s.symbol));
-        } catch {
-          map.set(s.symbol, []);
-        }
-      });
-      jobs.push(
-        (async () => {
-          try {
-            map.set(US_SPX_KEY, await fetchUsYearBars("%5EGSPC"));
-          } catch {
-            map.set(US_SPX_KEY, []);
-          }
-        })(),
-      );
-      await Promise.all(jobs);
-      if ([...map.values()].some((bars) => bars.length > 0)) {
-        usBarsBundleCache = { at: Date.now(), map };
-      }
-      return map;
-    } finally {
-      usBarsBundleInflight = null;
+      map.set(s.symbol, await fetchUsYearBars(s.symbol));
+    } catch {
+      map.set(s.symbol, []);
     }
-  })();
-  return usBarsBundleInflight;
+  });
+  jobs.push(
+    (async () => {
+      try {
+        map.set(US_SPX_KEY, await fetchUsYearBars("%5EGSPC"));
+      } catch {
+        map.set(US_SPX_KEY, []);
+      }
+    })(),
+  );
+  await Promise.all(jobs);
+  return map;
 }
 
 /** 方法6・週期望值 windows for one US ticker from bars already in
@@ -4446,16 +4602,10 @@ const usSectorsResponse = z.object({
 
 type UsSectorsOut = z.infer<typeof usSectorsResponse>;
 
-let usSectorEtfCache: { at: number; map: Map<string, UsYearBar[]> } | null =
-  null;
-
 async function fetchUsSectorEtfBars(): Promise<Map<string, UsYearBar[]>> {
-  if (
-    usSectorEtfCache &&
-    Date.now() - usSectorEtfCache.at < INTL_CACHE_MS
-  ) {
-    return usSectorEtfCache.map;
-  }
+  // No bundle-level cache here either (architecture fix #3): the
+  // per-symbol bar-store underneath fetchUsYearBars is the single
+  // caching layer — this map is just the parallel fan-out.
   const map = new Map<string, UsYearBar[]>();
   await Promise.all(
     US_SECTOR_DEFS.map(async (def) => {
@@ -4466,9 +4616,6 @@ async function fetchUsSectorEtfBars(): Promise<Map<string, UsYearBar[]>> {
       }
     }),
   );
-  if ([...map.values()].some((bars) => bars.length > 0)) {
-    usSectorEtfCache = { at: Date.now(), map };
-  }
   return map;
 }
 
@@ -4862,74 +5009,41 @@ const TW_SIGNAL_MARKET = "TW";
 const TW_SIGNAL_STOCKS: Array<{ symbol: string; name: string }> =
   WATCHLIST_STOCKS.map((s) => ({ symbol: s.symbol, name: s.name }));
 
+/** symbol → the Yahoo suffix (.TW / .TWO) that resolved for it,
+ *  remembered for the life of the process. Before this cache the
+ *  three TPEx bond ETFs paid a wasted .TW probe on every single
+ *  fetch; now the probe happens once and every Taiwan Yahoo
+ *  consumer (fetchTwYearBars, yahooDailyCloses) shares the verdict. */
+const TW_SUFFIX_CACHE = new Map<string, ".TW" | ".TWO">();
+
+/** Suffix probe order for one Taiwan symbol: the remembered suffix
+ *  first when known; otherwise OTC_SYMBOLS only decides which
+ *  suffix is TRIED first (TPEx names .TWO, TWSE names .TW) — it
+ *  never decides the result, the first suffix that returns a
+ *  series wins. */
+function twSuffixOrder(symbol: string): Array<".TW" | ".TWO"> {
+  const known = TW_SUFFIX_CACHE.get(symbol);
+  if (known) return [known, known === ".TW" ? ".TWO" : ".TW"];
+  return OTC_SYMBOLS.has(symbol) ? [".TWO", ".TW"] : [".TW", ".TWO"];
+}
+
 /** Yahoo daily OHLCV bars for one Taiwan ticker over the past
- *  year: TWSE symbols under .TW, TPEx symbols (the bond ETFs)
- *  under .TWO — the first suffix that returns a series wins, the
- *  same rule as yahooDailyCloses. Session dates are Asia/Taipei;
- *  rows with any missing OHLC leg are skipped, exactly like
- *  fetchUsYearBars. */
+ *  year, through the shared bar-store: TWSE symbols under .TW,
+ *  TPEx symbols (the bond ETFs) under .TWO — the first suffix
+ *  that returns a series wins and is remembered in
+ *  TW_SUFFIX_CACHE. Session dates are Asia/Taipei. Failure
+ *  semantics unchanged: both suffixes empty/failed yields []. */
 async function fetchTwYearBars(symbol: string): Promise<UsYearBar[]> {
-  for (const suffix of [".TW", ".TWO"]) {
+  for (const suffix of twSuffixOrder(symbol)) {
     try {
-      const payload = (await fetchJson(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}${suffix}?range=1y&interval=1d`,
-        20000,
-      )) as {
-        chart?: {
-          result?: Array<{
-            timestamp?: number[];
-            indicators?: {
-              quote?: Array<{
-                open?: Array<number | null>;
-                high?: Array<number | null>;
-                low?: Array<number | null>;
-                close?: Array<number | null>;
-                volume?: Array<number | null>;
-              }>;
-            };
-          }>;
-        };
-      };
-      const result = payload.chart?.result?.[0];
-      if (!result) continue;
-      const stamps = result.timestamp ?? [];
-      const quote = result.indicators?.quote?.[0];
-      const opens = quote?.open ?? [];
-      const highs = quote?.high ?? [];
-      const lows = quote?.low ?? [];
-      const closes = quote?.close ?? [];
-      const volumes = quote?.volume ?? [];
-      const byDate = new Map<string, UsYearBar>();
-      for (let i = 0; i < stamps.length; i++) {
-        const ts = stamps[i];
-        const open = opens[i];
-        const high = highs[i];
-        const low = lows[i];
-        const close = closes[i];
-        if (
-          ts == null ||
-          open == null || !Number.isFinite(open) ||
-          high == null || !Number.isFinite(high) ||
-          low == null || !Number.isFinite(low) ||
-          close == null || !Number.isFinite(close)
-        ) {
-          continue;
-        }
-        const volume = volumes[i];
-        const date = tzDateIso(ts, "Asia/Taipei");
-        byDate.set(date, {
-          date,
-          open,
-          high,
-          low,
-          close,
-          volume: volume != null && Number.isFinite(volume) ? volume : null,
-        });
-      }
-      const bars = [...byDate.values()].sort((a, b) =>
-        a.date.localeCompare(b.date),
+      const bars = await fetchYearBars(
+        `${symbol}${suffix}`,
+        "Asia/Taipei",
       );
-      if (bars.length > 0) return bars;
+      if (bars.length > 0) {
+        TW_SUFFIX_CACHE.set(symbol, suffix);
+        return bars;
+      }
     } catch {
       // try the next suffix
     }
@@ -5944,6 +6058,7 @@ const PREVIEW_CACHE_MS = 30 * 60 * 1000;
 
 async function computePredictionPreview(
   gp?: MethodParams,
+  historyArg?: IndexDay[],
 ): Promise<PredictionPreview> {
   const sub: TechSubParams = {
     baseWindow: gp?.baseWindow ?? TECH_SUB_DEFAULTS.baseWindow,
@@ -5955,7 +6070,13 @@ async function computePredictionPreview(
   const upT = gp?.upThreshold ?? 55;
   const downT = gp?.downThreshold ?? 45;
   const cacheKey = gp ? paramsFingerprint(gp) : "default";
-  const history = await fetchIndexHistory();
+  // historyArg lets the lock path share the one history it already
+  // fetched (one FMTQIK pull per lock run, not two); the asOf
+  // checked against previewCache below is still derived from the
+  // history actually used. Without it, fetchIndexHistory's own
+  // cache is the asOf source — the cache check effectively runs
+  // before any network fetch.
+  const history = historyArg ?? (await fetchIndexHistory());
   const cachedFor = history[history.length - 1]?.date ?? null;
   if (
     previewCache &&
@@ -7858,6 +7979,7 @@ async function computeMethodTrials(
   arimaP?: MethodParams,
   hhtP?: MethodParams,
   bbandsP?: MethodParams,
+  historyArg?: IndexDay[],
 ): Promise<MethodTrials> {
   const techUp = techP?.upThreshold ?? 55;
   const techDown = techP?.downThreshold ?? 45;
@@ -7880,7 +8002,12 @@ async function computeMethodTrials(
   const bbUp = bbandsP?.upThreshold ?? 55;
   const bbDown = bbandsP?.downThreshold ?? 45;
   const cacheKey = `${techP ? paramsFingerprint(techP) : "default"}|${arimaP ? paramsFingerprint(arimaP) : "default"}|${hhtP ? paramsFingerprint(hhtP) : "default"}|${bbandsP ? paramsFingerprint(bbandsP) : "default"}`;
-  const history = await fetchIndexHistory();
+  // Optional caller-supplied history (the method lock shares its
+  // one pull). The returned asOf is computed HERE from the history
+  // actually used — the lock handler's trialsFresh cross-check
+  // compares it against its own last date and stays an independent
+  // gate, never a tautology.
+  const history = historyArg ?? (await fetchIndexHistory());
   const asOf = history[history.length - 1]?.date ?? null;
   if (
     methodCache &&
@@ -8162,18 +8289,28 @@ async function savePredictionSnapshot(
     probability?: number | null;
     direction?: string;
     payload: Record<string, unknown>;
+    // Mantra only: the account generation the snapshot belongs to.
+    // Every other method leaves it null.
+    era?: number | null;
   },
 ): Promise<void> {
   const db = ctx.db<typeof schema>();
   const now = new Date();
+  const era = snap.method === "mantra" ? (snap.era ?? null) : null;
+  // window_days is part of the (method, target_date, kind,
+  // window_days) unique index (migration 0030); SQLite treats NULLs
+  // as distinct in a unique index, so "no window" is stored as the
+  // -1 sentinel (the migration rewrote the historical NULLs the
+  // same way) and the read actions map -1 back to null.
   const values = {
     method: snap.method,
     targetDate: snap.targetDate,
     kind: snap.kind,
-    windowDays: snap.windowDays ?? null,
+    windowDays: snap.windowDays ?? -1,
     asOf: snap.asOf,
     probability: snap.probability ?? null,
     direction: snap.direction ?? "",
+    era,
     payload: JSON.stringify({ version: 1, ...snap.payload }),
     updatedAt: now,
   };
@@ -8185,20 +8322,33 @@ async function savePredictionSnapshot(
         eq(schema.predictionSnapshots.method, snap.method),
         eq(schema.predictionSnapshots.targetDate, snap.targetDate),
         eq(schema.predictionSnapshots.kind, snap.kind),
-        snap.windowDays == null
-          ? isNull(schema.predictionSnapshots.windowDays)
-          : eq(schema.predictionSnapshots.windowDays, snap.windowDays),
+        eq(schema.predictionSnapshots.windowDays, values.windowDays),
+        // Mantra snapshots dedupe per era as well, so an era-1 lock
+        // and an era-2 lock for the same date never overwrite each
+        // other.
+        snap.method === "mantra"
+          ? era == null
+            ? isNull(schema.predictionSnapshots.era)
+            : eq(schema.predictionSnapshots.era, era)
+          : undefined,
       ),
     )
     .limit(1);
   const existing = sameKey[0];
   if (existing) {
+    // Re-lock replaces the snapshot (full-column update by id).
     await db
       .update(schema.predictionSnapshots)
       .set(values)
       .where(eq(schema.predictionSnapshots.id, existing.id));
   } else {
-    await db.insert(schema.predictionSnapshots).values(values);
+    // onConflictDoNothing is the race backstop: if a row for the
+    // unique key appeared since the select (for mantra, one owned
+    // by another era), it is left untouched rather than overwritten.
+    await db
+      .insert(schema.predictionSnapshots)
+      .values(values)
+      .onConflictDoNothing();
   }
 }
 
@@ -9790,6 +9940,9 @@ type HistSession = {
   taiexClose: number;
 };
 
+// ISO date round-trip helper ONLY (Date <-> YYYY-MM-DD in the
+// runtime's local zone). Never use it to compute "today": the
+// canonical Taipei today / now is taipeiNowParts().
 function toIsoLocal(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
@@ -11231,7 +11384,7 @@ async function loadFocusDetail(
   const quote = quotes.get(symbol) ?? null;
   const marketSnap = await loadMarket(ctx);
   const latestIso =
-    marketSnap?.tradeDate || quote?.tradeDate || toIsoLocal(new Date());
+    marketSnap?.tradeDate || quote?.tradeDate || taipeiNowParts().today;
 
   const targetRows = await db
     .select()
@@ -12560,7 +12713,7 @@ async function computeFactorBundle(ctx: Ctx): Promise<FactorBundle> {
   for (const q of quotes.values()) {
     if (q.tradeDate && q.tradeDate > latestIso) latestIso = q.tradeDate;
   }
-  if (!latestIso) latestIso = toIsoLocal(new Date());
+  if (!latestIso) latestIso = taipeiNowParts().today;
 
   if (
     factorCache &&
@@ -14518,7 +14671,7 @@ async function prewarmOtcGridBars(ctx: Ctx, symbols: string[]): Promise<void> {
   if (wanted.length === 0) return;
   try {
     const marketSnap = await loadMarket(ctx);
-    const latestIso = marketSnap?.tradeDate || toIsoLocal(new Date());
+    const latestIso = marketSnap?.tradeDate || taipeiNowParts().today;
     const keyOf = (s: string): string => `${s}:${latestIso.slice(0, 7)}`;
     const missing = wanted.filter((s) => {
       const hit = otcStrategyBarsCache.get(keyOf(s));
@@ -14878,7 +15031,7 @@ async function loadStrategyBars(
   const quotes = await latestQuoteBySymbol(ctx);
   const quote = quotes.get(symbol) ?? null;
   const latestIso =
-    marketSnap?.tradeDate || quote?.tradeDate || toIsoLocal(new Date());
+    marketSnap?.tradeDate || quote?.tradeDate || taipeiNowParts().today;
   if (OTC_SYMBOLS.has(symbol)) {
     const bars = await fetchOtcStrategyBars(symbol, latestIso);
     return finish({
@@ -15032,7 +15185,7 @@ async function fetchYahooMonthlyByTicker(
   const stamps = result?.timestamp ?? [];
   const closes = result?.indicators?.quote?.[0]?.close ?? [];
   const adjs = result?.indicators?.adjclose?.[0]?.adjclose ?? [];
-  const nowYm = toIsoLocal(new Date()).slice(0, 7);
+  const nowYm = taipeiNowParts().today.slice(0, 7);
   const byYm = new Map<string, number>();
   for (let i = 0; i < stamps.length; i++) {
     const ts = stamps[i];
@@ -15064,7 +15217,7 @@ async function fetchIndexMonthlyCloses(ctx: Ctx): Promise<MonthClose[]> {
   const days = await fetchIndexOhlcWindow(
     ctx,
     "1999-01-01",
-    toIsoLocal(new Date()),
+    taipeiNowParts().today,
   );
   // Days ascend, so the last write per year-month is the month-end close.
   const twse = new Map<string, number>();
@@ -15080,7 +15233,7 @@ async function fetchIndexMonthlyCloses(ctx: Ctx): Promise<MonthClose[]> {
   const yahoo = await fetchYahooMonthlyByTicker("^TWII", "^TWII").catch(
     () => ({ months: [] as MonthClose[], repairNotes: [] as string[] }),
   );
-  const nowYm = toIsoLocal(new Date()).slice(0, 7);
+  const nowYm = taipeiNowParts().today.slice(0, 7);
   const merged = new Map<string, number>();
   for (const m of yahoo.months) {
     if (m.ym >= "1999-01" && m.ym < nowYm) merged.set(m.ym, m.close);
@@ -17940,32 +18093,41 @@ async function upsertSimSnapshot(
   cash: number,
   positionsValue: number,
   totalAssets: number,
+  era: number,
+  stale = false,
+  staleSymbols: string[] = [],
 ): Promise<void> {
   const db = ctx.db<typeof schema>();
-  const existing = await db
-    .select()
-    .from(schema.simSnapshots)
-    .where(
-      and(
-        eq(schema.simSnapshots.accountKey, accountKey),
-        eq(schema.simSnapshots.date, date),
-      ),
-    )
-    .limit(1);
-  if (existing[0]) {
-    await db
-      .update(schema.simSnapshots)
-      .set({ cash, positionsValue, totalAssets })
-      .where(eq(schema.simSnapshots.id, existing[0].id));
-  } else {
-    await db.insert(schema.simSnapshots).values({
+  // One row per (account, era, date) — the (account_key, era, date)
+  // unique index (migration 0029) backs this upsert: a later
+  // checkpoint the same day replaces the earlier checkpoint's
+  // values for that day.
+  await db
+    .insert(schema.simSnapshots)
+    .values({
       accountKey,
+      era,
       date,
       cash,
       positionsValue,
       totalAssets,
+      stale: stale ? 1 : 0,
+      staleSymbols: JSON.stringify(staleSymbols),
+    })
+    .onConflictDoUpdate({
+      target: [
+        schema.simSnapshots.accountKey,
+        schema.simSnapshots.era,
+        schema.simSnapshots.date,
+      ],
+      set: {
+        cash,
+        positionsValue,
+        totalAssets,
+        stale: stale ? 1 : 0,
+        staleSymbols: JSON.stringify(staleSymbols),
+      },
     });
-  }
 }
 
 function maxDrawdownPctOf(totals: number[]): number | null {
@@ -18041,6 +18203,288 @@ function simArchiveKey(id: number): string {
   return `archive:${id}`;
 }
 
+/** Replay one era's trades into its end positions (shares and the
+ *  running weighted average cost), using the exact arithmetic the
+ *  trade executors use: a buy folds its total cash cost (amount,
+ *  plus commission for the sim accounts) into the average, rounded
+ *  to 4 decimals at each step; a sell only removes shares. `cost`
+ *  is the buy's total cash cost (mantra: amount; sim: amount +
+ *  commission). Used to rebuild an archive's final positions when
+ *  the live positions table was lost mid-restart, and to verify
+ *  the mantra ledger against its trade history. */
+function replayPositionsFromTrades(
+  trades: Array<{
+    symbol: string;
+    name: string;
+    side: "buy" | "sell";
+    shares: number;
+    cost: number;
+  }>,
+): Array<{ symbol: string; name: string; shares: number; avgCost: number }> {
+  const map = new Map<
+    string,
+    { symbol: string; name: string; shares: number; avgCost: number }
+  >();
+  for (const t of trades) {
+    const cur = map.get(t.symbol);
+    if (t.side === "buy") {
+      if (cur) {
+        const totalShares = cur.shares + t.shares;
+        cur.avgCost =
+          Math.round(((cur.avgCost * cur.shares + t.cost) / totalShares) * 10000) /
+          10000;
+        cur.shares = totalShares;
+      } else {
+        map.set(t.symbol, {
+          symbol: t.symbol,
+          name: t.name,
+          shares: t.shares,
+          avgCost: Math.round((t.cost / t.shares) * 10000) / 10000,
+        });
+      }
+    } else if (cur) {
+      cur.shares -= t.shares;
+      if (cur.shares <= 0) map.delete(t.symbol);
+    }
+  }
+  return [...map.values()].filter((p) => p.shares > 0);
+}
+
+async function replayMantraPositions(
+  ctx: Ctx,
+  era: number,
+): Promise<Array<{ symbol: string; name: string; shares: number; avgCost: number }>> {
+  const db = ctx.db<typeof schema>();
+  const trades = await db
+    .select()
+    .from(schema.portfolioTrades)
+    .where(eq(schema.portfolioTrades.era, era))
+    .orderBy(asc(schema.portfolioTrades.id));
+  return replayPositionsFromTrades(
+    trades.map((t) => ({
+      symbol: t.symbol,
+      name: t.name,
+      side: t.side,
+      shares: t.shares,
+      cost: t.amount,
+    })),
+  );
+}
+
+/** Restart repair (the no-transaction fallback for the era
+ *  transitions): the restart steps run in the order archive insert
+ *  → opening snapshot → era flip → positions delete (the delete,
+ *  the only irreversible step, goes last), so a crash can leave
+ *  only benign or detectable half-states. On this codebase the
+ *  restarts themselves run inside db.transaction, so a torn state
+ *  cannot arise from the current code — this helper is the safety
+ *  net for rows left by an older step order, called from
+ *  loadPortfolio before anything reads the ledger. It repairs the
+ *  two detectable half-states:
+ *   1. The closed era's archive row exists and the positions are
+ *      already gone, but the era was never flipped: complete the
+ *      restart — flip the era, reset the cash, write the opening
+ *      snapshot. The archive row is the source of truth and is
+ *      never rewritten; the era is re-read before flipping, so
+ *      running the repair twice changes nothing the second time.
+ *   2. The era WAS flipped but the positions delete never ran
+ *      (the new step order's only torn state): the leftover rows
+ *      predate the era and the era has no trades of its own yet —
+ *      positions in this ledger only ever come from trades — so
+ *      delete them to complete the restart. */
+async function repairInterruptedMantraRestart(ctx: Ctx): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const state = await ensurePortfolioState(ctx);
+  const archiveRows = await db
+    .select()
+    .from(schema.mantraArchives)
+    .where(eq(schema.mantraArchives.era, state.era))
+    .limit(1);
+  if (archiveRows[0]) {
+    const posRows = await db.select().from(schema.positions);
+    if (posRows.some((p) => p.shares > 0)) return;
+    // Case 1: complete the restart. Re-read the era first — if it
+    // moved since, another path already repaired it.
+    const fresh = await ensurePortfolioState(ctx);
+    if (fresh.era !== state.era) return;
+    const today = taipeiNowParts().today;
+    await db
+      .update(schema.portfolioState)
+      .set({
+        cash: STARTING_CASH,
+        era: state.era + 1,
+        restartDate: today,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.portfolioState.id, 1));
+    await upsertSimSnapshot(
+      ctx,
+      "mantra",
+      today,
+      STARTING_CASH,
+      0,
+      STARTING_CASH,
+      state.era + 1,
+    );
+    return;
+  }
+  // Case 2: era flipped, positions delete never ran.
+  if (state.era >= 2 && state.restartDate) {
+    const prevRows = await db
+      .select()
+      .from(schema.mantraArchives)
+      .where(eq(schema.mantraArchives.era, state.era - 1))
+      .limit(1);
+    const prev = prevRows[0];
+    if (!prev || prev.endDate > state.restartDate) return;
+    const eraTrades = await db
+      .select({ id: schema.portfolioTrades.id })
+      .from(schema.portfolioTrades)
+      .where(eq(schema.portfolioTrades.era, state.era))
+      .limit(1);
+    if (eraTrades.length > 0) return;
+    const posRows = await db.select().from(schema.positions);
+    if (posRows.some((p) => p.shares > 0)) {
+      await db.delete(schema.positions);
+    }
+  }
+}
+
+/** Orphan-state repair for the mantra ledger: positions and cash
+ *  are a pure function of the era's trades (every executor writes
+ *  position → cash → trade, in that order), so a crash between the
+ *  cash update and the trade insert leaves the stored cash /
+ *  positions disagreeing with the trade history. Detected on the
+ *  loadPortfolio read path and repaired by replaying the era's
+ *  trades — the trade rows are the facts; cash and positions are
+ *  rebuilt to match them. In a healthy ledger the replay is
+ *  identical and nothing is written. */
+async function repairMantraLedgerIfTorn(ctx: Ctx): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const state = await ensurePortfolioState(ctx);
+  const trades = await db
+    .select()
+    .from(schema.portfolioTrades)
+    .where(eq(schema.portfolioTrades.era, state.era))
+    .orderBy(asc(schema.portfolioTrades.id));
+  const last = trades[trades.length - 1];
+  if (!last) return;
+  if (Math.abs(state.cash - last.cashAfter) > 0.005) {
+    await db
+      .update(schema.portfolioState)
+      .set({ cash: last.cashAfter, updatedAt: new Date() })
+      .where(eq(schema.portfolioState.id, 1));
+  }
+  const replayed = replayPositionsFromTrades(
+    trades.map((t) => ({
+      symbol: t.symbol,
+      name: t.name,
+      side: t.side,
+      shares: t.shares,
+      cost: t.amount,
+    })),
+  );
+  const posRows = await db.select().from(schema.positions);
+  const current = new Map(
+    posRows.filter((p) => p.shares > 0).map((p) => [p.symbol, p]),
+  );
+  let diverged = current.size !== replayed.length;
+  if (!diverged) {
+    for (const r of replayed) {
+      const c = current.get(r.symbol);
+      if (!c || c.shares !== r.shares || Math.abs(c.avgCost - r.avgCost) > 0.01) {
+        diverged = true;
+        break;
+      }
+    }
+  }
+  if (diverged) {
+    await db.delete(schema.positions);
+    const now = new Date();
+    for (const r of replayed) {
+      await db.insert(schema.positions).values({
+        symbol: r.symbol,
+        name: r.name,
+        shares: r.shares,
+        avgCost: r.avgCost,
+        updatedAt: now,
+      });
+    }
+  }
+}
+
+/** Sim-account counterpart of repairInterruptedMantraRestart: an
+ *  account whose CURRENT generation already has a
+ *  sim_account_archives row but whose generation was never flipped
+ *  (and whose live positions are already gone) gets its restart
+ *  completed — leftover live rows are renamed to the archive key,
+ *  generation flipped, cash reset to the account's starting cash,
+ *  opening snapshot written. The archive row is never rewritten
+ *  and the generation is re-read before flipping, so the repair is
+ *  idempotent. (On this codebase restarts run inside
+ *  db.transaction, so this state cannot arise from the current
+ *  code — the helper is the safety net for older step orders.) */
+async function repairInterruptedSimRestarts(ctx: Ctx): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const accounts = await db.select().from(schema.simAccounts);
+  const today = taipeiNowParts().today;
+  for (const acc of accounts) {
+    const archiveRows = await db
+      .select()
+      .from(schema.simAccountArchives)
+      .where(
+        and(
+          eq(schema.simAccountArchives.accountKey, acc.key),
+          eq(schema.simAccountArchives.generation, acc.generation),
+        ),
+      )
+      .limit(1);
+    if (!archiveRows[0]) continue;
+    const positions = await simAccountPositions(ctx, acc.key);
+    if (positions.some((p) => p.shares > 0)) continue;
+    const freshRows = await db
+      .select()
+      .from(schema.simAccounts)
+      .where(eq(schema.simAccounts.key, acc.key))
+      .limit(1);
+    const fresh = freshRows[0];
+    if (!fresh || fresh.generation !== acc.generation) continue;
+    const archivedKey = simArchiveKey(archiveRows[0].id);
+    await db
+      .update(schema.simTrades)
+      .set({ accountKey: archivedKey })
+      .where(eq(schema.simTrades.accountKey, acc.key));
+    await db
+      .update(schema.simPositions)
+      .set({ accountKey: archivedKey })
+      .where(eq(schema.simPositions.accountKey, acc.key));
+    await db
+      .update(schema.simSnapshots)
+      .set({ accountKey: archivedKey })
+      .where(eq(schema.simSnapshots.accountKey, acc.key));
+    await db
+      .update(schema.simAccounts)
+      .set({
+        cash: acc.startingCash,
+        openingValue: 0,
+        openingTotal: acc.startingCash,
+        startDate: today,
+        generation: acc.generation + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.simAccounts.id, acc.id));
+    await upsertSimSnapshot(
+      ctx,
+      acc.key,
+      today,
+      acc.startingCash,
+      0,
+      acc.startingCash,
+      acc.generation + 1,
+    );
+  }
+}
+
 async function restartSimAccount(ctx: Ctx, key: string, generation: number): Promise<boolean> {
   const db = ctx.db<typeof schema>();
   const quotes = await latestQuoteBySymbol(ctx);
@@ -18065,7 +18509,7 @@ async function restartSimAccount(ctx: Ctx, key: string, generation: number): Pro
       openingValue: 0, openingTotal: STARTING_CASH, cash: STARTING_CASH, updatedAt: new Date(),
     }).where(eq(schema.simAccounts.key, key)).run();
     tx.insert(schema.simSnapshots).values({
-      accountKey: key, date, cash: STARTING_CASH, positionsValue: 0, totalAssets: STARTING_CASH,
+      accountKey: key, era: generation + 1, date, cash: STARTING_CASH, positionsValue: 0, totalAssets: STARTING_CASH,
     }).run();
     return true;
   }, { behavior: "immediate" });
@@ -18076,6 +18520,16 @@ async function restartMantra(ctx: Ctx, generation: number): Promise<boolean> {
   const quotes = await latestQuoteBySymbol(ctx);
   const date = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
   const db = ctx.db<typeof schema>();
+  // Final positions come from the live table; when it is already
+  // empty (a torn earlier restart) they are rebuilt from the
+  // closing era's trade history so the archive is still complete.
+  const preState = await ensurePortfolioState(ctx);
+  let finalPositions = (await db.select().from(schema.positions))
+    .filter((row) => row.shares > 0)
+    .map(({ symbol, name, shares, avgCost }) => ({ symbol, name, shares, avgCost }));
+  if (finalPositions.length === 0) {
+    finalPositions = await replayMantraPositions(ctx, preState.era);
+  }
   return db.transaction((tx) => {
     const state = tx.select().from(schema.portfolioState).where(eq(schema.portfolioState.id, 1)).get();
     if (!state || state.era !== generation) return false;
@@ -18084,24 +18538,25 @@ async function restartMantra(ctx: Ctx, generation: number): Promise<boolean> {
     const snapshots = tx.select().from(schema.simSnapshots)
       .where(eq(schema.simSnapshots.accountKey, "mantra"))
       .orderBy(asc(schema.simSnapshots.date)).all();
-    const finalPositions = tx.select().from(schema.positions).all()
-      .filter((row) => row.shares > 0)
-      .map(({ symbol, name, shares, avgCost }) => ({ symbol, name, shares, avgCost }));
     const finalPositionsValue = round2(finalPositions.reduce(
       (sum, row) => sum + row.shares * (quotes.get(row.symbol)?.latest ?? row.avgCost), 0,
     ));
     const finalTotalAssets = round2(state.cash + finalPositionsValue);
-    const curve = snapshots.filter((row) => row.date >= startDate && row.date < date)
+    const curve = snapshots.filter((row) => row.era === state.era && row.date >= startDate && row.date < date)
       .map((row) => ({ date: row.date, total: row.totalAssets }));
     curve.push({ date, total: finalTotalAssets });
 
+    // Step order (archive insert → opening snapshot → era flip →
+    // positions delete LAST) mirrors the no-transaction fallback;
+    // the transaction itself is the atomicity guarantee, the order
+    // keeps any torn state detectable and repairable.
     tx.insert(schema.mantraArchives).values({
       era: state.era,
       startDate,
       endDate: date,
       startingCash: state.startingCash,
       openingTotal: state.era === 1
-        ? snapshots.find((row) => row.date === startDate)?.totalAssets ?? MANTRA_OPEN_TOTAL
+        ? snapshots.find((row) => row.era === state.era && row.date === startDate)?.totalAssets ?? MANTRA_OPEN_TOTAL
         : state.startingCash,
       finalCash: state.cash,
       finalPositionsValue,
@@ -18109,18 +18564,16 @@ async function restartMantra(ctx: Ctx, generation: number): Promise<boolean> {
       positionsJson: JSON.stringify(finalPositions),
       curveJson: JSON.stringify(curve),
       note: "使用者確認重新開局。舊口訣帳戶已封存，交易紀錄保留。",
-    }).run();
-    tx.delete(schema.positions).run();
+    }).onConflictDoNothing().run();
+    const opening = { cash: STARTING_CASH, positionsValue: 0, totalAssets: STARTING_CASH };
+    const openingExists = snapshots.some((row) => row.era === state.era + 1 && row.date === date);
+    if (!openingExists) {
+      tx.insert(schema.simSnapshots).values({ accountKey: "mantra", era: state.era + 1, date, ...opening }).run();
+    }
     tx.update(schema.portfolioState)
       .set({ cash: STARTING_CASH, startingCash: STARTING_CASH, era: state.era + 1, restartDate: date, updatedAt: new Date() })
       .where(eq(schema.portfolioState.id, 1)).run();
-    const opening = { cash: STARTING_CASH, positionsValue: 0, totalAssets: STARTING_CASH };
-    const existing = snapshots.find((row) => row.date === date);
-    if (existing) {
-      tx.update(schema.simSnapshots).set(opening).where(eq(schema.simSnapshots.id, existing.id)).run();
-    } else {
-      tx.insert(schema.simSnapshots).values({ accountKey: "mantra", date, ...opening }).run();
-    }
+    tx.delete(schema.positions).run();
     return true;
   }, { behavior: "immediate" });
 }
@@ -18149,6 +18602,7 @@ async function ensureSimSeed(
   if (!mantraSnaps.some((s) => s.date === "2026-11-26")) {
     await db.insert(schema.simSnapshots).values({
       accountKey: "mantra",
+      era: 1,
       date: "2026-11-26",
       cash: STARTING_CASH,
       positionsValue: MANTRA_OPEN_TOTAL - STARTING_CASH,
@@ -18161,6 +18615,7 @@ async function ensureSimSeed(
     if (base) {
       await db.insert(schema.simSnapshots).values({
         accountKey: "mantra",
+        era: 1,
         date: SIM_PRICE_DATE,
         cash: base.cash,
         positionsValue: base.positionsValue,
@@ -18197,7 +18652,7 @@ async function ensureSimSeed(
     // The original four open on SIM_OPEN_DATE; accounts added later
     // (dynamicStart) open on the day they are first seeded, never
     // backdated.
-    const openDate = tpl.dynamicStart ? toIsoLocal(now) : SIM_OPEN_DATE;
+    const openDate = tpl.dynamicStart ? taipeiNowParts().today : SIM_OPEN_DATE;
     await db.insert(schema.simAccounts).values({
       key: tpl.key,
       label: tpl.label,
@@ -18217,6 +18672,7 @@ async function ensureSimSeed(
       STARTING_CASH,
       0,
       STARTING_CASH,
+      1,
     );
     created.push(`${tpl.label}（現金 NT$1,000,000・持股 0）`);
   }
@@ -18273,6 +18729,7 @@ async function simBuy(
     .where(
       and(
         eq(schema.simTrades.accountKey, account.key),
+        eq(schema.simTrades.era, account.generation),
         eq(schema.simTrades.date, args.date),
         eq(schema.simTrades.checkpoint, args.checkpoint),
         eq(schema.simTrades.symbol, args.symbol),
@@ -18292,9 +18749,16 @@ async function simBuy(
   const cashAfter = round2(account.cash - totalCost);
   const name = NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
   const now = new Date();
-  const positions = await simAccountPositions(ctx, account.key);
-  const pos = positions.find((p) => p.symbol === args.symbol);
-  if (pos) {
+  // Position first, then cash, then the trade row (the in-memory
+  // account.cash sync below is what later trades in the same
+  // checkpoint read, so this order must not change). The position
+  // insert cannot be an onConflictDoUpdate — the weighted average
+  // is computed from the row it folds into — so the (account, era,
+  // symbol) unique index is the race backstop: on a conflict,
+  // re-read and fold into the row that appeared, once.
+  const foldIntoPosition = async (
+    pos: typeof schema.simPositions.$inferSelect,
+  ): Promise<void> => {
     const totalShares = pos.shares + shares;
     const avgCost =
       Math.round(
@@ -18304,38 +18768,61 @@ async function simBuy(
       .update(schema.simPositions)
       .set({ shares: totalShares, avgCost, name, updatedAt: now })
       .where(eq(schema.simPositions.id, pos.id));
+  };
+  const positions = await simAccountPositions(ctx, account.key);
+  const pos = positions.find((p) => p.symbol === args.symbol);
+  if (pos) {
+    await foldIntoPosition(pos);
   } else {
-    await db.insert(schema.simPositions).values({
-      accountKey: account.key,
-      symbol: args.symbol,
-      name,
-      shares,
-      avgCost: Math.round((totalCost / shares) * 10000) / 10000,
-      updatedAt: now,
-    });
+    try {
+      await db.insert(schema.simPositions).values({
+        accountKey: account.key,
+        era: account.generation,
+        symbol: args.symbol,
+        name,
+        shares,
+        avgCost: Math.round((totalCost / shares) * 10000) / 10000,
+        updatedAt: now,
+      });
+    } catch {
+      const fresh = await simAccountPositions(ctx, account.key);
+      const appeared = fresh.find((p) => p.symbol === args.symbol);
+      if (!appeared) throw new Error("simBuy: position insert failed");
+      await foldIntoPosition(appeared);
+    }
   }
   await db
     .update(schema.simAccounts)
     .set({ cash: cashAfter, updatedAt: now })
     .where(eq(schema.simAccounts.id, account.id));
   account.cash = cashAfter;
-  await db.insert(schema.simTrades).values({
-    accountKey: account.key,
-    date: args.date,
-    checkpoint: args.checkpoint,
-    symbol: args.symbol,
-    name,
-    side: "buy",
-    shares,
-    price: args.price,
-    amount,
-    commission,
-    tax: 0,
-    cashAfter,
-    realizedPnl: null,
-    signal: args.signal,
-    note: args.note ?? null,
-  });
+  // The trade row is a fact record — never overwritten. The unique
+  // key (account, era, date, checkpoint, symbol, side) plus
+  // onConflictDoNothing makes a concurrent duplicate a no-op; an
+  // empty RETURNING means this exact trade was already recorded.
+  const tradeInserted = await db
+    .insert(schema.simTrades)
+    .values({
+      accountKey: account.key,
+      era: account.generation,
+      date: args.date,
+      checkpoint: args.checkpoint,
+      symbol: args.symbol,
+      name,
+      side: "buy",
+      shares,
+      price: args.price,
+      amount,
+      commission,
+      tax: 0,
+      cashAfter,
+      realizedPnl: null,
+      signal: args.signal,
+      note: args.note ?? null,
+    })
+    .onConflictDoNothing()
+    .returning({ id: schema.simTrades.id });
+  if (tradeInserted.length === 0) return null;
   return `${account.label}：買進 ${args.symbol} ${name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}（${args.signal}）`;
 }
 
@@ -18363,6 +18850,7 @@ async function simSell(
     .where(
       and(
         eq(schema.simTrades.accountKey, account.key),
+        eq(schema.simTrades.era, account.generation),
         eq(schema.simTrades.date, args.date),
         eq(schema.simTrades.checkpoint, args.checkpoint),
         eq(schema.simTrades.symbol, args.symbol),
@@ -18413,23 +18901,32 @@ async function simSell(
     .set({ cash: cashAfter, updatedAt: now })
     .where(eq(schema.simAccounts.id, account.id));
   account.cash = cashAfter;
-  await db.insert(schema.simTrades).values({
-    accountKey: account.key,
-    date: args.date,
-    checkpoint: args.checkpoint,
-    symbol: args.symbol,
-    name: pos.name,
-    side: "sell",
-    shares,
-    price: args.price,
-    amount,
-    commission,
-    tax,
-    cashAfter,
-    realizedPnl,
-    signal: args.signal,
-    note: args.note ?? null,
-  });
+  // Fact record, never overwritten: onConflictDoNothing on the
+  // (account, era, date, checkpoint, symbol, side) unique key; an
+  // empty RETURNING means this exact trade was already recorded.
+  const tradeInserted = await db
+    .insert(schema.simTrades)
+    .values({
+      accountKey: account.key,
+      era: account.generation,
+      date: args.date,
+      checkpoint: args.checkpoint,
+      symbol: args.symbol,
+      name: pos.name,
+      side: "sell",
+      shares,
+      price: args.price,
+      amount,
+      commission,
+      tax,
+      cashAfter,
+      realizedPnl,
+      signal: args.signal,
+      note: args.note ?? null,
+    })
+    .onConflictDoNothing()
+    .returning({ id: schema.simTrades.id });
+  if (tradeInserted.length === 0) return null;
   return `${account.label}：賣出 ${args.symbol} ${pos.name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}（${args.signal}）`;
 }
 
@@ -18447,10 +18944,14 @@ async function yahooDailyCloses(
   const cached = yahooClosesCache.get(symbol);
   if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.rows;
   // Yahoo lists TWSE symbols as .TW and TPEx symbols as .TWO (the
-  // three bond ETFs are TPEx-listed); try both, and a symbol with no
-  // series simply yields no rows — it must never abort the run.
+  // three bond ETFs are TPEx-listed); probe in twSuffixOrder —
+  // the suffix verdict is shared with fetchTwYearBars through
+  // TW_SUFFIX_CACHE, so a symbol's suffix is only ever probed
+  // once per process — and a symbol with no series simply yields
+  // no rows: it must never abort the run. The range stays 6mo;
+  // only the suffix probing is shared, not the bar-store.
   let rows: Array<{ date: string; close: number }> = [];
-  for (const suffix of [".TW", ".TWO"]) {
+  for (const suffix of twSuffixOrder(symbol)) {
     try {
       const data = (await fetchJson(
         `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}${suffix}?range=6mo&interval=1d`,
@@ -18471,12 +18972,13 @@ async function yahooDailyCloses(
         const ts = stamps[i];
         const close = closes[i];
         if (ts == null || close == null || close <= 0) continue;
-        const d = new Date(ts * 1000);
-        const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-        parsed.push({ date: iso, close });
+        // Bar dates are Taipei session dates (same convention as
+        // fetchTwYearBars): never derive them in the runtime zone.
+        parsed.push({ date: tzDateIso(ts, "Asia/Taipei"), close });
       }
       if (parsed.length > 0) {
         rows = parsed;
+        TW_SUFFIX_CACHE.set(symbol, suffix);
         break;
       }
     } catch {
@@ -19716,14 +20218,26 @@ export const Actions = {
       if (args.mantraOutcomes) {
         await db
           .delete(schema.mantraStats)
-          .where(eq(schema.mantraStats.date, args.date));
+          .where(
+            and(
+              eq(schema.mantraStats.date, args.date),
+              eq(schema.mantraStats.era, era),
+            ),
+          );
         for (const o of args.mantraOutcomes) {
-          await db.insert(schema.mantraStats).values({
-            date: args.date,
-            era,
-            mantra: o.mantra,
-            outcome: o.outcome,
-          });
+          // The delete above already makes this a wholesale
+          // replace; onConflictDoNothing on the (era, date, mantra)
+          // unique index only guards a concurrent re-record of the
+          // same day from leaving duplicate stat rows.
+          await db
+            .insert(schema.mantraStats)
+            .values({
+              date: args.date,
+              era,
+              mantra: o.mantra,
+              outcome: o.outcome,
+            })
+            .onConflictDoNothing();
         }
       }
       // Lock-time input snapshot for the mantra track: the day's
@@ -19733,6 +20247,7 @@ export const Actions = {
         method: "mantra",
         targetDate: args.date,
         kind: "",
+        era,
         asOf: args.date,
         payload: {
           day: {
@@ -19769,7 +20284,12 @@ export const Actions = {
       if (row) {
         await db
           .delete(schema.mantraStats)
-          .where(eq(schema.mantraStats.date, row.date));
+          .where(
+            and(
+              eq(schema.mantraStats.date, row.date),
+              eq(schema.mantraStats.era, row.era),
+            ),
+          );
       }
       await db.delete(schema.days).where(eq(schema.days.id, args.dayId));
       ctx.invalidateQueries();
@@ -19809,28 +20329,22 @@ export const Actions = {
         note: args.note ?? null,
         updatedAt: now,
       };
-      const sameDay = await db
-        .select()
-        .from(schema.marketPredictions)
-        .where(eq(schema.marketPredictions.date, args.date));
-      const existing = sameDay.filter((r) => r.kind === args.kind);
-      const existingRow = existing[0];
-      let id: number;
-      if (existingRow) {
-        id = existingRow.id;
-        await db
-          .update(schema.marketPredictions)
-          .set(values)
-          .where(eq(schema.marketPredictions.id, id));
-      } else {
-        const inserted = await db
-          .insert(schema.marketPredictions)
-          .values({ date: args.date, ...values })
-          .returning({ id: schema.marketPredictions.id });
-        const row = inserted[0];
-        if (!row) throw new Error("recordPrediction: insert returned no rows");
-        id = row.id;
-      }
+      // One row per (date, kind): upsert on the unique index.
+      // recordPrediction's set INCLUDES the grading fields (it is
+      // the manual record path and may write a graded row) — unlike
+      // lockPrediction below, whose set resets them; the two paths
+      // deliberately do not share one upsert call.
+      const upserted = await db
+        .insert(schema.marketPredictions)
+        .values({ date: args.date, ...values })
+        .onConflictDoUpdate({
+          target: [schema.marketPredictions.date, schema.marketPredictions.kind],
+          set: values,
+        })
+        .returning({ id: schema.marketPredictions.id });
+      const row = upserted[0];
+      if (!row) throw new Error("recordPrediction: upsert returned no rows");
+      const id = row.id;
       ctx.invalidateQueries();
       return { ok: true as const, id };
     },
@@ -19889,7 +20403,7 @@ export const Actions = {
 
       // 2) Lock the model's current forecast for the next weekday.
       const allParams = await loadMethodParams(ctx);
-      const preview = await computePredictionPreview(allParams.gp);
+      const preview = await computePredictionPreview(allParams.gp, history);
       if (
         !preview.ok ||
         preview.probability == null ||
@@ -19904,10 +20418,30 @@ export const Actions = {
           locked: false,
         };
       }
+      const todayTaipei = taipeiNowParts().today;
+      // Freshness gates (aligned with the other locks): refuse when
+      // the stored history itself is stale, and when the preview was
+      // computed from anything but the latest close.
+      const staleHistory = historyFreshnessError(last.date, todayTaipei);
+      if (staleHistory) {
+        return {
+          ok: false,
+          message: staleHistory,
+          targetDate: "",
+          graded,
+          locked: false,
+        };
+      }
+      if (preview.asOf !== last.date) {
+        return {
+          ok: false,
+          message: `預覽基準日 ${preview.asOf} 與最新收盤 ${last.date} 不一致，本次未鎖定（待更新）。`,
+          targetDate: "",
+          graded,
+          locked: false,
+        };
+      }
       const targetDate = nextWeekdayIso(preview.asOf);
-      const todayTaipei = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Taipei",
-      }).format(now);
       if (targetDate < todayTaipei) {
         return {
           ok: false,
@@ -19934,21 +20468,18 @@ export const Actions = {
         note: null,
         updatedAt: now,
       };
-      const sameDay = await db
-        .select()
-        .from(schema.marketPredictions)
-        .where(eq(schema.marketPredictions.date, targetDate));
-      const existingRow = sameDay.find((r) => r.kind === args.kind);
-      if (existingRow) {
-        await db
-          .update(schema.marketPredictions)
-          .set(values)
-          .where(eq(schema.marketPredictions.id, existingRow.id));
-      } else {
-        await db
-          .insert(schema.marketPredictions)
-          .values({ date: targetDate, ...values });
-      }
+      // Upsert on the (date, kind) unique index with
+      // lockPrediction's OWN set: a re-lock resets the grading
+      // fields to null (a fresh lock is ungraded by definition) —
+      // recordPrediction above uses a different set on the same
+      // key, so the two never share an upsert call.
+      await db
+        .insert(schema.marketPredictions)
+        .values({ date: targetDate, ...values })
+        .onConflictDoUpdate({
+          target: [schema.marketPredictions.date, schema.marketPredictions.kind],
+          set: values,
+        });
       // Lock-time input snapshot: every signal's raw value and
       // adjustment, the parameters in force, and the index series
       // the technical sub-model read — stored with the result so
@@ -20096,17 +20627,12 @@ export const Actions = {
       // market closure (Lunar New Year plus weekends); a series
       // truncated a month back fails here instead of locking
       // silently.
-      const todayTaipei = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Taipei",
-      }).format(new Date());
-      const historyAgeDays =
-        (new Date(`${todayTaipei}T00:00:00Z`).getTime() -
-          new Date(`${last.date}T00:00:00Z`).getTime()) /
-        86400000;
-      if (historyAgeDays > 14) {
+      const todayTaipei = taipeiNowParts().today;
+      const staleHistory = historyFreshnessError(last.date, todayTaipei);
+      if (staleHistory) {
         return {
           ok: false,
-          message: `大盤歷史最新只到 ${last.date}，距今 ${Math.round(historyAgeDays)} 天，疑似資料過舊，本次未鎖定（待更新）。`,
+          message: staleHistory,
           targetDate: "",
           graded: 0,
           lockedMethods: [],
@@ -20144,12 +20670,22 @@ export const Actions = {
 
       // 2) Lock fresh forecasts for the next weekday session.
       const targetDate = nextWeekdayIso(last.date);
+      if (targetDate < todayTaipei) {
+        return {
+          ok: false,
+          message: `大盤歷史最新只到 ${last.date}，目標日 ${targetDate} 已是過去，本次未鎖定。`,
+          targetDate,
+          graded,
+          lockedMethods: [],
+        };
+      }
       const allParams = await loadMethodParams(ctx);
       const trials = await computeMethodTrials(
         allParams.tech,
         allParams.arima,
         allParams.hht,
         allParams.bbands,
+        history,
       ).catch(() => null);
       // Cross-check: the tech/arima trials carry their own asOf from
       // an independent history fetch, and they may only lock when
@@ -20185,21 +20721,36 @@ export const Actions = {
         );
         if (row?.dataQuality) {
           // A data-quality-flagged row is a preserved record of an
-          // invalid lock; a re-lock never overwrites it.
+          // invalid lock; a re-lock never overwrites it. This
+          // pre-check stays on purpose: a plain onConflictDoUpdate
+          // would wash the flagged row away.
           return;
         }
-        if (row) {
-          await db
-            .update(schema.methodPredictions)
-            .set({ ...rowValues, updatedAt: now })
-            .where(eq(schema.methodPredictions.id, row.id));
-        } else {
-          await db.insert(schema.methodPredictions).values({
+        // Upsert on the (date, method, kind) unique index. The set
+        // deliberately excludes the grading fields (actualClose /
+        // actualChangePct / outcome), exactly like the update this
+        // replaces: re-locking must not erase a graded result.
+        await db
+          .insert(schema.methodPredictions)
+          .values({
             date: targetDate,
             kind: args.kind,
             ...rowValues,
+          })
+          .onConflictDoUpdate({
+            target: [
+              schema.methodPredictions.date,
+              schema.methodPredictions.method,
+              schema.methodPredictions.kind,
+            ],
+            set: {
+              probability: rowValues.probability,
+              direction: rowValues.direction,
+              basis: rowValues.basis,
+              detail: rowValues.detail,
+              updatedAt: now,
+            },
           });
-        }
         if (snapshotPayload) {
           await savePredictionSnapshot(ctx, {
             method: values.method,
@@ -20483,7 +21034,7 @@ export const Actions = {
       // Latest session date (only the month matters for the STOCK_DAY
       // fetch range; the market snapshot is the freshest cheap source).
       const market = await loadMarket(ctx).catch(() => null);
-      const latestIso = market?.tradeDate ?? toIsoLocal(new Date());
+      const latestIso = market?.tradeDate ?? taipeiNowParts().today;
       const cacheKey = `${latestIso}|${paramsFingerprint(wp ?? {})}|${codes.join(",")}`;
       if (
         stockWeeklyCache &&
@@ -20624,17 +21175,12 @@ export const Actions = {
           lockedWindows: [],
         };
       }
-      const todayTaipei = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Taipei",
-      }).format(new Date());
-      const historyAgeDays =
-        (new Date(`${todayTaipei}T00:00:00Z`).getTime() -
-          new Date(`${last.date}T00:00:00Z`).getTime()) /
-        86400000;
-      if (historyAgeDays > 14) {
+      const todayTaipei = taipeiNowParts().today;
+      const staleHistory = historyFreshnessError(last.date, todayTaipei);
+      if (staleHistory) {
         return {
           ok: false,
-          message: `大盤歷史最新只到 ${last.date}，距今 ${Math.round(historyAgeDays)} 天，疑似資料過舊，本次未鎖定（待更新）。`,
+          message: staleHistory,
           targetWeekEnd: "",
           graded: 0,
           lockedWindows: [],
@@ -20714,30 +21260,31 @@ export const Actions = {
       for (const w of comp.windows) {
         if (w.expectedPct == null || w.direction == null) continue;
         const basis = `${w.label}（近 ${w.windowDays} 個交易日・${w.weeksUsed} 週）平均週漲幅 ${w.expectedPct >= 0 ? "+" : ""}${w.expectedPct.toFixed(2)}% → ${w.direction === "up" ? "偏漲" : w.direction === "down" ? "偏跌" : "持平"}（±${weeklyBand}% 持平帶）`;
-        const existing = await db
-          .select()
-          .from(schema.weeklyPredictions)
-          .where(eq(schema.weeklyPredictions.targetWeekEnd, targetWeekEnd));
-        const row = existing.find((r) => r.windowDays === w.windowDays);
-        if (row) {
-          await db
-            .update(schema.weeklyPredictions)
-            .set({
-              expectedPct: w.expectedPct,
-              direction: w.direction,
-              basis,
-              updatedAt: now,
-            })
-            .where(eq(schema.weeklyPredictions.id, row.id));
-        } else {
-          await db.insert(schema.weeklyPredictions).values({
+        // Upsert on the (target_week_end, window_days) unique
+        // index; the set excludes the grading fields
+        // (actualChangePct / outcome) so a re-lock never erases a
+        // graded week.
+        await db
+          .insert(schema.weeklyPredictions)
+          .values({
             targetWeekEnd,
             windowDays: w.windowDays,
             expectedPct: w.expectedPct,
             direction: w.direction,
             basis,
+          })
+          .onConflictDoUpdate({
+            target: [
+              schema.weeklyPredictions.targetWeekEnd,
+              schema.weeklyPredictions.windowDays,
+            ],
+            set: {
+              expectedPct: w.expectedPct,
+              direction: w.direction,
+              basis,
+              updatedAt: now,
+            },
           });
-        }
         // Lock-time input snapshot: the week-end closes and weekly
         // changes inside this window — the exact series the mean
         // weekly change was averaged over.
@@ -20819,7 +21366,7 @@ export const Actions = {
           method: r.method,
           targetDate: r.targetDate,
           kind: r.kind,
-          windowDays: r.windowDays,
+          windowDays: r.windowDays === -1 ? null : r.windowDays,
           asOf: r.asOf,
           probability: r.probability,
           direction: r.direction,
@@ -20854,7 +21401,7 @@ export const Actions = {
               method: r.method,
               targetDate: r.targetDate,
               kind: r.kind,
-              windowDays: r.windowDays,
+              windowDays: r.windowDays === -1 ? null : r.windowDays,
               asOf: r.asOf,
               probability: r.probability,
               direction: r.direction,
@@ -24867,29 +25414,43 @@ export const Actions = {
     async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
       const db = ctx.db<typeof schema>();
       const now = new Date();
-      await db.insert(schema.dividendRecords).values({
-        symbol: args.symbol,
-        account: brokerAccountLabel(args.account),
-        name: args.name || (NAME_BY_SYMBOL.get(args.symbol) ?? ""),
-        currency: args.currency,
-        exDate: args.exDate,
-        payDate: args.payDate,
-        units: args.units,
-        perUnit: args.perUnit,
-        grossAmount: args.grossAmount,
-        taxWithheld: args.taxWithheld,
-        nhiPremium: args.nhiPremium,
-        unclaimed: args.unclaimed,
-        fee: args.fee,
-        netAmount: args.netAmount,
-        paymentMethod: args.paymentMethod,
-        bankAccount: args.bankAccount,
-        breakdown: JSON.stringify(args.breakdown),
-        source: args.source,
-        note: args.note && args.note.length > 0 ? args.note : null,
-        createdAt: now,
-        updatedAt: now,
-      });
+      // One record per (symbol, ex-date, pay-date, account): the
+      // unique index + onConflictDoNothing turns a duplicate entry
+      // into a no-op, and the empty RETURNING lets us say so
+      // instead of pretending the row was added.
+      const inserted = await db
+        .insert(schema.dividendRecords)
+        .values({
+          symbol: args.symbol,
+          account: brokerAccountLabel(args.account),
+          name: args.name || (NAME_BY_SYMBOL.get(args.symbol) ?? ""),
+          currency: args.currency,
+          exDate: args.exDate,
+          payDate: args.payDate,
+          units: args.units,
+          perUnit: args.perUnit,
+          grossAmount: args.grossAmount,
+          taxWithheld: args.taxWithheld,
+          nhiPremium: args.nhiPremium,
+          unclaimed: args.unclaimed,
+          fee: args.fee,
+          netAmount: args.netAmount,
+          paymentMethod: args.paymentMethod,
+          bankAccount: args.bankAccount,
+          breakdown: JSON.stringify(args.breakdown),
+          source: args.source,
+          note: args.note && args.note.length > 0 ? args.note : null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: schema.dividendRecords.id });
+      if (inserted.length === 0) {
+        return {
+          ok: false,
+          message: `相同股息入帳紀錄已存在（${args.symbol}，除息日 ${args.exDate}、發放日 ${args.payDate}${args.account ? `、帳戶 ${args.account}` : ""}），未重複新增。`,
+        };
+      }
       ctx.invalidateQueries();
       return {
         ok: true,
@@ -25072,6 +25633,9 @@ export const Actions = {
       let inserted = 0;
       const now = new Date();
       for (const s of SEED_DIVIDEND_RECORDS) {
+        // The duplicate check keys on the full unique key,
+        // account included: the same fund paying on the same
+        // dates into two broker accounts is two records, not one.
         const existing = await db
           .select()
           .from(schema.dividendRecords)
@@ -25080,34 +25644,39 @@ export const Actions = {
               eq(schema.dividendRecords.symbol, s.symbol),
               eq(schema.dividendRecords.exDate, s.exDate),
               eq(schema.dividendRecords.payDate, s.payDate),
+              eq(schema.dividendRecords.account, s.account ?? ""),
             ),
           )
           .limit(1);
         if (existing.length > 0) continue;
-        await db.insert(schema.dividendRecords).values({
-          symbol: s.symbol,
-          account: s.account,
-          name: s.name,
-          currency: s.currency,
-          exDate: s.exDate,
-          payDate: s.payDate,
-          units: s.units,
-          perUnit: s.perUnit,
-          grossAmount: s.grossAmount,
-          taxWithheld: s.taxWithheld,
-          nhiPremium: s.nhiPremium,
-          unclaimed: s.unclaimed,
-          fee: s.fee,
-          netAmount: s.netAmount,
-          paymentMethod: s.paymentMethod,
-          bankAccount: s.bankAccount,
-          breakdown: JSON.stringify(s.breakdown),
-          source: s.source,
-          note: s.note,
-          createdAt: now,
-          updatedAt: now,
-        });
-        inserted += 1;
+        const row = await db
+          .insert(schema.dividendRecords)
+          .values({
+            symbol: s.symbol,
+            account: s.account,
+            name: s.name,
+            currency: s.currency,
+            exDate: s.exDate,
+            payDate: s.payDate,
+            units: s.units,
+            perUnit: s.perUnit,
+            grossAmount: s.grossAmount,
+            taxWithheld: s.taxWithheld,
+            nhiPremium: s.nhiPremium,
+            unclaimed: s.unclaimed,
+            fee: s.fee,
+            netAmount: s.netAmount,
+            paymentMethod: s.paymentMethod,
+            bankAccount: s.bankAccount,
+            breakdown: JSON.stringify(s.breakdown),
+            source: s.source,
+            note: s.note,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoNothing()
+          .returning({ id: schema.dividendRecords.id });
+        if (row.length > 0) inserted += 1;
       }
       if (inserted === 0) {
         return { ok: false, message: "股息入帳紀錄已存在，未重複匯入。" };
@@ -25210,6 +25779,9 @@ export const Actions = {
     response: simAccountsResponse,
     async handler(ctx): Promise<z.infer<typeof simAccountsResponse>> {
       const db = ctx.db<typeof schema>();
+      // Complete any sim-account restart torn mid-flight before
+      // reading (no-op on healthy accounts).
+      await repairInterruptedSimRestarts(ctx);
       const quotes = await latestQuoteBySymbol(ctx);
       const pctOf = (v: number, base: number): number | null =>
         base > 0 ? Math.round(((v - base) / base) * 10000) / 100 : null;
@@ -25219,7 +25791,12 @@ export const Actions = {
       const mantraSnaps = await db
         .select()
         .from(schema.simSnapshots)
-        .where(eq(schema.simSnapshots.accountKey, "mantra"))
+        .where(
+          and(
+            eq(schema.simSnapshots.accountKey, "mantra"),
+            eq(schema.simSnapshots.era, pf.era),
+          ),
+        )
         .orderBy(asc(schema.simSnapshots.date));
       const mantraCurve = mantraSnaps.map((s) => ({
         date: s.date,
@@ -25281,9 +25858,10 @@ export const Actions = {
         // line. Its curve starts at the restart date; the sealed
         // era-1 curve is not rewritten into it (the era-1 ledger is
         // readable in the archive instead).
-        const era2Curve = mantraSnaps
-          .filter((s) => s.date >= pf.openDate)
-          .map((s) => ({ date: s.date, total: s.totalAssets }));
+        const era2Curve = mantraSnaps.map((s) => ({
+          date: s.date,
+          total: s.totalAssets,
+        }));
         accounts.push({
           key: "mantra",
           generation: pf.era,
@@ -25543,6 +26121,7 @@ export const Actions = {
     response: simWriteResponse,
     handler: (ctx, args) => withSimulationWrite(async () => {
       await ensureSimSeed(ctx);
+      await repairInterruptedSimRestarts(ctx);
       try {
         await doRefreshQuote(ctx);
       } catch {
@@ -25551,7 +26130,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const quotes = await latestQuoteBySymbol(ctx);
       const idx = quotes.get("t00");
-      const today = toIsoLocal(new Date());
+      const today = taipeiNowParts().today;
       if (!idx || idx.tradeDate !== today) {
         return {
           ok: false,
@@ -25559,19 +26138,43 @@ export const Actions = {
           actions: [],
         };
       }
-      const nowD = new Date();
-      const hm = nowD.getHours() * 60 + nowD.getMinutes();
+      const nowMinutes = taipeiNowParts().minutes;
       const checkpoint =
         args.checkpoint ??
-        (hm < 11 * 60 ? "09:05" : hm < 12 * 60 + 45 ? "12:10" : "13:20");
+        (nowMinutes < 11 * 60
+          ? "09:05"
+          : nowMinutes < 12 * 60 + 45
+            ? "12:10"
+            : "13:20");
       const actions: string[] = [];
       const accountRows = await db.select().from(schema.simAccounts);
       // Each account's active panel parameters, read once per
       // checkpoint: a saved change steers this and later checkpoints
       // only — past trades are never recomputed.
       const simParams = await loadSimAccountParams(ctx);
-      const priceOf = (symbol: string): number | null =>
-        quotes.get(symbol)?.latest ?? null;
+      // Per-symbol freshness: a quote only counts as an execution
+      // price when it is dated TODAY. A symbol whose newest quote is
+      // older (suspension, missing feed) is skipped everywhere —
+      // never traded at a stale price — and the skip is reported
+      // once per symbol in the run's action lines.
+      const priceOf = (symbol: string): number | null => {
+        const q = quotes.get(symbol);
+        return q && q.tradeDate === today ? q.latest : null;
+      };
+      const staleNoted = new Set<string>();
+      const noteStale = (symbol: string) => {
+        if (staleNoted.has(symbol)) return;
+        staleNoted.add(symbol);
+        const q = quotes.get(symbol);
+        actions.push(
+          `${symbol}：今日無新價（最新 ${q?.tradeDate || "無報價"}），本次跳過`,
+        );
+      };
+      const staleSymbolsOf = (symbols: string[]): string[] =>
+        symbols.filter((s) => {
+          const q = quotes.get(s);
+          return !q || q.tradeDate !== today || q.latest == null;
+        });
 
       for (const tpl of SIM_TEMPLATE_ACCOUNTS) {
         const acc = accountRows.find((r) => r.key === tpl.key);
@@ -25580,14 +26183,24 @@ export const Actions = {
           if (tpl.key === "buyhold") {
             // Opening move only: the first checkpoint on/after the
             // start date puts all cash into 0050; never trades again.
+            // Only the CURRENT era's trades count — after a manual restart
+            // the new era makes its own opening buy.
             const own = await db
               .select()
               .from(schema.simTrades)
-              .where(eq(schema.simTrades.accountKey, acc.key))
+              .where(
+                and(
+                  eq(schema.simTrades.accountKey, acc.key),
+                  eq(schema.simTrades.era, acc.generation),
+                ),
+              )
               .limit(1);
             if (own.length > 0) continue;
             const price = priceOf("0050");
-            if (price == null) continue;
+            if (price == null) {
+              noteStale("0050");
+              continue;
+            }
             const line = await simBuy(ctx, acc, {
               date: today,
               checkpoint,
@@ -25603,7 +26216,12 @@ export const Actions = {
             const monthTrades = await db
               .select()
               .from(schema.simTrades)
-              .where(eq(schema.simTrades.accountKey, acc.key));
+              .where(
+                and(
+                  eq(schema.simTrades.accountKey, acc.key),
+                  eq(schema.simTrades.era, acc.generation),
+                ),
+              );
             if (
               monthTrades.some(
                 (t) => t.side === "buy" && t.date.startsWith(ym),
@@ -25617,7 +26235,10 @@ export const Actions = {
               lastSession == null || lastSession.slice(0, 7) !== ym;
             if (!isFirstSession) continue;
             const price = priceOf("0050");
-            if (price == null) continue;
+            if (price == null) {
+              noteStale("0050");
+              continue;
+            }
             const dcaAmount = simParams.dca.dcaAmount ?? 10000;
             const line = await simBuy(ctx, acc, {
               date: today,
@@ -25642,7 +26263,10 @@ export const Actions = {
             const targetValue = equity / ALL_STOCKS.length;
             for (const s of ALL_STOCKS) {
               const price = priceOf(s.symbol);
-              if (price == null) continue;
+              if (price == null) {
+                noteStale(s.symbol);
+                continue;
+              }
               const rows = (await yahooDailyCloses(s.symbol)).filter(
                 (r) => r.date < today,
               );
@@ -25695,7 +26319,10 @@ export const Actions = {
             const prob = techProbability(hist, hist.length - 1);
             const probTxt = `技術子模型上漲機率 ${prob.toFixed(1)}%`;
             const price = priceOf("0050");
-            if (price == null) continue;
+            if (price == null) {
+              noteStale("0050");
+              continue;
+            }
             const gpEntry = simParams.gp_model.gpEntry ?? 55;
             const gpExit = simParams.gp_model.gpExit ?? 45;
             if (prob >= gpEntry) {
@@ -25757,6 +26384,7 @@ export const Actions = {
                     : "flat";
               if (dir !== "flat") {
                 const price = priceOf("0050");
+                if (price == null) noteStale("0050");
                 if (price != null) {
                   const detail = lockRows
                     .slice()
@@ -25826,6 +26454,7 @@ export const Actions = {
                   lock.probability > hhtSellTh));
             if (lock && lock.direction !== "flat" && !gatedOut) {
               const price = priceOf("0050");
+              if (price == null) noteStale("0050");
               if (price != null) {
                 const probTxt =
                   lock.probability != null
@@ -25872,6 +26501,7 @@ export const Actions = {
             const price = priceOf("0050");
             const bbPeriod = simParams.bbands.bbPeriod ?? 20;
             const bbMult = simParams.bbands.bbMult ?? 2;
+            if (price == null) noteStale("0050");
             if (price != null && closes.length >= bbPeriod + 1) {
               const prevBb = bbandsSeries(closes, bbPeriod, bbMult);
               const nowBb = bbandsSeries(
@@ -25925,19 +26555,36 @@ export const Actions = {
       }
 
       // Daily equity snapshots for every account (upserted per day;
-      // the 13:20 run leaves the day's near-close values).
+      // the 13:20 run leaves the day's near-close values). A
+      // snapshot valued with any stale (not-today) or missing quote
+      // is flagged stale with the offending symbols listed, instead
+      // of silently presenting old prices as today's totals.
       const pf = await loadPortfolio(ctx);
-      await upsertSimSnapshot(ctx, "mantra", today, pf.cash, pf.positionsValue, pf.totalAssets);
+      const mantraStale = staleSymbolsOf(pf.positions.map((p) => p.symbol));
+      await upsertSimSnapshot(
+        ctx,
+        "mantra",
+        today,
+        pf.cash,
+        pf.positionsValue,
+        pf.totalAssets,
+        pf.era,
+        mantraStale.length > 0,
+        mantraStale,
+      );
       const freshRows = await db.select().from(schema.simAccounts);
       for (const acc of freshRows) {
         const posRows = await simAccountPositions(ctx, acc.key);
         let positionsValue = 0;
+        const heldSymbols: string[] = [];
         for (const p of posRows) {
           if (p.shares <= 0) continue;
+          heldSymbols.push(p.symbol);
           const price = priceOf(p.symbol);
           positionsValue += (price ?? p.avgCost) * p.shares;
         }
         positionsValue = round2(positionsValue);
+        const accStale = staleSymbolsOf(heldSymbols);
         await upsertSimSnapshot(
           ctx,
           acc.key,
@@ -25945,6 +26592,9 @@ export const Actions = {
           acc.cash,
           positionsValue,
           round2(acc.cash + positionsValue),
+          acc.generation,
+          accStale.length > 0,
+          accStale,
         );
       }
       if (actions.length > 0) ctx.invalidateQueries();
@@ -26052,6 +26702,7 @@ export const Actions = {
         account.cash,
         positionsValue,
         round2(account.cash + positionsValue),
+        account.generation,
       );
       ctx.invalidateQueries();
       return { ok: true, message: `補登完成：${line}`, actions: [line] };

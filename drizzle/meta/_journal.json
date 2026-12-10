@@ -197,6 +197,20 @@
       "when": 1796862210655,
       "tag": "0028_add_mantra_era_to_days_and_stats",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1796872056636,
+      "tag": "0029_add_sim_era_and_stale",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1796872056637,
+      "tag": "0030_add_unique_indexes",
+      "breakpoints": true
     }
   ]
 }
