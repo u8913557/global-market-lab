@@ -1520,7 +1520,7 @@ export function WatchlistPage({
             the same source as the international indices. Not part
             of the Taiwan watchlist: no focus click-through, no
             mantra / sim / strategy scope. */}
-        <section className="card" aria-label="美股觀察名單">
+        <section className="card" id="us-watchlist" aria-label="美股觀察名單">
           <h2>
             美股觀察{" "}
             <span className="mode-badge real">13 檔・美元計價</span>

@@ -1,7 +1,16 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { arrow, chgCls, fmtInt, fmtPct, fmtPrice, fmtSigned } from "./shared";
+import {
+  UsLightTag,
+  WeeklyForecastCell,
+  arrow,
+  chgCls,
+  fmtInt,
+  fmtPct,
+  fmtPrice,
+  fmtSigned,
+} from "./shared";
 
 type Rotation = ApiResponse<typeof api, "getSectorRotation">;
 type SectorRow = Rotation["sectors"][number];
@@ -148,7 +157,7 @@ function leadLine(row: SectorRow): string {
   return parts.join("・");
 }
 
-export function SectorsPage() {
+function TwSectorsContent() {
   const query = useQuery({
     queryKey: ["sector-rotation"],
     queryFn: () => api.getSectorRotation({}),
@@ -204,7 +213,7 @@ export function SectorsPage() {
   ];
 
   return (
-    <div className="wrap">
+    <div>
       <p className="dateline">
         <span>
           <b>{data?.tradeDate ? `${data.tradeDate} 收盤` : "資料待更新"}</b>
@@ -492,6 +501,278 @@ export function SectorsPage() {
           </section>
         </>
       )}
+    </div>
+  );
+}
+
+/* ---------- 美股板塊（混合方案：11 檔 GICS 板塊 ETF＋13 檔對照） ---------- */
+
+function UsSectorsContent() {
+  const query = useQuery({
+    queryKey: ["us-sectors"],
+    queryFn: () => api.getUsSectors({}),
+    staleTime: 5 * 60 * 1000,
+  });
+  const [filter, setFilter] = useState<Category | "all">("all");
+  const data = query.data;
+  const rows = useMemo(() => {
+    const all = data?.sectors ?? [];
+    return filter === "all" ? all : all.filter((r) => r.category === filter);
+  }, [data, filter]);
+
+  return (
+    <>
+      <p className="dateline">
+        <span>
+          <b>{data?.tradeDate ? `${data.tradeDate} 收盤（美東）` : "資料待更新"}</b>
+          美股板塊輪動・11 檔 GICS 板塊 ETF
+        </span>
+        <span>
+          {data?.ok
+            ? "Yahoo Finance 日線・相對強弱基準為 S&P 500"
+            : "開啟時即時彙整板塊 ETF 與 S&P 500 日線"}
+        </span>
+        <span>
+          漲跌慣例：<span className="up">紅漲</span>／<span className="down">綠跌</span>
+        </span>
+      </p>
+
+      {query.isPending ? (
+        <section className="card" aria-label="美股板塊輪動載入中">
+          <h2>美股板塊輪動</h2>
+          <p style={{ fontSize: 14 }}>
+            板塊資料彙整中…（11 檔板塊 ETF 與 13 檔美股近一年日線，首次計算較久）
+          </p>
+        </section>
+      ) : !data || !data.ok ? (
+        <section className="card" aria-label="美股板塊輪動">
+          <h2>美股板塊輪動</h2>
+          <p style={{ fontSize: 14 }}>
+            {data?.message ?? "美股板塊資料暫時無法取得，請稍後重新整理。"}
+          </p>
+        </section>
+      ) : (
+        <>
+          <section className="card" aria-label="美股輪動總覽">
+            <h2>輪動總覽</h2>
+            <p className="sub">
+              {data.tradeDate} 收盤（美東）・S&P 500 近 1 日{" "}
+              {fmtPct(data.benchmark.chg1d)}、近 5 日{" "}
+              {fmtPct(data.benchmark.chg5d)}、近 20 日{" "}
+              {fmtPct(data.benchmark.chg20d)}
+              ，各板塊 ETF 與 S&P 500 同期間比較。板塊以 GICS 分類的 SPDR
+              ETF 為代表（每檔背後為該產業數十至上百檔股票），11 檔 ETF
+              僅供顯示，不進觀察名單、模擬交易與口訣。
+            </p>
+            <div className="stat-grid">
+              <div className="stat">
+                <div className="v num up">{data.counts.strong}</div>
+                <div className="l">強勢板塊</div>
+              </div>
+              <div className="stat">
+                <div className="v num">{data.counts.turningUp}</div>
+                <div className="l">轉強板塊</div>
+              </div>
+              <div className="stat">
+                <div className="v num">{data.counts.turningDown}</div>
+                <div className="l">轉弱板塊</div>
+              </div>
+              <div className="stat">
+                <div className="v num down">{data.counts.weak}</div>
+                <div className="l">弱勢板塊</div>
+              </div>
+            </div>
+            {CAT_ORDER.map((cat) => {
+              const members = data.sectors.filter((r) => r.category === cat);
+              if (members.length === 0) return null;
+              return (
+                <div key={cat} style={{ marginTop: 8 }}>
+                  <span className={CAT_TAG[cat]}>{CAT_LABEL[cat]}</span>{" "}
+                  <span className="rot-chips" style={{ display: "inline-flex" }}>
+                    {members.map((r) => (
+                      <span key={r.etf} className="rot-chip">
+                        {r.name}（{r.etf}）
+                        {r.rs20 != null && (
+                          <>
+                            {" "}
+                            <b className={chgCls(r.rs20)}>
+                              {r.rs20 > 0 ? "+" : r.rs20 < 0 ? "−" : ""}
+                              {Math.abs(r.rs20).toFixed(1)}
+                            </b>
+                          </>
+                        )}
+                      </span>
+                    ))}
+                  </span>
+                </div>
+              );
+            })}
+            <div className="note-box">
+              分類規則與台股板塊頁同一套（相對強弱 RS＝板塊漲跌幅 − S&P
+              500 同期漲跌幅，單位為百分點；晶片數字為近 20 日 RS）：
+              <b>強勢</b>＝近 5 日與近 20 日 RS 都 ≥ 0；<b>轉強</b>＝近 20
+              日 RS &lt; 0、近 5 日 RS ≥ 0；<b>轉弱</b>＝近 20 日 RS ≥
+              0、近 5 日 RS &lt; 0；<b>弱勢</b>＝兩者都 &lt; 0。
+            </div>
+          </section>
+
+          <section className="card" aria-label="美股資金流向說明">
+            <h2>資金流向分布</h2>
+            <p style={{ fontSize: 14 }}>
+              美股板塊不提供資金流向：本站沒有美股法人買賣超資料來源（美國市場不公布
+              逐檔法人買賣超），無法像台股版那樣以三大法人金額估算各板塊的淨流入／流出，
+              故本節不做、不以其他數據替代。台股版的資金流向分布請切換到「台股」查看。
+            </p>
+          </section>
+
+          <section className="card" aria-label="美股板塊輪動總表">
+            <h2>板塊輪動總表</h2>
+            <p className="sub">
+              11 個板塊・依輪動分類與近 20 日相對強弱排序；每個板塊下方列出觀察名單中
+              屬於該板塊的美股（漲跌幅、訊號燈、方法6・下週預測）
+            </p>
+            <div className="seg segwrap" role="group" aria-label="輪動分類篩選">
+              <button
+                type="button"
+                className={filter === "all" ? "on" : ""}
+                onClick={() => setFilter("all")}
+              >
+                全部 {data.sectors.length}
+              </button>
+              {CAT_ORDER.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={filter === cat ? "on" : ""}
+                  onClick={() => setFilter(cat)}
+                >
+                  {CAT_LABEL[cat]} {data.counts[cat]}
+                </button>
+              ))}
+            </div>
+            <table className="hold">
+              <thead>
+                <tr>
+                  <th>板塊（ETF）／你的股票</th>
+                  <th className="r">近 1 日</th>
+                  <th className="r hide-m">近 5 日</th>
+                  <th className="r">近 20 日</th>
+                  <th className="r hide-m">相對 S&P 500・20 日</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.etf}>
+                    <td>
+                      <span className="stk-name">{r.name}</span>{" "}
+                      <span className="stk-code">{r.etf}</span>{" "}
+                      <span className={CAT_TAG[r.category]}>
+                        {CAT_LABEL[r.category]}
+                      </span>
+                      <span className="lead-note">
+                        ETF {r.close != null ? fmtPrice(r.close) : "—"} 美元
+                      </span>
+                      {r.members.length === 0 ? (
+                        <span className="lead-note">
+                          觀察名單中沒有屬於此板塊的美股
+                        </span>
+                      ) : (
+                        r.members.map((m) => (
+                          <span
+                            key={m.symbol}
+                            className="lead-note"
+                            style={{
+                              display: "flex",
+                              flexWrap: "wrap",
+                              gap: "2px 10px",
+                              alignItems: "flex-start",
+                              marginTop: 6,
+                            }}
+                          >
+                            <span>
+                              {m.name}（{m.symbol}）{" "}
+                              <b className={chgCls(m.changePct)}>
+                                {arrow(m.changePct)}
+                                {fmtPct(m.changePct)}
+                              </b>
+                            </span>
+                            <UsLightTag light={m.light} date={m.lightDate} />
+                            <span style={{ minWidth: 120 }}>
+                              <WeeklyForecastCell entry={m.weekly} />
+                            </span>
+                          </span>
+                        ))
+                      )}
+                    </td>
+                    <td className={`r num ${chgCls(r.chg1d)}`}>
+                      {arrow(r.chg1d)}
+                      {fmtPct(r.chg1d)}
+                    </td>
+                    <td className={`r num hide-m ${chgCls(r.chg5d)}`}>
+                      {fmtPct(r.chg5d)}
+                    </td>
+                    <td className={`r num ${chgCls(r.chg20d)}`}>
+                      {fmtPct(r.chg20d)}
+                    </td>
+                    <td className={`r num hide-m ${chgCls(r.rs20)}`}>
+                      {r.rs20 != null ? fmtPct(r.rs20) : "—"}
+                    </td>
+                  </tr>
+                ))}
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={5} style={{ color: "var(--dim)" }}>
+                      此分類目前沒有板塊。
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+            <p className="sub" style={{ marginTop: 10 }}>
+              資料來源：11 檔 GICS 板塊 SPDR ETF（XLK 科技、XLV 醫療、XLF
+              金融、XLE 能源、XLB 原物料、XLI 工業、XLU 公用、XLP
+              必需消費、XLY 非必需消費、XLRE 房地產、XLC 通訊服務）與
+              S&P 500 的 Yahoo Finance 日線。13 檔美股的板塊歸屬：科技
+              XLK＝NVDA、QCOM、AMD、AVGO、TSM、MSFT、AAPL、FTNT；通訊服務
+              XLC＝GOOGL、META；非必需消費 XLY＝AMZN、TSLA；醫療
+              XLV＝BIIB；其餘板塊目前沒有觀察名單股票。燈號與台股共用同一套燈號引擎，
+              逐條條件見觀察名單頁。本表為市場事實彙整，非投資建議。
+            </p>
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+export function SectorsPage() {
+  const [market, setMarket] = useState<"tw" | "us">("tw");
+  return (
+    <div className="wrap">
+      <div
+        className="seg"
+        role="group"
+        aria-label="市場切換"
+        style={{ margin: "0 0 10px" }}
+      >
+        <button
+          type="button"
+          className={market === "tw" ? "on" : ""}
+          aria-pressed={market === "tw"}
+          onClick={() => setMarket("tw")}
+        >
+          台股
+        </button>
+        <button
+          type="button"
+          className={market === "us" ? "on" : ""}
+          aria-pressed={market === "us"}
+          onClick={() => setMarket("us")}
+        >
+          美股
+        </button>
+      </div>
+      {market === "tw" ? <TwSectorsContent /> : <UsSectorsContent />}
     </div>
   );
 }

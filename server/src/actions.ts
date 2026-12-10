@@ -47,6 +47,7 @@ isNotNull,
 isNull,
 lt,
 lte,
+notInArray,
 type SQL,
 } from "drizzle-orm";
 import * as schema from "./schema";
@@ -3862,6 +3863,974 @@ async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
   };
   if (value.ok) signalLightsCache = { at: Date.now(), value };
   return value;
+}
+
+// US content for the 排行 / 板塊 / 因子 pages (added 2026-12-10, user:
+// 「排行、板塊、行事曆三頁也加入美股成份」) — the 13 US watchlist
+// tickers, the S&P 500 benchmark and 11 GICS sector ETFs, all fed by
+// the SAME Yahoo Finance 1-year daily bars as the signal lights and
+// the 方法6 US weekly expectations (fetchUsYearBars), cached in
+// memory as one bundle for INTL_CACHE_MS. Computed live, nothing
+// stored; the tickers and ETFs stay display-only — they never enter
+// the Taiwan watchlist, the mantra ledger, the sim accounts, the
+// focus picker or any strategy scope. Boards that need data the US
+// market does not publish for this site （法人買賣超 / 融資） are not
+// computed at all; the pages say so.
+// ---------------------------------------------------------------------------
+
+// Per-stock 方法6・週期望值 shape, shared by the US boards /
+// sectors rows (Space's stockWeeklyOut): one ticker's own weekly
+// windows plus its basis session date. The window shape is inlined
+// here (identical to stockWeeklyWindowOut, which is declared later
+// in this file) so this block stays declaration-order safe. The
+// Taiwan per-stock track (getStockWeeklyExpectations) uses
+// { code, windows } instead.
+const stockWeeklyOut = z.object({
+  symbol: z.string(),
+  asOf: z.string().nullable(),
+  windows: z.array(
+    z.object({
+      windowDays: z.number(),
+      label: z.string(),
+      weeksUsed: z.number(),
+      expectedPct: z.number().nullable(),
+      direction: z.enum(["up", "down", "flat"]).nullable(),
+    }),
+  ),
+});
+
+const US_SPX_KEY = "^GSPC";
+
+let usBarsBundleCache: { at: number; map: Map<string, UsYearBar[]> } | null =
+  null;
+let usBarsBundleInflight: Promise<Map<string, UsYearBar[]>> | null = null;
+
+/** 1-year daily bars for the 13 US tickers plus the S&P 500
+ *  benchmark (map key "^GSPC"), fetched in parallel and cached as
+ *  one bundle — the US boards / sectors / factor views all read
+ *  from it. A ticker whose fetch fails maps to an empty series and
+ *  its rows honestly degrade （資料不足）, never invented numbers. */
+async function fetchUsBarsBundle(): Promise<Map<string, UsYearBar[]>> {
+  if (
+    usBarsBundleCache &&
+    Date.now() - usBarsBundleCache.at < INTL_CACHE_MS
+  ) {
+    return usBarsBundleCache.map;
+  }
+  if (usBarsBundleInflight) return usBarsBundleInflight;
+  usBarsBundleInflight = (async () => {
+    try {
+      const map = new Map<string, UsYearBar[]>();
+      const jobs: Array<Promise<void>> = US_WATCH_STOCKS.map(async (s) => {
+        try {
+          map.set(s.symbol, await fetchUsYearBars(s.symbol));
+        } catch {
+          map.set(s.symbol, []);
+        }
+      });
+      jobs.push(
+        (async () => {
+          try {
+            map.set(US_SPX_KEY, await fetchUsYearBars("%5EGSPC"));
+          } catch {
+            map.set(US_SPX_KEY, []);
+          }
+        })(),
+      );
+      await Promise.all(jobs);
+      if ([...map.values()].some((bars) => bars.length > 0)) {
+        usBarsBundleCache = { at: Date.now(), map };
+      }
+      return map;
+    } finally {
+      usBarsBundleInflight = null;
+    }
+  })();
+  return usBarsBundleInflight;
+}
+
+/** 方法6・週期望值 windows for one US ticker from bars already in
+ *  hand — the identical computation getUsWeeklyExpectations runs
+ *  (same windows, same flat band, same fewer-than-4-weekly-changes
+ *  資料不足 rule), so the figure agrees everywhere it appears. */
+function usWeeklyFor(
+  symbol: string,
+  bars: UsYearBar[],
+  wp: MethodParams,
+): z.infer<typeof stockWeeklyOut> {
+  const band = wp.flatBand ?? FLAT_BAND;
+  const windowDaysList = [
+    ...new Set([wp.windowA ?? 60, wp.windowB ?? 120]),
+  ].sort((a, b) => a - b);
+  const days: IndexDay[] = bars.map((b) => ({
+    date: b.date,
+    close: b.close,
+    changePct: 0,
+    valueYi: null,
+  }));
+  const asOf = days.length > 0 ? (days[days.length - 1]?.date ?? null) : null;
+  const weeks = buildWeeks(days);
+  const lastIndex = days.length - 1;
+  const windows = windowDaysList.map((windowDays) => {
+    const exp =
+      lastIndex >= 0 ? weeklyExpectation(weeks, lastIndex, windowDays) : null;
+    return {
+      windowDays,
+      label: weeklyWindowLabel(windowDays),
+      weeksUsed: exp?.weeksUsed ?? 0,
+      expectedPct: exp?.expectedPct ?? null,
+      direction: exp ? bandClass(exp.expectedPct, band) : null,
+    };
+  });
+  return { symbol, asOf, windows };
+}
+
+/** The signal light for one US ticker computed from bars already in
+ *  hand (completed sessions only, the same freshness guard as
+ *  computeUsSignalLights) — light + basis date only; the full
+ *  per-condition breakdown lives on the 觀察名單 page. */
+function usLightFromBars(bars: UsYearBar[]): {
+  light: SignalLightResult["light"];
+  date: string | null;
+} {
+  const { bars: usable, stale } = completedUsBars(bars);
+  if (stale || usable.length === 0) {
+    return { light: "insufficient", date: null };
+  }
+  const result = computeSignalLight(barsFromRows(usable));
+  return { light: result.light, date: result.date };
+}
+
+/** Daily change % per session date for one bar series. */
+function changePctByDate(bars: UsYearBar[]): Map<string, number> {
+  const map = new Map<string, number>();
+  bars.forEach((b, i) => {
+    const prev = i > 0 ? bars[i - 1] : undefined;
+    map.set(
+      b.date,
+      prev && prev.close > 0
+        ? Math.round(((b.close - prev.close) / prev.close) * 10000) / 100
+        : 0,
+    );
+  });
+  return map;
+}
+
+/** A US ticker's bars as HistStock points (the per-stock model
+ *  board's input shape), with the session dates kept alongside. */
+type UsSeries = {
+  symbol: string;
+  name: string;
+  dates: string[];
+  pts: HistStock[];
+};
+
+function usSeriesOf(symbol: string, name: string, bars: UsYearBar[]): UsSeries {
+  const dates: string[] = [];
+  const pts: HistStock[] = [];
+  bars.forEach((b, i) => {
+    const prev = i > 0 ? bars[i - 1] : undefined;
+    dates.push(b.date);
+    pts.push({
+      name,
+      close: b.close,
+      changePct:
+        prev && prev.close > 0
+          ? Math.round(((b.close - prev.close) / prev.close) * 10000) / 100
+          : 0,
+      value: b.volume != null ? b.volume * b.close : 0,
+      volume: b.volume ?? 0,
+    });
+  });
+  return { symbol, name, dates, pts };
+}
+
+const usLightEnum = z.enum([
+  "buy",
+  "watch",
+  "avoid",
+  "bottom_watch",
+  "insufficient",
+]);
+
+const usFactRowOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  // Latest session date (YYYY-MM-DD, America/New_York).
+  date: z.string(),
+  close: z.number(),
+  changePct: z.number(),
+  status: z.enum(["prev_close", "intraday", "closed_today"]),
+  // Latest bar's volume (shares) and traded value (volume × close,
+  // USD) from the 1-year bar series.
+  volume: z.number().nullable(),
+  valueUsd: z.number().nullable(),
+  // Prior-year highest high / lowest low the latest close is
+  // compared against (null when the series is too short).
+  yearHigh: z.number().nullable(),
+  yearLow: z.number().nullable(),
+  isYearHigh: z.boolean(),
+  isYearLow: z.boolean(),
+  sessions: z.number(),
+  light: usLightEnum,
+  lightDate: z.string().nullable(),
+  weekly: stockWeeklyOut.nullable(),
+});
+
+const usStreakRowOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  close: z.number(),
+  changePct: z.number(),
+  probability: z.number(),
+  streakUp: z.number(),
+  streakDown: z.number(),
+  light: usLightEnum,
+  lightDate: z.string().nullable(),
+  weekly: stockWeeklyOut.nullable(),
+});
+
+const boardValidationOut = z
+  .object({
+    evalDays: z.number(),
+    upSamples: z.number(),
+    upHitRate: z.number().nullable(),
+    upAvgExcess: z.number().nullable(),
+    downSamples: z.number(),
+    downHitRate: z.number().nullable(),
+    downAvgExcess: z.number().nullable(),
+  })
+  .nullable();
+
+const usBoardsResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  tradeDate: z.string(),
+  sessionsUsed: z.number(),
+  // Latest S&P 500 daily change % — the US boards' benchmark.
+  benchmarkChangePct: z.number().nullable(),
+  facts: z.array(usFactRowOut),
+  up: z.array(usStreakRowOut),
+  down: z.array(usStreakRowOut),
+  validation: boardValidationOut,
+});
+
+type UsBoardsOut = z.infer<typeof usBoardsResponse>;
+type UsStreakRow = z.infer<typeof usStreakRowOut>;
+
+function usStreakRowAt(
+  series: UsSeries,
+  t: number,
+  extras: {
+    light: UsStreakRow["light"];
+    lightDate: string | null;
+    weekly: UsStreakRow["weekly"];
+  },
+): UsStreakRow | null {
+  const upto = series.pts.slice(0, t + 1);
+  if (upto.length < 21) return null;
+  const atPt = series.pts[t];
+  if (!atPt) return null;
+  const st = streakOf(upto);
+  return {
+    symbol: series.symbol,
+    name: series.name,
+    close: atPt.close,
+    changePct: atPt.changePct,
+    probability: stockProbability(upto),
+    streakUp: st.up,
+    streakDown: st.down,
+    light: extras.light,
+    lightDate: extras.lightDate,
+    weekly: extras.weekly,
+  };
+}
+
+let usBoardsCache: { key: string; at: number; value: UsBoardsOut } | null =
+  null;
+
+async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
+  const allParams = await loadMethodParams(ctx);
+  const wp = allParams.weekly;
+  const cacheKey = paramsFingerprint(wp);
+  if (
+    usBoardsCache &&
+    usBoardsCache.key === cacheKey &&
+    Date.now() - usBoardsCache.at < INTL_CACHE_MS
+  ) {
+    return usBoardsCache.value;
+  }
+  const [bundle, quotes] = await Promise.all([
+    fetchUsBarsBundle(),
+    fetchUsWatchStocks(),
+  ]);
+  const quoteBySymbol = new Map(quotes.map((q) => [q.symbol, q]));
+  const spxBars = bundle.get(US_SPX_KEY) ?? [];
+  const spxChange = changePctByDate(spxBars);
+  const lastSpx = spxBars[spxBars.length - 1];
+  const benchmarkChangePct = lastSpx
+    ? (spxChange.get(lastSpx.date) ?? null)
+    : null;
+
+  const facts: UsBoardsOut["facts"] = [];
+  const seriesList: UsSeries[] = [];
+  const extrasBySymbol = new Map<
+    string,
+    { light: UsStreakRow["light"]; lightDate: string | null; weekly: UsStreakRow["weekly"] }
+  >();
+  let tradeDate = "";
+  let sessionsUsed = 0;
+  for (const s of US_WATCH_STOCKS) {
+    const bars = bundle.get(s.symbol) ?? [];
+    const series = usSeriesOf(s.symbol, s.name, bars);
+    seriesList.push(series);
+    const light = usLightFromBars(bars);
+    const weekly = bars.length > 0 ? usWeeklyFor(s.symbol, bars, wp) : null;
+    extrasBySymbol.set(s.symbol, {
+      light: light.light,
+      lightDate: light.date,
+      weekly,
+    });
+    const lastBar = bars[bars.length - 1];
+    if (lastBar && lastBar.date > tradeDate) tradeDate = lastBar.date;
+    sessionsUsed = Math.max(sessionsUsed, bars.length);
+    const quote = quoteBySymbol.get(s.symbol);
+    if (!lastBar && !quote) continue;
+    const prior = bars.slice(0, -1);
+    const yearHigh =
+      prior.length > 0
+        ? Math.max(...prior.map((b) => b.high))
+        : null;
+    const yearLow =
+      prior.length > 0 ? Math.min(...prior.map((b) => b.low)) : null;
+    const lastPt = series.pts[bars.length - 1];
+    facts.push({
+      symbol: s.symbol,
+      name: s.name,
+      date: quote?.date ?? lastBar?.date ?? "",
+      close: quote?.close ?? lastBar?.close ?? 0,
+      changePct: quote?.changePct ?? lastPt?.changePct ?? 0,
+      status: quote?.status ?? "prev_close",
+      volume: lastBar?.volume ?? null,
+      valueUsd:
+        lastBar?.volume != null
+          ? Math.round(lastBar.volume * lastBar.close)
+          : null,
+      yearHigh: yearHigh != null ? round2(yearHigh) : null,
+      yearLow: yearLow != null ? round2(yearLow) : null,
+      isYearHigh:
+        lastBar != null && yearHigh != null && lastBar.close >= yearHigh,
+      isYearLow:
+        lastBar != null && yearLow != null && lastBar.close <= yearLow,
+      sessions: bars.length,
+      light: light.light,
+      lightDate: light.date,
+      weekly,
+    });
+  }
+
+  const dummyExtras = {
+    light: "insufficient" as const,
+    lightDate: null,
+    weekly: null,
+  };
+  const latestRows: UsStreakRow[] = [];
+  for (const series of seriesList) {
+    if (series.pts.length === 0) continue;
+    const row = usStreakRowAt(
+      series,
+      series.pts.length - 1,
+      extrasBySymbol.get(series.symbol) ?? dummyExtras,
+    );
+    if (row) latestRows.push(row);
+  }
+  const up = latestRows
+    .filter((r) => r.streakUp >= 2)
+    .sort((a, b) => b.probability - a.probability || b.streakUp - a.streakUp)
+    .slice(0, 20);
+  const down = latestRows
+    .filter((r) => r.streakDown >= 2)
+    .sort((a, b) => a.probability - b.probability || b.streakDown - a.streakDown)
+    .slice(0, 20);
+
+  // Validation: replay the same board rule over the last ~20
+  // sessions; a pick hits when its next-session return beats (up
+  // board) or trails (down board) the S&P 500 that day — the US
+  // counterpart of the Taiwan boards' TAIEX benchmark.
+  let evalDays = 0;
+  let upSamples = 0;
+  let upHits = 0;
+  let upExcess = 0;
+  let downSamples = 0;
+  let downHits = 0;
+  let downExcess = 0;
+  const spxDates = spxBars.map((b) => b.date);
+  const dateIdxBySymbol = new Map<string, Map<string, number>>();
+  for (const series of seriesList) {
+    const m = new Map<string, number>();
+    series.dates.forEach((d, i) => m.set(d, i));
+    dateIdxBySymbol.set(series.symbol, m);
+  }
+  const firstEval = Math.max(25, spxDates.length - 21);
+  for (let t = firstEval; t < spxDates.length - 1; t++) {
+    const evalDate = spxDates[t];
+    if (!evalDate) continue;
+    evalDays += 1;
+    const cand: Array<{ row: UsStreakRow; series: UsSeries; idx: number }> =
+      [];
+    for (const series of seriesList) {
+      const idx = dateIdxBySymbol.get(series.symbol)?.get(evalDate);
+      if (idx == null) continue;
+      const row = usStreakRowAt(series, idx, dummyExtras);
+      if (row) cand.push({ row, series, idx });
+    }
+    const upPicks = cand
+      .filter((c) => c.row.streakUp >= 2)
+      .sort(
+        (a, b) =>
+          b.row.probability - a.row.probability ||
+          b.row.streakUp - a.row.streakUp,
+      )
+      .slice(0, 20);
+    const downPicks = cand
+      .filter((c) => c.row.streakDown >= 2)
+      .sort(
+        (a, b) =>
+          a.row.probability - b.row.probability ||
+          b.row.streakDown - a.row.streakDown,
+      )
+      .slice(0, 20);
+    for (const p of upPicks) {
+      const np = p.series.pts[p.idx + 1];
+      const nextDate = p.series.dates[p.idx + 1];
+      if (!np || !nextDate) continue;
+      const bench = spxChange.get(nextDate);
+      if (bench == null) continue;
+      const excess = np.changePct - bench;
+      upSamples += 1;
+      upExcess += excess;
+      if (excess > 0) upHits += 1;
+    }
+    for (const p of downPicks) {
+      const np = p.series.pts[p.idx + 1];
+      const nextDate = p.series.dates[p.idx + 1];
+      if (!np || !nextDate) continue;
+      const bench = spxChange.get(nextDate);
+      if (bench == null) continue;
+      const excess = np.changePct - bench;
+      downSamples += 1;
+      downExcess += excess;
+      if (excess < 0) downHits += 1;
+    }
+  }
+  const validation: UsBoardsOut["validation"] =
+    evalDays > 0
+      ? {
+          evalDays,
+          upSamples,
+          upHitRate:
+            upSamples > 0
+              ? Math.round((upHits / upSamples) * 1000) / 10
+              : null,
+          upAvgExcess:
+            upSamples > 0
+              ? Math.round((upExcess / upSamples) * 100) / 100
+              : null,
+          downSamples,
+          downHitRate:
+            downSamples > 0
+              ? Math.round((downHits / downSamples) * 1000) / 10
+              : null,
+          downAvgExcess:
+            downSamples > 0
+              ? Math.round((downExcess / downSamples) * 100) / 100
+              : null,
+        }
+      : null;
+
+  const value: UsBoardsOut = {
+    ok: facts.length > 0,
+    message:
+      facts.length > 0
+        ? "美股排行已計算"
+        : "美股日線來源暫時無回應，請稍後再試。",
+    tradeDate,
+    sessionsUsed,
+    benchmarkChangePct:
+      benchmarkChangePct != null ? round2(benchmarkChangePct) : null,
+    facts,
+    up,
+    down,
+    validation,
+  };
+  if (value.ok) {
+    usBoardsCache = { key: cacheKey, at: Date.now(), value };
+  }
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// US sector rotation （板塊頁美股版） — hybrid design (user-approved
+// 2026-12-10): the 11 GICS sector SPDR ETFs are the skeleton (each
+// backed by dozens to hundreds of stocks, so the rotation is a real
+// sector signal), computed with the SAME rule as the Taiwan sector
+// page — 1/5/20-session returns, relative strength vs the benchmark
+// (here the S&P 500 instead of the TAIEX), and the same
+// 強勢/轉強/轉弱/弱勢 category from the 5- and 20-session RS signs.
+// The 13 watchlist tickers are mapped into their sectors and listed
+// under each ETF with their own change %, signal light and 方法6
+// weekly expectation. The ETFs are display-only. There is no US
+// institutional-investor flow source, so the 資金流向 section is
+// not computed for the US view (the page states this).
+// ---------------------------------------------------------------------------
+
+const US_SECTOR_DEFS: Array<{ etf: string; name: string; members: string[] }> =
+  [
+    {
+      etf: "XLK",
+      name: "科技",
+      members: ["NVDA", "QCOM", "AMD", "AVGO", "TSM", "MSFT", "AAPL", "FTNT"],
+    },
+    { etf: "XLC", name: "通訊服務", members: ["GOOGL", "META"] },
+    { etf: "XLY", name: "非必需消費", members: ["AMZN", "TSLA"] },
+    { etf: "XLV", name: "醫療", members: ["BIIB"] },
+    { etf: "XLF", name: "金融", members: [] },
+    { etf: "XLE", name: "能源", members: [] },
+    { etf: "XLB", name: "原物料", members: [] },
+    { etf: "XLI", name: "工業", members: [] },
+    { etf: "XLU", name: "公用", members: [] },
+    { etf: "XLP", name: "必需消費", members: [] },
+    { etf: "XLRE", name: "房地產", members: [] },
+  ];
+
+const usSectorMemberOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  changePct: z.number().nullable(),
+  light: usLightEnum,
+  lightDate: z.string().nullable(),
+  weekly: stockWeeklyOut.nullable(),
+});
+
+const usSectorRowOut = z.object({
+  etf: z.string(),
+  name: z.string(),
+  close: z.number().nullable(),
+  chg1d: z.number().nullable(),
+  chg5d: z.number().nullable(),
+  chg20d: z.number().nullable(),
+  // Relative strength vs the S&P 500 over 5 / 20 sessions (pp).
+  rs5: z.number().nullable(),
+  rs20: z.number().nullable(),
+  category: z.enum(["strong", "turningUp", "turningDown", "weak", "unknown"]),
+  members: z.array(usSectorMemberOut),
+});
+
+const usSectorsResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  tradeDate: z.string(),
+  benchmark: z.object({
+    chg1d: z.number().nullable(),
+    chg5d: z.number().nullable(),
+    chg20d: z.number().nullable(),
+  }),
+  counts: z.object({
+    strong: z.number(),
+    turningUp: z.number(),
+    turningDown: z.number(),
+    weak: z.number(),
+  }),
+  sectors: z.array(usSectorRowOut),
+});
+
+type UsSectorsOut = z.infer<typeof usSectorsResponse>;
+
+let usSectorEtfCache: { at: number; map: Map<string, UsYearBar[]> } | null =
+  null;
+
+async function fetchUsSectorEtfBars(): Promise<Map<string, UsYearBar[]>> {
+  if (
+    usSectorEtfCache &&
+    Date.now() - usSectorEtfCache.at < INTL_CACHE_MS
+  ) {
+    return usSectorEtfCache.map;
+  }
+  const map = new Map<string, UsYearBar[]>();
+  await Promise.all(
+    US_SECTOR_DEFS.map(async (def) => {
+      try {
+        map.set(def.etf, await fetchUsYearBars(def.etf));
+      } catch {
+        map.set(def.etf, []);
+      }
+    }),
+  );
+  if ([...map.values()].some((bars) => bars.length > 0)) {
+    usSectorEtfCache = { at: Date.now(), map };
+  }
+  return map;
+}
+
+async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
+  const allParams = await loadMethodParams(ctx);
+  const wp = allParams.weekly;
+  const [bundle, etfBars, quotes] = await Promise.all([
+    fetchUsBarsBundle(),
+    fetchUsSectorEtfBars(),
+    fetchUsWatchStocks(),
+  ]);
+  const quoteBySymbol = new Map(quotes.map((q) => [q.symbol, q]));
+  const nameBySymbol = new Map(US_WATCH_STOCKS.map((s) => [s.symbol, s.name]));
+  const spxCloses = (bundle.get(US_SPX_KEY) ?? []).map((b) => b.close);
+  const benchmark = {
+    chg1d: pctBack(spxCloses, 1),
+    chg5d: pctBack(spxCloses, 5),
+    chg20d: pctBack(spxCloses, 20),
+  };
+  let tradeDate = "";
+  const rows: UsSectorsOut["sectors"] = US_SECTOR_DEFS.map((def) => {
+    const bars = etfBars.get(def.etf) ?? [];
+    const closes = bars.map((b) => b.close);
+    const lastBar = bars[bars.length - 1];
+    if (lastBar && lastBar.date > tradeDate) tradeDate = lastBar.date;
+    const chg1d = pctBack(closes, 1);
+    const chg5d = pctBack(closes, 5);
+    const chg20d = pctBack(closes, 20);
+    const rs5 =
+      chg5d != null && benchmark.chg5d != null
+        ? round2(chg5d - benchmark.chg5d)
+        : null;
+    const rs20 =
+      chg20d != null && benchmark.chg20d != null
+        ? round2(chg20d - benchmark.chg20d)
+        : null;
+    const category: UsSectorsOut["sectors"][number]["category"] =
+      rs5 == null || rs20 == null
+        ? "unknown"
+        : rs20 >= 0 && rs5 >= 0
+          ? "strong"
+          : rs20 < 0 && rs5 >= 0
+            ? "turningUp"
+            : rs20 >= 0 && rs5 < 0
+              ? "turningDown"
+              : "weak";
+    const members = def.members.map((symbol) => {
+      const memberBars = bundle.get(symbol) ?? [];
+      const light = usLightFromBars(memberBars);
+      return {
+        symbol,
+        name: nameBySymbol.get(symbol) ?? symbol,
+        changePct: quoteBySymbol.get(symbol)?.changePct ?? null,
+        light: light.light,
+        lightDate: light.date,
+        weekly:
+          memberBars.length > 0 ? usWeeklyFor(symbol, memberBars, wp) : null,
+      };
+    });
+    return {
+      etf: def.etf,
+      name: def.name,
+      close: lastBar ? round2(lastBar.close) : null,
+      chg1d,
+      chg5d,
+      chg20d,
+      rs5,
+      rs20,
+      category,
+      members,
+    };
+  });
+  const catRank: Record<UsSectorsOut["sectors"][number]["category"], number> =
+    { strong: 0, turningUp: 1, turningDown: 2, weak: 3, unknown: 4 };
+  rows.sort(
+    (a, b) =>
+      catRank[a.category] - catRank[b.category] ||
+      (b.rs20 ?? -Infinity) - (a.rs20 ?? -Infinity),
+  );
+  return {
+    ok: rows.some((r) => r.close != null),
+    message:
+      rows.some((r) => r.close != null)
+        ? "美股板塊輪動已計算"
+        : "美股板塊 ETF 日線來源暫時無回應，請稍後再試。",
+    tradeDate,
+    benchmark,
+    counts: {
+      strong: rows.filter((r) => r.category === "strong").length,
+      turningUp: rows.filter((r) => r.category === "turningUp").length,
+      turningDown: rows.filter((r) => r.category === "turningDown").length,
+      weak: rows.filter((r) => r.category === "weak").length,
+    },
+    sectors: rows,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// US factor screener （因子選股美股縮減版） — only the three families
+// the Yahoo daily bars can honestly feed: 動能 (20/60/120-session
+// returns), 波動 (ATR % and annualized 20-session historical
+// volatility — lower volatility scores higher), 技術面 (RSI-14 and
+// MACD from the same computeIndicatorSeries factory as the focus
+// page, plus close vs MA20/MA60). 價值/品質/成長/新聞情緒 have no
+// US source on this site and are not computed (the page says so).
+// Scoring mirrors the Taiwan screener: each component is
+// percentile-ranked across the 13 tickers, family scores average
+// their components, and the composite is the caller's weighted mean
+// over the families available per stock. Read-only research.
+// ---------------------------------------------------------------------------
+
+const usFactorWeightsIn = z.object({
+  momentum: z.number().min(0).max(100),
+  volatility: z.number().min(0).max(100),
+  technical: z.number().min(0).max(100),
+});
+
+const DEFAULT_US_FACTOR_WEIGHTS: z.infer<typeof usFactorWeightsIn> = {
+  momentum: 34,
+  volatility: 33,
+  technical: 33,
+};
+
+const usFactorRowOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  dataDate: z.string(),
+  close: z.number().nullable(),
+  changePct: z.number().nullable(),
+  sessions: z.number(),
+  mom20: z.number().nullable(),
+  mom60: z.number().nullable(),
+  mom120: z.number().nullable(),
+  atr14: z.number().nullable(),
+  atrPct: z.number().nullable(),
+  hv20: z.number().nullable(),
+  // 20-session average volume (shares) and traded value (USD).
+  avgVolShares20: z.number().nullable(),
+  avgValueUsd20: z.number().nullable(),
+  rsi14: z.number().nullable(),
+  macdDif: z.number().nullable(),
+  macdDea: z.number().nullable(),
+  macdHist: z.number().nullable(),
+  ma20: z.number().nullable(),
+  ma60: z.number().nullable(),
+  vsMa20Pct: z.number().nullable(),
+  vsMa60Pct: z.number().nullable(),
+  familyScores: z.object({
+    momentum: z.number().nullable(),
+    volatility: z.number().nullable(),
+    technical: z.number().nullable(),
+  }),
+  familiesUsed: z.array(z.string()),
+  composite: z.number().nullable(),
+  unavailable: z.array(z.string()),
+});
+
+const usFactorScreenerResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  asOfDate: z.string(),
+  weightsUsed: usFactorWeightsIn,
+  rows: z.array(usFactorRowOut),
+});
+
+type UsFactorScreenerOut = z.infer<typeof usFactorScreenerResponse>;
+type UsFactorWeights = z.infer<typeof usFactorWeightsIn>;
+type UsFactorRawRow = Omit<
+  z.infer<typeof usFactorRowOut>,
+  "familyScores" | "familiesUsed" | "composite" | "unavailable"
+>;
+
+async function computeUsFactorScreener(
+  weights: UsFactorWeights,
+): Promise<UsFactorScreenerOut> {
+  const bundle = await fetchUsBarsBundle();
+  const rawRows: UsFactorRawRow[] = [];
+  let asOfDate = "";
+  for (const s of US_WATCH_STOCKS) {
+    const bars = bundle.get(s.symbol) ?? [];
+    const fBars: FactorBar[] = bars.map((b) => ({
+      date: b.date,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+      volumeShares: b.volume,
+      value: b.volume != null ? b.close * b.volume : null,
+    }));
+    const closes = fBars.map((b) => b.close);
+    const n = closes.length;
+    const last = n - 1;
+    const close = n > 0 ? (closes[last] ?? null) : null;
+    const dataDate = n > 0 ? (bars[last]?.date ?? "") : "";
+    if (dataDate > asOfDate) asOfDate = dataDate;
+    const prevClose = n >= 2 ? (closes[last - 1] ?? null) : null;
+    const ret = (k: number): number | null => {
+      if (last - k < 0 || close == null) return null;
+      const base = closes[last - k] ?? 0;
+      return base > 0 ? round2((close / base - 1) * 100) : null;
+    };
+    const atr = atr14Of(fBars);
+    const hv = hv20Of(closes);
+    const ma20Arr = smaArray(closes, 20);
+    const ma60Arr = smaArray(closes, 60);
+    const ma20 = last >= 0 ? (ma20Arr[last] ?? null) : null;
+    const ma60 = last >= 0 ? (ma60Arr[last] ?? null) : null;
+    let rsi14: number | null = null;
+    let macdDif: number | null = null;
+    let macdDea: number | null = null;
+    let macdHist: number | null = null;
+    if (n > 0) {
+      const { sets } = computeIndicatorSeries(closes);
+      for (let i = sets.length - 1; i >= 0; i--) {
+        const set = sets[i];
+        if (!set) continue;
+        rsi14 = round2(set.rsi);
+        macdDif = Math.round(set.dif * 1000) / 1000;
+        macdDea = Math.round(set.dea * 1000) / 1000;
+        macdHist = Math.round(set.hist * 1000) / 1000;
+        break;
+      }
+    }
+    const volBars = fBars.filter((b) => b.volumeShares != null).slice(-20);
+    let avgVolShares20: number | null = null;
+    let avgValueUsd20: number | null = null;
+    if (volBars.length >= 20) {
+      avgVolShares20 = Math.round(
+        volBars.reduce((sum, b) => sum + (b.volumeShares ?? 0), 0) /
+          volBars.length,
+      );
+      avgValueUsd20 = Math.round(
+        volBars.reduce(
+          (sum, b) => sum + (b.value ?? b.close * (b.volumeShares ?? 0)),
+          0,
+        ) / volBars.length,
+      );
+    }
+    rawRows.push({
+      symbol: s.symbol,
+      name: s.name,
+      dataDate,
+      close: close != null ? round2(close) : null,
+      changePct:
+        close != null && prevClose != null && prevClose > 0
+          ? round2(((close - prevClose) / prevClose) * 100)
+          : null,
+      sessions: n,
+      mom20: ret(20),
+      mom60: ret(60),
+      mom120: ret(120),
+      atr14: atr != null ? round2(atr) : null,
+      atrPct:
+        atr != null && close != null && close > 0
+          ? round2((atr / close) * 100)
+          : null,
+      hv20: hv != null ? round2(hv) : null,
+      avgVolShares20,
+      avgValueUsd20,
+      rsi14,
+      macdDif,
+      macdDea,
+      macdHist,
+      ma20: ma20 != null ? round2(ma20) : null,
+      ma60: ma60 != null ? round2(ma60) : null,
+      vsMa20Pct:
+        ma20 != null && close != null && ma20 > 0
+          ? round2((close / ma20 - 1) * 100)
+          : null,
+      vsMa60Pct:
+        ma60 != null && close != null && ma60 > 0
+          ? round2((close / ma60 - 1) * 100)
+          : null,
+    });
+  }
+
+  const familyOf = (
+    pick: (r: UsFactorRawRow) => Array<{ value: number | null; invert: boolean }>,
+  ): Map<string, number | null> => {
+    const first = rawRows[0];
+    const template = first ? pick(first) : [];
+    const componentMaps: Array<Map<string, number>> = [];
+    for (let c = 0; c < template.length; c++) {
+      componentMaps.push(
+        percentileScores(
+          rawRows.map((r) => ({
+            symbol: r.symbol,
+            value: pick(r)[c]?.value ?? null,
+          })),
+          template[c]?.invert ?? false,
+        ),
+      );
+    }
+    const out = new Map<string, number | null>();
+    for (const r of rawRows) {
+      out.set(
+        r.symbol,
+        meanOf(componentMaps.map((m) => m.get(r.symbol) ?? null)),
+      );
+    }
+    return out;
+  };
+  const momentumMap = familyOf((r) => [
+    { value: r.mom20, invert: false },
+    { value: r.mom60, invert: false },
+    { value: r.mom120, invert: false },
+  ]);
+  const volatilityMap = familyOf((r) => [
+    { value: r.atrPct, invert: true },
+    { value: r.hv20, invert: true },
+  ]);
+  const technicalMap = familyOf((r) => [
+    { value: r.rsi14, invert: false },
+    { value: r.macdHist, invert: false },
+    { value: r.vsMa20Pct, invert: false },
+    { value: r.vsMa60Pct, invert: false },
+  ]);
+
+  const rows: UsFactorScreenerOut["rows"] = rawRows.map((r) => {
+    const scores = {
+      momentum: momentumMap.get(r.symbol) ?? null,
+      volatility: volatilityMap.get(r.symbol) ?? null,
+      technical: technicalMap.get(r.symbol) ?? null,
+    };
+    let denom = 0;
+    let numer = 0;
+    const familiesUsed: string[] = [];
+    for (const key of ["momentum", "volatility", "technical"] as const) {
+      const score = scores[key];
+      const w = weights[key];
+      if (score != null && w > 0) {
+        denom += w;
+        numer += score * w;
+        familiesUsed.push(key);
+      }
+    }
+    const unavailable: string[] = [];
+    if (r.mom120 == null)
+      unavailable.push(`120 日動能（歷史僅 ${r.sessions} 個交易日）`);
+    if (r.atr14 == null) unavailable.push("ATR（資料不足）");
+    if (r.hv20 == null) unavailable.push("歷史波動率（資料不足）");
+    if (r.avgVolShares20 == null) unavailable.push("流動性（成交量資料不足）");
+    if (r.rsi14 == null) unavailable.push("技術指標（資料不足）");
+    return {
+      ...r,
+      familyScores: scores,
+      familiesUsed,
+      composite: denom > 0 ? Math.round((numer / denom) * 10) / 10 : null,
+      unavailable,
+    };
+  });
+  rows.sort((a, b) => (b.composite ?? -1) - (a.composite ?? -1));
+  return {
+    ok: rows.some((r) => r.sessions > 0),
+    message:
+      rows.some((r) => r.sessions > 0)
+        ? "美股因子 Pipeline 計算完成"
+        : "美股日線來源暫時無回應，請稍後再試。",
+    asOfDate,
+    weightsUsed: weights,
+    rows,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -8004,6 +8973,19 @@ async function computeAndStoreMantraBacktest(
 //     t187ap04_L); announcements whose subject mentions 法人說明會 /
 //     法說會 are parsed for the conference date, time and venue from
 //     the announcement body.
+//   - US dividend events (added 2026-12-10): Yahoo Finance chart API
+//     with events=div,split for the 13 US watchlist tickers —
+//     verified live 2026-12-10 that the events payload carries
+//     declared dividends (ex-date + amount per share; splits are
+//     returned too but not used). US auto rows are insert-if-missing
+//     and are NOT deleted by a refresh: the refresh's auto-row
+//     replacement covers Taiwan auto rows only (Yahoo only carries
+//     declared dividends, so a US row Yahoo stops returning is a
+//     past event that stays true, not a forecast to retract).
+// US earnings dates are KNOWN_EVENTS below (manual, like 00919's):
+// no reliable free auto source exists; the 13 next-quarter dates
+// were checked 2026-12-10 against published earnings calendars and
+// are labelled 預估 with their sources.
 // Known rows (insert-if-missing, never overwritten): user-confirmed
 // dividend events (00878 / 00679B pay 2026-12-11; 00919 Q4 amount
 // announcement expected 2026-11-30–12-01), the 006208 split vote and
@@ -8044,6 +9026,170 @@ const KNOWN_EVENTS: KnownEvent[] = [
     name: "國泰永續高股息",
     source: "使用者確認之配息紀錄（國泰投信公告）",
     sortOrder: 10,
+  },
+  // --- US watchlist earnings dates (added 2026-12-10): the next
+  // quarterly report date for each of the 13 US tickers, checked
+  // 2026-12-10 against published earnings calendars. All are
+  // ESTIMATES (the companies have not formally announced most of
+  // them yet) and are labelled 預估 with the Eastern date stated;
+  // Taipei conversions assume EST (UTC−5, +13h vs Taipei). AVGO had
+  // just reported on 2026-12-09, so its next date is Q1 FY2027.
+  {
+    date: "2027-01-21",
+    timeLabel: "14:00 台北／01:00 美東",
+    title: "台積電 ADR（TSM）・2026 年第四季財報（預估）",
+    detail:
+      "台積電 2026 年第四季法說會，預估於台北時間 14:00 舉行（美東 01:00）。日期為財報日曆預估（Zacks／MarketBeat），公司尚未正式公告；部分日曆列 1 月中旬，以台積電正式公告為準。",
+    kind: "company",
+    symbol: "TSM",
+    name: "台積電 ADR",
+    source: "財報日曆預估（Zacks／MarketBeat，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-01-27",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "微軟 Microsoft（MSFT）・財報日（預估）",
+    detail:
+      "微軟公布 2027 會計年度第二季財報（美東盤後，電話會議約 17:30 美東／隔日 06:30 台北）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "MSFT",
+    name: "微軟 Microsoft",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-01-27",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "Meta（META）・財報日（預估）",
+    detail:
+      "Meta 公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "META",
+    name: "Meta",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-01-27",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "特斯拉 Tesla（TSLA）・財報日（預估）",
+    detail:
+      "特斯拉公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "TSLA",
+    name: "特斯拉 Tesla",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-02-02",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "超微 AMD（AMD）・財報日（預估）",
+    detail:
+      "超微公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "AMD",
+    name: "超微 AMD",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-02-03",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "Alphabet（GOOGL）・財報日（預估）",
+    detail:
+      "Alphabet 公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "GOOGL",
+    name: "Alphabet（Google）",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-02-03",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "高通 Qualcomm（QCOM）・財報日（預估）",
+    detail:
+      "高通公布 2027 會計年度第一季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "QCOM",
+    name: "高通 Qualcomm",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-02-04",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "蘋果 Apple（AAPL）・財報日（預估）",
+    detail:
+      "蘋果公布 2027 會計年度第一季財報（美東盤後，約 16:30 美東／隔日 05:30 台北）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "AAPL",
+    name: "蘋果 Apple",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-02-04",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "亞馬遜 Amazon（AMZN）・財報日（預估）",
+    detail:
+      "亞馬遜公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "AMZN",
+    name: "亞馬遜 Amazon",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-02-04",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "飛塔 Fortinet（FTNT）・財報日（預估）",
+    detail:
+      "飛塔公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告；各日曆估計介於 2 月 3–9 日），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "FTNT",
+    name: "飛塔 Fortinet",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-02-05",
+    timeLabel: "盤前（美東）／同日晚間（台北）",
+    title: "百健 Biogen（BIIB）・財報日（預估）",
+    detail:
+      "百健公布 2026 年第四季財報（美東盤前）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告；各日曆估計介於 2 月 4–5 日），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "BIIB",
+    name: "百健 Biogen",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-02-24",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "NVIDIA 輝達（NVDA）・財報日（預估）",
+    detail:
+      "輝達公布 2027 會計年度第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "NVDA",
+    name: "NVIDIA 輝達",
+    source: "MarketBeat 財報日曆（預估，2026-12-10 查核）",
+    sortOrder: 12,
+  },
+  {
+    date: "2027-03-03",
+    timeLabel: "盤後（美東）／隔日清晨（台北）",
+    title: "博通 Broadcom（AVGO）・財報日（預估）",
+    detail:
+      "博通公布 2027 會計年度第一季財報（美東盤後，電話會議 17:00 美東／隔日 06:00 台北）。上一季已於 2026-12-09 公布；本日為下一季的預估日期（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+    kind: "company",
+    symbol: "AVGO",
+    name: "博通 Broadcom",
+    source: "財報日曆預估（howmanytradingdays，2026-12-10 查核）",
+    sourceUrl: "https://howmanytradingdays.com/earnings/avgo",
+    sortOrder: 12,
   },
   {
     date: "2026-11-20",
@@ -8486,10 +9632,102 @@ async function doRefreshCalendar(
     errors.push(`法說會：${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // --- US dividend events: Yahoo Finance chart events=div,split ---
+  // Verified live 2026-12-10: the chart payload's events.dividends
+  // carries declared dividends (ex-date timestamp + amount). The
+  // period window reaches ~200 days forward so already-declared
+  // upcoming ex-dates are included; undeclared future dividends do
+  // not exist in the source and are never invented. Rows are
+  // insert-if-missing (the refresh never deletes US auto rows).
+  let usDivInserted = 0;
+  try {
+    const usSymbols = US_WATCH_STOCKS.map((s) => s.symbol);
+    const existingAuto = await db
+      .select({
+        date: schema.calendarEvents.date,
+        symbol: schema.calendarEvents.symbol,
+        kind: schema.calendarEvents.kind,
+      })
+      .from(schema.calendarEvents)
+      .where(eq(schema.calendarEvents.origin, "auto"));
+    const existingKeys = new Set(
+      existingAuto
+        .filter((r) => r.symbol != null && usSymbols.includes(r.symbol))
+        .map((r) => `${r.date}|${r.symbol}|${r.kind}`),
+    );
+    const nowSec = Math.floor(Date.now() / 1000);
+    const period1 = nowSec - 150 * 86_400;
+    const period2 = nowSec + 200 * 86_400;
+    for (const s of US_WATCH_STOCKS) {
+      try {
+        const payload = (await fetchJson(
+          `https://query1.finance.yahoo.com/v8/finance/chart/${s.symbol}?period1=${period1}&period2=${period2}&interval=1d&events=div,split`,
+          20000,
+        )) as {
+          chart?: {
+            result?: Array<{
+              events?: {
+                dividends?: Record<
+                  string,
+                  { amount?: number; date?: number }
+                >;
+              };
+            }>;
+          };
+        };
+        const dividends =
+          payload.chart?.result?.[0]?.events?.dividends ?? {};
+        for (const ev of Object.values(dividends)) {
+          if (ev.date == null || ev.amount == null) continue;
+          const iso = tzDateIso(ev.date, "America/New_York");
+          if (!iso || iso < CAL_SHOW_FROM) continue;
+          const key = `${iso}|${s.symbol}|exdiv`;
+          if (existingKeys.has(key)) continue;
+          existingKeys.add(key);
+          await db.insert(schema.calendarEvents).values({
+            date: iso,
+            endDate: null,
+            timeLabel: "",
+            title: `${s.name}（${s.symbol}）除息`,
+            detail: `每股現金股利 US$${ev.amount} 元（除息日為美東日期；Yahoo Finance chart events 公布之已宣告股利事件）。`,
+            kind: "exdiv",
+            symbol: s.symbol,
+            name: s.name,
+            source: "Yahoo Finance 股利事件（chart API events=div）",
+            sourceUrl: null,
+            origin: "auto",
+            sortOrder: 32,
+            createdAt: now,
+            updatedAt: now,
+          });
+          usDivInserted += 1;
+        }
+      } catch {
+        // One ticker's failure must not sink the others; the TW
+        // sources above already reported their own errors.
+      }
+    }
+  } catch (err) {
+    errors.push(
+      `美股除息：${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   if (fresh.length > 0) {
+    // Replace TAIWAN auto rows only: US auto rows (the dividend
+    // events above, keyed by their US ticker symbols) are excluded
+    // from the delete — they are insert-if-missing by design.
     await db
       .delete(schema.calendarEvents)
-      .where(eq(schema.calendarEvents.origin, "auto"));
+      .where(
+        and(
+          eq(schema.calendarEvents.origin, "auto"),
+          notInArray(
+            schema.calendarEvents.symbol,
+            US_WATCH_STOCKS.map((s) => s.symbol),
+          ),
+        ),
+      );
     // Dedupe across sources by date+symbol+kind (a security appears in
     // only one of TWSE / TPEx, but be safe).
     const dedup = new Map<string, (typeof fresh)[number]>();
@@ -8506,7 +9744,7 @@ async function doRefreshCalendar(
     ok: errors.length === 0,
     message:
       errors.length === 0
-        ? `行事曆已更新：自動事件 ${loaded.autoCount} 筆（除權息預告＋法說會公告）`
+        ? `行事曆已更新：自動事件 ${loaded.autoCount} 筆（除權息預告＋法說會公告＋美股除息${usDivInserted > 0 ? `，本次新增 ${usDivInserted} 筆` : ""}）`
         : `行事曆部分更新（${errors.join("；")}），其餘來源已更新`,
   };
 }
@@ -17470,6 +18708,74 @@ export const Actions = {
     },
   }),
 
+  getUsBoards: defineAction({
+    description:
+      "Returns the 美股 boards for the 排行 page (added 2026-12-10): for the 13 display-only US watchlist tickers — the factual rankings inputs (latest close and change % from the same Yahoo Finance quotes as getUsWatchlist; latest-bar volume in shares and traded value = volume × close in USD from the 1-year daily bars; 52-week high/low flags from the latest close vs the prior year's highest high / lowest low over the same bars), each row carrying its signal light (same engine as getSignalLights, computed from the bars in hand) and its 方法6 weekly-expectation windows (same computation as getUsWeeklyExpectations) as extra columns; plus the 連漲/連空 model boards — the SAME disclosed per-stock model as the Taiwan boards (own 40-session up-day base rate + 5-day momentum and 20-day-mean deviation adjustments, streaks from daily closes) ranked over the 13 tickers — and a validation block replaying that rule over the last ~20 sessions against the S&P 500 (^GSPC) instead of the TAIEX. 連買/連賣 and 融資 boards are NOT computed: the US has no institutional-investor or margin data source on this site. Computed live from Yahoo Finance 1-year daily bars, cached in memory 10 minutes; nothing is stored.",
+    request: z.object({}),
+    response: usBoardsResponse,
+    async handler(ctx): Promise<UsBoardsOut> {
+      try {
+        return await computeUsBoards(ctx);
+      } catch (err) {
+        return {
+          ok: false,
+          message: `美股排行計算失敗：${err instanceof Error ? err.message : String(err)}`,
+          tradeDate: "",
+          sessionsUsed: 0,
+          benchmarkChangePct: null,
+          facts: [],
+          up: [],
+          down: [],
+          validation: null,
+        };
+      }
+    },
+  }),
+
+  getUsSectors: defineAction({
+    description:
+      "Returns the 美股 sector rotation for the 板塊 page (added 2026-12-10, hybrid design): the 11 GICS sector SPDR ETFs (XLK 科技 / XLV 醫療 / XLF 金融 / XLE 能源 / XLB 原物料 / XLI 工業 / XLU 公用 / XLP 必需消費 / XLY 非必需消費 / XLRE 房地產 / XLC 通訊服務） as the skeleton — each ETF's 1/5/20-session returns from Yahoo Finance daily bars, relative strength vs the S&P 500, and the SAME rotation category rule as the Taiwan sector page （強勢/轉強/轉弱/弱勢 from the 5- and 20-session RS signs) — with the 13 US watchlist tickers mapped into their sectors (XLK: NVDA/QCOM/AMD/AVGO/TSM/MSFT/AAPL/FTNT; XLC: GOOGL/META; XLY: AMZN/TSLA; XLV: BIIB), each member listed under its sector with its latest change %, signal light and 方法6 weekly expectation. The ETFs are display-only (never in the watchlist, sim trading or mantra scope). No 資金流向 section: the US has no institutional-investor flow source on this site. Computed live, cached in memory 10 minutes; nothing is stored.",
+    request: z.object({}),
+    response: usSectorsResponse,
+    async handler(ctx): Promise<UsSectorsOut> {
+      try {
+        return await computeUsSectors(ctx);
+      } catch (err) {
+        return {
+          ok: false,
+          message: `美股板塊計算失敗：${err instanceof Error ? err.message : String(err)}`,
+          tradeDate: "",
+          benchmark: { chg1d: null, chg5d: null, chg20d: null },
+          counts: { strong: 0, turningUp: 0, turningDown: 0, weak: 0 },
+          sectors: [],
+        };
+      }
+    },
+  }),
+
+  getUsFactorScreener: defineAction({
+    description:
+      "Runs the reduced US factor Pipeline over the 13 display-only US watchlist tickers (added 2026-12-10): only the three families Yahoo Finance daily bars can honestly feed — 動能 (20/60/120-session returns), 波動 (Wilder ATR-14 as % of close and annualized 20-session historical volatility, both scored so lower volatility ranks higher) and 技術面 (RSI-14 and MACD 12/26/9 from computeIndicatorSeries — the same indicator factory as the focus page — plus close vs MA20/MA60). 價值/品質/成長/新聞情緒 are NOT computed (no US fundamentals or announcement-sentiment source on this site). Each component is percentile-ranked across the 13 tickers, family scores average their components, and the composite is the caller-weighted mean over the families available per stock (defaults 34/33/33), renormalized — the same scoring discipline as the Taiwan screener. Read-only research: writes nothing, no trading advice.",
+    request: z.object({
+      weights: usFactorWeightsIn.optional(),
+    }),
+    response: usFactorScreenerResponse,
+    async handler(_ctx, args): Promise<UsFactorScreenerOut> {
+      const weights = args.weights ?? DEFAULT_US_FACTOR_WEIGHTS;
+      try {
+        return await computeUsFactorScreener(weights);
+      } catch (err) {
+        return {
+          ok: false,
+          message: `美股因子 Pipeline 計算失敗：${err instanceof Error ? err.message : String(err)}`,
+          asOfDate: "",
+          weightsUsed: weights,
+          rows: [],
+        };
+      }
+    },
+  }),
+
   getSignalLights: defineAction({
     description:
       "Returns the 燈號 (signal light) for each of the 13 US watchlist tickers, computed live by the market-agnostic computeSignalLight engine from Yahoo Finance 1-year daily OHLCV bars: checks run in order — 抄底觀察 bottom_watch (oversold %b<0.15 / RSI<30 / K<20, plus a deep pullback, and not uptrend; an observation flag, never a buy signal), 避開 avoid (close < MA20 < MA60 with weak momentum and negative 20-day return), 買進 buy (all six trend/momentum conditions), otherwise 觀望 watch; fewer than 60 completed bars or a stale feed (newest completed bar over 6 days behind the New York date) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis session date (America/New_York), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes (INTL_CACHE_MS, like the other US reads); a freshly computed session's light is also written to signal_lights if no row exists yet. Phase 1 is US-only: no Taiwan lights, no scoring, no sim account reads these.",
@@ -18178,7 +19484,7 @@ export const Actions = {
 
   refreshCalendar: defineAction({
     description:
-      "Refreshes the calendar's auto events from public sources — TWSE OpenAPI TWT48U_ALL and TPEx OpenAPI ex-right forecast tables (upcoming ex-dividend / ex-rights dates with cash dividend per share) and the MOPS daily major-news feed via TWSE OpenAPI t187ap04_L (investor-conference announcements parsed for date, time and venue) — replacing the previous auto rows, and ensures the verified known events (dividend payment days, 00919 announcement window, 006208 meetings, Fed/BLS/ECB/BoJ schedule events) exist. Returns the full calendar.",
+      "Refreshes the calendar's auto events from public sources — TWSE OpenAPI TWT48U_ALL and TPEx OpenAPI ex-right forecast tables (upcoming ex-dividend / ex-rights dates with cash dividend per share), the MOPS daily major-news feed via TWSE OpenAPI t187ap04_L (investor-conference announcements parsed for date, time and venue), and Yahoo Finance chart events=div,split for the 13 US watchlist tickers (declared dividend ex-dates with amounts, verified feasible 2026-12-10) — replacing the previous TAIWAN auto rows only (US auto rows are insert-if-missing and are never deleted by a refresh), and ensures the verified known events (dividend payment days, 00919 announcement window, 006208 meetings, Fed/BLS/ECB/BoJ schedule events, US earnings-date estimates) exist. Returns the full calendar.",
     request: z.object({}),
     response: calendarResponse,
     async handler(ctx): Promise<z.infer<typeof calendarResponse>> {

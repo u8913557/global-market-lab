@@ -446,6 +446,133 @@ export function WeeklyExpectCell({
   );
 }
 
+// ---------------------------------------------------------------------------
+// US boards / sectors shared bits (added 2026-12-10) — the signal-light
+// tag and the entry-shaped 方法6 cell the 排行 / 板塊 pages render
+// next to each US row. The entry shape is the server's stockWeeklyOut
+// ({ symbol, asOf, windows }); its windows match WeeklyWindowView,
+// so the same cell renders both shapes. The expandable per-condition
+// light breakdown lives on the 觀察名單 page.
+// ---------------------------------------------------------------------------
+
+export type UsLight =
+  | "buy"
+  | "watch"
+  | "avoid"
+  | "bottom_watch"
+  | "insufficient";
+
+export const US_LIGHT_LABEL: Record<UsLight, string> = {
+  buy: "買進",
+  watch: "觀望",
+  avoid: "避開",
+  bottom_watch: "抄底觀察",
+  insufficient: "資料不足",
+};
+
+/** Tag classes for a signal light — the same mapping the 觀察名單
+ *  page's SignalLightCell uses, so a light looks identical wherever
+ *  it appears （排行 / 板塊）. */
+export function usLightTagClass(light: string): string {
+  if (light === "buy") return "tag good";
+  if (light === "avoid") return "tag bad";
+  if (light === "watch") return "tag mid";
+  return "tag";
+}
+
+/** Compact read-only signal-light tag with its basis date （美東）. */
+export function UsLightTag({
+  light,
+  date,
+}: {
+  light: string;
+  date?: string | null;
+}) {
+  return (
+    <span
+      style={{
+        display: "inline-flex",
+        flexDirection: "column",
+        gap: 2,
+        alignItems: "flex-end",
+      }}
+    >
+      <span className={usLightTagClass(light)}>
+        {US_LIGHT_LABEL[light as UsLight] ?? light}
+      </span>
+      {date ? (
+        <span style={{ fontSize: 11.5, color: "var(--dim)" }}>
+          基準日 {date.slice(5).replace("-", "/")}（美東）
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** USD traded-value formatting for the US boards ($30.1B / $850.5M). */
+export function fmtUsdValue(v: number | null | undefined): string {
+  if (v == null) return "—";
+  if (Math.abs(v) >= 1e9) return `$${(v / 1e9).toFixed(1)}B`;
+  if (Math.abs(v) >= 1e6) return `$${(v / 1e6).toFixed(1)}M`;
+  return `$${fmtInt(v)}`;
+}
+
+export type StockWeeklyForecast = {
+  symbol?: string;
+  asOf?: string | null;
+  windows: WeeklyWindowView[];
+};
+
+/** 方法6・下週預測 cell for one US row, from the server's
+ *  per-stock weekly entry (null windows render 資料不足 per line). */
+export function WeeklyForecastCell({
+  entry,
+  loading,
+}: {
+  entry?: StockWeeklyForecast | null;
+  loading?: boolean;
+}) {
+  if (!entry) {
+    return (
+      <span style={{ fontSize: 12.5, color: "var(--dim)" }}>
+        {loading ? "計算中…" : "—"}
+      </span>
+    );
+  }
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+      {entry.windows.map((w) => {
+        const short = shortWeeklyLabel(w.windowDays);
+        if (w.expectedPct == null || w.direction == null) {
+          return (
+            <span
+              key={w.windowDays}
+              style={{ fontSize: 12.5, color: "var(--dim)", whiteSpace: "nowrap" }}
+            >
+              {short}・資料不足
+            </span>
+          );
+        }
+        const dirText = weeklyDirLabel(w.direction);
+        const cls =
+          w.direction === "up" ? "up" : w.direction === "down" ? "down" : "flat";
+        return (
+          <span
+            key={w.windowDays}
+            style={{ fontSize: 12.5, whiteSpace: "nowrap" }}
+          >
+            <span style={{ color: "var(--dim)" }}>{short}・</span>
+            <span className={cls} style={{ fontWeight: 700 }}>
+              {dirText}
+            </span>{" "}
+            <span className={`num ${cls}`}>{fmtPct(w.expectedPct)}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 export function HoldingsTable({
   mode,
   rows,

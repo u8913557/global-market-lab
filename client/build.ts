@@ -6,6 +6,7 @@ const actions = {
   addDividendRecord: Actions.addDividendRecord,
   addRealTrade: Actions.addRealTrade,
   getFactorScreener: Actions.getFactorScreener,
+  getUsFactorScreener: Actions.getUsFactorScreener,
   setFocusTarget: Actions.setFocusTarget,
   runStrategyBacktest: Actions.runStrategyBacktest,
   runStrategyComparison: Actions.runStrategyComparison,

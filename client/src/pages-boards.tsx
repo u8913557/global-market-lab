@@ -7,6 +7,8 @@ import {
 FavStar,
 MoverRow,
 PageLink,
+UsLightTag,
+WeeklyForecastCell,
 XRow,
 arrow,
 chgCls,
@@ -14,6 +16,7 @@ fmtInt,
 fmtPct,
 fmtPrice,
 fmtSigned,
+fmtUsdValue,
 type Mover
 } from "./shared";
 import { WATCHLIST } from "./data";
@@ -57,6 +60,17 @@ export function BoardGuide({
         點、上限 ±6）與月線乖離（每 +1% 加 1 點、上限
         ±5）調整；權重自訂並公開，與大盤模型同一套方法。次日上漲機率 ≥55%
         記偏漲、≤45% 記偏跌、其餘持平。機率是模型估計，不是保證。
+      </p>
+      <h3 style={{ marginTop: 16 }}>美股版（連漲／連空／排行／因子選股）</h3>
+      <p style={{ fontSize: 14 }}>
+        連漲榜／連空榜與排行頁的市場切換都有「美股」：範圍是觀察名單的 13 檔美股，
+        資料為 Yahoo Finance 日線（美元）。連漲／連空用同一套個股模型（近 40
+        日上漲比例＋5 日動能＋月線乖離，門檻 55／45），驗證基準改用 S&P
+        500（^GSPC）。排行（事實榜）美股版只做漲幅／跌幅／成交量／成交金額（＝成交量
+        × 收盤價，美元）／一年新高／新低；連買／連賣與融資沒有美股法人與融資資料來源，不做。
+        每行附訊號燈（與觀察名單同一套燈號引擎）與方法6・下週預測（週期望值）為附加欄。
+        因子選股美股版是縮減版：只做動能／波動／技術面三個家族（Yahoo
+        日線與本站指標工廠計算），價值／品質／成長／新聞情緒沒有美股來源，不做。
       </p>
       <h3 style={{ marginTop: 16 }}>長期篩選（ETF）</h3>
       <p style={{ fontSize: 14 }}>
@@ -155,6 +169,207 @@ function BoardRow({
   );
 }
 
+type UsBoardsData = ApiResponse<typeof api, "getUsBoards">;
+type UsStreakRowData = UsBoardsData["up"][number];
+type UsFactRowData = UsBoardsData["facts"][number];
+
+function UsBoardRow({
+  r,
+  rank,
+  mode,
+  benchmarkPct,
+}: {
+  r: UsStreakRowData;
+  rank: number;
+  mode: "up" | "down";
+  benchmarkPct?: number | null;
+}) {
+  const streak = mode === "up" ? r.streakUp : r.streakDown;
+  return (
+    <XRow
+      head={
+        <>
+          <span className={`rank-no ${mode === "up" ? "hot" : "cold"}`}>
+            {rank}
+          </span>
+          <span>
+            <span className="stk-name">{r.name}</span>{" "}
+            <span className="stk-code">{r.symbol}・美股</span>
+          </span>
+          <span className="stk-right">
+            <span className="p num">{fmtPrice(r.close)}</span>
+            <br />
+            <span className={`c num ${chgCls(r.changePct)}`}>
+              {arrow(r.changePct)}
+              {fmtPct(r.changePct)}
+            </span>
+          </span>
+        </>
+      }
+    >
+      <table className="mini">
+        <tbody>
+          <tr>
+            <th>次日上漲機率（模型）</th>
+            <td className="r num">
+              <b>{r.probability.toFixed(1)}%</b>
+            </td>
+            <th>{mode === "up" ? "連續上漲" : "連續下跌"}</th>
+            <td className="r num">{streak} 天</td>
+          </tr>
+          {benchmarkPct != null && (
+            <tr>
+              <th>相對 S&P 500</th>
+              <td
+                className={`r num ${chgCls(r.changePct - benchmarkPct)}`}
+                colSpan={3}
+              >
+                {fmtPct(r.changePct - benchmarkPct)}
+                （個股漲跌幅 − S&P 500 漲跌幅）
+              </td>
+            </tr>
+          )}
+          <tr>
+            <th>訊號燈</th>
+            <td className="r">
+              <UsLightTag light={r.light} date={r.lightDate} />
+            </td>
+            <th>下週預測（方法6）</th>
+            <td className="r">
+              <WeeklyForecastCell entry={r.weekly} />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="sub" style={{ marginTop: 6 }}>
+        模型方法見本頁下方「榜單與篩選說明」；機率是模型估計，不是保證。燈號逐條條件見觀察名單頁。
+      </p>
+    </XRow>
+  );
+}
+
+function UsStrengthContent({ mode }: { mode: "up" | "down" }) {
+  const [tab, setTab] = useState<"signal" | "progress">("signal");
+  const query = useQuery({
+    queryKey: ["us-boards"],
+    queryFn: () => api.getUsBoards({}),
+  });
+  const boards = query.data;
+  const rows = boards?.ok ? (mode === "up" ? boards.up : boards.down) : [];
+  const v = boards?.validation ?? null;
+
+  return (
+    <>
+      <p className="sub">
+        {mode === "up"
+          ? "美股 13 檔中連續上漲 ≥ 2 天者，依同一套模型估計的次日上漲機率排序；機率高不代表一定上漲"
+          : "美股 13 檔中連續下跌 ≥ 2 天者，依模型次日上漲機率由低到高排序，提醒持有者留意，非放空建議"}
+      </p>
+      <div className="seg" role="group" aria-label="榜單分頁">
+        <button
+          type="button"
+          className={tab === "signal" ? "on" : ""}
+          onClick={() => setTab("signal")}
+        >
+          {mode === "up" ? "連漲模型榜" : "連空模型榜"}
+        </button>
+        <button
+          type="button"
+          className={tab === "progress" ? "on" : ""}
+          onClick={() => setTab("progress")}
+        >
+          驗證進度
+        </button>
+      </div>
+      {tab === "progress" ? (
+        query.isPending ? (
+          <p style={{ fontSize: 14 }}>驗證資料計算中…</p>
+        ) : !boards?.ok || !v ? (
+          <p style={{ fontSize: 14 }}>
+            {boards?.message ?? "驗證資料暫時無法取得。"}
+          </p>
+        ) : (
+          <>
+            <p style={{ fontSize: 14 }}>
+              以同一套規則回放最近 {v.evalDays} 個交易日：每日收盤後選出當時的{" "}
+              {mode === "up" ? "連漲榜" : "連空榜"}（13 檔美股全體），看次一交易日
+              {mode === "up"
+                ? "漲跌幅是否贏過 S&P 500"
+                : "漲跌幅是否輸給 S&P 500"}
+              。
+            </p>
+            <div className="stat-grid">
+              <div className="stat">
+                <div className="v num">
+                  {mode === "up" ? v.upSamples : v.downSamples}
+                </div>
+                <div className="l">驗證樣本（檔次）</div>
+              </div>
+              <div className="stat">
+                <div className="v num">
+                  {(mode === "up" ? v.upHitRate : v.downHitRate) != null
+                    ? `${mode === "up" ? v.upHitRate : v.downHitRate}%`
+                    : "—"}
+                </div>
+                <div className="l">
+                  {mode === "up" ? "次日贏過 S&P 500 比例" : "次日輸給 S&P 500 比例"}
+                </div>
+              </div>
+              <div className="stat">
+                <div className="v num">
+                  {(mode === "up" ? v.upAvgExcess : v.downAvgExcess) != null
+                    ? fmtPct(mode === "up" ? v.upAvgExcess : v.downAvgExcess)
+                    : "—"}
+                </div>
+                <div className="l">平均次日相對 S&P 500 漲跌</div>
+              </div>
+              <div className="stat">
+                <div className="v num">{v.evalDays}</div>
+                <div className="l">回放交易日</div>
+              </div>
+            </div>
+            <p className="sub">
+              樣本為「榜上個股 × 次日」的檔次合計；相對大盤以 S&P 500（^GSPC）同日漲跌幅為基準。
+              美股只有 13 檔，樣本數遠小於台股全市場榜，命中率波動大，只供對照。這是歷史回放驗證，不是未來保證。
+            </p>
+          </>
+        )
+      ) : query.isPending ? (
+        <p style={{ fontSize: 14 }}>
+          模型榜計算中…（抓取 13 檔美股近一年日線，首次計算較久）
+        </p>
+      ) : !boards?.ok ? (
+        <p style={{ fontSize: 14 }}>
+          {boards?.message ?? "模型榜暫時無法取得，請稍後重新整理。"}
+        </p>
+      ) : (
+        <>
+          <p className="sub">
+            資料日期：{boards.tradeDate}（美東）・以近 {boards.sessionsUsed}{" "}
+            個交易日日線計算（Yahoo Finance 日線，美元）
+          </p>
+          {rows.length === 0 ? (
+            <p style={{ fontSize: 14 }}>
+              目前 13 檔美股中沒有連續{mode === "up" ? "上漲" : "下跌"} ≥ 2
+              天且資料足夠的個股。
+            </p>
+          ) : (
+            rows.map((r, i) => (
+              <UsBoardRow
+                key={r.symbol}
+                r={r}
+                rank={i + 1}
+                mode={mode}
+                benchmarkPct={boards.benchmarkChangePct}
+              />
+            ))
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 function StrengthBoardContent({
   ledger,
   mode,
@@ -173,9 +388,39 @@ function StrengthBoardContent({
   const rows = boards?.ok ? (mode === "up" ? boards.up : boards.down) : [];
   const v = boards?.validation ?? null;
   const indexPct = ledger?.indexQuote?.changePct ?? null;
+  const [bmkt, setBmkt] = useState<"tw" | "us">("tw");
+  const marketSeg = (
+    <div className="seg" role="group" aria-label="市場切換">
+      <button
+        type="button"
+        className={bmkt === "tw" ? "on" : ""}
+        aria-pressed={bmkt === "tw"}
+        onClick={() => setBmkt("tw")}
+      >
+        台股
+      </button>
+      <button
+        type="button"
+        className={bmkt === "us" ? "on" : ""}
+        aria-pressed={bmkt === "us"}
+        onClick={() => setBmkt("us")}
+      >
+        美股
+      </button>
+    </div>
+  );
+  if (bmkt === "us") {
+    return (
+      <>
+        {marketSeg}
+        <UsStrengthContent mode={mode} />
+      </>
+    );
+  }
 
   return (
     <>
+      {marketSeg}
       <p className="sub">
         {mode === "up"
           ? "連續上漲 ≥ 2 天的個股，依本站模型估計的次日上漲機率排序；機率高不代表一定上漲"
@@ -308,17 +553,187 @@ type InstRowData = ApiResponse<typeof api, "getInstBoards">["netBuy"][number];
 type MarginRowData = ApiResponse<typeof api, "getInstBoards">["marginUp"][number];
 type YearRowData = ApiResponse<typeof api, "getYearBoards">["highs"][number];
 
+function UsFactRow({
+  r,
+  rank,
+  tab,
+}: {
+  r: UsFactRowData;
+  rank: number;
+  tab: string;
+}) {
+  const headMetric =
+    tab === "volume"
+      ? r.volume != null
+        ? `${fmtInt(r.volume)} 股`
+        : "—"
+      : tab === "value"
+        ? fmtUsdValue(r.valueUsd)
+        : fmtPrice(r.close);
+  const rankCls =
+    tab === "down" || tab === "low52"
+      ? "cold"
+      : tab === "volume" || tab === "value"
+        ? ""
+        : "hot";
+  return (
+    <XRow
+      head={
+        <>
+          <span className={`rank-no ${rankCls}`}>{rank}</span>
+          <span>
+            <span className="stk-name">{r.name}</span>{" "}
+            <span className="stk-code">{r.symbol}・美股</span>
+          </span>
+          <span className="stk-right">
+            <span className="p num">{headMetric}</span>
+            <br />
+            <span className={`c num ${chgCls(r.changePct)}`}>
+              {arrow(r.changePct)}
+              {fmtPct(r.changePct)}
+            </span>
+          </span>
+        </>
+      }
+    >
+      <table className="mini">
+        <tbody>
+          <tr>
+            <th>收盤（美元）</th>
+            <td className="r num">{fmtPrice(r.close)}</td>
+            <th>漲跌幅</th>
+            <td className={`r num ${chgCls(r.changePct)}`}>
+              {fmtPct(r.changePct)}
+            </td>
+          </tr>
+          <tr>
+            <th>成交量</th>
+            <td className="r num">
+              {r.volume != null ? `${fmtInt(r.volume)} 股` : "—"}
+            </td>
+            <th>成交金額</th>
+            <td className="r num">{fmtUsdValue(r.valueUsd)}</td>
+          </tr>
+          <tr>
+            <th>一年最高／最低</th>
+            <td className="r num" colSpan={3}>
+              {r.yearHigh != null ? fmtPrice(r.yearHigh) : "—"}／
+              {r.yearLow != null ? fmtPrice(r.yearLow) : "—"}
+              {r.isYearHigh ? (
+                <span className="tag bad" style={{ marginLeft: 6 }}>
+                  收盤創一年新高
+                </span>
+              ) : null}
+              {r.isYearLow ? (
+                <span className="tag good" style={{ marginLeft: 6 }}>
+                  收盤創一年新低
+                </span>
+              ) : null}
+            </td>
+          </tr>
+          <tr>
+            <th>訊號燈</th>
+            <td className="r">
+              <UsLightTag light={r.light} date={r.lightDate} />
+            </td>
+            <th>下週預測（方法6）</th>
+            <td className="r">
+              <WeeklyForecastCell entry={r.weekly} />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="sub" style={{ marginTop: 6 }}>
+        資料日期：{r.date}（美東）・Yahoo Finance 日線；成交金額＝成交量 ×
+        收盤價（美元）；一年高低逐檔比對近一年 {r.sessions}{" "}
+        個交易日。燈號逐條條件見觀察名單頁。
+      </p>
+    </XRow>
+  );
+}
+
+function UsFactsContent({ tab }: { tab: string }) {
+  const query = useQuery({
+    queryKey: ["us-boards"],
+    queryFn: () => api.getUsBoards({}),
+  });
+  const data = query.data;
+  if (query.isPending) {
+    return (
+      <p style={{ fontSize: 14 }}>
+        美股排行計算中…（抓取 13 檔美股近一年日線，首次計算較久）
+      </p>
+    );
+  }
+  if (!data?.ok) {
+    return (
+      <p style={{ fontSize: 14 }}>
+        {data?.message ?? "美股排行暫時無法取得，請稍後重新整理。"}
+      </p>
+    );
+  }
+  const facts = data.facts;
+  const rows =
+    tab === "up"
+      ? [...facts].sort((a, b) => b.changePct - a.changePct)
+      : tab === "down"
+        ? [...facts].sort((a, b) => a.changePct - b.changePct)
+        : tab === "volume"
+          ? [...facts].sort((a, b) => (b.volume ?? -1) - (a.volume ?? -1))
+          : tab === "value"
+            ? [...facts].sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1))
+            : tab === "high52"
+              ? facts.filter((f) => f.isYearHigh)
+              : facts.filter((f) => f.isYearLow);
+  const isYearTab = tab === "high52" || tab === "low52";
+  return (
+    <>
+      <p className="sub">
+        資料日期：{data.tradeDate}（美東）・美股 13 檔（Yahoo Finance
+        日線，美元）
+        {isYearTab
+          ? `・逐檔比對近一年（約 ${facts[0]?.sessions ?? 0} 個交易日）每日最高／最低價，收盤不低於此前一年最高價／不高於此前一年最低價者入榜`
+          : ""}
+        ・連買／連賣與融資沒有美股法人與融資資料，不提供
+      </p>
+      {rows.length === 0 ? (
+        <p style={{ fontSize: 14 }}>
+          13 檔美股中，目前沒有收盤
+          {tab === "high52" ? "創一年新高" : "創一年新低"}
+          的個股（這是比對結果，不是資料缺漏）。
+        </p>
+      ) : (
+        rows.map((r, i) => (
+          <UsFactRow key={r.symbol} r={r} rank={i + 1} tab={tab} />
+        ))
+      )}
+    </>
+  );
+}
+
 function FactsContent({
   ledger,
   favs,
   toggleFav,
 }: { ledger: Ledger | undefined } & FavProps) {
   const [tab, setTab] = useState<string>("up");
-  const [mkt, setMkt] = useState<"listed" | "otc">("listed");
+  const [mkt, setMkt] = useState<"listed" | "otc" | "us">("listed");
   const market = ledger?.market ?? null;
-  const side = market ? market[mkt] : null;
+  const side = market && mkt !== "us" ? market[mkt] : null;
   const isInstTab = tab === "netbuy" || tab === "netsell" || tab === "margin";
   const isYearTab = tab === "high52" || tab === "low52";
+  // The US market has no 連買/連賣/融資 boards (no institutional or
+  // margin source): those tabs are hidden in US mode, and a tab left
+  // over from a Taiwan market falls back to 漲幅.
+  useEffect(() => {
+    if (mkt === "us" && isInstTab) setTab("up");
+  }, [mkt, isInstTab]);
+  const visibleTabs =
+    mkt === "us"
+      ? FACT_TABS.filter(
+          (t) => t.key !== "netbuy" && t.key !== "netsell" && t.key !== "margin",
+        )
+      : FACT_TABS;
   const inst = useQuery({
     queryKey: ["inst-boards"],
     queryFn: () => api.getInstBoards({}),
@@ -373,9 +788,16 @@ function FactsContent({
           >
             上櫃
           </button>
+          <button
+            type="button"
+            className={mkt === "us" ? "on" : ""}
+            onClick={() => setMkt("us")}
+          >
+            美股
+          </button>
         </div>{" "}
         <div className="seg segwrap" role="group" aria-label="排行分頁">
-          {FACT_TABS.map((t) => (
+          {visibleTabs.map((t) => (
             <button
               key={t.key}
               type="button"
@@ -386,7 +808,9 @@ function FactsContent({
             </button>
           ))}
         </div>
-        {isInstTab ? (
+        {mkt === "us" ? (
+          <UsFactsContent tab={tab} />
+        ) : isInstTab ? (
           inst.isPending ? (
             <p style={{ fontSize: 14 }}>
               法人與融資資料計算中…（彙整近 8 個交易日法人日報與融資餘額）

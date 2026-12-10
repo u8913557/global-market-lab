@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
-import { chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
+import { chgCls, fmtInt, fmtPct, fmtPrice, fmtUsdValue } from "./shared";
 
 
 type FactorData = ApiResponse<typeof api, "getFactorScreener">;
@@ -161,7 +161,270 @@ function FactorDetail({
   );
 }
 
+/* ---------- 美股縮減版 （動能/波動/技術面 三家族） ---------- */
+
+type UsFactorData = ApiResponse<typeof api, "getUsFactorScreener">;
+type UsFactorRow = UsFactorData["rows"][number];
+type UsFamilyKey = keyof UsFactorRow["familyScores"];
+
+const US_FAMILY_LABELS: Record<UsFamilyKey, string> = {
+  momentum: "動能",
+  volatility: "波動",
+  technical: "技術面",
+};
+const US_FAMILY_KEYS = Object.keys(US_FAMILY_LABELS) as UsFamilyKey[];
+const US_DEFAULT_WEIGHTS: Record<UsFamilyKey, number> = {
+  momentum: 34,
+  volatility: 33,
+  technical: 33,
+};
+
+function UsFactorDetail({ row }: { row: UsFactorRow }) {
+  const usedSet = new Set(row.familiesUsed);
+  return (
+    <div>
+      <h3 style={{ marginTop: 2 }}>
+        家族分數（13 檔橫斷面百分位，0–100）
+      </h3>
+      <div
+        className="stat-grid"
+        style={{
+          gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+        }}
+      >
+        {US_FAMILY_KEYS.map((k) => {
+          const score = row.familyScores[k];
+          return (
+            <div
+              key={k}
+              className="stat"
+              style={{ textAlign: "left", padding: "8px 10px" }}
+            >
+              <div className="l">
+                {US_FAMILY_LABELS[k]}
+                {usedSet.has(k) ? "・有參與計分" : "・未參與計分"}
+              </div>
+              <div style={{ fontSize: 17, fontWeight: 900 }}>
+                {score != null ? score.toFixed(1) : NA}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <p className="sub" style={{ margin: "6px 0 12px" }}>
+        波動家族以低波動為高分（ATR 占收盤比與 20 日歷史波動率越低分數越高）；
+        價值／品質／成長／新聞情緒沒有美股資料來源，不在此版計算。
+      </p>
+      <h3>因子明細</h3>
+      <div
+        className="stat-grid"
+        style={{
+          gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
+        }}
+      >
+        <FactorItem label="動能・20 日報酬" value={pctOrNa(row.mom20)} cls={chgCls(row.mom20)} />
+        <FactorItem label="動能・60 日報酬" value={pctOrNa(row.mom60)} cls={chgCls(row.mom60)} />
+        <FactorItem label="動能・120 日報酬" value={pctOrNa(row.mom120)} cls={chgCls(row.mom120)} />
+        <FactorItem label="RSI（14）" value={num(row.rsi14, 1)} />
+        <FactorItem
+          label="MACD（12,26,9）柱"
+          value={row.macdHist == null ? NA : `${row.macdHist >= 0 ? "+" : "−"}${Math.abs(row.macdHist).toFixed(3)}`}
+          cls={chgCls(row.macdHist)}
+        />
+        <FactorItem label="MACD DIF／DEA" value={row.macdDif == null || row.macdDea == null ? NA : `${row.macdDif.toFixed(3)}／${row.macdDea.toFixed(3)}`} />
+        <FactorItem label="股價 vs MA20" value={pctOrNa(row.vsMa20Pct)} cls={chgCls(row.vsMa20Pct)} />
+        <FactorItem label="股價 vs MA60" value={pctOrNa(row.vsMa60Pct)} cls={chgCls(row.vsMa60Pct)} />
+        <FactorItem label="MA20／MA60" value={row.ma20 == null || row.ma60 == null ? NA : `${fmtPrice(row.ma20)}／${fmtPrice(row.ma60)}`} />
+        <FactorItem label="ATR（14）" value={row.atr14 == null ? NA : `${num(row.atr14)}（${num(row.atrPct, 2, "%")}）`} />
+        <FactorItem label="歷史波動率（20 日年化）" value={num(row.hv20, 1, "%")} />
+        <FactorItem label="20 日平均成交量" value={row.avgVolShares20 == null ? NA : `${fmtInt(row.avgVolShares20)} 股`} />
+        <FactorItem label="20 日平均成交金額" value={row.avgValueUsd20 == null ? NA : fmtUsdValue(row.avgValueUsd20)} />
+      </div>
+      <p className="sub" style={{ margin: "8px 0 0" }}>
+        資料日期 {row.dataDate}（美東）・共 {row.sessions} 個交易日・價格為美元
+      </p>
+      {row.unavailable.length > 0 && (
+        <div className="note-box">
+          本檔不可用的因子：{row.unavailable.join("；")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UsFactorScreenerContent() {
+  const [draftWeights, setDraftWeights] =
+    useState<Record<UsFamilyKey, number>>(US_DEFAULT_WEIGHTS);
+  const [weights, setWeights] =
+    useState<Record<UsFamilyKey, number>>(US_DEFAULT_WEIGHTS);
+  const [expanded, setExpanded] = useState<string>("");
+
+  const query = useQuery({
+    queryKey: ["us-factor-screener", JSON.stringify(weights)],
+    queryFn: () => api.getUsFactorScreener({ weights }),
+  });
+  const data = query.data;
+  const weightsDirty = US_FAMILY_KEYS.some(
+    (k) => draftWeights[k] !== weights[k],
+  );
+
+  return (
+    <>
+      <p className="sub">
+        因子 Pipeline 美股縮減版：13 檔美股觀察股逐檔計算 Yahoo Finance
+        日線可支撐的三個家族——動能（20／60／120 日報酬）、波動（ATR
+        占收盤比、20 日歷史波動率，低波動高分）、技術面（RSI、MACD
+        與股價相對 MA20／MA60），各家族以 13 檔橫斷面百分位排名標準化後加權成複合分數。
+        資料日期 {data?.asOfDate ? `${data.asOfDate}（美東）` : "—"}・價格為美元
+      </p>
+      <div className="disclaimer">
+        價值／品質／成長／新聞情緒四個家族沒有美股財報與公告情緒來源，本版不做、不給假分數；
+        權重只是架構示範，未經回測驗證。本頁為紙上研究與選股參考，不做真實交易、不給買賣建議。
+      </div>
+
+      <h3>家族權重（%）</h3>
+      <div className="strat-grid" style={{ marginBottom: 4 }}>
+        {US_FAMILY_KEYS.map((k) => (
+          <label key={k} className="strat-field">
+            <span>{US_FAMILY_LABELS[k]}</span>
+            <input
+              type="number"
+              {...FIELDS.getUsFactorScreener.weights[k]}
+              aria-label={`${US_FAMILY_LABELS[k]}權重`}
+              value={draftWeights[k]}
+              onChange={(e) =>
+                setDraftWeights((w) => ({
+                  ...w,
+                  [k]: Number(e.target.value),
+                }))
+              }
+            />
+          </label>
+        ))}
+      </div>
+      <div
+        style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0 14px" }}
+      >
+        <button
+          type="button"
+          className="refresh-btn"
+          disabled={!weightsDirty}
+          onClick={() => setWeights(draftWeights)}
+        >
+          套用權重重算
+        </button>
+        <button
+          type="button"
+          className="refresh-btn"
+          onClick={() => {
+            setDraftWeights(US_DEFAULT_WEIGHTS);
+            setWeights(US_DEFAULT_WEIGHTS);
+          }}
+        >
+          恢復預設權重（34／33／33）
+        </button>
+      </div>
+
+      {query.isLoading ? (
+        <p className="sub">因子計算中…（逐檔抓取近一年日線）</p>
+      ) : query.isError ? (
+        <p className="sub">因子資料暫時無法取得，請稍後重新整理。</p>
+      ) : data && !data.ok ? (
+        <p className="sub">{data.message}</p>
+      ) : data ? (
+        <>
+          <p className="sub">
+            共 {data.rows.length} 檔・依複合分數排序
+          </p>
+          {data.rows.map((row, i) => {
+            const open = expanded === row.symbol;
+            return (
+              <div className="xrow" key={row.symbol}>
+                <button
+                  type="button"
+                  className="xhead"
+                  aria-expanded={open}
+                  onClick={() => setExpanded(open ? "" : row.symbol)}
+                >
+                  <span
+                    className={`rank-no${i < 3 && row.composite != null ? " hot" : ""}`}
+                  >
+                    {i + 1}
+                  </span>
+                  <span>
+                    <span className="stk-name">{row.name}</span>{" "}
+                    <span className="stk-code">{row.symbol}・美股</span>
+                  </span>
+                  <span className="stk-right">
+                    <span className="p num">
+                      {row.close != null ? fmtPrice(row.close) : "—"}
+                    </span>
+                    <span className="c" style={{ display: "block" }}>
+                      複合{" "}
+                      {row.composite != null ? row.composite.toFixed(1) : "—"}
+                      ・{row.dataDate}
+                    </span>
+                  </span>
+                  <span className="chev">{open ? "▾" : "▸"}</span>
+                </button>
+                <div
+                  className="wr-progress"
+                  role="img"
+                  aria-label={`複合分數 ${row.composite != null ? row.composite.toFixed(1) : "無"}`}
+                >
+                  <i style={{ width: `${row.composite ?? 0}%` }} />
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "4px 14px",
+                    fontSize: 12.5,
+                    color: "var(--dim)",
+                    padding: "0 2px 8px",
+                  }}
+                >
+                  {US_FAMILY_KEYS.map((k) => (
+                    <span key={k}>
+                      {US_FAMILY_LABELS[k]}{" "}
+                      <b style={{ color: "var(--text)" }}>
+                        {row.familyScores[k] != null
+                          ? row.familyScores[k]?.toFixed(1)
+                          : "—"}
+                      </b>
+                    </span>
+                  ))}
+                  <span>
+                    參與計分：
+                    {row.familiesUsed.length > 0
+                      ? row.familiesUsed
+                          .map((k) => US_FAMILY_LABELS[k as UsFamilyKey])
+                          .join("、")
+                      : "無"}
+                  </span>
+                </div>
+                {open && (
+                  <div className="xbody">
+                    <UsFactorDetail row={row} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <div className="note-box">
+            計分方式：每個家族的組成因子先在 13 檔之間換成百分位分數（0–100，並列同分），
+            家族分數為其組成因子的平均——動能＝20／60／120 日報酬；波動＝ATR
+            占收盤比與 20 日年化歷史波動率（越低越高分）；技術面＝RSI（14）、MACD
+            柱、股價相對 MA20／MA60 的乖離。RSI、MACD 與專注頁使用同一指標工廠實作，數值一致。
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
 export function FactorScreenerContent() {
+  const [market, setMarket] = useState<"tw" | "us">("tw");
   const [draftWeights, setDraftWeights] =
     useState<Record<FamilyKey, number>>(DEFAULT_WEIGHTS);
   const [weights, setWeights] =
@@ -174,6 +437,7 @@ export function FactorScreenerContent() {
   const query = useQuery({
     queryKey: ["factor-screener", JSON.stringify(weights)],
     queryFn: () => api.getFactorScreener({ weights }),
+    enabled: market === "tw",
   });
   const data = query.data;
 
@@ -199,8 +463,38 @@ export function FactorScreenerContent() {
 
   const weightsDirty = FAMILY_KEYS.some((k) => draftWeights[k] !== weights[k]);
 
+  const marketSeg = (
+    <div className="seg" role="group" aria-label="市場切換">
+      <button
+        type="button"
+        className={market === "tw" ? "on" : ""}
+        aria-pressed={market === "tw"}
+        onClick={() => setMarket("tw")}
+      >
+        台股（32 檔）
+      </button>
+      <button
+        type="button"
+        className={market === "us" ? "on" : ""}
+        aria-pressed={market === "us"}
+        onClick={() => setMarket("us")}
+      >
+        美股（13 檔）
+      </button>
+    </div>
+  );
+  if (market === "us") {
+    return (
+      <>
+        {marketSeg}
+        <UsFactorScreenerContent />
+      </>
+    );
+  }
+
   return (
     <>
+      {marketSeg}
       <p className="sub">
         因子 Pipeline：32 檔觀察名單（研究清單）逐檔計算同一組因子，
         各因子家族以 32 檔橫斷面百分位排名標準化後加權成複合分數。資料日期{" "}

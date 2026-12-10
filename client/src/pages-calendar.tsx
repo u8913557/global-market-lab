@@ -2,8 +2,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { US_WATCHLIST } from "./data";
 
 type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
+
+// US watchlist tickers: their events jump to the 觀察名單 page's US
+// block (US tickers are not in the 專注 page's scope).
+const US_CODES = new Set(US_WATCHLIST.map((w) => w.code));
 
 const CAL_KINDS = [
   { key: "all", label: "全部" },
@@ -39,8 +44,10 @@ function calDateLabel(e: CalEvent): string {
 
 export function CalendarPage({
   onGoStock,
+  onGoUsStock,
 }: {
   onGoStock: (code: string) => void;
+  onGoUsStock: (symbol: string) => void;
 }) {
   const queryClient = useQueryClient();
   const [kind, setKind] = useState<string>("all");
@@ -90,7 +97,7 @@ export function CalendarPage({
         <h2>行事曆</h2>
         <p className="sub">
           除權息、法說會、國際事件與國內市場行程・共 {events.length} 筆、跨{" "}
-          {dateCount} 個日期（不限持股，全市場）
+          {dateCount} 個日期（不限持股，全市場；含美股 13 檔的財報日與除息事件）
           {query.data?.fetchedAt
             ? `・自動資料更新於 ${query.data.fetchedAt.slice(0, 10)}`
             : ""}
@@ -188,8 +195,16 @@ export function CalendarPage({
                       {e.symbol ? (
                         <button
                           type="button"
-                          onClick={() => onGoStock(e.symbol ?? "")}
-                          aria-label={`查看 ${e.symbol} ${e.name ?? ""} 行情`}
+                          onClick={() =>
+                            US_CODES.has(e.symbol ?? "")
+                              ? onGoUsStock(e.symbol ?? "")
+                              : onGoStock(e.symbol ?? "")
+                          }
+                          aria-label={
+                            US_CODES.has(e.symbol)
+                              ? `前往觀察名單美股區塊查看 ${e.symbol} ${e.name ?? ""}`
+                              : `查看 ${e.symbol} ${e.name ?? ""} 行情`
+                          }
                           style={{
                             background: "none",
                             border: "1px solid var(--border)",
@@ -226,7 +241,10 @@ export function CalendarPage({
         <p className="sub" style={{ marginTop: 10 }}>
           資料來源：除權息為證交所／櫃買中心除權除息預告表；法說會為公開資訊觀測站重大訊息公告（日期、時間、地點取自公告本文）；
           國際事件依聯準會、BLS、歐洲央行與日本銀行公布的會議／發布行事曆（美國時間為美東，另註台北時間）；
-          配息發放日與 00919 公告時點為使用者確認事項。事件如有異動，以各來源最新公告為準。
+          配息發放日與 00919 公告時點為使用者確認事項。美股事件：13 檔的財報日為財報日曆預估（手動查核寫入，標明來源與美東日期，
+          另註台北時間對照，公司尚未正式公告者以公告為準）；除息日為 Yahoo Finance chart events
+          公布之已宣告股利事件（美東日期）。美股事件的「看行情」前往觀察名單頁的美股區塊（美股不在專注頁範圍內）。
+          事件如有異動，以各來源最新公告為準。
         </p>
       </section>
     </div>

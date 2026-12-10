@@ -1530,6 +1530,14 @@ export function App() {
         {page === "calendar" && (
           <CalendarPage
             onGoStock={(code) => goStock(code, "listed")}
+            onGoUsStock={() => {
+              setPage("watchlist");
+              window.setTimeout(() => {
+                document
+                  .getElementById("us-watchlist")
+                  ?.scrollIntoView({ behavior: "smooth" });
+              }, 350);
+            }}
           />
         )}
         {page === "scores" && (
