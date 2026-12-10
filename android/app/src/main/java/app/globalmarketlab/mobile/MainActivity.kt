@@ -53,6 +53,8 @@ class MainActivity : ComponentActivity() {
     internal val appState by lazy { AppState(this) }
     internal var page by mutableStateOf(Page.TODAY)
     internal var focused: WatchSymbol? by mutableStateOf(null)
+    /** 行事曆美股事件「看行情」跳轉用：true 時觀察名單頁捲動至美股觀察區塊，用後即清。 */
+    internal var watchlistJumpToUs by mutableStateOf(false)
     internal var rankLosers by mutableStateOf(false)
     internal var rankMarket by mutableStateOf(StockMarket.LISTED)
     internal var calendarPersonal by mutableStateOf(false)
@@ -272,6 +274,12 @@ class MainActivity : ComponentActivity() {
     internal fun openFocus(symbol: WatchSymbol) {
         focused = symbol
         open(Page.FOCUS)
+    }
+
+    /** 美股事件「看行情」：到觀察名單頁並捲動至美股觀察區塊（美股不在專注頁範圍內）。 */
+    internal fun openUsWatchlist() {
+        watchlistJumpToUs = true
+        open(Page.WATCH)
     }
 
     /** 目標價顯示行：未設定顯示「未設定」；有現價時一併顯示與現價的差距百分比。 */

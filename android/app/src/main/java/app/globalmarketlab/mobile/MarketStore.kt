@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 19) {
+    SQLiteOpenHelper(context, name, null, 20) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -33,6 +33,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createTargetPricesTable(db)
         createMantraStateTable(db)
         createSignalTables(db)
+        createUsCalendarTable(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
         db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
@@ -103,6 +104,62 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         db.execSQL("""CREATE TABLE IF NOT EXISTS signal_lights (date TEXT NOT NULL, market TEXT NOT NULL,
             symbol TEXT NOT NULL, light TEXT NOT NULL, snapshot TEXT NOT NULL DEFAULT '{}',
             PRIMARY KEY(date,market,symbol))""")
+    }
+
+    /**
+     * 美股行事曆事件表（v20 新增，a45）：
+     * - 手動 known 事件：13 檔下一季財報日（Space KNOWN_EVENTS 原樣移植，皆為預估）。
+     * - 自動 auto 事件：Yahoo Finance chart events=div 抓到的已宣告除息（美東日期）。
+     * 與台股 calendar_events 分表存放，台股刷新（replaceCalendar 按 market 刪除）
+     * 永遠不會刪到美股事件；寫入一律 INSERT OR IGNORE（同日＋代號＋種類不覆寫）。
+     */
+    private fun createUsCalendarTable(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS us_calendar_events (day TEXT NOT NULL,
+            symbol TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
+            title TEXT NOT NULL, detail TEXT NOT NULL, source TEXT NOT NULL,
+            time_label TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL,
+            PRIMARY KEY(day,symbol,kind))""")
+    }
+
+    /** 寫入美股行事曆事件（同日＋代號＋種類已存在就不寫）；回傳新寫入筆數。 */
+    fun putUsCalendarEventsIfMissing(events: List<UsCalendarEvent>): Int = transaction { db ->
+        var inserted = 0
+        for (event in events) {
+            val rowId = db.insertWithOnConflict(
+                "us_calendar_events",
+                null,
+                ContentValues().apply {
+                    put("day", event.date.toString())
+                    put("symbol", event.symbol)
+                    put("name", event.name)
+                    put("kind", event.kind)
+                    put("title", event.title)
+                    put("detail", event.detail)
+                    put("source", event.source)
+                    put("time_label", event.timeLabel)
+                    put("origin", event.origin)
+                },
+                SQLiteDatabase.CONFLICT_IGNORE,
+            )
+            if (rowId > 0) inserted++
+        }
+        inserted
+    }
+
+    /** 全部美股行事曆事件（依日期、種類排序）。 */
+    fun usCalendarEvents(): List<UsCalendarEvent> = readableDatabase.rawQuery(
+        "SELECT day,symbol,name,kind,title,detail,source,time_label,origin FROM us_calendar_events ORDER BY day,kind,symbol",
+        null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(
+                UsCalendarEvent(
+                    LocalDate.parse(cursor.getString(0)), cursor.getString(1), cursor.getString(2),
+                    cursor.getString(3), cursor.getString(4), cursor.getString(5),
+                    cursor.getString(6), cursor.getString(7), cursor.getString(8),
+                ),
+            )
+        }
     }
 
     data class StoredSignalLight(
@@ -276,6 +333,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 17) createTargetPricesTable(db)
         if (oldVersion < 18) createSimArchives(db)
         if (oldVersion < 19) createSignalTables(db)
+        if (oldVersion < 20) createUsCalendarTable(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")

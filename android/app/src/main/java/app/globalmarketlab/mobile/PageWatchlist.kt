@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -19,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +48,12 @@ import androidx.compose.ui.unit.sp
  * 時用已存日線即算，「更新燈號」按鈕才抓網路；每日寫入由背景
  * SimCheckpointJob（Job 580）兼跑（美股 05:45、台股 14:05）。
  * 資料不到 60 根日線或抓不到、過舊，一律顯示「資料不足」。
+ *
+ * 行事曆美股事件「看行情」跳轉（a45）：MainActivity.watchlistJumpToUs
+ * 為 true 時，本頁捲動至美股觀察卡片（下方 US_CARD_INDEX），用後即清。
  */
+private const val US_CARD_INDEX = 9 // LazyColumn 項目順序：標題／說明／搜尋／下載台股日線／下載美股日線／更新燈號／回放驗證／觀察股／台股燈號／美股觀察
+
 @Composable
 fun WatchlistPage(activity: MainActivity) {
     val store = activity.store
@@ -56,6 +63,15 @@ fun WatchlistPage(activity: MainActivity) {
     var targetClose by remember { mutableStateOf<Double?>(null) }
     var lightDetail by remember { mutableStateOf<SignalLights.LightRow?>(null) }
     var replayText by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+
+    // 行事曆美股事件跳轉：捲動至美股觀察卡片後清除旗標（下次進頁不再跳）。
+    LaunchedEffect(activity.watchlistJumpToUs) {
+        if (activity.watchlistJumpToUs) {
+            activity.watchlistJumpToUs = false
+            runCatching { listState.scrollToItem(US_CARD_INDEX) }
+        }
+    }
 
     // 燈號用已存日線即算（不碰網路），10 分鐘記憶體快取；tick 變動時重算。
     val usLights = remember(activity.appState.tick) {
@@ -69,6 +85,7 @@ fun WatchlistPage(activity: MainActivity) {
 
     key(activity.appState.tick) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -7,12 +7,20 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
+import org.json.JSONObject
 
 /**
  * 排行／板塊／行事曆強化（Android 移植第二批）。
@@ -103,6 +111,80 @@ internal data class RecurringEvent(
     val kind: String, val date: LocalDate, val title: String, val detail: String,
 )
 
+// ------------------------------------------------------------------
+// 美股排行／板塊／行事曆（a45）：Space getUsBoards／getUsSectors／
+// getUsFactorScreener 的本機等價物。報價與計算都在本機：日線取已存的
+// signal_bars（Yahoo 1 年 OHLC，燈號更新時寫入）與 stock_bars（收盤
+// 價，方法六用），S&P 500 與板塊 ETF 日線同樣走 Yahoo、存 signal_bars。
+// ------------------------------------------------------------------
+internal data class UsFactRow(
+    val symbol: String, val name: String, val date: LocalDate?,
+    val close: Double, val changePct: Double?,
+    val volume: Long?, val valueUsd: Double?,
+    val yearHigh: Double?, val yearLow: Double?,
+    val isYearHigh: Boolean, val isYearLow: Boolean, val sessions: Int,
+    val light: SignalLightKind, val lightDate: LocalDate?,
+)
+
+internal data class UsStreakRow(
+    val code: String, val name: String,
+    val close: Double, val changePct: Double?,
+    val streakUp: Int, val streakDown: Int, val probability: Double?,
+    val light: SignalLightKind, val lightDate: LocalDate?,
+)
+
+internal data class UsValidation(
+    val evalDays: Int,
+    val upSamples: Int, val upHitRate: Double?, val upAvgExcess: Double?,
+    val downSamples: Int, val downHitRate: Double?, val downAvgExcess: Double?,
+)
+
+internal data class UsSectorMember(
+    val symbol: String, val name: String, val changePct: Double?,
+    val light: SignalLightKind, val lightDate: LocalDate?,
+)
+
+internal data class UsSectorRow(
+    val etf: String, val name: String, val close: Double?,
+    val chg1d: Double?, val chg5d: Double?, val chg20d: Double?,
+    val rs5: Double?, val rs20: Double?,
+    val category: String, val members: List<UsSectorMember>,
+)
+
+internal data class UsSectorsResult(
+    val tradeDate: LocalDate?,
+    val benchmark1d: Double?, val benchmark5d: Double?, val benchmark20d: Double?,
+    val strong: Int, val turningUp: Int, val turningDown: Int, val weak: Int,
+    val rows: List<UsSectorRow>,
+)
+
+internal data class UsFactorRow(
+    val symbol: String, val name: String,
+    val close: Double, val changePct: Double?,
+    val mom20: Double?, val mom60: Double?, val mom120: Double?,
+    val atrPct: Double?, val hv20: Double?,
+    val rsi14: Double?, val macdHist: Double?,
+    val vsMa20: Double?, val vsMa60: Double?,
+    val momentumScore: Double?, val volatilityScore: Double?, val technicalScore: Double?,
+    val composite: Double?, val missing: List<String>,
+)
+
+/** 美股因子選股的中間列（複合分數計分前）。 */
+internal data class UsFactorRaw(
+    val symbol: String, val name: String, val close: Double, val changePct: Double?,
+    val mom20: Double?, val mom60: Double?, val mom120: Double?,
+    val atrPct: Double?, val hv20: Double?,
+    val rsi14: Double?, val macdHist: Double?,
+    val vsMa20: Double?, val vsMa60: Double?, val sessions: Int,
+)
+
+/** 美股行事曆事件（財報 known／除息 auto；與 MarketStore.us_calendar_events 對應）。 */
+internal data class UsCalendarEvent(
+    val date: LocalDate, val symbol: String, val name: String, val kind: String,
+    val title: String, val detail: String, val source: String,
+    val timeLabel: String, val origin: String,
+)
+
 internal object BoardsEnhance {
     // ---- UI 狀態（由 MainActivity 經 saveState／restoreState 存取） ----
     var rankTab = 0 // 0 漲跌排行（既有）・1 連漲榜・2 連空榜・3 成交量榜・4 成交金額榜・5 因子選股・6 ETF 瀏覽器
@@ -111,6 +193,12 @@ internal object BoardsEnhance {
     var etfCategory = "全部"
     var etfUp = true
     var calKind = 0 // 0 全部・1 法說會・2 公告・3 國內外事件
+    // ---- 美股切換狀態（a45） ----
+    var rankMarketUs = false // 排行頁：false 台股・true 美股
+    var usFactTab = 0 // 美股事實榜：0 漲幅・1 跌幅・2 成交量・3 成交金額・4 一年新高・5 一年新低
+    var usFactorSort = 0 // 美股因子選股：0 複合分數・1 動能 20 日・2 波動低→高・3 RSI 高→低
+    var sectorMarketUs = false // 板塊頁：false 台股・true 美股
+    var usSectorFilter = "全部" // 美股板塊分類篩選：全部／強勢／轉強／轉弱／弱勢
 
     // ---- 程序內快取（背景同步寫入資料庫為主；此為按需抓取的備援，程序結束即消失） ----
     private var volumeRows: List<VolumeRow> = emptyList()
@@ -127,6 +215,11 @@ internal object BoardsEnhance {
         out.putString("boards_etfCategory", etfCategory)
         out.putBoolean("boards_etfUp", etfUp)
         out.putInt("boards_calKind", calKind)
+        out.putBoolean("boards_rankMarketUs", rankMarketUs)
+        out.putInt("boards_usFactTab", usFactTab)
+        out.putInt("boards_usFactorSort", usFactorSort)
+        out.putBoolean("boards_sectorMarketUs", sectorMarketUs)
+        out.putString("boards_usSectorFilter", usSectorFilter)
     }
 
     fun restoreState(saved: Bundle?) {
@@ -138,6 +231,11 @@ internal object BoardsEnhance {
         etfCategory = saved.getString("boards_etfCategory") ?: "全部"
         etfUp = saved.getBoolean("boards_etfUp", true)
         calKind = saved.getInt("boards_calKind", 0)
+        rankMarketUs = saved.getBoolean("boards_rankMarketUs", false)
+        usFactTab = saved.getInt("boards_usFactTab", 0)
+        usFactorSort = saved.getInt("boards_usFactorSort", 0)
+        sectorMarketUs = saved.getBoolean("boards_sectorMarketUs", false)
+        usSectorFilter = saved.getString("boards_usSectorFilter") ?: "全部"
     }
 
     private val ETF_CATEGORIES = listOf("全部", "市值型", "高股息", "債券", "海外", "主題", "槓桿反向")
@@ -165,9 +263,12 @@ internal object BoardsEnhance {
     // 全市場版需 66 日逐檔歷史，手機沒有；此處範圍限持股＋觀察股（含美股觀察），
     // 以本機已下載的個股日線計算。
     // ------------------------------------------------------------------
-    fun streakProbability(bars: List<Bar>): Double? {
-        if (bars.size < 41) return null
-        val closes = bars.map { it.close }
+    fun streakProbability(bars: List<Bar>): Double? =
+        streakProbabilityCloses(bars.map { it.close })
+
+    /** 連漲／連空模型機率（收盤價版；與 Muse 版同一套公開方法）。 */
+    private fun streakProbabilityCloses(closes: List<Double>): Double? {
+        if (closes.size < 41) return null
         val base = closes.zipWithNext { a, b -> b > a }.takeLast(40).count { it } / 40.0 * 100
         val last = closes.last()
         val mom5 = (last / closes[closes.size - 6] - 1) * 100
@@ -782,4 +883,726 @@ internal object BoardsEnhance {
             }
         }
     }
+
+    // ==================================================================
+    // 美股排行／板塊／行事曆（a45）：Space getUsBoards／getUsSectors／
+    // getUsFactorScreener 的本機等價物（同一套模型、同一套分類規則，
+    // 驗證基準改 S&P 500）。資料來源：signal_bars（Yahoo 1 年 OHLC，
+    // 燈號更新時寫入）＋ stock_bars（收盤價，方法六用）；S&P 500 與
+    // 11 檔板塊 ETF 日線同樣走 Yahoo、存 signal_bars（代號 ^GSPC 與
+    // ETF 代號，不在燈號池內，不影響燈號計算）。
+    // ==================================================================
+
+    private const val US_YAHOO_UA =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    private const val US_SPX_CODE = "^GSPC"
+    private const val US_SPX_YAHOO = "%5EGSPC"
+
+    /** 11 檔 GICS 板塊 SPDR ETF（Space US_SECTOR_DEFS 原樣）與對照進去的觀察股。 */
+    val US_SECTOR_DEFS: List<Triple<String, String, List<String>>> = listOf(
+        Triple("XLK", "科技", listOf("NVDA", "QCOM", "AMD", "AVGO", "TSM", "MSFT", "AAPL", "FTNT")),
+        Triple("XLC", "通訊服務", listOf("GOOGL", "META")),
+        Triple("XLY", "非必需消費", listOf("AMZN", "TSLA")),
+        Triple("XLV", "醫療", listOf("BIIB")),
+        Triple("XLF", "金融", emptyList()),
+        Triple("XLE", "能源", emptyList()),
+        Triple("XLB", "原物料", emptyList()),
+        Triple("XLI", "工業", emptyList()),
+        Triple("XLU", "公用", emptyList()),
+        Triple("XLP", "必需消費", emptyList()),
+        Triple("XLRE", "房地產", emptyList()),
+    )
+
+    fun usSectorCategoryLabel(category: String): String = when (category) {
+        "strong" -> "強勢"
+        "turningUp" -> "轉強"
+        "turningDown" -> "轉弱"
+        "weak" -> "弱勢"
+        else -> "待確認"
+    }
+
+    // ---- 程序內快取（a45；S&P 500／ETF／成交量皆為按需抓取，程序結束即消失；
+    //      S&P 500 與 ETF 的 OHLC 另存 signal_bars，下次開頁不用重抓） ----
+    private var usSpxBarsCache: List<Bar> = emptyList()
+    private var usSectorEtfCache: Map<String, List<Bar>> = emptyMap()
+    private var usVolumeCache: Map<String, Long> = emptyMap()
+    private var usVolumeDateCache: LocalDate? = null
+    private var usCalendarSeeded = false
+
+    /** 一檔美股的日線 OHLC：優先 signal_bars，未存時退回 stock_bars 收盤價。 */
+    private fun usBars(store: MarketStore, symbol: String): List<Bar> {
+        val signal = store.signalBars(symbol)
+        if (signal.isNotEmpty()) return signal
+        return store.stockBars(symbol)
+    }
+
+    /** 美股 13 檔的燈號（本機已存日線即算，10 分鐘記憶體快取；與觀察名單頁同一份）。 */
+    fun usLights(store: MarketStore): Map<String, SignalLights.LightRow> =
+        SignalLights.cachedLights(store, SignalLights.MARKET_US).associateBy { it.symbol }
+
+    /** S&P 500 日線：程序內快取 → 已存 signal_bars → 空（呼叫端顯示資料不足）。 */
+    private fun usSpxBars(store: MarketStore): List<Bar> {
+        if (usSpxBarsCache.isNotEmpty()) return usSpxBarsCache
+        val stored = store.signalBars(US_SPX_CODE)
+        if (stored.isNotEmpty()) usSpxBarsCache = stored
+        return usSpxBarsCache
+    }
+
+    /** 一檔板塊 ETF 日線：程序內快取 → 已存 signal_bars → 空。 */
+    private fun usEtfBars(store: MarketStore, etf: String): List<Bar> {
+        usSectorEtfCache[etf]?.takeIf { it.isNotEmpty() }?.let { return it }
+        val stored = store.signalBars(etf)
+        if (stored.isNotEmpty()) usSectorEtfCache += etf to stored
+        return stored
+    }
+
+    private fun pctBack(closes: List<Double>, back: Int): Double? {
+        if (closes.size <= back) return null
+        val base = closes[closes.size - 1 - back]
+        val last = closes.last()
+        return if (base > 0) (last / base - 1) * 100 else null
+    }
+
+    private fun round1(value: Double): Double = Math.round(value * 10) / 10.0
+    private fun round2(value: Double): Double = Math.round(value * 100) / 100.0
+
+    private fun streakAt(closes: List<Double>, t: Int): Pair<Int, Int> {
+        var up = 0
+        var i = t
+        while (i > 0 && closes[i] > closes[i - 1]) {
+            up++
+            i--
+        }
+        var down = 0
+        i = t
+        while (i > 0 && closes[i] < closes[i - 1]) {
+            down++
+            i--
+        }
+        return up to down
+    }
+
+    // ------------------------------------------------------------------
+    // 美股事實榜（Space getUsBoards.facts）：漲幅／跌幅／成交量／成交金額
+    // （美元）／一年新高新低；每行附訊號燈（方法六下週預測由頁面另取）。
+    // 連買／連賣／融資無美股法人與融資資料，不提供（頁面明示）。
+    // ------------------------------------------------------------------
+    fun usFacts(store: MarketStore): List<UsFactRow> {
+        val lights = usLights(store)
+        return StockHistory.US_WATCH.mapNotNull { (symbol, name) ->
+            val bars = usBars(store, symbol)
+            if (bars.isEmpty()) return@mapNotNull null
+            val closes = bars.map { it.close }
+            val last = bars.last()
+            val prev = bars.getOrNull(bars.size - 2)
+            val changePct =
+                if (prev != null && prev.close > 0) (last.close / prev.close - 1) * 100 else null
+            val prior = bars.dropLast(1)
+            val yearHigh = prior.mapNotNull { it.high }.maxOrNull()
+            val yearLow = prior.mapNotNull { it.low }.minOrNull()
+            val volume = usVolumeCache[symbol]
+            val light = lights[symbol]
+            UsFactRow(
+                symbol = symbol, name = name, date = last.date,
+                close = last.close, changePct = changePct,
+                volume = volume,
+                valueUsd = volume?.let { it * last.close },
+                yearHigh = yearHigh, yearLow = yearLow,
+                isYearHigh = yearHigh != null && last.close >= yearHigh,
+                isYearLow = yearLow != null && last.close <= yearLow,
+                sessions = bars.size,
+                light = light?.result?.light ?: SignalLightKind.INSUFFICIENT,
+                lightDate = light?.result?.date,
+            )
+        }
+    }
+
+    /** 美股事實榜的最新交易日（美東）。 */
+    fun usFactsTradeDate(store: MarketStore): LocalDate? =
+        StockHistory.US_WATCH.mapNotNull { (symbol, _) -> usBars(store, symbol).lastOrNull()?.date }.maxOrNull()
+
+    // ------------------------------------------------------------------
+    // 美股連漲／連空榜（Space getUsBoards.up／down）：與台股同一套模型，
+    // 基準改 S&P 500；台股版 streakBoards 另見上方（排行頁台股模式會
+    // 濾掉美股，避免兩邊重複）。
+    // ------------------------------------------------------------------
+    fun usStreakBoards(store: MarketStore): Pair<List<UsStreakRow>, List<UsStreakRow>> {
+        val lights = usLights(store)
+        val rows = StockHistory.US_WATCH.mapNotNull { (symbol, name) ->
+            val bars = usBars(store, symbol)
+            if (bars.size < 3) return@mapNotNull null
+            val closes = bars.map { it.close }
+            val (up, down) = streakAt(closes, closes.size - 1)
+            val last = closes.last()
+            val prev = closes[closes.size - 2]
+            val changePct = if (prev > 0) (last / prev - 1) * 100 else null
+            val light = lights[symbol]
+            UsStreakRow(
+                code = symbol, name = name, close = last, changePct = changePct,
+                streakUp = up, streakDown = down,
+                probability = streakProbabilityCloses(closes),
+                light = light?.result?.light ?: SignalLightKind.INSUFFICIENT,
+                lightDate = light?.result?.date,
+            )
+        }
+        val upRows = rows.filter { it.streakUp >= 2 }
+            .sortedWith(compareByDescending<UsStreakRow> { it.probability ?: -1.0 }.thenByDescending { it.streakUp })
+        val downRows = rows.filter { it.streakDown >= 2 }
+            .sortedWith(compareBy<UsStreakRow> { it.probability ?: 999.0 }.thenByDescending { it.streakDown })
+        return upRows to downRows
+    }
+
+    /** S&P 500 近 1 日漲跌幅（美股連漲／連空榜的相對大盤基準）。 */
+    fun usSpxChange1d(store: MarketStore): Double? {
+        val closes = usSpxBars(store).map { it.close }
+        return pctBack(closes, 1)
+    }
+
+    /**
+     * 美股連漲／連空榜驗證（Space computeUsBoards.validation 的本機版）：
+     * 同一套規則回放最近約 20 個交易日，每日收盤後選出當時的榜（取前 20 名），
+     * 看次一交易日漲跌幅是否贏過（連漲榜）／輸給（連空榜）S&P 500。
+     * 美股只有 13 檔，樣本數遠小於台股全市場榜，命中率波動大，只供對照。
+     */
+    fun usStreakValidation(store: MarketStore): UsValidation? {
+        val spx = usSpxBars(store)
+        if (spx.size < 46) return null
+        val spxDates = spx.map { it.date }
+        val spxChange = spx.mapIndexed { i, bar ->
+            bar.date to if (i > 0 && spx[i - 1].close > 0) (bar.close / spx[i - 1].close - 1) * 100 else 0.0
+        }.toMap()
+        val series = StockHistory.US_WATCH.mapNotNull { (symbol, _) ->
+            val bars = usBars(store, symbol)
+            if (bars.isEmpty()) null
+            else symbol to (bars.map { it.date } to bars.map { it.close })
+        }.toMap()
+        val dateIdxBySymbol = series.mapValues { (_, pair) ->
+            pair.first.mapIndexed { i, date -> date to i }.toMap()
+        }
+        val firstEval = maxOf(25, spxDates.size - 21)
+        var evalDays = 0
+        var upSamples = 0
+        var upHits = 0
+        var upExcess = 0.0
+        var downSamples = 0
+        var downHits = 0
+        var downExcess = 0.0
+        for (t in firstEval until spxDates.size - 1) {
+            val evalDate = spxDates[t]
+            evalDays++
+            val candidates = series.mapNotNull { (symbol, pair) ->
+                val closes = pair.second
+                val idx = dateIdxBySymbol[symbol]?.get(evalDate) ?: return@mapNotNull null
+                if (idx < 20 || idx + 1 >= closes.size) return@mapNotNull null
+                val (up, down) = streakAt(closes, idx)
+                val prob = streakProbabilityCloses(closes.subList(0, idx + 1))
+                Triple(symbol, idx, UsStreakRow(symbol, symbol, closes[idx], null, up, down, prob,
+                    SignalLightKind.INSUFFICIENT, null))
+            }
+            val upPicks = candidates.filter { it.third.streakUp >= 2 }
+                .sortedWith(compareByDescending<Triple<String, Int, UsStreakRow>> { it.third.probability ?: -1.0 }
+                    .thenByDescending { it.third.streakUp }).take(20)
+            val downPicks = candidates.filter { it.third.streakDown >= 2 }
+                .sortedWith(compareBy<Triple<String, Int, UsStreakRow>> { it.third.probability ?: 999.0 }
+                    .thenByDescending { it.third.streakDown }).take(20)
+            for ((symbol, idx, _) in upPicks) {
+                val (_, closes) = series.getValue(symbol)
+                val dates = series.getValue(symbol).first
+                val nextDate = dates.getOrNull(idx + 1) ?: continue
+                val bench = spxChange[nextDate] ?: continue
+                val nextChange = (closes[idx + 1] / closes[idx] - 1) * 100
+                val excess = nextChange - bench
+                upSamples++
+                upExcess += excess
+                if (excess > 0) upHits++
+            }
+            for ((symbol, idx, _) in downPicks) {
+                val (_, closes) = series.getValue(symbol)
+                val dates = series.getValue(symbol).first
+                val nextDate = dates.getOrNull(idx + 1) ?: continue
+                val bench = spxChange[nextDate] ?: continue
+                val nextChange = (closes[idx + 1] / closes[idx] - 1) * 100
+                val excess = nextChange - bench
+                downSamples++
+                downExcess += excess
+                if (excess < 0) downHits++
+            }
+        }
+        if (evalDays == 0) return null
+        return UsValidation(
+            evalDays = evalDays,
+            upSamples = upSamples,
+            upHitRate = if (upSamples > 0) round1(upHits * 100.0 / upSamples) else null,
+            upAvgExcess = if (upSamples > 0) round2(upExcess / upSamples) else null,
+            downSamples = downSamples,
+            downHitRate = if (downSamples > 0) round1(downHits * 100.0 / downSamples) else null,
+            downAvgExcess = if (downSamples > 0) round2(downExcess / downSamples) else null,
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // 美股板塊輪動（Space getUsSectors，混合方案）：11 檔 GICS 板塊 ETF
+    // 算 1／5／20 日漲跌與相對 S&P 500 強弱、同一套輪動分類（強勢／轉強／
+    // 轉弱／弱勢）；每個板塊下列出對照進去的觀察股（漲跌幅、燈號，方法六
+    // 下週預測由頁面另取）。11 檔 ETF 只做顯示用，不進觀察名單、不進
+    // 模擬交易與口訣。資金流向無美股法人資料，不提供（頁面明示）。
+    // ------------------------------------------------------------------
+    fun usSectors(store: MarketStore): UsSectorsResult {
+        val lights = usLights(store)
+        val spxCloses = usSpxBars(store).map { it.close }
+        val bench1d = pctBack(spxCloses, 1)
+        val bench5d = pctBack(spxCloses, 5)
+        val bench20d = pctBack(spxCloses, 20)
+        var tradeDate: LocalDate? = null
+        val rows = US_SECTOR_DEFS.map { (etf, name, members) ->
+            val bars = usEtfBars(store, etf)
+            val closes = bars.map { it.close }
+            val lastBar = bars.lastOrNull()
+            if (lastBar != null && (tradeDate == null || lastBar.date > tradeDate)) tradeDate = lastBar.date
+            val chg1d = pctBack(closes, 1)
+            val chg5d = pctBack(closes, 5)
+            val chg20d = pctBack(closes, 20)
+            val rs5 = if (chg5d != null && bench5d != null) round2(chg5d - bench5d) else null
+            val rs20 = if (chg20d != null && bench20d != null) round2(chg20d - bench20d) else null
+            val category = if (rs5 == null || rs20 == null) "unknown"
+            else if (rs20 >= 0 && rs5 >= 0) "strong"
+            else if (rs20 < 0 && rs5 >= 0) "turningUp"
+            else if (rs20 >= 0 && rs5 < 0) "turningDown"
+            else "weak"
+            val memberRows = members.map { symbol ->
+                val memberName = StockHistory.US_WATCH.firstOrNull { it.first == symbol }?.second ?: symbol
+                val memberBars = usBars(store, symbol)
+                val lastClose = memberBars.lastOrNull()?.close
+                val prevClose = memberBars.getOrNull(memberBars.size - 2)?.close
+                val changePct = if (lastClose != null && prevClose != null && prevClose > 0) {
+                    (lastClose / prevClose - 1) * 100
+                } else {
+                    null
+                }
+                val light = lights[symbol]
+                UsSectorMember(
+                    symbol = symbol, name = memberName, changePct = changePct,
+                    light = light?.result?.light ?: SignalLightKind.INSUFFICIENT,
+                    lightDate = light?.result?.date,
+                )
+            }
+            UsSectorRow(
+                etf = etf, name = name,
+                close = lastBar?.let { round2(it.close) },
+                chg1d = chg1d?.let(::round2), chg5d = chg5d?.let(::round2), chg20d = chg20d?.let(::round2),
+                rs5 = rs5, rs20 = rs20, category = category, members = memberRows,
+            )
+        }
+        val catRank = mapOf("strong" to 0, "turningUp" to 1, "turningDown" to 2, "weak" to 3, "unknown" to 4)
+        val sorted = rows.sortedWith(
+            compareBy<UsSectorRow> { catRank[it.category] ?: 4 }
+                .thenByDescending { it.rs20 ?: Double.NEGATIVE_INFINITY },
+        )
+        return UsSectorsResult(
+            tradeDate = tradeDate,
+            benchmark1d = bench1d?.let(::round2),
+            benchmark5d = bench5d?.let(::round2),
+            benchmark20d = bench20d?.let(::round2),
+            strong = sorted.count { it.category == "strong" },
+            turningUp = sorted.count { it.category == "turningUp" },
+            turningDown = sorted.count { it.category == "turningDown" },
+            weak = sorted.count { it.category == "weak" },
+            rows = sorted,
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // 美股因子選股縮減版（Space getUsFactorScreener）：只做日線能誠實
+    // 餵的三家族——動能（20／60／120 日報酬）、波動（ATR-14 佔收盤價
+    // 比例與年化 20 日歷史波動率，越低分越高）、技術面（RSI-14 與
+    // MACD 柱狀、收盤價相對 MA20／MA60）。價值／品質／成長無美股財報
+    // 來源，不參與計分。計分規則與台股因子選股同一套：各成分橫斷面
+    // 百分位排名（0–100），家族分數為成分平均，複合＝動能 34%、波動
+    // 33%、技術面 33% 加權平均（缺失家族不計入、權重重新歸一化）。
+    // ------------------------------------------------------------------
+    private fun atr14Of(bars: List<Bar>): Double? {
+        val trs = mutableListOf<Double>()
+        for (i in 1 until bars.size) {
+            val b = bars[i]
+            val prev = bars[i - 1]
+            val high = b.high ?: continue
+            val low = b.low ?: continue
+            trs += maxOf(high - low, abs(high - prev.close), abs(low - prev.close))
+        }
+        if (trs.size < 14) return null
+        var atr = trs.take(14).sum() / 14
+        for (i in 14 until trs.size) atr = (atr * 13 + trs[i]) / 14
+        return atr
+    }
+
+    /** 年化 20 日歷史波動率（%）：近 20 個對數報酬的母體標準差 × √252。 */
+    private fun hv20Of(closes: List<Double>): Double? {
+        if (closes.size < 21) return null
+        val rets = mutableListOf<Double>()
+        for (i in closes.size - 20 until closes.size) {
+            val cur = closes[i]
+            val prev = closes[i - 1]
+            if (cur > 0 && prev > 0) rets += ln(cur / prev)
+        }
+        if (rets.size < 20) return null
+        val mean = rets.average()
+        val variance = rets.sumOf { (it - mean) * (it - mean) } / rets.size
+        return sqrt(variance) * sqrt(252.0) * 100
+    }
+
+    /** 橫斷面百分位排名（Space percentileScores 原樣：中位秩，invert 時反向）。 */
+    private fun percentileScores(entries: List<Pair<String, Double?>>, invert: Boolean): Map<String, Double> {
+        val present = entries.filter { it.second != null }.map { it.first to it.second!! }
+        val out = mutableMapOf<String, Double>()
+        val n = present.size
+        if (n == 0) return out
+        if (n == 1) {
+            out[present[0].first] = 50.0
+            return out
+        }
+        for ((symbol, value) in present) {
+            var less = 0
+            var equal = 0
+            for ((_, other) in present) {
+                if (other < value) less++
+                else if (other == value) equal++
+            }
+            val rank = less + (equal + 1) / 2.0
+            var pct = (rank - 1) / (n - 1) * 100
+            if (invert) pct = 100 - pct
+            out[symbol] = round1(pct)
+        }
+        return out
+    }
+
+    private fun meanOf(values: List<Double?>): Double? {
+        val present = values.filterNotNull()
+        if (present.isEmpty()) return null
+        return round1(present.average())
+    }
+
+    fun usFactorRows(store: MarketStore): List<UsFactorRow> {
+        val raws = StockHistory.US_WATCH.mapNotNull { (symbol, name) ->
+            val bars = store.signalBars(symbol)
+            if (bars.isEmpty()) return@mapNotNull null
+            val closes = bars.map { it.close }
+            val n = closes.size
+            val last = closes.last()
+            val prev = closes.getOrNull(n - 2)
+            val changePct = if (prev != null && prev > 0) (last / prev - 1) * 100 else null
+            fun ret(k: Int): Double? {
+                if (n - 1 - k < 0) return null
+                val base = closes[n - 1 - k]
+                return if (base > 0) round2((last / base - 1) * 100) else null
+            }
+            val atr = atr14Of(bars)
+            val hv = hv20Of(closes)?.let(::round2)
+            val ma20Arr = smaSeries(closes, 20)
+            val ma60Arr = smaSeries(closes, 60)
+            val ma20 = ma20Arr.getOrNull(n - 1)?.takeIf { it.isFinite() }
+            val ma60 = ma60Arr.getOrNull(n - 1)?.takeIf { it.isFinite() }
+            val (usable, stale) = SignalLights.completedBars(bars, SignalLights.MARKET_US)
+            val indicators = if (!stale && usable.isNotEmpty()) {
+                runCatching { computeSignalLight(usable).indicators }.getOrNull()
+            } else {
+                null
+            }
+            UsFactorRaw(
+                symbol = symbol, name = name, close = last, changePct = changePct,
+                mom20 = ret(20), mom60 = ret(60), mom120 = ret(120),
+                atrPct = if (atr != null && last > 0) round2(atr / last * 100) else null,
+                hv20 = hv,
+                rsi14 = indicators?.rsi?.takeIf { it.isFinite() }?.let(::round2),
+                macdHist = indicators?.hist?.takeIf { it.isFinite() }?.let { Math.round(it * 1000) / 1000.0 },
+                vsMa20 = ma20?.let { round2((last / it - 1) * 100) },
+                vsMa60 = ma60?.let { round2((last / it - 1) * 100) },
+                sessions = n,
+            )
+        }
+        if (raws.isEmpty()) return emptyList()
+        fun familyOf(pick: (UsFactorRaw) -> List<Pair<Double?, Boolean>>): Map<String, Double?> {
+            val template = pick(raws[0])
+            val componentMaps = template.indices.map { c ->
+                percentileScores(raws.map { it.symbol to pick(it)[c].first }, template[c].second)
+            }
+            return raws.associate { row ->
+                row.symbol to meanOf(componentMaps.map { it[row.symbol] })
+            }
+        }
+        val momentumMap = familyOf { listOf(it.mom20 to false, it.mom60 to false, it.mom120 to false) }
+        val volatilityMap = familyOf { listOf(it.atrPct to true, it.hv20 to true) }
+        val technicalMap = familyOf {
+            listOf(it.rsi14 to false, it.macdHist to false, it.vsMa20 to false, it.vsMa60 to false)
+        }
+        return raws.map { row ->
+            val momentum = momentumMap[row.symbol]
+            val volatility = volatilityMap[row.symbol]
+            val technical = technicalMap[row.symbol]
+            val weighted = listOfNotNull(
+                momentum?.let { it to 34.0 },
+                volatility?.let { it to 33.0 },
+                technical?.let { it to 33.0 },
+            )
+            val composite = if (weighted.isEmpty()) null
+            else round1(weighted.sumOf { it.first * it.second } / weighted.sumOf { it.second })
+            val missing = buildList {
+                if (row.mom120 == null) add("120 日動能（歷史僅 ${row.sessions} 個交易日）")
+                if (row.atrPct == null) add("ATR（資料不足）")
+                if (row.hv20 == null) add("歷史波動率（資料不足）")
+                if (row.rsi14 == null) add("技術指標（資料不足）")
+            }
+            UsFactorRow(
+                symbol = row.symbol, name = row.name, close = row.close, changePct = row.changePct,
+                mom20 = row.mom20, mom60 = row.mom60, mom120 = row.mom120,
+                atrPct = row.atrPct, hv20 = row.hv20,
+                rsi14 = row.rsi14, macdHist = row.macdHist,
+                vsMa20 = row.vsMa20, vsMa60 = row.vsMa60,
+                momentumScore = momentum, volatilityScore = volatility, technicalScore = technical,
+                composite = composite, missing = missing,
+            )
+        }.sortedByDescending { it.composite ?: -1.0 }
+    }
+
+    // ------------------------------------------------------------------
+    // 美股行事曆事件（a45）：13 檔下一季財報日＝Space KNOWN_EVENTS 原樣
+    // 移植（皆為預估，標明來源、美東日期與台北時間對照，不要自行改寫）；
+    // 除息日＝Yahoo Finance chart events=div 自動事件（見 refreshUsDividends）。
+    // 種子除息 4 筆（MSFT／NVDA／QCOM／GOOGL）以公開股利日曆交叉核實
+    // （本機無法直連 Yahoo 查核，金額取多來源一致者；裝置端第一次更新
+    // 行事曆時會以 Yahoo 實際回傳為準補齊／更正，TSM／META／AVGO 亦同）。
+    // ------------------------------------------------------------------
+    private val US_EARNINGS_SEED: List<UsCalendarEvent> = listOf(
+        UsCalendarEvent(LocalDate.parse("2027-01-21"), "TSM", "台積電 ADR", "company",
+            "台積電 ADR（TSM）・2026 年第四季財報（預估）",
+            "台積電 2026 年第四季法說會，預估於台北時間 14:00 舉行（美東 01:00）。日期為財報日曆預估（Zacks／MarketBeat），公司尚未正式公告；部分日曆列 1 月中旬，以台積電正式公告為準。",
+            "財報日曆預估（Zacks／MarketBeat，2026-12-10 查核）", "14:00 台北／01:00 美東", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-01-27"), "MSFT", "微軟 Microsoft", "company",
+            "微軟 Microsoft（MSFT）・財報日（預估）",
+            "微軟公布 2027 會計年度第二季財報（美東盤後，電話會議約 17:30 美東／隔日 06:30 台北）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-01-27"), "META", "Meta", "company",
+            "Meta（META）・財報日（預估）",
+            "Meta 公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-01-27"), "TSLA", "特斯拉 Tesla", "company",
+            "特斯拉 Tesla（TSLA）・財報日（預估）",
+            "特斯拉公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-02-02"), "AMD", "超微 AMD", "company",
+            "超微 AMD（AMD）・財報日（預估）",
+            "超微公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-02-03"), "GOOGL", "Alphabet（Google）", "company",
+            "Alphabet（GOOGL）・財報日（預估）",
+            "Alphabet 公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-02-03"), "QCOM", "高通 Qualcomm", "company",
+            "高通 Qualcomm（QCOM）・財報日（預估）",
+            "高通公布 2027 會計年度第一季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-02-04"), "AAPL", "蘋果 Apple", "company",
+            "蘋果 Apple（AAPL）・財報日（預估）",
+            "蘋果公布 2027 會計年度第一季財報（美東盤後，約 16:30 美東／隔日 05:30 台北）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-02-04"), "AMZN", "亞馬遜 Amazon", "company",
+            "亞馬遜 Amazon（AMZN）・財報日（預估）",
+            "亞馬遜公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-02-04"), "FTNT", "飛塔 Fortinet", "company",
+            "飛塔 Fortinet（FTNT）・財報日（預估）",
+            "飛塔公布 2026 年第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告；各日曆估計介於 2 月 3–9 日），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-02-05"), "BIIB", "百健 Biogen", "company",
+            "百健 Biogen（BIIB）・財報日（預估）",
+            "百健公布 2026 年第四季財報（美東盤前）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告；各日曆估計介於 2 月 4–5 日），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤前（美東）／同日晚間（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-02-24"), "NVDA", "NVIDIA 輝達", "company",
+            "NVIDIA 輝達（NVDA）・財報日（預估）",
+            "輝達公布 2027 會計年度第四季財報（美東盤後）。日期為 MarketBeat 財報日曆的預估（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "MarketBeat 財報日曆（預估，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+        UsCalendarEvent(LocalDate.parse("2027-03-03"), "AVGO", "博通 Broadcom", "company",
+            "博通 Broadcom（AVGO）・財報日（預估）",
+            "博通公布 2027 會計年度第一季財報（美東盤後，電話會議 17:00 美東／隔日 06:00 台北）。上一季已於 2026-12-09 公布；本日為下一季的預估日期（公司尚未正式公告），以美東日期為準；實際時間以公司公告為準。",
+            "財報日曆預估（howmanytradingdays，2026-12-10 查核）", "盤後（美東）／隔日清晨（台北）", "known"),
+    )
+
+    private val US_DIVIDEND_SEED: List<UsCalendarEvent> = listOf(
+        UsCalendarEvent(LocalDate.parse("2026-11-19"), "MSFT", "微軟 Microsoft", "exdiv",
+            "微軟 Microsoft（MSFT）除息",
+            "每股現金股利 US\$0.98 元（除息日為美東日期；Yahoo Finance chart events 公布之已宣告股利事件）。",
+            "Yahoo Finance 股利事件（chart API events=div）", "", "auto"),
+        UsCalendarEvent(LocalDate.parse("2026-12-02"), "NVDA", "NVIDIA 輝達", "exdiv",
+            "NVIDIA 輝達（NVDA）除息",
+            "每股現金股利 US\$0.25 元（除息日為美東日期；Yahoo Finance chart events 公布之已宣告股利事件）。",
+            "Yahoo Finance 股利事件（chart API events=div）", "", "auto"),
+        UsCalendarEvent(LocalDate.parse("2026-12-03"), "QCOM", "高通 Qualcomm", "exdiv",
+            "高通 Qualcomm（QCOM）除息",
+            "每股現金股利 US\$0.92 元（除息日為美東日期；Yahoo Finance chart events 公布之已宣告股利事件）。",
+            "Yahoo Finance 股利事件（chart API events=div）", "", "auto"),
+        UsCalendarEvent(LocalDate.parse("2026-12-07"), "GOOGL", "Alphabet（Google）", "exdiv",
+            "Alphabet（GOOGL）除息",
+            "每股現金股利 US\$0.22 元（除息日為美東日期；Yahoo Finance chart events 公布之已宣告股利事件）。",
+            "Yahoo Finance 股利事件（chart API events=div）", "", "auto"),
+    )
+
+    /** 美股行事曆事件（首次呼叫時把 13 筆財報＋4 筆除息種子寫入資料庫，同鍵不覆寫）。 */
+    fun usCalendarEvents(store: MarketStore): List<UsCalendarEvent> {
+        if (!usCalendarSeeded) {
+            runCatching {
+                store.putUsCalendarEventsIfMissing(US_EARNINGS_SEED + US_DIVIDEND_SEED)
+            }
+            usCalendarSeeded = true
+        }
+        return runCatching { store.usCalendarEvents() }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 美股除息自動更新（Space doRefreshCalendar 的美股段本機版）：
+     * 對 13 檔逐一抓 Yahoo Finance chart events=div,split（前 150 天至
+     * 後 200 天），已宣告的股利事件寫入資料庫（同日＋代號＋種類不覆寫）；
+     * 未宣告的未來股利不存在於來源，絕不編造。單一檔失敗不影響其他檔。
+     */
+    fun refreshUsDividends(store: MarketStore): String {
+        val nowSec = Instant.now().epochSecond
+        val period1 = nowSec - 150 * 86_400
+        val period2 = nowSec + 200 * 86_400
+        val showFrom = LocalDate.parse("2026-11-17")
+        val zone = ZoneId.of("America/New_York")
+        var inserted = 0
+        var failed = 0
+        for ((symbol, name) in StockHistory.US_WATCH) {
+            try {
+                val payload = JSONObject(
+                    MarketSync.readPublicJson(
+                        "https://query1.finance.yahoo.com/v8/finance/chart/$symbol" +
+                            "?period1=$period1&period2=$period2&interval=1d&events=div,split",
+                        US_YAHOO_UA,
+                    ),
+                )
+                val dividends = payload.optJSONObject("chart")?.optJSONArray("result")
+                    ?.optJSONObject(0)?.optJSONObject("events")?.optJSONObject("dividends")
+                    ?: continue
+                val fresh = mutableListOf<UsCalendarEvent>()
+                val keys = dividends.keys()
+                while (keys.hasNext()) {
+                    val ev = dividends.optJSONObject(keys.next()) ?: continue
+                    if (ev.isNull("date") || ev.isNull("amount")) continue
+                    val date = Instant.ofEpochSecond(ev.getLong("date")).atZone(zone).toLocalDate()
+                    if (date < showFrom) continue
+                    val amount = ev.getDouble("amount")
+                    val amountText = if (amount == amount.toLong().toDouble()) {
+                        amount.toLong().toString()
+                    } else {
+                        amount.toString()
+                    }
+                    fresh += UsCalendarEvent(
+                        date = date, symbol = symbol, name = name, kind = "exdiv",
+                        title = "$name（$symbol）除息",
+                        detail = "每股現金股利 US\$$amountText 元（除息日為美東日期；Yahoo Finance chart events 公布之已宣告股利事件）。",
+                        source = "Yahoo Finance 股利事件（chart API events=div）",
+                        timeLabel = "", origin = "auto",
+                    )
+                }
+                if (fresh.isNotEmpty()) inserted += store.putUsCalendarEventsIfMissing(fresh)
+            } catch (_: Exception) {
+                failed++
+            }
+        }
+        val total = runCatching { store.usCalendarEvents().size }.getOrDefault(0)
+        return "美股除息已更新：本次新增 $inserted 筆，美股事件共 $total 筆" +
+            if (failed > 0) "（$failed 檔來源暫時無回應）" else "。"
+    }
+
+    // ------------------------------------------------------------------
+    // 美股資料下載（排行／板塊頁的「下載美股榜單資料」共用）：
+    // 美股 OHLC 日線＋燈號歷史、收盤價日線（方法六用）、S&P 500、11 檔
+    // 板塊 ETF、最新成交量。抓到後寫回資料庫／程序內快取，頁面重組即讀到。
+    // ------------------------------------------------------------------
+    fun refreshUsBoardsData(store: MarketStore): String {
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val futures = mutableListOf<java.util.concurrent.Future<*>>()
+            futures += pool.submit(Callable {
+                runCatching { SignalLights.updateDaily(store, SignalLights.MARKET_US) }
+            })
+            for ((symbol, _) in StockHistory.US_WATCH) {
+                futures += pool.submit(Callable {
+                    runCatching { StockHistory.loadUs(store, symbol) }
+                })
+            }
+            futures += pool.submit(Callable {
+                runCatching {
+                    val bars = SignalLights.fetchYearBars(US_SPX_YAHOO, SignalLights.MARKET_US)
+                    if (bars.isNotEmpty()) {
+                        store.putSignalBars(US_SPX_CODE, bars)
+                        synchronized(this) { usSpxBarsCache = bars }
+                    }
+                    bars.size
+                }
+            })
+            for ((etf, _, _) in US_SECTOR_DEFS) {
+                futures += pool.submit(Callable {
+                    runCatching {
+                        val bars = SignalLights.fetchYearBars(etf, SignalLights.MARKET_US)
+                        if (bars.isNotEmpty()) {
+                            store.putSignalBars(etf, bars)
+                            synchronized(this) { usSectorEtfCache += etf to bars }
+                        }
+                        bars.size
+                    }
+                })
+            }
+            futures += pool.submit(Callable { runCatching { fetchUsVolumes() } })
+            futures.forEach { runCatching { it.get() } }
+        } finally {
+            pool.shutdownNow()
+        }
+        val tradeDate = usFactsTradeDate(store)
+        val facts = runCatching { usFacts(store) }.getOrDefault(emptyList())
+        val withVolume = facts.count { it.volume != null }
+        return "美股榜單資料已下載" +
+            (tradeDate?.let { "（$it 美東）" } ?: "") +
+            "：事實榜 ${facts.size} 檔，其中 $withVolume 檔有成交量；" +
+            "板塊 ETF 與 S&P 500 日線已同步，行事曆除息請另點「更新美股除息」。"
+    }
+
+    /** 最新成交量（Yahoo chart range=5d，取最後一根非空成交量；寫入程序內快取）。 */
+    private fun fetchUsVolumes() {
+        val volumes = mutableMapOf<String, Long>()
+        var latestDate: LocalDate? = null
+        val zone = ZoneId.of("America/New_York")
+        for ((symbol, _) in StockHistory.US_WATCH) {
+            try {
+                val payload = JSONObject(
+                    MarketSync.readPublicJson(
+                        "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?range=5d&interval=1d",
+                        US_YAHOO_UA,
+                    ),
+                )
+                val result = payload.optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)
+                    ?: continue
+                val stamps = result.optJSONArray("timestamp") ?: continue
+                val vols = result.optJSONObject("indicators")?.optJSONArray("quote")
+                    ?.optJSONObject(0)?.optJSONArray("volume") ?: continue
+                for (i in stamps.length() - 1 downTo 0) {
+                    if (vols.isNull(i)) continue
+                    val volume = vols.optLong(i, 0L)
+                    if (volume <= 0) continue
+                    volumes[symbol] = volume
+                    val date = Instant.ofEpochSecond(stamps.optLong(i, 0L)).atZone(zone).toLocalDate()
+                    if (latestDate == null || date > latestDate) latestDate = date
+                    break
+                }
+            } catch (_: Exception) {
+                continue
+            }
+        }
+        if (volumes.isNotEmpty()) {
+            usVolumeCache = volumes
+            usVolumeDateCache = latestDate
+        }
+    }
+
+    /** 最新成交量的日期（美東；未下載時為 null）。 */
+    fun usVolumeDate(): LocalDate? = usVolumeDateCache
 }

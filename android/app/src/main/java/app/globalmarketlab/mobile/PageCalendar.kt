@@ -47,7 +47,7 @@ fun CalendarPage(activity: MainActivity) {
             .padding(16.dp, 12.dp, 16.dp, 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SectionTitle("行事曆", "證交所與櫃買中心除權息預告")
+        SectionTitle("行事曆", "除權息預告・含美股 13 檔財報日與除息事件")
         SegmentedToggle("全部", "持股與觀察", !activity.calendarPersonal) {
             activity.calendarPersonal = !it
             activity.calendarLimit = 30
@@ -91,6 +91,9 @@ fun CalendarPage(activity: MainActivity) {
                 BoardsEnhance.calKind = it
             }
         }
+        // 美股事件（a45）：13 檔財報日＋除息事件，不限持股（全市場 13 檔），
+        // 台股「持股與觀察」篩選不套用到本區；台股事件為空時本區仍顯示。
+        UsCalendarSection(activity)
     }
 }
 
@@ -235,4 +238,90 @@ private fun AnnouncementRow(activity: MainActivity, item: MarketAnnouncement) {
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
+}
+
+/**
+ * 美股事件區（a45）：13 檔下一季財報日（手動 known 事件，皆為預估）＋
+ * 除息事件（Yahoo Finance chart events=div 自動事件）。
+ * 不限持股，全市場 13 檔；「看行情」跳觀察名單頁的美股區塊（美股不在專注頁範圍內）。
+ */
+@Composable
+private fun UsCalendarSection(activity: MainActivity) {
+    val store = activity.store
+    val today = taipeiToday()
+    val usEvents = BoardsEnhance.usCalendarEvents(store)
+    val earnings = usEvents.count { it.kind == "company" }
+    val exdivs = usEvents.count { it.kind == "exdiv" }
+    AppCard("美股事件・財報 $earnings 筆＋除息 $exdivs 筆") {
+        Text(
+            "13 檔的財報日為財報日曆預估（手動查核寫入，標明來源與美東日期，另註台北時間對照，公司尚未正式公告者以公告為準）；除息日為 Yahoo Finance chart events 公布之已宣告股利事件（美東日期）。事件如有異動，以各來源最新公告為準。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (usEvents.isEmpty()) {
+        AppCard("尚無美股事件") {
+            EmptyHint("美股事件資料尚未寫入，請稍後再試。")
+        }
+        return
+    }
+    val ordered = usEvents.filter { it.date >= today } +
+        usEvents.filter { it.date < today }.asReversed()
+    for ((day, rows) in ordered.groupBy { it.date }) {
+        AppCard(day.toString()) {
+            rows.forEach { event ->
+                Column(Modifier.padding(0.dp, 8.dp, 0.dp, 8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            event.title,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            if (event.kind == "company") "財報（預估）" else "除息",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (event.timeLabel.isNotEmpty()) {
+                        Text(
+                            event.timeLabel,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        event.detail,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "來源：${event.source}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlineButton(
+                        "${event.symbol} ${event.name}・看行情 →",
+                        onClick = { if (!activity.busy) activity.openUsWatchlist() },
+                        modifier = Modifier.padding(0.dp, 6.dp, 0.dp, 0.dp),
+                    )
+                }
+            }
+        }
+    }
+    PrimaryButton(
+        "更新美股除息",
+        onClick = {
+            activity.runTask("正在更新美股除息…") {
+                BoardsEnhance.refreshUsDividends(store)
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

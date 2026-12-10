@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.LocalDate
 import java.util.Locale
 
 /**
@@ -66,11 +67,17 @@ fun RankingPage(activity: MainActivity) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         val latest = store.latestQuotes(rankMarket)
-        if (BoardsEnhance.rankTab == 0) {
+        if (BoardsEnhance.rankTab == 0 && !BoardsEnhance.rankMarketUs) {
             SectionTitle(
                 "漲跌排行",
                 latest.firstOrNull()?.date?.let { "$it · ${rankMarket.label}收盤" },
             )
+        }
+        // 市場切換（a45）：台股／美股。美股版：事實榜＋連漲／連空榜＋因子選股
+        // 縮減版；成交量榜／成交金額榜／ETF 瀏覽器為台股市場榜，美股版不提供。
+        SegmentedToggle("台股", "美股", !BoardsEnhance.rankMarketUs) {
+            BoardsEnhance.rankMarketUs = !it
+            bumpBoards()
         }
         // 舊版 renderRankTabs：兩排分頁按鈕。
         TabRow(
@@ -88,14 +95,31 @@ fun RankingPage(activity: MainActivity) {
             bumpBoards()
         }
         key(boardsVersion) {
-            when (BoardsEnhance.rankTab) {
-                0 -> RankChangeBoard(activity, latest, rankMarket, rankLosers)
-                1 -> StreakBoard(activity, up = true)
-                2 -> StreakBoard(activity, up = false)
-                3 -> VolumeBoard(activity, byValue = false, bumpBoards)
-                4 -> VolumeBoard(activity, byValue = true, bumpBoards)
-                5 -> FactorBoard(activity, bumpBoards)
-                6 -> EtfBoard(activity, bumpBoards)
+            if (BoardsEnhance.rankMarketUs) {
+                when (BoardsEnhance.rankTab) {
+                    0 -> UsFactsBoard(activity, bumpBoards)
+                    1 -> UsStreakBoard(activity, up = true)
+                    2 -> UsStreakBoard(activity, up = false)
+                    3, 4 -> UsUnavailableBoard(
+                        if (BoardsEnhance.rankTab == 3) "成交量榜" else "成交金額榜",
+                        "本榜為台股市場榜（證交所／櫃買中心收盤彙整）；美股成交量／成交金額見「漲跌排行」美股版的事實榜。",
+                    )
+                    5 -> UsFactorBoard(activity, bumpBoards)
+                    else -> UsUnavailableBoard(
+                        "ETF 瀏覽器",
+                        "美股 ETF 瀏覽器不提供；11 檔 GICS 板塊 ETF 見板塊頁美股版。",
+                    )
+                }
+            } else {
+                when (BoardsEnhance.rankTab) {
+                    0 -> RankChangeBoard(activity, latest, rankMarket, rankLosers)
+                    1 -> StreakBoard(activity, up = true)
+                    2 -> StreakBoard(activity, up = false)
+                    3 -> VolumeBoard(activity, byValue = false, bumpBoards)
+                    4 -> VolumeBoard(activity, byValue = true, bumpBoards)
+                    5 -> FactorBoard(activity, bumpBoards)
+                    6 -> EtfBoard(activity, bumpBoards)
+                }
             }
         }
     }
@@ -244,7 +268,10 @@ private fun RankChangeBoard(
 @Composable
 private fun StreakBoard(activity: MainActivity, up: Boolean) {
     val store = activity.store
-    val (upRows, downRows) = BoardsEnhance.streakBoards(store)
+    // 台股模式只顯示台股（美股已另有美股版連漲／連空榜，見 UsStreakBoard）。
+    val (allUpRows, allDownRows) = BoardsEnhance.streakBoards(store)
+    val (upRows, downRows) = allUpRows.filter { it.marketLabel != "美股" } to
+        allDownRows.filter { it.marketLabel != "美股" }
     val rows = if (up) upRows else downRows
     val indexPct = BoardsEnhance.taiexChange1d(store)
 
@@ -500,5 +527,236 @@ private fun EtfBoard(activity: MainActivity, bumpBoards: () -> Unit) {
         Note("規模、殖利率與折溢價：證交所殖利率彙總僅含個股、不含 ETF，規模需發行單位數、折溢價需逐檔淨值，官方無彙總來源，故不列。")
         Note("類別依基金名稱關鍵字歸類（交易所行情來源無類別欄位），規則與 Muse 版相同。")
         Note("「明日偏漲 ETF」需全市場模型計算，手機未接該彙整來源，故不列。")
+    }
+}
+
+// ------------------------------------------------------------------
+// 美股榜單（a45）：Space getUsBoards／getUsFactorScreener 的本機版。
+// ------------------------------------------------------------------
+
+/** 成交金額（美元）簡寫：十億／百萬，否則原值。 */
+private fun fmtUsd(valueUsd: Double?): String = when {
+    valueUsd == null -> "—"
+    valueUsd >= 1_000_000_000 -> String.format(Locale.TAIWAN, "$%.2f B", valueUsd / 1_000_000_000)
+    valueUsd >= 1_000_000 -> String.format(Locale.TAIWAN, "$%.2f M", valueUsd / 1_000_000)
+    else -> "$" + String.format(Locale.TAIWAN, "%,.0f", valueUsd)
+}
+
+/** 燈號欄文字：燈號＋美東基準日（與觀察名單頁同一寫法）。 */
+private fun usLightText(light: SignalLightKind, date: LocalDate?): String =
+    "燈號：${light.label}" + (date?.let { " · 基準 $it（美東）" } ?: "")
+
+/** 下載美股榜單資料（OHLC 日線＋S&P 500＋板塊 ETF＋成交量；背景執行）。 */
+private fun downloadUsBoardsData(activity: MainActivity) {
+    activity.runTask("正在下載美股榜單資料…") {
+        BoardsEnhance.refreshUsBoardsData(activity.store)
+    }
+}
+
+@Composable
+private fun UsFactsBoard(activity: MainActivity, bumpBoards: () -> Unit) {
+    val store = activity.store
+    val tradeDate = BoardsEnhance.usFactsTradeDate(store)
+    SectionTitle(
+        "漲跌排行・美股",
+        tradeDate?.let { "$it 收盤（美東）・Yahoo Finance 日線，美元" } ?: "請先下載美股榜單資料",
+    )
+    RankAction(activity, "下載美股榜單資料") { downloadUsBoardsData(activity) }
+    val facts = BoardsEnhance.usFacts(store)
+    if (facts.isEmpty()) {
+        AppCard("尚未下載美股日線") {
+            Note("美股 13 檔需要本機 Yahoo 日線才能排榜；點上方按鈕下載一次。", 15)
+        }
+        return
+    }
+    val tab = BoardsEnhance.usFactTab
+    TabRow(
+        listOf("漲幅", "跌幅", "成交量"),
+        if (tab < 3) tab else -1,
+    ) {
+        BoardsEnhance.usFactTab = it
+        bumpBoards()
+    }
+    TabRow(
+        listOf("成交金額", "一年新高", "一年新低"),
+        if (tab >= 3) tab - 3 else -1,
+    ) {
+        BoardsEnhance.usFactTab = it + 3
+        bumpBoards()
+    }
+    val rows = when (tab) {
+        1 -> facts.sortedBy { it.changePct ?: Double.MAX_VALUE }
+        2 -> facts.sortedByDescending { it.volume ?: -1L }
+        3 -> facts.sortedByDescending { it.valueUsd ?: -1.0 }
+        4 -> facts.filter { it.isYearHigh }
+        5 -> facts.filter { it.isYearLow }
+        else -> facts.sortedByDescending { it.changePct ?: -Double.MAX_VALUE }
+    }
+    val tabTitle = when (tab) {
+        1 -> "跌幅榜"
+        2 -> "成交量榜"
+        3 -> "成交金額榜（美元）"
+        4 -> "創一年新高"
+        5 -> "創一年新低"
+        else -> "漲幅榜"
+    }
+    AppCard("$tabTitle・共 ${rows.size} 檔") {
+        if (rows.isEmpty()) {
+            Note(
+                if (tab == 4 || tab == 5) "13 檔美股中，目前沒有收盤創一年${if (tab == 4) "新高" else "新低"}的個股（這是比對結果，不是資料缺漏）。"
+                else "目前沒有符合條件的美股。",
+                15,
+            )
+        }
+        rows.forEach { row ->
+            val value = when (tab) {
+                2 -> row.volume?.let { "${activity.fmt(it)} 股" } ?: "—"
+                3 -> fmtUsd(row.valueUsd)
+                else -> activity.fmt(row.close)
+            }
+            val line1 = "收盤 ${activity.fmt(row.close)} 美元 · 成交量 " +
+                "${row.volume?.let { "${activity.fmt(it)} 股" } ?: "—"} · 成交金額 ${fmtUsd(row.valueUsd)}"
+            val line2 = "一年最高 ${row.yearHigh?.let(activity::fmt) ?: "—"}／最低 ${row.yearLow?.let(activity::fmt) ?: "—"}" +
+                (if (row.isYearHigh) " · 收盤創一年新高" else "") +
+                (if (row.isYearLow) " · 收盤創一年新低" else "")
+            val detail = listOfNotNull(
+                line1, line2,
+                usLightText(row.light, row.lightDate),
+                activity.weeklyCallText(row.symbol)?.let { "方法6・$it" },
+            ).joinToString("\n")
+            RankStockRow(
+                activity,
+                WatchSymbol(row.symbol, row.name),
+                value,
+                row.changePct?.let(activity::pct),
+                trendColor(row.changePct),
+                detail,
+            )
+        }
+    }
+    AppCard("未列欄位說明") {
+        Note("連買／連賣與融資大增：無美股法人與融資資料，不提供。")
+        Note("成交金額＝成交量 × 收盤價（美元）；一年高低逐檔比對近一年每日最高／最低價，收盤不低於此前一年最高價／不高於此前一年最低價者入榜。")
+        Note("燈號逐條條件見觀察名單頁；成交量為最新交易日成交量，未下載時顯示「—」。")
+    }
+}
+
+@Composable
+private fun UsStreakBoard(activity: MainActivity, up: Boolean) {
+    val store = activity.store
+    val (upRows, downRows) = BoardsEnhance.usStreakBoards(store)
+    val rows = if (up) upRows else downRows
+    val spxPct = BoardsEnhance.usSpxChange1d(store)
+    SectionTitle(
+        if (up) "連漲榜・美股" else "連空榜・美股",
+        "美股 13 檔・連續漲跌 ≥ 2 天・模型機率為估計值，不是保證",
+    )
+    RankAction(activity, "下載美股榜單資料") { downloadUsBoardsData(activity) }
+    AppCard(if (up) "連漲榜・依模型次日上漲機率排序" else "連空榜・依模型次日上漲機率由低到高") {
+        if (rows.isEmpty()) {
+            Note("目前 13 檔美股中沒有連續${if (up) "上漲" else "下跌"} ≥ 2 天且日線足夠的個股。", 15)
+            Note("日線不足時本榜為空；點上方按鈕下載美股榜單資料。")
+        }
+        rows.take(20).forEach { row ->
+            val streak = if (up) row.streakUp else row.streakDown
+            val prob = row.probability?.let { "${fmt1(it)}%" } ?: "—"
+            val relative = if (row.changePct != null && spxPct != null) {
+                " · 相對 S&P 500 ${activity.pct(row.changePct - spxPct)}"
+            } else {
+                ""
+            }
+            val detail = listOfNotNull(
+                "連續${if (up) "上漲" else "下跌"} $streak 天 · 次日上漲機率 $prob$relative",
+                usLightText(row.light, row.lightDate),
+                activity.weeklyCallText(row.code)?.let { "方法6・$it" },
+            ).joinToString("\n")
+            RankStockRow(
+                activity,
+                WatchSymbol(row.code, row.name),
+                activity.fmt(row.close),
+                row.changePct?.let(activity::pct),
+                trendColor(row.changePct),
+                detail,
+            )
+        }
+    }
+    AppCard("驗證進度・回放最近約 20 個交易日") {
+        val validation = BoardsEnhance.usStreakValidation(store)
+        if (validation == null) {
+            Note("S&P 500 日線不足，待下載美股榜單資料後顯示驗證。", 15)
+        } else {
+            val samples = if (up) validation.upSamples else validation.downSamples
+            val hitRate = if (up) validation.upHitRate else validation.downHitRate
+            val avgExcess = if (up) validation.upAvgExcess else validation.downAvgExcess
+            Note(
+                "回放 ${validation.evalDays} 個交易日：每日收盤後選出當時的${if (up) "連漲榜" else "連空榜"}（13 檔美股全體），看次一交易日漲跌幅是否${if (up) "贏過" else "輸給"} S&P 500。",
+                14,
+            )
+            Note(
+                "驗證樣本 $samples 檔次 · ${if (up) "次日贏過" else "次日輸給"} S&P 500 比例 ${hitRate?.let { "$it%" } ?: "—"} · 平均次日相對 S&P 500 漲跌 ${avgExcess?.let(activity::pct) ?: "—"}",
+                15,
+            )
+            Note("樣本為「榜上個股 × 次日」的檔次合計；相對大盤以 S&P 500（^GSPC）同日漲跌幅為基準。美股只有 13 檔，樣本數遠小於台股全市場榜，命中率波動大，只供對照。這是歷史回放驗證，不是未來保證。", 13)
+        }
+    }
+    AppCard("模型方法") {
+        Note("基礎機率＝個股近 40 日上漲比例；5 日動能每 +1% 加 1.5 點（上限 ±6）、月線乖離每 +1% 加 1 點（上限 ±5）；機率限 5%–95%。")
+        Note("與台股連漲／連空榜同一套公開方法，驗證基準為 S&P 500；連空榜提醒持有者留意風險，不是放空建議。")
+    }
+}
+
+@Composable
+private fun UsFactorBoard(activity: MainActivity, bumpBoards: () -> Unit) {
+    val store = activity.store
+    SectionTitle("因子選股・美股", "美股 13 檔・本地可算因子・不給買賣建議")
+    AppCard("篩選說明") {
+        Note("動能＝20／60／120 日報酬；波動＝ATR-14 佔收盤價比例與年化 20 日歷史波動率（越低越好）；技術面＝RSI-14、MACD 柱狀、收盤價相對 MA20／MA60。")
+        Note("各成分以橫斷面百分位排名（0–100），家族分數為成分平均，複合分數＝動能 34%、波動 33%、技術面 33% 加權平均；缺失家族不計入、權重重新歸一化。價值／品質／成長無美股財報來源，不參與計分。")
+    }
+    TabRow(
+        listOf("複合分數", "動能 20 日", "波動低→高", "RSI 高→低"),
+        BoardsEnhance.usFactorSort,
+    ) {
+        BoardsEnhance.usFactorSort = it
+        bumpBoards()
+    }
+    val rows = BoardsEnhance.usFactorRows(store)
+    if (rows.isEmpty()) {
+        AppCard("尚無可計算的個股") {
+            Note("美股 13 檔需要本機 Yahoo 日線 OHLC（燈號日線）才能計算因子。", 15)
+        }
+        RankAction(activity, "下載美股榜單資料") { downloadUsBoardsData(activity) }
+        return
+    }
+    val sorted = when (BoardsEnhance.usFactorSort) {
+        1 -> rows.sortedByDescending { it.mom20 ?: -Double.MAX_VALUE }
+        2 -> rows.sortedBy { it.atrPct ?: Double.MAX_VALUE }
+        3 -> rows.sortedByDescending { it.rsi14 ?: -1.0 }
+        else -> rows
+    }
+    AppCard("因子選股・共 ${rows.size} 檔有日線") {
+        sorted.take(20).forEach { row ->
+            val line1 = "複合 ${row.composite?.let(::fmt1) ?: "—"} 分 · 動能 " +
+                "${row.momentumScore?.let(::fmt1) ?: "—"}／波動 ${row.volatilityScore?.let(::fmt1) ?: "—"}／技術面 ${row.technicalScore?.let(::fmt1) ?: "—"}"
+            val line2 = "動能20 ${row.mom20?.let(activity::pct) ?: "—"} · 動能60 ${row.mom60?.let(activity::pct) ?: "—"} · 動能120 ${row.mom120?.let(activity::pct) ?: "—"} · ATR ${row.atrPct?.let { "${num2(it)}%" } ?: "—"} · 歷史波動 ${row.hv20?.let { "${num2(it)}%" } ?: "—"} · RSI ${row.rsi14?.let(::fmt1) ?: "—"} · MACD柱 ${row.macdHist?.let(::num2) ?: "—"} · 相對MA20 ${row.vsMa20?.let(activity::pct) ?: "—"}"
+            val detail = if (row.missing.isEmpty()) "$line1\n$line2"
+            else "$line1\n$line2\n未計入：${row.missing.joinToString("；")}"
+            RankStockRow(
+                activity,
+                WatchSymbol(row.symbol, row.name),
+                activity.fmt(row.close),
+                row.changePct?.let(activity::pct),
+                trendColor(row.changePct),
+                detail,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsUnavailableBoard(title: String, note: String) {
+    SectionTitle("$title・美股", null)
+    AppCard("美股不提供") {
+        Note(note, 15)
     }
 }

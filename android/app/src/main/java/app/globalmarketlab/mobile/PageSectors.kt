@@ -1,6 +1,9 @@
 package app.globalmarketlab.mobile
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +14,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +37,8 @@ import androidx.compose.ui.unit.sp
 fun SectorsPage(activity: MainActivity) {
     val store = activity.store
     val sectors = store.latestSectors()
+    // BoardsEnhance.sectorMarketUs 是普通 var，用本頁狀態承接（與行事曆 calKind 同一寫法）。
+    var sectorUs by remember { mutableStateOf(BoardsEnhance.sectorMarketUs) }
     Column(
         Modifier
             .fillMaxSize()
@@ -38,9 +47,16 @@ fun SectorsPage(activity: MainActivity) {
     ) {
         SectionTitle(
             "板塊",
-            sectors.firstOrNull()?.let { "${it.date} · 證交所類股收盤" },
+            if (sectorUs) "美股板塊輪動・11 檔 GICS 板塊 ETF"
+            else sectors.firstOrNull()?.let { "${it.date} · 證交所類股收盤" },
         )
-        if (sectors.isEmpty()) {
+        SegmentedToggle("台股", "美股", !sectorUs) {
+            sectorUs = !it
+            BoardsEnhance.sectorMarketUs = !it
+        }
+        if (sectorUs) {
+            UsSectorsContent(activity)
+        } else if (sectors.isEmpty()) {
             AppCard("尚無類股行情") {
                 EmptyHint("更新行情後可離線查看。")
             }
@@ -183,4 +199,153 @@ fun SectorsPage(activity: MainActivity) {
         )
         }
     }
+}
+
+// ------------------------------------------------------------------
+// 美股板塊輪動（a45）：Space getUsSectors 的本機版（混合方案）。
+// ------------------------------------------------------------------
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UsSectorsContent(activity: MainActivity) {
+    val store = activity.store
+    val result = BoardsEnhance.usSectors(store)
+    val hasData = result.rows.any { it.close != null }
+    if (!hasData) {
+        AppCard("尚無美股板塊日線") {
+            EmptyHint("點下方按鈕下載 11 檔板塊 ETF 與 S&P 500 日線（Yahoo Finance）。")
+        }
+        Spacer(Modifier.height(10.dp))
+        PrimaryButton(
+            "下載美股板塊日線",
+            onClick = {
+                activity.runTask("正在下載美股板塊日線…") {
+                    BoardsEnhance.refreshUsBoardsData(store)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        return
+    }
+    var filter by remember { mutableStateOf(BoardsEnhance.usSectorFilter) }
+    AppCard("輪動總覽・${result.tradeDate ?: "—"} 收盤（美東）") {
+        Text(
+            "強勢 ${result.strong} · 轉強 ${result.turningUp} · 轉弱 ${result.turningDown} · 弱勢 ${result.weak}",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            "S&P 500 近 1 日 ${result.benchmark1d?.let(activity::pct) ?: "—"}、近 5 日 ${result.benchmark5d?.let(activity::pct) ?: "—"}、近 20 日 ${result.benchmark20d?.let(activity::pct) ?: "—"}，各板塊 ETF 與 S&P 500 同期間比較。板塊以 GICS 分類的 SPDR ETF 為代表（每檔背後為該產業數十至上百檔股票），11 檔 ETF 僅供顯示，不進觀察名單、模擬交易與口訣。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            "分類規則與台股板塊頁同一套（相對強弱 RS＝板塊漲跌幅 − S&P 500 同期漲跌幅，單位為百分點）：強勢＝近 5 日與近 20 日 RS 都 ≥ 0；轉強＝近 20 日 RS < 0、近 5 日 RS ≥ 0；轉弱＝近 20 日 RS ≥ 0、近 5 日 RS < 0；弱勢＝兩者都 < 0。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    AppCard("資金流向分布") {
+        Text(
+            "美股板塊不提供資金流向：本站沒有美股法人買賣超資料來源（美國市場不公布逐檔法人買賣超），無法像台股版那樣以三大法人金額估算各板塊的淨流入／流出，故本節不做、不以其他數據替代。台股版的資金流向分布請切換到「台股」查看。",
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    AppCard("板塊輪動總表・依輪動分類與近 20 日相對強弱排序") {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("全部", "強勢", "轉強", "轉弱", "弱勢").forEach { label ->
+                val count = when (label) {
+                    "強勢" -> result.strong
+                    "轉強" -> result.turningUp
+                    "轉弱" -> result.turningDown
+                    "弱勢" -> result.weak
+                    else -> result.rows.size
+                }
+                val text = "$label $count"
+                if (label == filter) {
+                    PrimaryButton(text, onClick = { })
+                } else {
+                    OutlineButton(text, onClick = {
+                        filter = label
+                        BoardsEnhance.usSectorFilter = label
+                    })
+                }
+            }
+        }
+        val rows = if (filter == "全部") result.rows
+        else result.rows.filter { BoardsEnhance.usSectorCategoryLabel(it.category) == filter }
+        if (rows.isEmpty()) {
+            EmptyHint("此分類目前沒有板塊。")
+        }
+        rows.forEach { sector ->
+            val categoryLabel = BoardsEnhance.usSectorCategoryLabel(sector.category)
+            Column(Modifier.padding(0.dp, 10.dp, 0.dp, 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${sector.name}（${sector.etf}）",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        categoryLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = trendColor(sector.rs20),
+                    )
+                }
+                Text(
+                    "近 1 日 ${sector.chg1d?.let(activity::pct) ?: "—"} · 近 5 日 ${sector.chg5d?.let(activity::pct) ?: "—"} · 近 20 日 ${sector.chg20d?.let(activity::pct) ?: "—"} · 相對 S&P 500・20 日 ${sector.rs20?.let(activity::pct) ?: "—"}",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "ETF ${sector.close?.let(activity::fmt) ?: "—"} 美元",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (sector.members.isEmpty()) {
+                    Text(
+                        "觀察名單中沒有屬於此板塊的美股",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                sector.members.forEach { member ->
+                    val weekly = activity.weeklyCallText(member.symbol)
+                    Text(
+                        "${member.name}（${member.symbol}） ${member.changePct?.let(activity::pct) ?: "—"} · 燈號：${member.light.label}" +
+                            (member.lightDate?.let { " · 基準 $it（美東）" } ?: "") +
+                            (weekly?.let { "\n方法6・$it" } ?: ""),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(0.dp, 4.dp, 0.dp, 0.dp),
+                    )
+                }
+            }
+        }
+        Text(
+            "資料來源：11 檔 GICS 板塊 SPDR ETF（XLK 科技、XLV 醫療、XLF 金融、XLE 能源、XLB 原物料、XLI 工業、XLU 公用、XLP 必需消費、XLY 非必需消費、XLRE 房地產、XLC 通訊服務）與 S&P 500 的 Yahoo Finance 日線。13 檔美股的板塊歸屬：科技 XLK＝NVDA、QCOM、AMD、AVGO、TSM、MSFT、AAPL、FTNT；通訊服務 XLC＝GOOGL、META；非必需消費 XLY＝AMZN、TSLA；醫療 XLV＝BIIB；其餘板塊目前沒有觀察名單股票。燈號與台股共用同一套燈號引擎，逐條條件見觀察名單頁。本表為市場事實彙整，非投資建議。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(10.dp))
+    PrimaryButton(
+        "下載美股板塊日線",
+        onClick = {
+            activity.runTask("正在下載美股板塊日線…") {
+                BoardsEnhance.refreshUsBoardsData(store)
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
