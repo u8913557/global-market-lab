@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import java.time.DayOfWeek
+import java.time.LocalDate
 import java.time.LocalTime
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -31,6 +32,14 @@ import java.util.concurrent.Future
  *   且任務規定不動 ForecastRuns.kt），故這裡只判斷週六日；國定假日當天
  *   若檢查點被觸發，run 內部會因無新收盤行情而自然不交易（0050 無報價
  *   時不執行、不標記已執行），不會寫入錯誤的檢查點。
+ * - 訊號燈每日寫入（a42）：同一支 Job 兼跑，不另開 Job（JobScheduler
+ *   週期間隔下限 15 分鐘，另開一支 Job 也只能 15 分鐘檢查一次，且要多
+ *   一個 Manifest service 與排程入口）。美股 05:45–06:45、台股
+ *   14:05–15:05 台北時間各跑一次（60 分鐘寬限，與檢查點同一寫法），
+ *   每天每市場最多跑一次（SharedPreferences 記最後執行日）；寫入
+ *   signal_lights，INSERT OR IGNORE 保證同日不覆寫。美股週五收盤是
+ *   台北週六清晨，故燈號檢查放在週末守門之前，週六 05:45 那班才跑
+ *   得到；台股只在平日跑。
  */
 internal object SimCheckpointJobs {
     private const val JOB = 580
@@ -59,9 +68,14 @@ internal object SimCheckpointJobs {
     fun run(context: Context): String {
         val now = taipeiNow()
         val today = now.toLocalDate()
-        if (today.dayOfWeek.value > 5) return "今日非交易日，不執行檢查點。"
         val store = MarketStore.get(context)
         val messages = mutableListOf<String>()
+        // 燈號每日寫入先跑：美股週五收盤落在台北週六清晨，週末守門在後面，
+        // 週六 05:45 那班才不會被擋掉；台股只在平日跑。
+        val lightMessage = runSignalLightsIfDue(context, store, now.toLocalTime(), today)
+        if (lightMessage.isNotBlank()) messages.add(lightMessage)
+        if (today.dayOfWeek.value > 5) return messages.joinToString(" ").ifEmpty { "今日非交易日，不執行檢查點。" }
+
         val due = dueCheckpoint(now.toLocalTime())
         if (due != null) {
             if (store.simCheckpointDone(today, due)) {
@@ -74,6 +88,52 @@ internal object SimCheckpointJobs {
             messages.add(recordWeeklyPredictions(store))
         }
         return messages.joinToString(" ").ifEmpty { "目前不在檢查點或週記錄時段。" }
+    }
+
+    /**
+     * 訊號燈每日寫入（美股 05:45、台股 14:05 台北時間，各 60 分鐘寬限）。
+     * 每天每市場最多跑一次（最後執行日記在 SharedPreferences）；寫入
+     * 本身也是冪等的（signal_lights 主鍵＋INSERT OR IGNORE，同日不覆寫）。
+     * 抓不到 Yahoo 日線時不記執行日，下一班 15 分鐘後再試一次；寫入 0 筆
+     * 可能是當日燈號已由開頁「更新燈號」寫過，仍算已執行。
+     */
+    private fun runSignalLightsIfDue(
+        context: Context,
+        store: MarketStore,
+        time: LocalTime,
+        today: LocalDate,
+    ): String {
+        val prefs = MarketSync.preferences(context)
+        val messages = mutableListOf<String>()
+        if (time >= LocalTime.of(5, 45) && time < LocalTime.of(6, 45)) {
+            val key = "signal_light_last_us_day"
+            if (prefs.getString(key, null) != today.toString()) {
+                val inserted = runCatching { SignalLights.updateDaily(store, SignalLights.MARKET_US) }
+                val message = inserted.fold(
+                    onSuccess = {
+                        prefs.edit().putString(key, today.toString()).apply()
+                        "美股燈號已更新（寫入 $it 筆歷史）。"
+                    },
+                    onFailure = { "美股燈號更新失敗，下一班再試。" },
+                )
+                messages.add(message)
+            }
+        }
+        if (today.dayOfWeek.value <= 5 && time >= LocalTime.of(14, 5) && time < LocalTime.of(15, 5)) {
+            val key = "signal_light_last_tw_day"
+            if (prefs.getString(key, null) != today.toString()) {
+                val inserted = runCatching { SignalLights.updateDaily(store, SignalLights.MARKET_TW) }
+                val message = inserted.fold(
+                    onSuccess = {
+                        prefs.edit().putString(key, today.toString()).apply()
+                        "台股燈號已更新（寫入 $it 筆歷史）。"
+                    },
+                    onFailure = { "台股燈號更新失敗，下一班再試。" },
+                )
+                messages.add(message)
+            }
+        }
+        return messages.joinToString(" ")
     }
 
     /**

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -33,10 +35,17 @@ import androidx.compose.ui.unit.sp
  * 觀察名單頁（MainActivity.watchlist() 的 Compose 重寫）。
  *
  * 內容：台股觀察名單（每檔代碼、名稱、現價、漲跌幅、方法六下週預測、
- * 目標價）與美股觀察 11 檔（美元計價、方法六下週預測、目標價）。
+ * 目標價）與美股觀察 13 檔（美元計價、方法六下週預測、目標價）。
  * 點檔名進專注頁；目標價用 Compose AlertDialog 設定／清除。
  * 舊版 watchlist() 本身沒有移除觀察股的操作（移除在專注頁），
  * 所以本頁也不提供移除。
+ *
+ * 訊號燈（a42）：台股 32 檔與美股 13 檔每檔都有燈號欄（本頁卡片列），
+ * 點「燈號」開對話框看逐條條件與指標快照；基準日美股標美東、台股
+ * 標台灣。燈號來自本機 signal_bars 日線（Yahoo 1 年 OHLC），開頁
+ * 時用已存日線即算，「更新燈號」按鈕才抓網路；每日寫入由背景
+ * SimCheckpointJob（Job 580）兼跑（美股 05:45、台股 14:05）。
+ * 資料不到 60 根日線或抓不到、過舊，一律顯示「資料不足」。
  */
 @Composable
 fun WatchlistPage(activity: MainActivity) {
@@ -45,6 +54,18 @@ fun WatchlistPage(activity: MainActivity) {
     val targets = store.targetPrices()
     var targetSymbol by remember { mutableStateOf<WatchSymbol?>(null) }
     var targetClose by remember { mutableStateOf<Double?>(null) }
+    var lightDetail by remember { mutableStateOf<SignalLights.LightRow?>(null) }
+    var replayText by remember { mutableStateOf<String?>(null) }
+
+    // 燈號用已存日線即算（不碰網路），10 分鐘記憶體快取；tick 變動時重算。
+    val usLights = remember(activity.appState.tick) {
+        SignalLights.cachedLights(store, SignalLights.MARKET_US)
+    }
+    val twLights = remember(activity.appState.tick) {
+        SignalLights.cachedLights(store, SignalLights.MARKET_TW)
+    }
+    val usBySymbol = usLights.associateBy { it.symbol }
+    val twBySymbol = twLights.associateBy { it.symbol }
 
     key(activity.appState.tick) {
         LazyColumn(
@@ -57,7 +78,7 @@ fun WatchlistPage(activity: MainActivity) {
             }
             item {
                 Text(
-                    "目標價為自行設定的研究紀錄，非投資建議。",
+                    "目標價為自行設定的研究紀錄，非投資建議。燈號不是買賣建議；抄底觀察只是觀察旗標，不是買進訊號。",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -92,6 +113,30 @@ fun WatchlistPage(activity: MainActivity) {
                 )
             }
             item {
+                PrimaryButton(
+                    "更新燈號（美股＋台股）",
+                    onClick = {
+                        activity.runTask("正在更新燈號…") {
+                            SignalLights.refreshBothMarkets(activity.store)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            item {
+                PrimaryButton(
+                    "燈號回放驗證（美股＋台股）",
+                    onClick = {
+                        activity.runTask(
+                            "正在跑燈號回放驗證…",
+                            { text: String -> replayText = text },
+                            { SignalLightReplay.runBoth() },
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            item {
                 if (watched.isEmpty()) {
                     AppCard("尚無觀察股") {
                         EmptyHint("下載行情後，可用上市及上櫃股票代號或名稱搜尋。")
@@ -102,8 +147,10 @@ fun WatchlistPage(activity: MainActivity) {
                             val quote = store.quote(symbol.code)
                             val weekly = activity.weeklyCallText(symbol.code)
                             val detail = quote?.let { "${it.market.label} · ${it.date}" }
+                            val lightRow = twBySymbol[symbol.code]
                             val lines = listOfNotNull(
                                 detail,
+                                lightRow?.let { lightLine(it) },
                                 weekly,
                                 activity.targetPriceLine(symbol.code, quote?.close, targets),
                             )
@@ -118,14 +165,43 @@ fun WatchlistPage(activity: MainActivity) {
                                     targetSymbol = symbol
                                     targetClose = quote?.close
                                 },
+                                onLightClick = lightRow?.let { row -> { lightDetail = row } },
                             )
                         }
                     }
                 }
             }
             item {
+                AppCard("台股燈號 · ${SignalLights.TW_WATCH.size} 檔") {
+                    EmptyHint("燈號來自 Yahoo Finance 日線（台幣計價，基準日為台灣交易日）。點「燈號」看逐條條件。")
+                    Spacer(Modifier.height(4.dp))
+                    SignalLights.TW_WATCH.forEach { (symbol, name) ->
+                        val row = twBySymbol[symbol]
+                        val close = row?.result?.indicators?.close
+                        val lines = listOfNotNull(
+                            row?.let { lightLine(it) },
+                            "台股 · ${row?.result?.date?.toString() ?: "尚未取得日線"}",
+                            activity.targetPriceLine(symbol, close, targets),
+                        )
+                        WatchRow(
+                            symbol = WatchSymbol(symbol, name),
+                            value = close?.let { activity.fmt(it) } ?: "—",
+                            change = null,
+                            changePct = null,
+                            lines = lines,
+                            onClick = { if (!activity.busy) activity.openFocus(WatchSymbol(symbol, name)) },
+                            onTargetPrice = {
+                                targetSymbol = WatchSymbol(symbol, name)
+                                targetClose = close
+                            },
+                            onLightClick = row?.let { lightRow -> { lightDetail = lightRow } },
+                        )
+                    }
+                }
+            }
+            item {
                 AppCard("美股觀察 · ${StockHistory.US_WATCH.size} 檔") {
-                    EmptyHint("美股報價與週預測來自 Yahoo Finance（美元計價）。")
+                    EmptyHint("美股報價與週預測來自 Yahoo Finance（美元計價）。燈號基準日為美東交易日。")
                     Spacer(Modifier.height(4.dp))
                     StockHistory.US_WATCH.forEach { (symbol, name) ->
                         val bars = store.stockBars(symbol)
@@ -142,8 +218,8 @@ fun WatchlistPage(activity: MainActivity) {
                             weekly == null -> "${last.date} · 美元"
                             else -> "${last.date} · 美元\n$weekly"
                         }
-                        val lines = "$detail\n${activity.targetPriceLine(symbol, last?.close, targets)}"
-                            .split("\n")
+                        val lightRow = usBySymbol[symbol]
+                        val lines = (listOfNotNull(lightRow?.let { lightLine(it) }) + "$detail\n${activity.targetPriceLine(symbol, last?.close, targets)}".split("\n"))
                         WatchRow(
                             symbol = WatchSymbol(symbol, name),
                             value = last?.let { activity.fmt(it.close) } ?: "—",
@@ -155,6 +231,7 @@ fun WatchlistPage(activity: MainActivity) {
                                 targetSymbol = WatchSymbol(symbol, name)
                                 targetClose = last?.close
                             },
+                            onLightClick = lightRow?.let { row -> { lightDetail = row } },
                         )
                     }
                 }
@@ -170,9 +247,115 @@ fun WatchlistPage(activity: MainActivity) {
             onDismiss = { targetSymbol = null },
         )
     }
+
+    lightDetail?.let { row ->
+        SignalLightDetailDialog(
+            activity = activity,
+            row = row,
+            onDismiss = { lightDetail = null },
+        )
+    }
+
+    replayText?.let { text ->
+        AlertDialog(
+            onDismissRequest = { replayText = null },
+            title = { Text("燈號回放驗證") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { replayText = null }) { Text("關閉") }
+            },
+        )
+    }
 }
 
-/** 一檔觀察股（舊版 stockRow() 的等價物）：點整列進專注頁，右側「目標價」。 */
+/** 燈號欄文字：燈號＋基準日（標明時區，避免台北時間誤解）。 */
+private fun lightLine(row: SignalLights.LightRow): String {
+    val basis = row.result.date?.let { "基準 $it（${SignalLights.basisZoneLabel(row.market)}）" } ?: "無基準日"
+    return "燈號：${row.result.light.label} · $basis"
+}
+
+/**
+ * 燈號逐條條件對話框：指標快照＋四組條件（抄底觀察／避開／買進／觀望）
+ * 各條的通過與否與數字。抄底觀察會特別標註它不是買進訊號。
+ */
+@Composable
+private fun SignalLightDetailDialog(
+    activity: MainActivity,
+    row: SignalLights.LightRow,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${row.symbol} ${row.name} · ${row.result.light.label}") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "基準日 ${row.result.date?.toString() ?: "—"}（${SignalLights.basisZoneLabel(row.market)}）· 共 ${row.result.barsUsed} 根日線",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (row.result.light == SignalLightKind.BOTTOM_WATCH) {
+                    Text(
+                        "抄底觀察只是觀察旗標，不是買進訊號。",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                val ind = row.result.indicators
+                if (ind == null) {
+                    Text(
+                        "資料不足：日線不到 60 根、抓不到或過舊，無法判定燈號。",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        "收盤 ${activity.fmt(ind.close)}／MA20 ${activity.fmt(ind.ma20)}／MA60 ${activity.fmt(ind.ma60)}\n" +
+                            "MA20 5 日斜率 ${activity.pct(ind.ma20Slope5)}／RSI ${activity.fmt(ind.rsi)}\n" +
+                            "MACD DIF ${activity.fmt(ind.dif)}／DEA ${activity.fmt(ind.dea)}／HIST ${activity.fmt(ind.hist)}\n" +
+                            "布林 %b ${activity.fmt(ind.pctB)}／KD K ${activity.fmt(ind.k)}／D ${activity.fmt(ind.d)}\n" +
+                            "20 日報酬 ${activity.pct(ind.ret20)}／60 日高點回落 ${activity.pct(ind.dd60)}",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                row.result.groups.forEach { group ->
+                    Text(
+                        "${if (group.matched) "●" else "○"} ${group.label}：${group.rule}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    group.conditions.forEach { cond ->
+                        Text(
+                            "${if (cond.passed) "✓" else "✗"} ${cond.label} — ${cond.detail}",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Text(
+                    "燈號不是買賣建議。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("關閉") }
+        },
+    )
+}
+
+/** 一檔觀察股（舊版 stockRow() 的等價物）：點整列進專注頁，右側「燈號」與「目標價」。 */
 @Composable
 private fun WatchRow(
     symbol: WatchSymbol,
@@ -182,6 +365,7 @@ private fun WatchRow(
     lines: List<String>,
     onClick: () -> Unit,
     onTargetPrice: () -> Unit,
+    onLightClick: (() -> Unit)? = null,
 ) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
     Row(
@@ -221,6 +405,9 @@ private fun WatchRow(
                     UpDownText(change, changePct, fontSizeSp = 13)
                 }
             }
+        }
+        if (onLightClick != null) {
+            OutlineButton("燈號", onClick = onLightClick)
         }
         OutlineButton("目標價", onClick = onTargetPrice)
     }

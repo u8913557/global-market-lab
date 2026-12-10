@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 18) {
+    SQLiteOpenHelper(context, name, null, 19) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -32,6 +32,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createBacktestMultiRunsTable(db)
         createTargetPricesTable(db)
         createMantraStateTable(db)
+        createSignalTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
         db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
@@ -84,6 +85,102 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             day TEXT NOT NULL, shares INTEGER NOT NULL, price REAL NOT NULL, fee_cents INTEGER NOT NULL,
             realized_pnl REAL)""")
     }
+
+    /**
+     * 訊號燈的表（v19 新增，a42）：
+     * - signal_bars：Yahoo 1 年日線 OHLC（code＋day 主鍵），燈號計算的
+     *   資料來源。與 stock_bars（只有收盤價，供方法六／口訣用）分開，
+     *   避免 Yahoo 收盤價覆寫 TWSE STOCK_DAY 的收盤價。
+     * - signal_lights：燈號歷史，一列一個 (date, market, symbol)，
+     *   美股／台股以 market 分開；同日不覆寫（INSERT OR IGNORE），
+     *   一個交易日的燈號一旦寫入就不改。snapshot 是指標快照＋逐條
+     *   條件的 JSON（SignalLights.snapshotJson 的結構）。
+     */
+    private fun createSignalTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS signal_bars (code TEXT NOT NULL, day TEXT NOT NULL,
+            open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL,
+            PRIMARY KEY(code,day))""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS signal_lights (date TEXT NOT NULL, market TEXT NOT NULL,
+            symbol TEXT NOT NULL, light TEXT NOT NULL, snapshot TEXT NOT NULL DEFAULT '{}',
+            PRIMARY KEY(date,market,symbol))""")
+    }
+
+    data class StoredSignalLight(
+        val date: LocalDate,
+        val market: String,
+        val symbol: String,
+        val light: String,
+        val snapshot: String,
+    )
+
+    /** 寫入一檔的 Yahoo 日線 OHLC（整批覆寫同一代號的舊日線）。 */
+    fun putSignalBars(code: String, bars: List<Bar>) = transaction { db ->
+        for (bar in bars) {
+            db.execSQL(
+                "INSERT OR REPLACE INTO signal_bars VALUES (?,?,?,?,?,?)",
+                arrayOf<Any?>(code, bar.date.toString(), bar.open, bar.high, bar.low, bar.close),
+            )
+        }
+    }
+
+    /** 一檔的已存日線 OHLC（依日期排序；高低價缺值時為 null，燈號引擎會因 NaN 判資料不足，不會誤算）。 */
+    fun signalBars(code: String): List<Bar> = readableDatabase.rawQuery(
+        "SELECT day, open, high, low, close FROM signal_bars WHERE code=? ORDER BY day",
+        arrayOf(code),
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) add(
+                Bar(
+                    LocalDate.parse(cursor.getString(0)), cursor.getDouble(1), cursor.getDouble(4),
+                    if (cursor.isNull(2)) null else cursor.getDouble(2),
+                    if (cursor.isNull(3)) null else cursor.getDouble(3),
+                ),
+            )
+        }
+    }
+
+    /** 寫入一筆燈號歷史；同 (date, market, symbol) 已存在時不覆寫，回傳是否寫入。 */
+    fun putSignalLightIfMissing(
+        date: LocalDate,
+        market: String,
+        symbol: String,
+        light: String,
+        snapshot: String,
+    ): Boolean = writableDatabase.insertWithOnConflict(
+        "signal_lights",
+        null,
+        ContentValues().apply {
+            put("date", date.toString())
+            put("market", market)
+            put("symbol", symbol)
+            put("light", light)
+            put("snapshot", snapshot)
+        },
+        SQLiteDatabase.CONFLICT_IGNORE,
+    ) > 0
+
+    /** 一檔最新的燈號歷史（供離線時顯示上次燈號；指標快照在 snapshot JSON 內）。 */
+    fun latestSignalLight(market: String, symbol: String): StoredSignalLight? =
+        readableDatabase.rawQuery(
+            "SELECT date, market, symbol, light, snapshot FROM signal_lights " +
+                "WHERE market=? AND symbol=? ORDER BY date DESC LIMIT 1",
+            arrayOf(market, symbol),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) null
+            else StoredSignalLight(
+                LocalDate.parse(cursor.getString(0)), cursor.getString(1), cursor.getString(2),
+                cursor.getString(3), cursor.getString(4),
+            )
+        }
+
+    /** 某市場某基準日已寫入的燈號筆數（背景 Job 的冪等檢查用）。 */
+    fun signalLightCount(market: String, date: LocalDate): Int =
+        readableDatabase.rawQuery(
+            "SELECT count(*) FROM signal_lights WHERE market=? AND date=?",
+            arrayOf(market, date.toString()),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
 
     /**
      * 七本模擬帳戶的表（v11 新增）：
@@ -178,6 +275,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         if (oldVersion < 16) createBacktestMultiRunsTable(db)
         if (oldVersion < 17) createTargetPricesTable(db)
         if (oldVersion < 18) createSimArchives(db)
+        if (oldVersion < 19) createSignalTables(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")

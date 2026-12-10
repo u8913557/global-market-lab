@@ -16,20 +16,10 @@ import java.time.ZoneId
 internal object StockHistory {
     private const val MONTHS_BACK = 7
 
-    /** 美股觀察 11 檔（與自架版 US_WATCH_STOCKS 相同）。 */
-    val US_WATCH: List<Pair<String, String>> = listOf(
-        "NVDA" to "NVIDIA 輝達",
-        "GOOGL" to "Alphabet（Google）",
-        "QCOM" to "高通 Qualcomm",
-        "MSFT" to "微軟 Microsoft",
-        "AAPL" to "蘋果 Apple",
-        "AMZN" to "亞馬遜 Amazon",
-        "META" to "Meta",
-        "TSLA" to "特斯拉 Tesla",
-        "AMD" to "超微 AMD",
-        "AVGO" to "博通 Broadcom",
-        "TSM" to "台積電 ADR",
-    )
+    /** 美股觀察 13 檔（與 Space US_WATCH_STOCKS 相同；2026-12-09 Phase 0
+     *  已加 BIIB、FTNT）。清單的唯一來源是 [SignalLights.US_WATCH]，
+     *  這裡只轉指，不另存一份，避免兩邊不同步。 */
+    val US_WATCH: List<Pair<String, String>> get() = SignalLights.US_WATCH
 
     /** Download the last year of daily closes for a US [symbol] from Yahoo
      *  Finance (chart API, 1y range — about 250 sessions, enough for the
