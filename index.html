@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Global Market Lab｜公開展示</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap topbar">
+      <a class="brand" href="#today">Global Market Lab</a>
+      <nav aria-label="展示內容">
+        <a href="#today">今日</a>
+        <a href="#holdings">示範持股</a>
+        <a href="#dividends">示範股息</a>
+        <a href="#simulation">模擬帳本</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section id="today" aria-labelledby="today-title">
+      <h1 id="today-title">台股市場概覽</h1>
+      <p class="intro">公開行情快照。各區塊標示資料日期，持股、股息和交易皆為合成示範。</p>
+      <p id="market-status" role="status">載入行情快照…</p>
+      <div id="indices" class="metrics" aria-label="市場指數"></div>
+      <div class="card">
+        <h2>類股強弱</h2>
+        <p class="muted" id="sector-status">證交所類股指數收盤快照</p>
+        <div id="sectors" class="sector-grid"></div>
+      </div>
+    </section>
+
+    <section id="holdings" aria-labelledby="holdings-title">
+      <h2 id="holdings-title">示範持股</h2>
+      <p class="muted">股數、成本和價格均為合成資料，金額以新台幣顯示。</p>
+      <div id="holding-metrics" class="metrics"></div>
+      <div class="card table-wrap">
+        <table><caption>示範部位</caption><thead><tr><th scope="col">標的</th><th scope="col">股數</th><th scope="col">平均成本</th><th scope="col">參考價</th><th scope="col">市值</th><th scope="col">未實現損益</th></tr></thead><tbody id="holding-rows"></tbody></table>
+      </div>
+    </section>
+
+    <section id="dividends" aria-labelledby="dividends-title">
+      <h2 id="dividends-title">示範股息</h2>
+      <p class="muted">以下為合成的股息入帳紀錄。</p>
+      <div class="card table-wrap">
+        <table><caption>示範入帳</caption><thead><tr><th scope="col">標的</th><th scope="col">發放日</th><th scope="col">每股配息</th><th scope="col">持有股數</th><th scope="col">分配金額</th></tr></thead><tbody id="dividend-rows"></tbody></table>
+      </div>
+    </section>
+
+    <section id="simulation" aria-labelledby="simulation-title">
+      <h2 id="simulation-title">模擬帳本</h2>
+      <p class="muted">以下為方法 8 的合成交易，用來展示帳本格式。</p>
+      <div class="card table-wrap">
+        <table><caption>方法 8・布林帶均值回歸</caption><thead><tr><th scope="col">日期</th><th scope="col">動作</th><th scope="col">標的</th><th scope="col">股數</th><th scope="col">成交價</th></tr></thead><tbody id="simulation-rows"></tbody></table>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">公開展示版 · <a href="https://github.com/u8913557/global-market-lab">GitHub 專案</a></footer>
+</body>
+</html>

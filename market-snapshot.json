@@ -1,0 +1,171 @@
+{
+  "indices": [
+    {
+      "name": "加權指數",
+      "date": "2026-12-10",
+      "time": "13:33:00",
+      "close": 38880.12,
+      "changePct": 0.64
+    },
+    {
+      "name": "櫃買指數",
+      "date": "2026-12-10",
+      "time": "13:33:00",
+      "close": 310.27,
+      "changePct": 2.69
+    }
+  ],
+  "sectors": {
+    "date": "2026-12-09",
+    "rows": [
+      {
+        "name": "通信網路",
+        "changePct": 3.37
+      },
+      {
+        "name": "塑膠",
+        "changePct": 1.39
+      },
+      {
+        "name": "塑膠化工",
+        "changePct": 0.69
+      },
+      {
+        "name": "玻璃陶瓷",
+        "changePct": 0.52
+      },
+      {
+        "name": "其他",
+        "changePct": 0.38
+      },
+      {
+        "name": "食品",
+        "changePct": 0.12
+      },
+      {
+        "name": "貿易百貨",
+        "changePct": 0.12
+      },
+      {
+        "name": "鋼鐵",
+        "changePct": -0.12
+      },
+      {
+        "name": "生技醫療",
+        "changePct": -0.14
+      },
+      {
+        "name": "運動休閒",
+        "changePct": -0.18
+      },
+      {
+        "name": "航運",
+        "changePct": -0.22
+      },
+      {
+        "name": "水泥窯製",
+        "changePct": -0.24
+      },
+      {
+        "name": "造紙",
+        "changePct": -0.24
+      },
+      {
+        "name": "數位雲端",
+        "changePct": -0.3
+      },
+      {
+        "name": "化學生技醫療",
+        "changePct": -0.33
+      },
+      {
+        "name": "建材營造",
+        "changePct": -0.38
+      },
+      {
+        "name": "觀光餐旅",
+        "changePct": -0.55
+      },
+      {
+        "name": "水泥",
+        "changePct": -0.66
+      },
+      {
+        "name": "光電",
+        "changePct": -0.68
+      },
+      {
+        "name": "橡膠",
+        "changePct": -0.71
+      },
+      {
+        "name": "電腦及週邊設備",
+        "changePct": -0.74
+      },
+      {
+        "name": "化學",
+        "changePct": -0.83
+      },
+      {
+        "name": "汽車",
+        "changePct": -0.83
+      },
+      {
+        "name": "其他電子",
+        "changePct": -0.84
+      },
+      {
+        "name": "電子工業",
+        "changePct": -0.93
+      },
+      {
+        "name": "機電",
+        "changePct": -0.94
+      },
+      {
+        "name": "半導體",
+        "changePct": -0.98
+      },
+      {
+        "name": "綠能環保",
+        "changePct": -0.99
+      },
+      {
+        "name": "電機機械",
+        "changePct": -1.12
+      },
+      {
+        "name": "金融保險",
+        "changePct": -1.2
+      },
+      {
+        "name": "紡織纖維",
+        "changePct": -1.26
+      },
+      {
+        "name": "電器電纜",
+        "changePct": -1.27
+      },
+      {
+        "name": "電子通路",
+        "changePct": -1.28
+      },
+      {
+        "name": "資訊服務",
+        "changePct": -1.35
+      },
+      {
+        "name": "居家生活",
+        "changePct": -1.56
+      },
+      {
+        "name": "電子零組件",
+        "changePct": -2.12
+      },
+      {
+        "name": "油電燃氣",
+        "changePct": -3.88
+      }
+    ]
+  }
+}
