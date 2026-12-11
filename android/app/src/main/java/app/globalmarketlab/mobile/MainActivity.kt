@@ -185,7 +185,8 @@ class MainActivity : ComponentActivity() {
         return if (parts.isEmpty()) null else "下週 " + parts.joinToString("・")
     }
 
-    /** 下載個股日線（上市股用證交所 STOCK_DAY 逐月回補；上櫃股暫不支援）。
+    /** 下載個股日線（上市股用證交所 STOCK_DAY 逐月回補，近 13 個月；
+     *  上櫃股走 Yahoo 年線補齊，抓不到才跳過）。
      *  已存的月份會跳過，所以重跑只補當月與缺口。回傳一句狀態訊息。 */
     internal fun downloadStockBars(codes: List<String>): String {
         val distinct = codes.distinct()
@@ -194,7 +195,10 @@ class MainActivity : ComponentActivity() {
             val futures = distinct.map { code ->
                 pool.submit(Callable {
                     val market = store.quote(code)?.market ?: StockMarket.LISTED
-                    if (market != StockMarket.LISTED) return@Callable "skip"
+                    if (market != StockMarket.LISTED) {
+                        val stored = StockHistory.loadOtcViaYahoo(store, code)
+                        return@Callable if (stored > 0) "ok" else "skip"
+                    }
                     StockHistory.loadListed(store, code)
                     "ok"
                 })
@@ -209,7 +213,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             return "已下載 $done 檔個股日線" +
-                if (skipped > 0) "（$skipped 檔上櫃暫不支援）" else "。"
+                if (skipped > 0) "（$skipped 檔上櫃日線未取得）" else "。"
         } finally {
             pool.shutdownNow()
         }

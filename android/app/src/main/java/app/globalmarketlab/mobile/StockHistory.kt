@@ -12,7 +12,11 @@ import java.time.YearMonth
  *  Months already stored for a code are skipped, so re-running only tops up
  *  the current month and fills any gaps. */
 internal object StockHistory {
-    private const val MONTHS_BACK = 7
+    // 回補月數（a54，對照 Space getHoldingsValueHistory 的 Yahoo 一年回補）：
+    // 13 個月涵蓋 2025-12 至 2026-12，總市值走勢可往前延伸約一年。
+    // 舊版 7 個月只夠方法六 130 日窗口；已存的月份會跳過，
+    // 舊月份下次下載時才補進，不需資料庫遷移。
+    private const val MONTHS_BACK = 13
 
     /** 美股觀察 13 檔（與 Space US_WATCH_STOCKS 相同；2026-12-09 Phase 0
      *  已加 BIIB、FTNT）。清單的唯一來源是 [SignalLights.US_WATCH]，
@@ -30,6 +34,17 @@ internal object StockHistory {
         val bars = SignalLights.fetchYearBars(symbol, SignalLights.MARKET_US)
         if (bars.isEmpty()) return 0
         return store.putStockBars(symbol, bars.map { it.date to it.close })
+    }
+
+    /** 上櫃股日線補齊（a54）：上櫃股沒有 TWSE STOCK_DAY 日線，
+     *  改走 Yahoo 年線（.TW 不中再試 .TWO，與燈號共用 bar-store），
+     *  只存收盤價進 stock_bars，與上市股同一張表、同一讀取路徑。
+     *  抓不到（Yahoo 無此檔）回傳 0，呼叫端維持「該檔缺價的日子
+     *  整日不列入」，不補造。回傳存入的收盤價筆數。 */
+    fun loadOtcViaYahoo(store: MarketStore, code: String): Int {
+        val bars = SignalLights.fetchYearBars(code, SignalLights.MARKET_TW)
+        if (bars.isEmpty()) return 0
+        return store.putStockBars(code, bars.map { it.date to it.close })
     }
 
     /** Download the last [MONTHS_BACK] months of closes for a listed [code].

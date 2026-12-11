@@ -683,7 +683,12 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "每日收盤價 × 當日股數；某日只要有一檔持股缺當日報價，該日就不列入，不補值、不推估。",
+            "每日收盤價 × 當日股數；收盤價來自 stock_bars（上市股證交所 " +
+                "STOCK_DAY 逐月回補近 13 個月、上櫃股 Yahoo 年線補齊），曲線往前 " +
+                "延伸到約一年前，延伸段是以目前部位股數回推的回推值，不是當日實際 " +
+                "紀錄的市值；00662 的 1 拆 5 已按分割比例還原早期價格。某日只要有一檔 " +
+                "持股缺當日報價，該日就不列入，不補值、不推估。舊月份需再點一次 " +
+                "「下載個股週預測日線」才會補進。",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

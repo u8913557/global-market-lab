@@ -4,10 +4,17 @@
 //不補值、不推估。
 //
 // Android 的對等資料來源：
-//   - 價格：stock_bars 的每日收盤價（TWSE STOCK_DAY，見 StockHistory）。
+//   - 價格：stock_bars 的每日收盤價（a54 起近 13 個月：上市股 TWSE
+//     STOCK_DAY 逐月回補，上櫃股 Yahoo 年線補齊，見 StockHistory）。
 //     Space 用的是 quote_snapshots 當日最後一筆快照價；Android 沒有逐筆
 //     快照歷史表，收盤價是最接近的等價物。當日若還沒有收盤價（盤中），
 //     以 quotes 表的最新報價補當日一點；已有收盤價時以收盤價為準。
+//     回補區間是「以目前紀錄的部位股數乘上當時收盤價」的回推值，
+//     不是當日實際紀錄的市值（Space 圖表說明同款註明）。
+//     TWSE 與 Yahoo 的原始收盤價皆未還原分割：00662 的 1 拆 5
+//     在此按分割比例還原早期價格（見 SPLITS，與 Space 的
+//     corporate_actions＋seam 偵測相同算法），只還原走勢讀取，
+//     不寫回 stock_bars。
 //   - 股數：Android 沒有 Space 那種券商截圖基準部位＋基準日起算的寫法，
 //     持股表只有目前股數；改從目前股數反推：當日股數＝目前股數－該日之後
 //     的買進＋該日之後的賣出（stock_trades 全量紀錄，見
@@ -40,6 +47,47 @@ data class HoldingsValueSeries(
 
 object HoldingsValueHistory {
 
+    /** 公開市場分割事件（非持股資料）：代號 →（分割比例，生效日）。
+     *  目前只有一筆：00662 富邦NASDAQ 2026-11-17 1 拆 5（Space
+     *  corporate_actions 的使用者確認紀錄）。TWSE STOCK_DAY 與
+     *  Yahoo 的原始收盤價皆未還原分割，分割前價格約為分割後的
+     *  ratio 倍；持股股數是分割後的股數，不還原會把早期總市值
+     *  高估 ratio 倍。 */
+    private data class SplitInfo(val ratio: Double, val actionDate: LocalDate)
+
+    private val SPLITS = mapOf(
+        "00662" to SplitInfo(5.0, LocalDate.of(2026, 11, 17)),
+    )
+
+    /**
+     * 將 [closes]（每檔每日收盤價）裡的分割前價格除以分割比例。
+     * 邊界取序列本身的跳變縫（與 Space getHoldingsValueHistory 相同算法）：
+     * 生效日前最後一個「前日收盤／次日收盤」落在 ratio×(0.6–1.5)
+     * 的交易日；找不到縫就退回生效日（生效日之前的全除）。
+     * 真實台股單日不可能漲跌 3 倍以上，縫偵測不會誤判。
+     */
+    private fun applySplits(closes: Map<String, MutableMap<LocalDate, Double>>) {
+        for ((code, split) in SPLITS) {
+            val byDay = closes[code] ?: continue
+            val dates = byDay.keys.sorted()
+            if (dates.isEmpty()) continue
+            val prices = dates.map { byDay.getValue(it) }
+            var seam = -1
+            for (i in 0 until dates.size - 1) {
+                if (dates[i] >= split.actionDate) continue
+                val next = prices[i + 1]
+                if (next <= 0) continue
+                val jump = prices[i] / next
+                if (jump > split.ratio * 0.6 && jump < split.ratio * 1.5) seam = i
+            }
+            for (i in dates.indices) {
+                val beforeBoundary =
+                    if (seam >= 0) i <= seam else dates[i] < split.actionDate
+                if (beforeBoundary) byDay[dates[i]] = prices[i] / split.ratio
+            }
+        }
+    }
+
     /**
      * 從 [positions]（目前持股）、[trades]（全量手動買賣）與 store 裡的
      * stock_bars／quotes 算出總市值走勢。[accounts] 是要分開看的帳戶清單
@@ -66,6 +114,8 @@ object HoldingsValueHistory {
                 byDay[today] = quote.close
             }
         }
+        // 分割還原（a54）：還原後的早期價格才可與分割後的股數相乘。
+        applySplits(closes)
         val dates = closes.values.flatMap { it.keys }.distinct().sorted()
         val current = positions.associate { (it.account to it.code) to it.shares }
 
