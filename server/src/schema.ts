@@ -1176,3 +1176,37 @@ export const boardSnapshots = sqliteTable("board_snapshots", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// weekly_expectation_snapshots: durable snapshots of the 方法6・
+// 週期望值 results (added 2026-12-11, user request: 算過一次就存
+// 起來，資料與參數沒變就不再重算）. One row per scope ("taiex" =
+// the index track behind getWeeklyExpectation, "tw_stocks" = the
+// 32 watchlist stocks, "us_stocks" = the 13 US watchlist tickers):
+// the computed payload, the latest trading date it was computed
+// against (as_of; for us_stocks the newest per-stock bar date —
+// every stock's own as_of also lives inside the payload), and the
+// fingerprint of the 方法6 parameters (windowA / windowB /
+// flatBand) it was computed under. Read paths compare the stored
+// as_of + params_key against the current latest session and
+// parameter set: both unchanged → the stored payload is served
+// with no recompute and no download; either changed → recompute
+// once and overwrite. The closing / intl background batches
+// pre-compute the snapshots after the close so page opens read
+// them directly.
+export const weeklyExpectationSnapshots = sqliteTable(
+  "weekly_expectation_snapshots",
+  {
+    // "taiex" | "tw_stocks" | "us_stocks".
+    scope: text("scope").primaryKey(),
+    // Latest trading date the payload was computed against,
+    // YYYY-MM-DD; "" when no dated result exists yet.
+    asOf: text("as_of").notNull().default(""),
+    // paramsFingerprint of the 方法6 parameter set used.
+    paramsKey: text("params_key").notNull().default(""),
+    // JSON of the computed payload for the scope.
+    payload: text("payload").notNull(),
+    computedAt: integer("computed_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+);
