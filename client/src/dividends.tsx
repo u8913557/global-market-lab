@@ -200,6 +200,7 @@ export function DividendRecordsCard() {
   const paid = records.filter((r) => r.payDate <= today);
   const pending = records.filter((r) => r.payDate > today);
   const paidNet = paid.reduce((s, r) => s + r.netAmount, 0);
+  const paidGross = paid.reduce((s, r) => s + r.grossAmount, 0);
   const pendingNet = pending.reduce((s, r) => s + r.netAmount, 0);
 
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -637,6 +638,10 @@ export function DividendRecordsCard() {
             <div className="pf-box">
               <div className="lab">已入帳實收合計（元）</div>
               <div className="val num">{fmtInt(paidNet)}</div>
+            </div>
+            <div className="pf-box">
+              <div className="lab">已入帳分配金額合計・全部帳戶合併（元）</div>
+              <div className="val num">{fmtInt(paidGross)}</div>
             </div>
             <div className="pf-box">
               <div className="lab">入帳筆數</div>
