@@ -51,10 +51,17 @@ import androidx.compose.ui.unit.sp
  * SimCheckpointJob（Job 580）兼跑（美股 05:45、台股 14:05）。
  * 資料不到 60 根日線或抓不到、過舊，一律顯示「資料不足」。
  *
+ * 型態與背離（a58）：每天台股收盤後掃描台股池 32 檔，標出 K 線型態、
+ * 背離、量價異常三類事實訊號（PatternScan.scanPatterns，與 Space
+ * 同一套規則）；點任一項進專注頁看該檔 K 線圖。開頁用已存
+ * signal_bars 日線即算（與燈號同一架構），「更新型態與背離」按鈕
+ * 才抓網路；每日寫入由同一支背景 Job 的 14:05 時段兼跑。
+ * 只標示事實，不提供買賣建議；17 種定義列在本區下方。
+ *
  * 行事曆美股事件「看行情」跳轉（a45）：MainActivity.watchlistJumpToUs
  * 為 true 時，本頁捲動至美股觀察卡片（下方 US_CARD_INDEX），用後即清。
  */
-private const val US_CARD_INDEX = 9 // LazyColumn 項目順序：標題／說明／搜尋／下載台股日線／下載美股日線／更新燈號／回放驗證／觀察股／台股燈號／美股觀察
+private const val US_CARD_INDEX = 11 // LazyColumn 項目順序：標題／說明／搜尋／下載台股日線／下載美股日線／更新燈號／更新型態與背離／回放驗證／觀察股／台股燈號／型態與背離／美股觀察
 
 @Composable
 fun WatchlistPage(activity: MainActivity) {
@@ -91,6 +98,11 @@ fun WatchlistPage(activity: MainActivity) {
     }
     val usBySymbol = usLights.associateBy { it.symbol }
     val twBySymbol = twLights.associateBy { it.symbol }
+    // 型態與背離（a58）：用已存 signal_bars 日線即算（不碰網路），
+    // 10 分鐘記憶體快取；tick 變動時重算。
+    val patternScan = remember(activity.appState.tick) {
+        PatternScan.cachedScan(store)
+    }
 
     key(activity.appState.tick) {
         LazyColumn(
@@ -144,6 +156,17 @@ fun WatchlistPage(activity: MainActivity) {
                     onClick = {
                         activity.runTask("正在更新燈號…") {
                             SignalLights.refreshBothMarkets(activity.store)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            item {
+                PrimaryButton(
+                    "更新型態與背離",
+                    onClick = {
+                        activity.runTask("正在更新型態與背離…") {
+                            PatternScan.refresh(activity.store)
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -226,6 +249,11 @@ fun WatchlistPage(activity: MainActivity) {
                 }
             }
             item {
+                AppCard("型態與背離 · ${twPool.size} 檔") {
+                    PatternScanSection(activity, patternScan)
+                }
+            }
+            item {
                 AppCard("美股觀察 · ${usPool.size} 檔") {
                     EmptyHint("美股報價與週預測來自 Yahoo Finance（美元計價）。燈號基準日為美東交易日。")
                     Spacer(Modifier.height(4.dp))
@@ -302,6 +330,130 @@ fun WatchlistPage(activity: MainActivity) {
 private fun lightLine(row: SignalLights.LightRow): String {
     val basis = row.result.date?.let { "基準 $it（${SignalLights.basisZoneLabel(row.market)}）" } ?: "無基準日"
     return "燈號：${row.result.light.label} · $basis"
+}
+
+/**
+ * 型態與背離區（a58；Space client/src/pattern-scan.tsx 的 Android 版）：
+ * 三類事實訊號分組列出，每項列股票、種類、發生日期與一句含判定數字的
+ * 說明；點任一項進專注頁看該檔 K 線圖；區內附全部 17 種定義。
+ * 收盤價限定的檔（日線來源無逐日開高低）與本次資料不足的檔在下方揭露。
+ */
+@Composable
+private fun PatternScanSection(activity: MainActivity, scan: PatternScanData) {
+    EmptyHint(
+        "每天台股收盤後（14:05）以 Yahoo Finance 日線（開高低收與成交量）掃描觀察名單 32 檔，" +
+            "標出符合公開定義的 K 線型態、價格與 RSI／MACD 的背離、量價異常；頁面開啟時也會用已存日線即時試算同一次掃描。" +
+            "K 線型態與缺口看最近 10 個交易日、量價異常看最近 5 個交易日、雙底與頭肩看最近 20 個交易日內的完成點、" +
+            "背離的兩個波段點相隔 10–20 個交易日；同一檔同一種只列最近一次。點任一項前往專注頁看該檔 K 線圖對照。" +
+            "本區只標示事實，不提供買賣建議。",
+    )
+    Spacer(Modifier.height(4.dp))
+    val total = scan.signals.size
+    if (scan.asOf == null) {
+        Text(
+            "掃描資料暫時無法取得，稍後再試。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        Text(
+            "基準日 ${scan.asOf}（最新完成交易日）・共標出 $total 項。只標示事實，不提供買賣建議；各項的判定定義見本區下方。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(4.dp))
+    for (category in PatternCategory.entries) {
+        val items = scan.signals.filter { it.category == category }
+        Text(
+            "${category.label}　${items.size} 項",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (items.isEmpty()) {
+            Text(
+                "最近掃描期間內未標出符合定義的${category.label}。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            items.forEach { signal ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { if (!activity.busy) activity.openFocus(WatchSymbol(signal.symbol, signal.name)) }
+                        .padding(3.dp, 10.dp, 4.dp, 10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${signal.symbol}  ${signal.name}",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            signal.kind.label,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "  ${signal.date.monthValue}/${signal.date.dayOfMonth}",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        signal.note,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+    val closeOnly = scan.scopes.filter { it.basisDate != null && !it.ohlc }
+    if (closeOnly.isNotEmpty()) {
+        Text(
+            closeOnly.joinToString("、") { "${it.symbol} ${it.name}" } +
+                "的日線來源只有收盤價（無逐日開高低），只掃描收盤價能判定的項目（雙底、頭肩、背離、量價異常），不補造開高低資料。",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    val noData = scan.scopes.filter { it.basisDate == null }
+    if (noData.isNotEmpty()) {
+        Text(
+            noData.joinToString("、") { "${it.symbol} ${it.name}" } + "本次掃描資料不足，未標出任何項目。",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(
+        "定義說明",
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+    PatternKind.entries.forEach { kind ->
+        Column(Modifier.padding(0.dp, 6.dp, 0.dp, 0.dp)) {
+            Text(
+                kind.label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                kind.definition,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 /**

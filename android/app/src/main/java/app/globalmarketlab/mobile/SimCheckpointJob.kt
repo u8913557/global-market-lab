@@ -40,6 +40,9 @@ import java.util.concurrent.Future
  *   signal_lights，INSERT OR IGNORE 保證同日不覆寫。美股週五收盤是
  *   台北週六清晨，故燈號檢查放在週末守門之前，週六 05:45 那班才跑
  *   得到；台股只在平日跑。
+ * - 型態與背離掃描每日寫入（a58）：同一支 Job 兼跑，與台股燈號同一
+ *   14:05–15:05 時段（執行日分開記，任一邊失敗不擋另一邊）；寫入
+ *   pattern_signals，INSERT OR IGNORE 保證同日不覆寫。
  */
 internal object SimCheckpointJobs {
     private const val JOB = 580
@@ -74,6 +77,10 @@ internal object SimCheckpointJobs {
         // 週六 05:45 那班才不會被擋掉；台股只在平日跑。
         val lightMessage = runSignalLightsIfDue(context, store, now.toLocalTime(), today)
         if (lightMessage.isNotBlank()) messages.add(lightMessage)
+        // 型態與背離掃描每日寫入（a58）：與台股燈號同一 14:05 時段、同一支
+        // Job 兼跑（見 runPatternScanIfDue）；台股只在平日跑。
+        val patternMessage = runPatternScanIfDue(context, store, now.toLocalTime(), today)
+        if (patternMessage.isNotBlank()) messages.add(patternMessage)
         if (today.dayOfWeek.value > 5) return messages.joinToString(" ").ifEmpty { "今日非交易日，不執行檢查點。" }
 
         val due = dueCheckpoint(now.toLocalTime())
@@ -134,6 +141,37 @@ internal object SimCheckpointJobs {
             }
         }
         return messages.joinToString(" ")
+    }
+
+    /**
+     * 型態與背離掃描每日寫入（a58；Space updatePatternScan 的 Android
+     * 等價物）：台股 14:05–15:05 台北時間、平日跑一次（60 分鐘寬限，
+     * 與台股燈號同一寫法），每天最多跑一次（最後執行日記在
+     * SharedPreferences）；寫入 pattern_signals，INSERT OR IGNORE
+     * 保證同日不覆寫。與燈號分開記執行日，任一邊失敗不擋另一邊；
+     * 抓不到 Yahoo 日線時不記執行日，下一班 15 分鐘後再試一次。
+     * 燈號與掃描抓同一批 Yahoo 日線，YahooBarStore 10 分鐘快取會
+     * 讓第二趟共用第一趟的結果，不會重抓。
+     */
+    private fun runPatternScanIfDue(
+        context: Context,
+        store: MarketStore,
+        time: LocalTime,
+        today: LocalDate,
+    ): String {
+        if (today.dayOfWeek.value > 5) return ""
+        if (time < LocalTime.of(14, 5) || time >= LocalTime.of(15, 5)) return ""
+        val prefs = MarketSync.preferences(context)
+        val key = "pattern_scan_last_tw_day"
+        if (prefs.getString(key, null) == today.toString()) return ""
+        val inserted = runCatching { PatternScan.updateDaily(store) }
+        return inserted.fold(
+            onSuccess = {
+                prefs.edit().putString(key, today.toString()).apply()
+                "型態與背離掃描已更新（寫入 $it 筆歷史）。"
+            },
+            onFailure = { "型態與背離掃描更新失敗，下一班再試。" },
+        )
     }
 
     /**

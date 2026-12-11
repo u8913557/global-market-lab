@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 22) {
+    SQLiteOpenHelper(context, name, null, 23) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -33,6 +33,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createTargetPricesTable(db)
         createMantraStateTable(db)
         createSignalTables(db)
+        createPatternTables(db)
         createUsCalendarTable(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
@@ -88,10 +89,12 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     }
 
     /**
-     * 訊號燈的表（v19 新增，a42）：
-     * - signal_bars：Yahoo 1 年日線 OHLC（code＋day 主鍵），燈號計算的
+     * 訊號燈的表（v19 新增，a42；v23 加 volume 欄，a58）：
+     * - signal_bars：Yahoo 1 年日線 OHLCV（code＋day 主鍵），燈號計算的
      *   資料來源。與 stock_bars（只有收盤價，供方法六／口訣用）分開，
-     *   避免 Yahoo 收盤價覆寫 TWSE STOCK_DAY 的收盤價。
+     *   避免 Yahoo 收盤價覆寫 TWSE STOCK_DAY 的收盤價。volume 是
+     *   a58 型態與背離掃描的量價異常家族所需；舊列的 volume 為 NULL，
+     *   下次抓取後才有量（量價家族在那之前跳過，不補造）。
      * - signal_lights：燈號歷史，一列一個 (date, market, symbol)，
      *   美股／台股以 market 分開；同日不覆寫（INSERT OR IGNORE），
      *   一個交易日的燈號一旦寫入就不改。snapshot 是指標快照＋逐條
@@ -100,11 +103,44 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     private fun createSignalTables(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS signal_bars (code TEXT NOT NULL, day TEXT NOT NULL,
             open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL,
-            PRIMARY KEY(code,day))""")
+            volume REAL, PRIMARY KEY(code,day))""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS signal_lights (date TEXT NOT NULL, market TEXT NOT NULL,
             symbol TEXT NOT NULL, light TEXT NOT NULL, snapshot TEXT NOT NULL DEFAULT '{}',
             PRIMARY KEY(date,market,symbol))""")
     }
+
+    /**
+     * 型態與背離掃描的表（v23 新增，a58；對照 Space migration 0029
+     * pattern_signals）：一列一個 (basis_date, symbol, kind,
+     * signal_date) 的掃描命中。basis_date 是掃描的基準交易日（該檔
+     * 最新已完成日線）；signal_date 是事件本身的發生日；note 是一句
+     * 含判定數字的事實說明；detail 是判定背後數字的 JSON。同鍵不覆寫
+     * （INSERT OR IGNORE），一次掃描結果寫入後就不改。只存事實，
+     * 不存方向判斷或建議。
+     */
+    private fun createPatternTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS pattern_signals (basis_date TEXT NOT NULL, symbol TEXT NOT NULL,
+            category TEXT NOT NULL, kind TEXT NOT NULL, signal_date TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '{}',
+            PRIMARY KEY(basis_date,symbol,kind,signal_date))""")
+    }
+
+    /** 寫入一筆掃描命中；同 (basis_date, symbol, kind, signal_date) 已存在時不覆寫，回傳是否寫入。 */
+    fun putPatternSignalIfMissing(basisDate: LocalDate, symbol: String, hit: PatternHit): Boolean =
+        writableDatabase.insertWithOnConflict(
+            "pattern_signals",
+            null,
+            ContentValues().apply {
+                put("basis_date", basisDate.toString())
+                put("symbol", symbol)
+                put("category", hit.category.name.lowercase())
+                put("kind", hit.kind.name.lowercase())
+                put("signal_date", hit.date.toString())
+                put("note", hit.note)
+                put("detail", hit.detailJson)
+            },
+            SQLiteDatabase.CONFLICT_IGNORE,
+        ) > 0
 
     /**
      * 美股行事曆事件表（v20 新增，a45）：
@@ -170,19 +206,19 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         val snapshot: String,
     )
 
-    /** 寫入一檔的 Yahoo 日線 OHLC（整批覆寫同一代號的舊日線）。 */
+    /** 寫入一檔的 Yahoo 日線 OHLCV（整批覆寫同一代號的舊日線；volume 為空時存 NULL）。 */
     fun putSignalBars(code: String, bars: List<Bar>) = transaction { db ->
         for (bar in bars) {
             db.execSQL(
-                "INSERT OR REPLACE INTO signal_bars VALUES (?,?,?,?,?,?)",
-                arrayOf<Any?>(code, bar.date.toString(), bar.open, bar.high, bar.low, bar.close),
+                "INSERT OR REPLACE INTO signal_bars VALUES (?,?,?,?,?,?,?)",
+                arrayOf<Any?>(code, bar.date.toString(), bar.open, bar.high, bar.low, bar.close, bar.volume),
             )
         }
     }
 
-    /** 一檔的已存日線 OHLC（依日期排序；高低價缺值時為 null，燈號引擎會因 NaN 判資料不足，不會誤算）。 */
+    /** 一檔的已存日線 OHLCV（依日期排序；高低價／成交量缺值時為 null，掃描引擎會因 NaN 跳過該家族，不會誤算）。 */
     fun signalBars(code: String): List<Bar> = readableDatabase.rawQuery(
-        "SELECT day, open, high, low, close FROM signal_bars WHERE code=? ORDER BY day",
+        "SELECT day, open, high, low, close, volume FROM signal_bars WHERE code=? ORDER BY day",
         arrayOf(code),
     ).use { cursor ->
         buildList {
@@ -191,6 +227,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
                     LocalDate.parse(cursor.getString(0)), cursor.getDouble(1), cursor.getDouble(4),
                     if (cursor.isNull(2)) null else cursor.getDouble(2),
                     if (cursor.isNull(3)) null else cursor.getDouble(3),
+                    if (cursor.isNull(5)) null else cursor.getDouble(5),
                 ),
             )
         }
@@ -421,6 +458,14 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         // 排入日，僅供 a48 之前資料的讀取 fallback。
         if (oldVersion < 22 && !hasColumn(db, "mantra_state", "pending_buy_dates")) {
             db.execSQL("ALTER TABLE mantra_state ADD COLUMN pending_buy_dates TEXT")
+        }
+        // a58：signal_bars 補 volume 欄（量價異常家族用）＋ pattern_signals
+        // 歷史表。舊列的 volume 為 NULL，下次抓取後才有量。
+        if (oldVersion < 23) {
+            if (!hasColumn(db, "signal_bars", "volume")) {
+                db.execSQL("ALTER TABLE signal_bars ADD COLUMN volume REAL")
+            }
+            createPatternTables(db)
         }
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
