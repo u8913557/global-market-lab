@@ -136,15 +136,6 @@ export function FocusPage({
     },
   });
 
-  const refreshMut = useMutation({
-    mutationFn: async () => await api.refreshQuote({ force: true }),
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ["ledger"] });
-      queryClient.invalidateQueries({ queryKey: ["holding-quotes"] });
-      queryClient.invalidateQueries({ queryKey: ["focus-detail"] });
-    },
-  });
-
   const techBars = useMemo<TechBar[]>(
     () =>
       (d?.bars ?? []).map((b) => ({
@@ -210,9 +201,8 @@ export function FocusPage({
       <section className="card" aria-label="選擇專注標的">
         <h2>專注模式</h2>
         <p className="sub">
-          從 32 檔觀察名單（研究清單）挑一檔深度追蹤：
-          走勢、技術指標、法人與融資籌碼、模型機率、相關新聞與行事曆事件，全部即時連線更新；
-          選擇會記住，下次開啟直接回到這檔。
+          從 {WATCHLIST.length}{" "}
+          檔觀察名單挑一檔深度追蹤；選擇會記住，下次開啟直接回到這檔。
         </p>
         <div className="focus-select-row">
           <label className="focus-select-label" htmlFor="focus-symbol-select">
@@ -332,16 +322,6 @@ export function FocusPage({
               ) : (
                 <span className="tag mid">觀察名單（未持有真實部位）</span>
               )}
-              <span style={{ marginLeft: "auto" }}>
-                <button
-                  type="button"
-                  className="refresh-btn"
-                  disabled={refreshMut.isPending}
-                  onClick={() => refreshMut.mutate()}
-                >
-                  {refreshMut.isPending ? "更新中…" : "更新行情"}
-                </button>
-              </span>
             </div>
             <div
               style={{
@@ -384,26 +364,6 @@ export function FocusPage({
                   {q?.low != null ? fmtPrice(q.low) : "—"}
                 </div>
                 <div className="note">當日盤中區間</div>
-              </div>
-              <div className="tile">
-                <div className="lab">連漲／連跌</div>
-                <div className="val num" style={{ fontSize: 17 }}>
-                  {d.model
-                    ? d.model.streakUp > 0
-                      ? `連漲 ${d.model.streakUp} 日`
-                      : d.model.streakDown > 0
-                        ? `連跌 ${d.model.streakDown} 日`
-                        : "—"
-                    : "—"}
-                </div>
-                <div className="note">以最近完成交易日收盤計算</div>
-              </div>
-              <div className="tile">
-                <div className="lab">次日上漲機率（個股模型）</div>
-                <div className="val num" style={{ fontSize: 17 }}>
-                  {d.model ? `${d.model.probability.toFixed(1)}%` : "—"}
-                </div>
-                <div className="note">與排行頁同一模型・明細見下方</div>
               </div>
             </div>
 
@@ -506,7 +466,7 @@ export function FocusPage({
             <h3 className="sim-h">目標價（獲利目標）</h3>
             {target != null && price != null ? (
               <p className="kv" style={{ margin: "2px 0 8px" }}>
-                目標 <b>{fmtPrice(target)}</b>・目前 {fmtPrice(price)}・差距{" "}
+                目標 <b>{fmtPrice(target)}</b>・差距{" "}
                 <b className={`num ${chgCls(gapPct)}`}>
                   {gapPct != null ? fmtPct(gapPct) : "—"}
                 </b>
@@ -566,9 +526,8 @@ export function FocusPage({
           <section className="card" aria-label="股價走勢">
             <h3>{d.ohlc ? "K 線圖" : "收盤走勢"}</h3>
             <p className="sub">
-              {d.historyNote}・今日盤中以即時行情接續・均線 MA5／10／20／60、成交量與
-              KD／MACD／RSI 副圖可切換（KD 以收盤區間近似，與下方技術指標同一套計算）；
-              圖上標記為每日掃描結果與支撐／壓力水平線，各類可開關
+              {d.historyNote}・今日盤中以即時行情接續・均線、成交量與
+              KD／MACD／RSI 副圖可切換；圖上標記為每日掃描結果與支撐／壓力水平線，各類可開關。
             </p>
             {techBars.length > 0 ? (
               <TechChart
@@ -591,7 +550,7 @@ export function FocusPage({
                 <h3>技術指標</h3>
                 <p className="sub">
                   {d.indicators
-                    ? `最新數值（${d.indicators.asOf} 收盤）・與成績頁方法 3相同的指標與投票規則；KD 以收盤區間近似（無盤中高低來源）`
+                    ? `最新數值（${d.indicators.asOf} 收盤）・與成績頁方法3相同的指標與投票規則；KD 以收盤區間近似（無盤中高低來源）`
                     : "指標資料待更新"}
                 </p>
                 {d.indicators ? (
@@ -629,12 +588,6 @@ export function FocusPage({
                       </tbody>
                     </table>
                     <p className="kv" style={{ marginTop: 8 }}>
-                      五指標投票：偏漲{" "}
-                      {d.indicators.votes.filter((v) => v.signal === "up").length} 票・偏跌{" "}
-                      {d.indicators.votes.filter((v) => v.signal === "down").length} 票・中性{" "}
-                      {d.indicators.votes.filter((v) => v.signal === "flat").length} 票
-                    </p>
-                    <p className="kv" style={{ marginTop: 4 }}>
                       方法8・布林帶均值回歸（20 日、2σ）：{" "}
                       {d.indicators.bbCross === "down" ? (
                         <b className="up">下穿下軌・超賣偏漲</b>
