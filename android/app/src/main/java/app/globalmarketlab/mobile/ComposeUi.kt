@@ -325,6 +325,9 @@ data class ChartSeries(val label: String, val values: List<Double>, val color: C
  * 兩者相距約 40dp，不再像 16dp 留白時那樣擠在一起
  * （Space 版：圖高 190→206、padB 24→40，低標籤基線 179、日期 200，間距 21px；
  *  Android 以 dp 計，繪圖區高度隨圖高而定，不硬套 px 數）。
+ * 零線模式（a55，未實現損益）：值域必含 0，畫出零線，曲線在跨零處
+ * 分段著色（零上 [aboveColor]、零下 [belowColor]，面積淡填到零線），
+ * 與 Space 的 pnlSegs 相同做法。
  */
 @Composable
 fun TrendChart(
@@ -340,14 +343,21 @@ fun TrendChart(
      * 日期列上移、月份列畫在日期列下方，非首月另畫垂直分隔虛線。
      */
     monthLabels: List<Pair<Int, String>> = emptyList(),
+    /** 零線模式（a55）：值域含 0、畫零線、跨零分段著色。 */
+    zeroLine: Boolean = false,
+    /** 零線模式下零上／零下的曲線顏色；不傳則用序列本身的顏色。 */
+    aboveColor: Color? = null,
+    belowColor: Color? = null,
 ) {
     val all = series.flatMap { it.values }
     if (all.size < 2) {
         EmptyHint("資料不足")
         return
     }
-    val lo = all.min()
-    val hi = all.max()
+    val rawLo = all.min()
+    val rawHi = all.max()
+    val lo = if (zeroLine) minOf(rawLo, 0.0) else rawLo
+    val hi = if (zeroLine) maxOf(rawHi, 0.0) else rawHi
     val span = (hi - lo).takeIf { it > 0 } ?: 1.0
     // 極值內縮 5%（舊版 CloseLineView 同款做法），最高／最低點不貼邊。
     val padLo = lo - span * 0.05
@@ -376,11 +386,20 @@ fun TrendChart(
             isAntiAlias = true
         }
         // 橫格線＋右側價格刻度（hi、2/3、1/3、lo 四檔，標籤為實際值）。
+        // 零線模式時值為 0 的那檔不畫格線（零線另外畫，避免重疊）。
         for (v in listOf(hi, lo + span * 2 / 3, lo + span / 3, lo)) {
+            if (zeroLine && v == 0.0) continue
             drawLine(gridColor, Offset(padL, y(v)), Offset(padL + plotW, y(v)), strokeWidth = 1f)
             textPaint.textAlign = Paint.Align.LEFT
             drawContext.canvas.nativeCanvas.drawText(
                 fmt2(v), padL + plotW + 4.dp.toPx(), y(v) + 3.dp.toPx(), textPaint)
+        }
+        // 零線（a55）：值域含 0 時畫在 y(0)，零上為賺、零下為虧的分界。
+        if (zeroLine) {
+            drawLine(
+                axisColor, Offset(padL, y(0.0)), Offset(padL + plotW, y(0.0)),
+                strokeWidth = 1.2.dp.toPx(),
+            )
         }
         // 左 y 軸與底 x 軸。
         drawLine(axisColor, Offset(padL, padT), Offset(padL, padT + plotH), strokeWidth = 1.5f)
@@ -427,16 +446,65 @@ fun TrendChart(
             val points = s.values.mapIndexed { i, v ->
                 Offset(x(i, s.values.size), y(v))
             }
-            val path = Path().apply {
-                moveTo(points[0].x, points[0].y)
-                for (point in points.drop(1)) lineTo(point.x, point.y)
+            if (!zeroLine) {
+                val path = Path().apply {
+                    moveTo(points[0].x, points[0].y)
+                    for (point in points.drop(1)) lineTo(point.x, point.y)
+                }
+                drawPath(
+                    path,
+                    color = s.color,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawCircle(color = s.color, radius = 3.dp.toPx(), center = points.last())
+                continue
             }
-            drawPath(
-                path,
-                color = s.color,
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            // 零線模式：跨零處線性內插出交點，分段著色、面積淡填到零線。
+            val upColor = aboveColor ?: s.color
+            val downColor = belowColor ?: s.color
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            var cur = mutableListOf(points[0])
+            var curUp = s.values[0] >= 0
+            fun flushSegment() {
+                if (cur.size < 2) return
+                val color = if (curUp) upColor else downColor
+                val area = Path().apply {
+                    moveTo(cur[0].x, y(0.0))
+                    lineTo(cur[0].x, cur[0].y)
+                    for (point in cur.drop(1)) lineTo(point.x, point.y)
+                    lineTo(cur.last().x, y(0.0))
+                    close()
+                }
+                drawPath(area, color = color, alpha = 0.1f)
+                val path = Path().apply {
+                    moveTo(cur[0].x, cur[0].y)
+                    for (point in cur.drop(1)) lineTo(point.x, point.y)
+                }
+                drawPath(path, color = color, style = stroke)
+            }
+            for (i in 1 until points.size) {
+                val prev = s.values[i - 1]
+                val v = s.values[i]
+                if ((prev >= 0) == (v >= 0)) {
+                    cur.add(points[i])
+                } else {
+                    val t = kotlin.math.abs(prev) / (kotlin.math.abs(prev) + kotlin.math.abs(v))
+                    val cross = Offset(
+                        points[i - 1].x + t * (points[i].x - points[i - 1].x),
+                        y(0.0),
+                    )
+                    cur.add(cross)
+                    flushSegment()
+                    cur = mutableListOf(cross, points[i])
+                    curUp = v >= 0
+                }
+            }
+            flushSegment()
+            drawCircle(
+                color = if (s.values.last() >= 0) upColor else downColor,
+                radius = 3.dp.toPx(),
+                center = points.last(),
             )
-            drawCircle(color = s.color, radius = 3.dp.toPx(), center = points.last())
         }
     }
 }

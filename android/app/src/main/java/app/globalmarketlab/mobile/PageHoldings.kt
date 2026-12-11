@@ -564,23 +564,41 @@ fun HoldingsPage(activity: MainActivity) {
  * 放在持股總覽各帳戶卡片之後、交易紀錄之前（與 Space 放在持股表之後、
  * StockTradesCard 之前的位置相同）。預設合併合計，可切換單看一個帳戶；
  * 走勢圖單位為萬元（TrendChart 右側刻度），下方文字列出首末日的完整金額。
+ * 指標可切「總市值／未實現損益」（a55）：損益＝當日總市值 − 當日總成本，
+ * 成本與持股總覽同一口徑逐日重建，零線以上紅色、以下綠色。
  */
 @Composable
 private fun HoldingsValueChartCard(activity: MainActivity) {
     val store = activity.store
     val views = listOf("合併合計") + activity.accounts
     var view by remember { mutableStateOf(0) }
+    // 指標切換（a55）：0 總市值、1 未實現損益（當日總市值 − 當日總成本）。
+    var metric by remember { mutableStateOf(0) }
+    val isPnl = metric == 1
+    val metricLabel = if (isPnl) "未實現損益" else "總市值"
     val series = HoldingsValueHistory.compute(
         store,
         store.holdings(),
         store.allStockTrades(),
         activity.accounts,
     )
-    val points = if (view == 0) series.combined
+    val rawPoints = if (view == 0) series.combined
     else series.perAccount[views[view]] ?: emptyList()
+    // 損益曲線只取成本重建得出來的日子（cost == null 的日子不列入）。
+    val points = if (isPnl) rawPoints.filter { it.cost != null } else rawPoints
+    val valueOf = { p: HoldingsValuePoint ->
+        if (isPnl) p.total - (p.cost ?: 0.0) else p.total
+    }
     val viewLabel = views.getOrElse(view) { "合併合計" }
 
     AppCard("總市值走勢") {
+        SegmentedToggle(
+            "總市值",
+            "未實現損益",
+            !isPnl,
+            onSelect = { first -> metric = if (first) 0 else 1 },
+        )
+        Spacer(Modifier.height(8.dp))
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -597,20 +615,33 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
         Spacer(Modifier.height(10.dp))
         if (points.isEmpty()) {
             EmptyHint(
-                "$viewLabel目前還沒有完整的每日總市值紀錄：某日所有持股都有收盤價才會列入。" +
-                    "請先點上方「下載個股週預測日線」下載持股日線，隨每日行情更新逐日累積。",
+                if (isPnl) {
+                    "$viewLabel目前還沒有完整的每日未實現損益紀錄：某日所有持股都有 " +
+                        "收盤價、且當日成本能完整重建才會列入。請先點上方「下載個股週預測日線」" +
+                        "下載持股日線，隨每日行情更新逐日累積。"
+                } else {
+                    "$viewLabel目前還沒有完整的每日總市值紀錄：某日所有持股都有收盤價才會列入。" +
+                        "請先點上方「下載個股週預測日線」下載持股日線，隨每日行情更新逐日累積。"
+                },
             )
         } else if (points.size == 1) {
             val only = points[0]
             EmptyHint(
-                "$viewLabel目前只有 1 個紀錄日（${only.date}，總市值 ${activity.fmt(only.total)} 元），" +
+                "$viewLabel目前只有 1 個紀錄日（${only.date}，$metricLabel ${activity.fmt(valueOf(only))} 元），" +
                     "累積到 2 個交易日後就會畫出走勢線。",
             )
         } else {
             val first = points.first()
             val last = points.last()
-            val change = last.total - first.total
-            val changePct = if (first.total > 0) change / first.total * 100 else null
+            val firstVal = valueOf(first)
+            val lastVal = valueOf(last)
+            val change = lastVal - firstVal
+            // 損益不列區間變化百分比（Space 同款：百分比只對總市值有意義）。
+            val changePct =
+                if (!isPnl && first.total > 0) change / first.total * 100 else null
+            val fmtVal = { v: Double ->
+                if (isPnl) activity.signedWhole(v) else activity.fmt(v)
+            }
             Text(
                 "走勢圖單位：萬元",
                 fontSize = 13.sp,
@@ -628,7 +659,7 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
                 series = listOf(
                     ChartSeries(
                         viewLabel,
-                        points.map { it.total / 10000.0 },
+                        points.map { valueOf(it) / 10000.0 },
                         MaterialTheme.colorScheme.primary,
                     ),
                 ),
@@ -638,10 +669,15 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
                 xStartLabel = first.date.toString(),
                 xEndLabel = last.date.toString(),
                 monthLabels = monthLabels,
+                // 損益以零線為界（a55）：零上紅色（賺）、零下綠色（虧），
+                // 跨零處分段著色；值域必含 0。
+                zeroLine = isPnl,
+                aboveColor = UpRed,
+                belowColor = DownGreen,
             )
             Spacer(Modifier.height(6.dp))
             // 摘要分兩段直向排列（a51，對照 Space 兩段式摘要）：
-            // 第一段日期區間＋紀錄日數，第二段起訖總市值與區間變化
+            // 第一段日期區間＋紀錄日數，第二段起訖數值與區間變化
             // 以 flex-wrap 間距分開；行高 1.7（14sp 字 → 23.8sp）。
             // 數字與值來源未改。
             Column(
@@ -661,13 +697,13 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        "${first.date} 總市值 ${activity.fmt(first.total)}",
+                        "${first.date} $metricLabel ${fmtVal(firstVal)}",
                         fontSize = 14.sp,
                         lineHeight = 24.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        "→ ${last.date} 總市值 ${activity.fmt(last.total)}",
+                        "→ ${last.date} $metricLabel ${fmtVal(lastVal)}",
                         fontSize = 14.sp,
                         lineHeight = 24.sp,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -688,7 +724,13 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
                 "延伸到約一年前，延伸段是以目前部位股數回推的回推值，不是當日實際 " +
                 "紀錄的市值；00662 的 1 拆 5 已按分割比例還原早期價格。某日只要有一檔 " +
                 "持股缺當日報價，該日就不列入，不補值、不推估。舊月份需再點一次 " +
-                "「下載個股週預測日線」才會補進。",
+                "「下載個股週預測日線」才會補進。切換到未實現損益時，每個紀錄日的損益＝" +
+                "當日總市值 − 當日總成本，當日成本以當日各檔股數 × 當日平均成本逐檔加總，" +
+                "與持股總覽的未實現損益同一口徑；零線以上為賺、以下為虧，成本無法完整 " +
+                "重建的日子同樣不列入、不補值。成本是從目前均價與交易紀錄反推的：直接 " +
+                "「編輯持股」改股數不會留交易紀錄，該檔的歷史成本會失真；已全數賣出的 " +
+                "部位若非全程由交易紀錄建立，成本也無法重建。Android 用收盤價且以目前 " +
+                "股數反推，數值與 Space 可能略有出入。",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

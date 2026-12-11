@@ -20,6 +20,11 @@
 //     的買進＋該日之後的賣出（stock_trades 全量紀錄，見
 //     MarketStore.allStockTrades）。直接「編輯持股」改股數不會留下交易
 //     紀錄，該檔反推的歷史股數會失真——這是 Android 版的已知限制。
+//   - 成本（a55，未實現損益用）：同樣從目前均價反推——買進反向扣回、
+//     賣出不改均價（與 Space adjustPosition 同一口徑：股數 × 當日均價，
+//     不含手續費）。反推不過去（直接改股數無紀錄可循）或部位已全數
+//     賣出且非全程由交易紀錄建立時，當日成本為 null，該日不列入
+//     損益曲線（總市值曲線不受影響）。
 //   - 合併合計只計兩帳戶同日都有完整紀錄的日子（與 Space 相同），所以
 //     合併曲線的起點會比單一帳戶晚。
 //   - 上櫃股沒有 TWSE STOCK_DAY 日線（loadListed 會跳過），該檔缺價的
@@ -33,10 +38,13 @@ package app.globalmarketlab.mobile
 
 import java.time.LocalDate
 
-/** 一個紀錄日的總市值。 */
+/** 一個紀錄日的總市值；[cost] 是當日總成本（a55，未實現損益用），
+ *  為 null 表示當日成本無法完整重建，該日不列入損益曲線
+ *  （總市值曲線不受影響）。 */
 data class HoldingsValuePoint(
     val date: LocalDate,
     val total: Double,
+    val cost: Double? = null,
 )
 
 /** 總市值走勢序列：合併合計＋每帳戶一條。 */
@@ -129,9 +137,53 @@ object HoldingsValueHistory {
             return shares
         }
 
-        // 某帳戶某日的總市值；任一持有檔缺當日價就整日不列入。
-        fun totalOn(account: String, date: LocalDate): Double? {
+        // 某帳戶某檔在某日的平均成本（a55）：從目前均價反推——
+        // 買進反向是把該筆買進的股數與金額扣回（均價＝剩餘成本／剩餘股數），
+        // 賣出不改變均價、只把股數加回來。與 Space 的 adjustPosition
+        // 同一口徑（股數 × 當日均價，不含手續費；手續費另計在
+        // Holding.buyFeeCents，不進成本）。
+        // 反推不過去（例如直接「編輯持股」改股數、沒有留下交易紀錄，
+        // 反向扣回會讓股數變負）回傳 null，該日不列入損益曲線——
+        // 這是 Android 版的已知限制（見檔頭）。
+        // 目前已無持股的代號（全數賣出）：改從零股數正向重建——
+        // 依日期順序套用截至該日的交易紀錄（applyStockTrade）；
+        // 若最早的交易是賣出（部位來自未留紀錄的初始持股）或
+        // 過程中股數異常，同樣回傳 null。
+        fun avgCostOn(account: String, code: String, date: LocalDate): Double? {
+            val holding = positions.find { it.account == account && it.code == code }
+            if (holding != null) {
+                var shares = holding.shares
+                var avg = holding.averageCost
+                val later = trades
+                    .filter { it.account == account && it.code == code && it.day.isAfter(date) }
+                    .sortedByDescending { it.day }
+                for (t in later) {
+                    if (t.buy) {
+                        val before = shares - t.shares
+                        if (before < 0) return null
+                        avg = if (before > 0) (shares * avg - t.shares * t.price) / before else 0.0
+                        shares = before
+                    } else {
+                        shares += t.shares
+                    }
+                }
+                return avg
+            }
+            var state: Holding? = null
+            val upto = trades
+                .filter { it.account == account && it.code == code && !it.day.isAfter(date) }
+                .sortedBy { it.day }
+            for (t in upto) {
+                state = runCatching { applyStockTrade(state, t).first }.getOrNull() ?: return null
+            }
+            return state?.averageCost
+        }
+
+        // 某帳戶某日的總市值與總成本；任一持有檔缺當日價就整日不列入。
+        // 成本為 null 表示當日有持有檔的成本重建不出來（總市值仍有效）。
+        fun totalOn(account: String, date: LocalDate): Pair<Double, Double?>? {
             var total = 0.0
+            var cost: Double? = 0.0
             var held = false
             for (code in codes) {
                 val shares = sharesOn(account, code, date)
@@ -139,8 +191,10 @@ object HoldingsValueHistory {
                 held = true
                 val price = closes[code]?.get(date) ?: return null
                 total += shares * price
+                val avg = avgCostOn(account, code, date)
+                if (avg == null) cost = null else if (cost != null) cost += shares * avg
             }
-            return if (held) total else null
+            return if (held) total to cost else null
         }
 
         val perAccount = mutableMapOf<String, MutableList<HoldingsValuePoint>>()
@@ -149,12 +203,24 @@ object HoldingsValueHistory {
         for (date in dates) {
             val totals = accounts.associateWith { totalOn(it, date) }
             for ((account, total) in totals) {
-                if (total != null) perAccount.getValue(account).add(HoldingsValuePoint(date, total))
+                if (total != null) {
+                    perAccount.getValue(account).add(
+                        HoldingsValuePoint(date, total.first, total.second),
+                    )
+                }
             }
-            // 合併合計只計所有帳戶同日都有完整紀錄的日子。
+            // 合併合計只計所有帳戶同日都有完整紀錄的日子；損益合計
+            // 另要求兩帳戶當日成本都重建得出來，否則該日不列入損益曲線。
             val all = totals.values.toList()
             if (all.all { it != null }) {
-                combined.add(HoldingsValuePoint(date, all.sumOf { it!! }))
+                val costs = all.map { it!!.second }
+                combined.add(
+                    HoldingsValuePoint(
+                        date,
+                        all.sumOf { it!!.first },
+                        if (costs.all { it != null }) costs.sumOf { it!! } else null,
+                    ),
+                )
             }
         }
         return HoldingsValueSeries(combined, perAccount.mapValues { it.value.toList() })
