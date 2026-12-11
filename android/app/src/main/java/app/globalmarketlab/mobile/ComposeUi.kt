@@ -319,6 +319,11 @@ data class ChartSeries(val label: String, val values: List<Double>, val color: C
  * 只有收盤價一條時傳一條序列即可；MA 等疊加序列照樣傳入。
  * 座標軸（a48）：右側 4 檔價格刻度＋橫格線、左／底軸線；x 軸首末標籤
  * 由呼叫端傳入（首／末點日期），不傳則只畫格線與價格刻度。
+ * 底部留白（a52，對照 Space 低標籤修復）：有 x 軸標籤時 40dp——
+ * 最低價刻度標籤基線約在圖高 −48dp 處，日期標籤基線在圖高 −4dp，
+ * 兩者相距約 40dp，不再像 16dp 留白時那樣擠在一起
+ * （Space 版：圖高 190→206、padB 24→40，低標籤基線 179、日期 200，間距 21px；
+ *  Android 以 dp 計，繪圖區高度隨圖高而定，不硬套 px 數）。
  */
 @Composable
 fun TrendChart(
@@ -345,7 +350,7 @@ fun TrendChart(
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier.fillMaxWidth().height(heightDp.dp)) {
         val labelW = 48.dp.toPx()
-        val bottomPad = if (xStartLabel != null || xEndLabel != null) 16.dp.toPx() else 8.dp.toPx()
+        val bottomPad = if (xStartLabel != null || xEndLabel != null) 40.dp.toPx() else 8.dp.toPx()
         val padL = 4.dp.toPx()
         val padT = 6.dp.toPx()
         val plotW = size.width - padL - labelW

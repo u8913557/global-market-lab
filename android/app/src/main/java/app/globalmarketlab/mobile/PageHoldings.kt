@@ -625,6 +625,9 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
                         MaterialTheme.colorScheme.primary,
                     ),
                 ),
+                // 圖高 206dp（a52，對照 Space 190→206）：底部留白加大後
+                // 繪圖區仍有約 160dp 高。
+                heightDp = 206,
                 xStartLabel = first.date.toString(),
                 xEndLabel = last.date.toString(),
             )
