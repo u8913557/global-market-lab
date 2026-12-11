@@ -201,23 +201,6 @@ export function DividendRecordsCard() {
   const pending = records.filter((r) => r.payDate > today);
   const paidNet = paid.reduce((s, r) => s + r.netAmount, 0);
   const pendingNet = pending.reduce((s, r) => s + r.netAmount, 0);
-  // Per-account subtotals of the PAID records (records are listed
-  // per account; the headline total above combines both accounts).
-  const paidByAccount = BROKER_ACCOUNTS.map((a) => ({
-    account: a as string,
-    net: paid
-      .filter((r) => r.account === a)
-      .reduce((s, r) => s + r.netAmount, 0),
-    count: paid.filter((r) => r.account === a).length,
-  })).filter((g) => g.count > 0);
-  const paidUnattributed = paid.filter((r) => !r.account);
-  if (paidUnattributed.length > 0) {
-    paidByAccount.push({
-      account: "未註明帳戶",
-      net: paidUnattributed.reduce((s, r) => s + r.netAmount, 0),
-      count: paidUnattributed.length,
-    });
-  }
 
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -327,7 +310,7 @@ export function DividendRecordsCard() {
       <h3>
         股息入帳紀錄{" "}
         <span className="mode-badge real">實際入帳・收益分配通知書</span>
-        <InfoTip text="每一筆都是實際收到的配息，金額照收益分配通知書逐項記錄：持有單位、每單位分配金額、分配金額、扣補繳稅額、補充保費、未領息、郵／匯費與實付金額，並附通知書的所得類別明細。紀錄依券商帳戶分開列（帳號一／帳號二，平均成本也分開記），但合計一律把兩個帳戶加在一起算。與行事曆的除息預告（預估／排定）不同，這裡只記真正入帳的數字；發放日還沒到的會標示「待入帳」，不計入已入帳合計。" />
+        <InfoTip text="每一筆都是實際收到的配息，金額照收益分配通知書逐項記錄：持有單位、每單位分配金額、分配金額、扣補繳稅額、補充保費、未領息、郵／匯費與實付金額，並附通知書的所得類別明細。清單及合計包含所有股息紀錄。與行事曆的除息預告（預估／排定）不同，這裡只記真正入帳的數字；發放日還沒到的會標示「待入帳」，不計入已入帳合計。" />
       </h3>
 
       <div style={{ marginTop: 12 }}>
@@ -652,7 +635,7 @@ export function DividendRecordsCard() {
         <>
           <div className="sim-grid" style={{ marginBottom: 6 }}>
             <div className="pf-box">
-              <div className="lab">已入帳實收合計・兩帳戶合併（元）</div>
+              <div className="lab">已入帳實收合計（元）</div>
               <div className="val num">{fmtInt(paidNet)}</div>
             </div>
             <div className="pf-box">
@@ -664,20 +647,11 @@ export function DividendRecordsCard() {
             </div>
             {pending.length > 0 && (
               <div className="pf-box">
-                <div className="lab">待入帳實付合計・兩帳戶合併（元）</div>
+                <div className="lab">待入帳實付合計（元）</div>
                 <div className="val num">{fmtInt(pendingNet)}</div>
               </div>
             )}
           </div>
-          {paidByAccount.length > 0 && (
-            <p className="kv" style={{ margin: "2px 0 10px" }}>
-              各帳戶已入帳小計：
-              {paidByAccount
-                .map((g) => `${g.account} ${fmtInt(g.net)} 元（${g.count} 筆）`)
-                .join("・")}
-              ；上方合計為兩帳戶合併。
-            </p>
-          )}
 
           <XRow head={<>股息入帳清單（{records.length} 筆）</>} defaultOpen>
             {/* Desktop / tablet: the full table. At phone width the
@@ -707,7 +681,6 @@ export function DividendRecordsCard() {
                       <td>
                         <span className="num">{r.symbol}</span>　{r.name}
                         <span className="lead-note">
-                          {r.account ? `${r.account}・` : ""}
                           每單位 {fmtPrice(r.perUnit)} 元・{fmtInt(r.units)} 單位
                         </span>
                       </td>
@@ -754,7 +727,7 @@ export function DividendRecordsCard() {
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={6}>已入帳合計・兩帳戶合併（{paid.length} 筆）</td>
+                  <td colSpan={6}>已入帳合計（{paid.length} 筆）</td>
                   <td className="r num">{fmtInt(paidNet)}</td>
                   <td />
                 </tr>
@@ -798,7 +771,6 @@ export function DividendRecordsCard() {
                     <div
                       style={{ fontSize: 13, color: "var(--dim)", marginTop: 5 }}
                     >
-                      {r.account ? `${r.account}・` : ""}
                       每單位 {fmtPrice(r.perUnit)} 元 × {fmtInt(r.units)} 單位
                     </div>
                     <div className="num" style={{ fontSize: 13, marginTop: 3 }}>
@@ -838,7 +810,7 @@ export function DividendRecordsCard() {
                 );
               })}
               <div className="div-cards-foot">
-                <span>已入帳合計・兩帳戶合併（{paid.length} 筆）</span>
+                <span>已入帳合計（{paid.length} 筆）</span>
                 <span className="num">{fmtInt(paidNet)}</span>
               </div>
             </div>
