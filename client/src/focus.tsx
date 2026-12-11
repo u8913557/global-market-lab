@@ -497,6 +497,17 @@ export function FocusPage({
                       {d.indicators.votes.filter((v) => v.signal === "down").length} 票・中性{" "}
                       {d.indicators.votes.filter((v) => v.signal === "flat").length} 票
                     </p>
+                    <p className="kv" style={{ marginTop: 4 }}>
+                      方法8・布林帶均值回歸（20 日、2σ）：{" "}
+                      {d.indicators.bbCross === "down" ? (
+                        <b className="up">下穿下軌・超賣偏漲</b>
+                      ) : d.indicators.bbCross === "up" ? (
+                        <b className="down">上穿上軌・超買偏跌</b>
+                      ) : (
+                        "未穿越軌道・無訊號"
+                      )}
+                      （%B {d.indicators.pctB.toFixed(2)}；與成績頁方法8、模擬交易布林帶帳戶同規則）
+                    </p>
                   </>
                 ) : (
                   <p style={{ fontSize: 14 }}>

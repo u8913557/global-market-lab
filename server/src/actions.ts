@@ -11094,6 +11094,12 @@ const focusDetailResponse = z.object({
       bbUpper: z.number(),
       bbLower: z.number(),
       pctB: z.number(),
+      // Method-8 （布林帶均值回歸） cross state for this stock at the
+      // latest close: "down" = crossed below the lower band
+      // (oversold → 偏漲）, "up" = crossed above the upper band
+      // (overbought → 偏跌）, "none" = no cross. Same 20-day / 2σ
+      // rule as the bbands sim account and the method-8 index track.
+      bbCross: z.enum(["down", "up", "none"]),
       votes: z.array(
         z.object({
           name: z.string(),
@@ -11532,6 +11538,24 @@ async function loadFocusDetail(
       }
       sd = Math.sqrt(sd / 20);
       const r3 = (n: number) => Math.round(n * 1000) / 1000;
+      // Method-8 cross state: previous close vs previous bands.
+      let bbCross: "down" | "up" | "none" = "none";
+      const prevSet = i > 0 ? sets[i - 1] : undefined;
+      const prevClose = i > 0 ? closes[i - 1] : undefined;
+      if (prevSet && prevClose != null) {
+        let psd = 0;
+        for (let j = i - 20; j <= i - 1; j++) {
+          const dev = (closes[j] ?? 0) - prevSet.mid;
+          psd += dev * dev;
+        }
+        psd = Math.sqrt(psd / 20);
+        const pUp = prevSet.mid + 2 * psd;
+        const pLo = prevSet.mid - 2 * psd;
+        const cUp = set.mid + 2 * sd;
+        const cLo = set.mid - 2 * sd;
+        if (prevClose >= pLo && bar.close < cLo) bbCross = "down";
+        else if (prevClose <= pUp && bar.close > cUp) bbCross = "up";
+      }
       base.indicators = {
         asOf: bar.date,
         k: round2(set.k),
@@ -11546,6 +11570,7 @@ async function loadFocusDetail(
         bbUpper: round2(set.mid + 2 * sd),
         bbLower: round2(set.mid - 2 * sd),
         pctB: round2(set.pctB),
+        bbCross,
         votes: techVotes(set),
       };
       break;
