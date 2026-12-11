@@ -105,11 +105,8 @@ export function LatestReportLink({
       <h3>AI 日報</h3>
       {latest ? (
         <>
-          <p className="kv" style={{ margin: "2px 0" }}>
+          <p className="kv" style={{ margin: "2px 0 6px" }}>
             <b>{latest.date}</b>・{latest.headline || "市場日報"}
-          </p>
-          <p className="sub" style={{ margin: "2px 0 6px" }}>
-            市場總覽、預測與情境紀錄、板塊亮點、新聞情緒與口訣摘要的每日彙整，以日報頁為準。
           </p>
           <PageLink label="看最新日報 →" onClick={onGoReport} />
         </>

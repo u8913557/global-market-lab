@@ -126,7 +126,7 @@ const PRED_METHODS = [
   {
     key: "gp",
     label: "方法 1・gp 式大盤預測模型",
-    note: "方法 1・gp 式大盤預測模型（公開訊號加權；其技術子模型已列入回測頁範本，也是模擬交易頁 gp_model 策略帳本的訊號來源）",
+    note: "方法 1・gp 式大盤預測模型（公開訊號加權）",
   },
   {
     key: "tech",
@@ -155,6 +155,41 @@ const PRED_METHODS = [
   },
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];
+
+// Display-only cleanup for 法說會 details in the Today's 近期大事
+// summary list: the stored detail is "地點：{venue}・{agenda}" where
+// the venue carries a full street address in parentheses and the
+// agenda is the same MOPS boilerplate sentence on every row. The
+// summary keeps the venue (minus the parenthetical address) and the
+// hosting broker when the boilerplate names one; the full text
+// stays untouched on the 行事曆 page.
+function slimEventDetail(e: CalEvent): string | null {
+  const d = e.detail;
+  if (!d) return d;
+  if (e.kind !== "conference") return d;
+  const parts = d.split("・");
+  const first = parts[0] ?? "";
+  const hasVenue = first.startsWith("地點：");
+  const venue = hasVenue
+    ? first
+        .replace(/^地點：/, "")
+        .replace(/[（(][^（）()]*[）)]/g, "")
+        .trim()
+    : "";
+  const rest = (hasVenue ? parts.slice(1) : parts).join("・");
+  const host = rest.match(/受邀參加由?(.+?)(?:所)?舉辦/)?.[1]
+    ?.replace(/股份有限公司$/, "")
+    .trim();
+  const out: string[] = [];
+  if (venue) out.push(`地點：${venue}`);
+  if (host) out.push(`${host}主辦`);
+  else if (
+    rest &&
+    !/受邀參加|舉辦之|營運概況|公司簡介|說明本公司|報告本公司/.test(rest)
+  )
+    out.push(rest);
+  return out.length > 0 ? out.join("・") : d;
+}
 
 
 
@@ -466,6 +501,7 @@ function TodayPage({
                   })()
                 : "日期待更新"}
             </b>
+            {live ? "行情資料" : "行情待更新"}
           </span>
           <span className={`live-badge ${live ? "live" : "snap"}`}>
             {live
@@ -531,17 +567,6 @@ function TodayPage({
             <span className="up">紅漲</span>／<span className="down">綠跌</span>
           </span>
         </div>
-        {!publicDemo && <dl className="today-freshness" aria-label="資料更新時間">
-          <div>
-            <dt>全市場快照</dt>
-            <dd>
-              {dataStatus?.market.tradeDate && `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤・`}
-              {fmtFetchedAt(dataStatus?.market.fetchedAt)}
-            </dd>
-          </div>
-          <div><dt>行事曆</dt><dd>{fmtFetchedAt(dataStatus?.calendar.updatedAt)}</dd></div>
-          <div><dt>國際指數</dt><dd>{fmtFetchedAt(dataStatus?.intl.fetchedAt)}</dd></div>
-        </dl>}
       </div>
 
       {/* ======= Market summary ======= */}
@@ -558,15 +583,15 @@ function TodayPage({
       >
         <h2>
           大盤總覽
-          {!publicDemo && <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；取不到的格子恆顯示「—・待更新」，不放佔位數字，格子不會因缺值消失。" />}
+          {!publicDemo && <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。" />}
         </h2>
-        {/* Six tiles only: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 /
-            週線. Open/high/low and the intraday range fold into the
-            index tile's secondary line. Every tile always renders —
-            a tile whose source has no value yet shows "—・待更新"
-            instead of vanishing, so a refresh never collapses the
-            grid or shifts the layout; each tile carries its own
-            data date. */}
+        {/* Tiles: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 / 週線.
+            Open/high/low and the intraday range fold into the index
+            tile's secondary line (open merged with high/low when
+            equal, so the same price is never printed twice). The two
+            FMTQIK tiles （成交值 / 週線） render only when they have
+            a value; while pending they collapse into one 待更新 line
+            under the grid instead of two empty tiles. */}
         <div className="tiles">
           <div className="tile">
             {index.tradeDate && (
@@ -577,13 +602,22 @@ function TodayPage({
               {index.close != null ? fmtPrice(index.close) : "—"}
             </div>
             {!publicDemo && <div className="note">
-              開 {index.open != null ? fmtPrice(index.open) : "—"}・高{" "}
-              {index.high != null ? fmtPrice(index.high) : "—"}・低{" "}
-              {index.low != null ? fmtPrice(index.low) : "—"}
-              {index.high != null && index.low != null
-                ? `・震盪 ${fmtInt(index.high - index.low)} 點`
-                : ""}
-              ・昨收 {index.prevClose != null ? fmtPrice(index.prevClose) : "—"}
+              {(() => {
+                const o = index.open;
+                const h = index.high;
+                const l = index.low;
+                const fp = (v: number | null) => (v != null ? fmtPrice(v) : "—");
+                const parts: string[] =
+                  o != null && h != null && o === h
+                    ? [`開／高 ${fp(o)}`, `低 ${fp(l)}`]
+                    : o != null && l != null && o === l
+                      ? [`開／低 ${fp(o)}`, `高 ${fp(h)}`]
+                      : [`開 ${fp(o)}`, `高 ${fp(h)}`, `低 ${fp(l)}`];
+                if (h != null && l != null)
+                  parts.push(`震盪 ${fmtInt(h - l)} 點`);
+                parts.push(`昨收 ${fp(index.prevClose)}`);
+                return parts.join("・");
+              })()}
             </div>}
           </div>
           <div className="tile">
@@ -614,31 +648,19 @@ function TodayPage({
               </>
             )}
           </div>
-          {!publicDemo && <div className="tile">
+          {!publicDemo && mstats?.tradeValueYi != null && <div className="tile">
             {preview?.asOf && (
               <span className="tdate">{preview.asOf.slice(5).replace("-", "/")}</span>
             )}
             <div className="lab">成交值</div>
-            {mstats?.tradeValueYi != null ? (
-              <>
-                <div className="val num">
-                  {mstats.tradeValueYi.toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
-                  <span style={{ fontSize: 14 }}> 億</span>
-                </div>
-                <div className="note">
-                  資料日期 {preview?.asOf ?? "—"} 收盤・上市市場・新台幣・
-                  證交所市場成交資訊
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="val num">—</div>
-                <div className="note">待更新・上市市場・新台幣</div>
-              </>
-            )}
+            <div className="val num">
+              {mstats.tradeValueYi.toLocaleString("en-US", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+              <span style={{ fontSize: 14 }}> 億</span>
+            </div>
+            <div className="note">上市市場・新台幣・證交所市場成交資訊</div>
           </div>
           }
           <div className="tile">
@@ -654,7 +676,7 @@ function TodayPage({
                     {arrow(otcIdx.changePct)}
                     {fmtPct(otcIdx.changePct)}
                   </span>
-                  ・上櫃市場・資料日期 {otcIdx.tradeDate}
+                  ・上櫃市場
                 </div>
               </>
             ) : (
@@ -692,10 +714,9 @@ function TodayPage({
                   </span>
                 </div>
                 <div className="note">
-                  資料日期 {market.tradeDate} 收盤・平盤{" "}
-                  {market.breadth.listedFlat ?? "—"} 家・證交所收盤統計
+                  平盤 {market.breadth.listedFlat ?? "—"} 家・證交所收盤統計
                   {idx?.tradeDate && market.tradeDate !== idx.tradeDate
-                    ? `・家數為收盤統計快照，彙整較即時指數晚，故日期較早（指數 ${idx.tradeDate.slice(5).replace("-", "/")}、家數 ${market.tradeDate.slice(5).replace("-", "/")}）`
+                    ? "・家數彙整較即時指數晚一日"
                     : ""}
                 </div>
               </>
@@ -706,30 +727,33 @@ function TodayPage({
               </>
             )}
           </div>
-          <div className="tile">
-            {mstats?.weekBaseDate && (
+          {mstats?.weekChangePoints != null && <div className="tile">
+            {mstats.weekBaseDate && (
               <span className="tdate">自 {mstats.weekBaseDate.slice(5).replace("-", "/")}</span>
             )}
             <div className="lab">週線表現</div>
-            {mstats?.weekChangePoints != null ? (
-              <>
-                <div className={`val num ${chgCls(mstats.weekChangePoints)}`}>
-                  {`${mstats.weekChangePoints > 0 ? "+" : mstats.weekChangePoints < 0 ? "−" : ""}${fmtInt(Math.abs(mstats.weekChangePoints))}`}
-                  <span style={{ fontSize: 14 }}> 點</span>
-                </div>
-                <div className="note">
-                  本週自上週最後交易日收盤起算・{fmtPct(mstats.weekChangePct)}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="val num">—</div>
-                <div className="note">待更新・本週自上週最後交易日收盤起算</div>
-              </>
-            )}
-          </div>
+            <div className={`val num ${chgCls(mstats.weekChangePoints)}`}>
+              {`${mstats.weekChangePoints > 0 ? "+" : mstats.weekChangePoints < 0 ? "−" : ""}${fmtInt(Math.abs(mstats.weekChangePoints))}`}
+              <span style={{ fontSize: 14 }}> 點</span>
+            </div>
+            <div className="note">
+              自上週最後交易日收盤起算・{fmtPct(mstats.weekChangePct)}
+            </div>
+          </div>}
           </>}
         </div>
+        {!publicDemo && (mstats?.tradeValueYi == null || mstats?.weekChangePoints == null) && (
+          <p className="sub" style={{ marginTop: 8 }}>
+            待更新：
+            {[
+              mstats?.tradeValueYi == null ? "成交值" : null,
+              mstats?.weekChangePoints == null ? "週線表現" : null,
+            ]
+              .filter(Boolean)
+              .join("、")}
+            （證交所 FMTQIK 收盤資料，取得後自動補上）
+          </p>
+        )}
       </section>
 
       {/* ======= 大盤走勢： broker-style TAIEX chart ======= */}
@@ -810,12 +834,6 @@ function TodayPage({
                 </select>
               </label>
             </div>
-            <div className="note" style={{ marginTop: 4 }}>
-              {PRED_METHODS.find((m) => m.key === predMethod)?.note ?? ""}
-            </div>
-            <div className="note" style={{ marginTop: 2 }}>
-              口訣情境、週期望值及布林帶策略的紀錄見成績頁。
-            </div>
             {selHead ? (
               <>
                 <div className="note" style={{ marginTop: 4 }}>
@@ -889,6 +907,10 @@ function TodayPage({
             ) : (
               <p style={{ fontSize: 14, marginTop: 6 }}>{selEmpty}</p>
             )}
+            <div className="note" style={{ marginTop: 8 }}>
+              {PRED_METHODS.find((m) => m.key === predMethod)?.note ?? ""}
+              ・方法 2・口訣為當日情境對照、方法 6 為週頻，不列入次日預測切換（八種方法見成績頁）。
+            </div>
             <p style={{ marginTop: 8 }}>
               <button
                 type="button"
@@ -906,7 +928,7 @@ function TodayPage({
                   textAlign: "left",
                 }}
               >
-                看完整成績：訊號明細、回測、實際鎖定紀錄與七種方法 → 成績頁
+                看完整成績：訊號明細、回測、實際鎖定紀錄與八種方法 → 成績頁
               </button>
             </p>
           </section>
@@ -918,7 +940,7 @@ function TodayPage({
         <section className="card today-calendar" aria-label="近期大事">
           <h3>近期大事</h3>
           <p className="sub">
-            除權息、法說會與市場事件
+            行事曆即時資料・除權息、法說會、國際事件與公司事件（完整清單見行事曆頁）
           </p>
           {shownEvents.length === 0 ? (
             <p style={{ fontSize: 14 }}>
@@ -928,12 +950,12 @@ function TodayPage({
             <ul className="plain">
               {shownEvents.map((e) => (
                 <li key={e.id}>
-                  <span className="ev-date">
+                  <span className="ev-date ev-chip">
                     {e.date.slice(5).replace("-", "/")}
                   </span>
                   <div>
                     <span className="today-event-title">{e.title}</span>
-                    {e.detail && <span className="div-note">{e.detail}</span>}
+                    {e.detail && <span className="div-note">{slimEventDetail(e)}</span>}
                   </div>
                 </li>
               ))}
@@ -941,7 +963,7 @@ function TodayPage({
           )}
           <p style={{ marginTop: 6 }}>
             <PageLink
-              label="查看完整行事曆 →"
+              label="配息日、除權息與完整行事曆 → 行事曆頁（金額與日期以行事曆即時資料為準）"
               onClick={onGoCalendar}
             />
           </p>
@@ -960,7 +982,12 @@ function TodayPage({
             </p>
             {sectorDate ? (
               <>
-                <h4 className="sim-h" style={{ marginTop: 2 }}>當日最強</h4>
+                <h4 className="sim-h" style={{ marginTop: 2 }}>
+                  {sectorTop.length > 0 &&
+                  sectorTop.every((s) => (s.changePct ?? 0) <= 0)
+                    ? "當日跌幅最小"
+                    : "當日最強"}
+                </h4>
                 {sectorTop.map((s) => (
                   <div
                     key={s.name}
@@ -979,7 +1006,12 @@ function TodayPage({
                     </span>
                   </div>
                 ))}
-                <h4 className="sim-h">當日最弱</h4>
+                <h4 className="sim-h">
+                  {sectorBottom.length > 0 &&
+                  sectorBottom.every((s) => (s.changePct ?? 0) >= 0)
+                    ? "當日漲幅最小"
+                    : "當日最弱"}
+                </h4>
                 {sectorBottom.map((s) => (
                   <div
                     key={s.name}
@@ -1025,7 +1057,7 @@ function TodayPage({
                 <ul className="plain news">
                   {shownNews.map((n, i) => (
                     <li key={`${n.code}-${n.date}-${i}`}>
-                      <span className="ev-date">
+                      <span className="ev-date ev-chip">
                         {/^\d{4}-\d{2}-\d{2}$/.test(n.date)
                           ? n.date.slice(5).replace("-", "/")
                           : n.date}
@@ -1073,11 +1105,39 @@ function TodayPage({
         </div>
 
         <section className="card today-boards" aria-label="全市場排行與行情">
-          <div>
-            <h3>全市場排行・行情</h3>
-            <p className="sub">上市與上櫃行情、漲跌與成交排行、籌碼和模型榜單</p>
-          </div>
-          <PageLink label="前往排行頁 →" onClick={onGoBoards} />
+          <h3>全市場排行・行情</h3>
+          {market != null && market.listed.up.length > 0 ? (
+            <>
+              <p className="sub">
+                {market.tradeDate} 收盤・上市漲幅前 3（共{" "}
+                {market.listed.count} 檔）
+              </p>
+              {market.listed.up.slice(0, 3).map((m) => (
+                <div
+                  key={m.code}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "baseline",
+                    padding: "3px 0",
+                    fontSize: 14,
+                  }}
+                >
+                  <span className="stk-name">
+                    {m.name}（{m.code}）
+                  </span>
+                  <span className={`num ${chgCls(m.changePct)}`}>
+                    {fmtPct(m.changePct)}
+                  </span>
+                </div>
+              ))}
+              <p style={{ marginTop: 6 }}>
+                <PageLink label="全部排行與全表行情 → 排行頁" onClick={onGoBoards} />
+              </p>
+            </>
+          ) : (
+            <PageLink label="前往排行頁 →" onClick={onGoBoards} />
+          )}
         </section>
       </div>
 

@@ -804,11 +804,22 @@ export function IntlIndicesCard({
     (s) => s.name.includes("美股隔夜") || s.name.includes("日韓早盤"),
   );
   const loading = snapshot == null && live.isLoading;
+  // Correlation with TAIEX is stated once, in the InfoTip, instead of
+  // repeating an r / same-direction line under every index row.
+  const corrSummary = indices
+    .filter((i) => i.corr != null)
+    .map(
+      (i) =>
+        `${i.name} r=${i.corr?.toFixed(2)}・同向 ${i.sameDirRate ?? "—"}%`,
+    )
+    .join("；");
   return (
     <section className="card" aria-label="國際指數">
       <h3>
         國際指數
-        <InfoTip text="美股大盤與日韓大盤指數（Yahoo Finance 日線）；與台股的連動以近 120 個配對交易日計算（美股配對次一台股交易日、日韓配對同日台股）。費城半導體僅供參考，不計入預測模型的美股平均。卡內美股與日韓各標示單一資料日期與狀態（上一交易日收盤／盤中暫值／當日收盤，依各交易所當地時間判斷）；頁面開啟時每 15 分鐘自動更新，也可用上方「更新行情」立即刷新。" />
+        <InfoTip
+          text={`美股大盤與日韓大盤指數（Yahoo Finance 日線）。與台股的連動以近 120 個配對交易日計算（美股配對次一台股交易日、日韓配對同日台股）${corrSummary ? `：${corrSummary}` : ""}。費城半導體僅供參考，不計入預測模型的美股平均。卡內美股與日韓各標示單一資料日期與狀態（上一交易日收盤／盤中暫值／當日收盤，依各交易所當地時間判斷）；頁面開啟時每 15 分鐘自動更新，也可用上方「更新行情」立即刷新。`}
+        />
       </h3>
       {loading ? (
         <p style={{ fontSize: 14 }}>國際指數載入中…</p>
@@ -839,19 +850,11 @@ export function IntlIndicesCard({
                       <td>
                         <span className="stk-name">{i.name}</span>
                         {i.displayOnly ? (
-                          <span className="div-note">
-                            僅供參考・不計入預測的美股平均
-                          </span>
+                          <span className="div-note">僅供參考</span>
                         ) : null}
                         {mixedStatus && i.status ? (
                           <span className="div-note">
                             {i.date}・{INTL_STATUS_LABEL[i.status]}
-                          </span>
-                        ) : null}
-                        {i.corr != null ? (
-                          <span className="div-note">
-                            與台股連動 r={i.corr.toFixed(2)}、同向{" "}
-                            {i.sameDirRate ?? "—"}%（{i.corrSamples} 日）
                           </span>
                         ) : null}
                       </td>
