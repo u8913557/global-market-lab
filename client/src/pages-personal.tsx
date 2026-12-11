@@ -680,6 +680,314 @@ function HoldingsValueChart({
   );
 }
 
+// ---------------------------------------------------------------------------
+// 損益貢獻分解 (added 2026-12-11) — per-stock decomposition of the
+// CURRENT unrealised P/L: every held stock's unrealised P/L amount
+// and its share of the total, sorted winners first, drawn as
+// diverging horizontal bars. The two accounts are combined here (a
+// code held in both is summed; each leg keeps its own account's
+// average cost) — this card is the one place the two accounts' P/L
+// is added together, and it says so. Rows without a live price have
+// no current P/L: they stay out and are counted, never estimated.
+// The 附帶 concentration summary (top-3 share) and the P/L trend's
+// maximum drawdown from its peak come from the same numbers: the
+// drawdown replays the combined daily P/L series on the exact basis
+// of the 總市值走勢 card above — a day counts only when both
+// accounts have a complete set of recorded prices that day AND the
+// day's cost can be rebuilt (a fully-sold position, or a broken
+// average-cost chain after unwinding the manual trades, leaves the
+// day out); nothing is filled in. Cost here is shares × average
+// cost with no fees, the same basis as the trend card (the overview
+// blocks' per-stock P/L additionally carries buy fees). Facts only
+// — no buy/sell advice.
+// ---------------------------------------------------------------------------
+
+type PnlContribRow = {
+  code: string;
+  name: string;
+  pnl: number;
+  cost: number;
+  mv: number;
+  shares: number;
+};
+
+function PnlContributionCard({
+  rows,
+  missingCount,
+  trades,
+  positions,
+  onGoFocus,
+}: {
+  rows: PnlContribRow[];
+  missingCount: number;
+  trades: RealTrade[];
+  positions: SyncedPosition[];
+  onGoFocus: (code: string) => void;
+}) {
+  // Same query key + symbols as HoldingsValueChart, so React
+  // Query shares one fetch with the trend card above.
+  const symbols = useMemo(() => {
+    const set = new Set<string>([
+      ...positions.map((p) => p.code),
+      ...trades.map((t) => t.symbol),
+    ]);
+    return [...set];
+  }, [positions, trades]);
+  const histQ = useQuery({
+    queryKey: ["holdings-value-history", symbols.join(",")],
+    queryFn: () => api.getHoldingsValueHistory({ symbols }),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15 * 60 * 1000,
+    enabled: symbols.length > 0,
+  });
+  const drawdown = useMemo(() => {
+    // Same position reconstruction as HoldingsValueChart's
+    // positionsOn: start from the current synced position and
+    // unwind the manual trades recorded AFTER that date, newest
+    // first. A day's cost is unknowable when the position is flat
+    // while a sell must be reversed, or the symbol has no current
+    // synced position — such a day stays out of the P/L series.
+    const positionsOn = (
+      account: string,
+      date: string,
+    ): Map<string, { shares: number; cost: number | null }> => {
+      const map = new Map<string, { shares: number; cost: number | null }>();
+      const syms = new Set<string>([
+        ...positions
+          .filter((p) => p.account === account)
+          .map((p) => p.code),
+        ...trades
+          .filter((t) => t.account === account)
+          .map((t) => t.symbol),
+      ]);
+      for (const sym of syms) {
+        const base = positions.find(
+          (p) => p.account === account && p.code === sym,
+        );
+        let shares = base?.shares ?? 0;
+        let cost = shares * (base?.averageCost ?? 0);
+        let costKnown = base != null;
+        const later = trades
+          .filter(
+            (t) =>
+              t.account === account && t.symbol === sym && t.date > date,
+          )
+          .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+        for (const t of later) {
+          if (t.side === "buy") {
+            shares -= t.shares;
+            if (costKnown) cost -= t.shares * t.price;
+          } else {
+            if (shares > 0 && costKnown) {
+              cost += t.shares * (cost / shares);
+            } else if (shares === 0) {
+              costKnown = false;
+            }
+            shares += t.shares;
+          }
+        }
+        if (shares > 0)
+          map.set(sym, { shares, cost: costKnown ? cost : null });
+      }
+      return map;
+    };
+    const dayPnl = (
+      pos: Map<string, { shares: number; cost: number | null }>,
+      closes: Record<string, number>,
+    ): number | null => {
+      if (pos.size === 0) return null;
+      let total = 0;
+      let cost = 0;
+      for (const [sym, p] of pos) {
+        const px = closes[sym];
+        if (px == null || p.cost == null) return null;
+        total += p.shares * px;
+        cost += p.cost;
+      }
+      return total - cost;
+    };
+    const pts: Array<{ date: string; pnl: number }> = [];
+    for (const d of histQ.data?.days ?? []) {
+      const a1 = dayPnl(positionsOn("帳號一", d.date), d.closes);
+      const a2 = dayPnl(positionsOn("帳號二", d.date), d.closes);
+      if (a1 == null || a2 == null) continue;
+      pts.push({ date: d.date, pnl: a1 + a2 });
+    }
+    if (pts.length < 2) return null;
+    let peak = pts[0]?.pnl ?? 0;
+    let peakDate = pts[0]?.date ?? "";
+    let worst: {
+      amount: number;
+      peakDate: string;
+      peak: number;
+      troughDate: string;
+      trough: number;
+    } | null = null;
+    for (const p of pts) {
+      if (p.pnl > peak) {
+        peak = p.pnl;
+        peakDate = p.date;
+      }
+      const dd = p.pnl - peak;
+      if (worst == null || dd < worst.amount) {
+        worst = {
+          amount: dd,
+          peakDate,
+          peak,
+          troughDate: p.date,
+          trough: p.pnl,
+        };
+      }
+    }
+    return { points: pts.length, worst };
+  }, [histQ.data, positions, trades]);
+
+  const sorted = rows.slice().sort((a, b) => b.pnl - a.pnl);
+  const total = sorted.reduce((s, r) => s + r.pnl, 0);
+  const gains = sorted.filter((r) => r.pnl > 0);
+  const losses = sorted.filter((r) => r.pnl < 0);
+  const gainSum = gains.reduce((s, r) => s + r.pnl, 0);
+  const lossSum = losses.reduce((s, r) => s + r.pnl, 0);
+  const top3 = sorted.slice(0, 3);
+  const top3Sum = top3.reduce((s, r) => s + r.pnl, 0);
+  const top3Share = total !== 0 ? (top3Sum / total) * 100 : null;
+  const maxAbs = sorted.reduce((m, r) => Math.max(m, Math.abs(r.pnl)), 0);
+  const shareOf = (r: PnlContribRow) =>
+    total !== 0 ? (r.pnl / total) * 100 : null;
+
+  return (
+    <section className="card" aria-label="損益貢獻分解">
+      <h2>
+        損益貢獻分解{" "}
+        <InfoTip text="以目前（當日）未實現損益為基準：逐檔未實現損益＝目前市值 − 成本（股數 × 平均成本，手動買賣紀錄已調整，不含手續費，與上方走勢卡的損益序列同一口徑；總覽逐檔損益另含買進手續費）。帳號一與帳號二兩帳戶在此合併計算——同代號在兩帳戶都有持股時，兩邊損益相加（各用各帳戶自己的平均成本），這是本頁唯一把兩帳戶損益加總的地方，總覽區塊仍分開列示。佔總損益比重＝該檔損益 ÷ 全部持股未實現損益合計；總損益為正時，賺錢檔比重為正、賠錢檔為負，單檔比重可能超過 100%（其餘檔在虧損）。橫條以金額絕對值最大的那一檔為滿格比例，中線為零。集中度的「前 3 檔」是損益最大的 3 檔。最大回檔取自上方走勢的合併未實現損益序列：每個紀錄日的損益減去到當日為止的歷史高點，最深的一段即最大回檔；某日任一帳戶缺價、或當日成本無法重建（已全數賣出、均價鏈斷裂）就不列入、不補值。缺即時價的持股沒有目前損益，不列入本表也不計入合計，檔數另行標示。只呈現事實，不提供買賣建議。" />
+      </h2>
+      <p className="sub">
+        兩帳戶合併・依未實現損益由大到小排序（賺的在前、賠的在後）・點股票前往專注頁
+      </p>
+      {sorted.length === 0 ? (
+        <p className="sub" style={{ margin: 0 }}>
+          目前沒有可計算損益的持股（尚無即時價），有報價後會逐檔列出。
+        </p>
+      ) : (
+        <>
+          <div className="pf-summary">
+            <div className="pf-box">
+              <div className="lab">總未實現損益（元・兩帳戶合併）</div>
+              <div className={`val num ${chgCls(total)}`}>
+                {fmtSigned(total)}
+              </div>
+              <div className="note">
+                {sorted.length} 檔有報價持股逐檔加總
+                {missingCount > 0 ? `・缺價 ${missingCount} 檔未計入` : ""}
+              </div>
+            </div>
+            <div className="pf-box">
+              <div className="lab">賺錢檔合計（元）</div>
+              <div className={`val num ${chgCls(gainSum)}`}>
+                {gains.length > 0 ? fmtSigned(gainSum) : "—"}
+              </div>
+              <div className="note">{gains.length} 檔未實現獲利</div>
+            </div>
+            <div className="pf-box">
+              <div className="lab">賠錢檔合計（元）</div>
+              <div className={`val num ${chgCls(lossSum)}`}>
+                {losses.length > 0 ? fmtSigned(lossSum) : "—"}
+              </div>
+              <div className="note">{losses.length} 檔未實現虧損</div>
+            </div>
+            <div className="pf-box">
+              <div className="lab">前 3 檔貢獻佔比</div>
+              <div className="val num">
+                {top3Share != null ? fmtPct(top3Share) : "—"}
+              </div>
+              <div className="note">
+                {top3.map((r) => r.name).join("、")}合計{" "}
+                {fmtSigned(top3Sum)} 元
+              </div>
+            </div>
+          </div>
+          <div className="note-box">
+            {drawdown == null ? (
+              <>
+                損益趨勢自高點最大回檔：紀錄日不足 2
+                天（需兩帳戶同日都有完整報價、且當日成本能重建才列入），尚無法計算。
+              </>
+            ) : drawdown.worst == null || drawdown.worst.amount >= 0 ? (
+              <>
+                損益趨勢自高點最大回檔：共 {drawdown.points}{" "}
+                個紀錄日，期間損益未曾自高點回落（最大回檔 0 元）。
+              </>
+            ) : (
+              <>
+                損益趨勢自高點最大回檔：{drawdown.worst.peakDate} 高點{" "}
+                {fmtSigned(drawdown.worst.peak)} 元 →{" "}
+                {drawdown.worst.troughDate}{" "}
+                {fmtSigned(drawdown.worst.trough)} 元，回檔{" "}
+                <b>{fmtSigned(drawdown.worst.amount)} 元</b>
+                {drawdown.worst.peak > 0
+                  ? `（${fmtPct((drawdown.worst.amount / drawdown.worst.peak) * 100)}）`
+                  : ""}
+                ・共 {drawdown.points} 個紀錄日
+              </>
+            )}
+          </div>
+          <div className="pnlc-head" aria-hidden="true">
+            <span>股票</span>
+            <span>損益分布（左：虧損・右：獲利）</span>
+            <span className="r">未實現損益（元）</span>
+            <span className="r">佔總損益</span>
+          </div>
+          <div className="pnlc-list">
+            {sorted.map((r) => {
+              const share = shareOf(r);
+              const w =
+                maxAbs > 0 ? (Math.abs(r.pnl) / maxAbs) * 50 : 0;
+              return (
+                <div className="pnlc-row" key={r.code}>
+                  <button
+                    type="button"
+                    className="pnlc-name"
+                    aria-label={`${r.code} ${r.name}・未實現損益 ${fmtSigned(r.pnl)} 元・在專注頁開啟`}
+                    onClick={() => onGoFocus(r.code)}
+                  >
+                    <span className="pnlc-code num">{r.code}</span>
+                    {r.name}
+                  </button>
+                  <div
+                    className="pnlc-track"
+                    role="img"
+                    aria-label={`${r.name} 未實現損益 ${fmtSigned(r.pnl)} 元`}
+                  >
+                    {r.pnl !== 0 ? (
+                      <span
+                        className={`pnlc-bar ${r.pnl > 0 ? "gain" : "loss"}`}
+                        style={{ width: `${w}%` }}
+                      />
+                    ) : null}
+                  </div>
+                  <span className={`pnlc-amt num ${chgCls(r.pnl)}`}>
+                    {fmtSigned(r.pnl)}
+                  </span>
+                  <span className="pnlc-share">
+                    {share != null ? fmtPct(share) : "—"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          {missingCount > 0 ? (
+            <p className="sub" style={{ marginTop: 8 }}>
+              缺即時價 {missingCount}{" "}
+              檔沒有目前損益，未列入本表與合計，待行情更新後自動補上。
+            </p>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+}
+
 type UsStock = ApiResponse<typeof api, "getUsWatchlist">["stocks"][number];
 
 type SignalStock = ApiResponse<typeof api, "getSignalLights">["stocks"][number];
@@ -1392,6 +1700,54 @@ export function HoldingsPage({
       : null;
   const account2TotalShares = account2Holdings.reduce((s, h) => s + h.shares, 0);
 
+  // 損益貢獻分解 (added 2026-12-11): per-stock unrealised P/L
+  // across BOTH accounts combined for the decomposition card
+  // below — a code held in both accounts is summed (each leg
+  // keeps its own account's average cost, as computed above).
+  // The card's basis is shares × average cost with no fees (the
+  // same basis as the 總市值走勢 card's P/L series), so each
+  // leg's P/L here is market value − shares × average cost —
+  // the overview rows' own P/L additionally carries buy fees.
+  // Rows without a live price have no current P/L: counted in
+  // contribMissing and left out, never estimated. Zero-share
+  // rows are no longer positions and are skipped entirely.
+  const contribMap = new Map<string, PnlContribRow>();
+  let contribMissing = 0;
+  const addContrib = (h: {
+    code: string;
+    name: string;
+    shares: number;
+    avgCost: number;
+    mv: number | null;
+  }) => {
+    if (h.shares <= 0) return;
+    if (h.mv == null) {
+      contribMissing += 1;
+      return;
+    }
+    const cost = h.shares * h.avgCost;
+    const pnl = h.mv - cost;
+    const cur = contribMap.get(h.code);
+    if (cur) {
+      cur.pnl += pnl;
+      cur.cost += cost;
+      cur.mv += h.mv;
+      cur.shares += h.shares;
+    } else {
+      contribMap.set(h.code, {
+        code: h.code,
+        name: h.name,
+        pnl,
+        cost,
+        mv: h.mv,
+        shares: h.shares,
+      });
+    }
+  };
+  for (const h of holdings) addContrib(h);
+  for (const h of account2Holdings) addContrib(h);
+  const contribRows = [...contribMap.values()];
+
   // 方法 6・個股週期望值：兩帳戶持股各用自己的收盤價歷史算下週
   // 方向（3個月／6個月窗口，±0.3% 持平帶；即時試算）。同一檔在
   // 兩帳戶方向相同（只看股價歷史），但兩表各顯示各的。
@@ -1742,6 +2098,18 @@ export function HoldingsPage({
           per-account views. Days without a complete set of
           recorded quotes are omitted, never filled in. */}
       <HoldingsValueChart trades={realTrades} positions={syncedHoldings} />
+
+      {/* 損益貢獻分解 — per-stock decomposition of the current
+          unrealised P/L (both accounts combined), with the
+          top-3 concentration share and the P/L trend's maximum
+          drawdown from its peak. */}
+      <PnlContributionCard
+        rows={contribRows}
+        missingCount={contribMissing}
+        trades={realTrades}
+        positions={syncedHoldings}
+        onGoFocus={onGoFocus}
+      />
 
       {/* Manual entry — the user's own quick forms (dividend
           quick-add + real buy/sell trades) and the trade list. */}
