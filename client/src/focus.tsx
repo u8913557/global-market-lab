@@ -15,7 +15,11 @@ fmtSigned,
 useStockQuotes,
 } from "./shared";
 import { FIELDS } from "./fields.generated";
-import { TechChart, type TechBar } from "./tech-chart";
+import {
+  TechChart,
+  type ChartAnnotation,
+  type TechBar,
+} from "./tech-chart";
 
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
@@ -39,6 +43,58 @@ export function FocusPage({
     queryFn: () => api.getFocusDetail({ symbol }),
   });
   const d = detail.data;
+
+  // Chart annotations: this stock's hits from the two daily scans
+  // (same query keys as the 觀察名單 sections, so the cache is
+  // shared). Facts only — the scans' own kinds, dates and notes,
+  // drawn onto the candles by TechChart; nothing is recomputed or
+  // re-judged here. The nearest support / resistance levels come
+  // from getFocusDetail.supportResistance (scanSrVol over this
+  // stock's own bars) and are drawn as dashed level lines.
+  const patternScanQ = useQuery({
+    queryKey: ["patternScan"],
+    queryFn: () => api.getPatternScan({}),
+    staleTime: 5 * 60 * 1000,
+  });
+  const srVolScanQ = useQuery({
+    queryKey: ["srVolScan"],
+    queryFn: () => api.getSrVolScan({}),
+    staleTime: 5 * 60 * 1000,
+  });
+  const chartAnnotations = useMemo<ChartAnnotation[]>(() => {
+    const out: ChartAnnotation[] = [];
+    for (const s of patternScanQ.data?.signals ?? []) {
+      if (s.symbol !== symbol) continue;
+      out.push({
+        kind: s.kind,
+        group: s.category === "divergence" ? "divergence" : "pattern",
+        date: s.date,
+        note: s.note,
+        anchorDate: s.anchorDate,
+      });
+    }
+    for (const s of srVolScanQ.data?.signals ?? []) {
+      if (s.symbol !== symbol) continue;
+      out.push({
+        kind: s.kind,
+        group: "alert",
+        date: s.date,
+        note: s.note,
+        anchorDate: null,
+      });
+    }
+    return out;
+  }, [patternScanQ.data, srVolScanQ.data, symbol]);
+  const chartLevels = useMemo(
+    () =>
+      d?.supportResistance
+        ? {
+            support: d.supportResistance.support?.price ?? null,
+            resistance: d.supportResistance.resistance?.price ?? null,
+          }
+        : null,
+    [d],
+  );
 
   const stockQuotes = useStockQuotes();
   const pricedQuotes = stockQuotes?.quotes ?? ledger?.quotes;
@@ -330,6 +386,63 @@ export function FocusPage({
               </div>
             </div>
 
+            <h3 className="sim-h">支撐與壓力（近 120 日波段群聚）</h3>
+            {d.supportResistance ? (
+              <>
+                <div className="pf-summary">
+                  <div className="pf-box">
+                    <div className="lab">最近支撐</div>
+                    <div className="val num" style={{ fontSize: 17 }}>
+                      {d.supportResistance.support
+                        ? fmtPrice(d.supportResistance.support.price)
+                        : "—"}
+                    </div>
+                    <div className="note">
+                      {d.supportResistance.support
+                        ? `距離 ${fmtPct(d.supportResistance.support.distancePct)}・${d.supportResistance.support.touches} 個波段點群聚・最近 ${d.supportResistance.support.lastDate.slice(5).replace("-", "/")}`
+                        : "現價之下近 120 日無波段群聚價位"}
+                    </div>
+                  </div>
+                  <div className="pf-box">
+                    <div className="lab">最近壓力</div>
+                    <div className="val num" style={{ fontSize: 17 }}>
+                      {d.supportResistance.resistance
+                        ? fmtPrice(d.supportResistance.resistance.price)
+                        : "—"}
+                    </div>
+                    <div className="note">
+                      {d.supportResistance.resistance
+                        ? `距離 ${fmtPct(d.supportResistance.resistance.distancePct)}・${d.supportResistance.resistance.touches} 個波段點群聚・最近 ${d.supportResistance.resistance.lastDate.slice(5).replace("-", "/")}`
+                        : "現價之上近 120 日無波段群聚價位"}
+                    </div>
+                  </div>
+                  <div className="pf-box">
+                    <div className="lab">計算基準</div>
+                    <div className="val num" style={{ fontSize: 17 }}>
+                      {fmtPrice(d.supportResistance.reference)}
+                    </div>
+                    <div className="note">
+                      {d.supportResistance.referenceLabel}・價位以{" "}
+                      {d.supportResistance.basisDate} 以前近 120
+                      日波段高低點群聚計算（距離以此基準計）
+                    </div>
+                  </div>
+                </div>
+                <p className="kv" style={{ marginTop: 6 }}>
+                  群聚算法：5 日波段高低點中，價格相距 1.5%
+                  內歸同一群聚、價位取中位數；至少 2
+                  個波段點的群聚優先，一側沒有群聚價位時以最近的單一波段群聚代替（觸及次數照實標示）。
+                  {d.supportResistance.ohlc
+                    ? ""
+                    : "這檔的日線來源只有收盤價，波段點以收盤價計算，不補造開高低。"}
+                </p>
+              </>
+            ) : (
+              <p className="kv" style={{ margin: "2px 0 8px" }}>
+                歷史日線不足或來源暫時無法取得，尚無支撐壓力價位。
+              </p>
+            )}
+
             {real && (
               <>
                 <h3 className="sim-h">我的持股（真實部位）</h3>
@@ -433,7 +546,8 @@ export function FocusPage({
             <h3>{d.ohlc ? "K 線圖" : "收盤走勢"}</h3>
             <p className="sub">
               {d.historyNote}・今日盤中以即時行情接續・均線 MA5／10／20／60、成交量與
-              KD／MACD／RSI 副圖可切換（KD 以收盤區間近似，與下方技術指標同一套計算）
+              KD／MACD／RSI 副圖可切換（KD 以收盤區間近似，與下方技術指標同一套計算）；
+              圖上標記為每日掃描結果與支撐／壓力水平線，各類可開關
             </p>
             {techBars.length > 0 ? (
               <TechChart
@@ -441,6 +555,8 @@ export function FocusPage({
                 ohlc={d.ohlc}
                 volumeLabel="成交量（張）"
                 defaultRange="3M"
+                annotations={chartAnnotations}
+                levels={chartLevels}
               />
             ) : (
               <p style={{ fontSize: 14 }}>走勢資料尚未取得。</p>

@@ -5184,6 +5184,11 @@ const patternSignalOut = z.object({
   // Occurrence session date, YYYY-MM-DD.
   date: z.string(),
   note: z.string(),
+  // First swing-point date for the two-point kinds (divergences
+  // and double bottoms carry detail.date1 from the engine); the
+  // focus chart uses it to anchor the marker / connector at the
+  // earlier swing point. Null for single-bar kinds.
+  anchorDate: z.string().nullable(),
 });
 
 const patternScopeOut = z.object({
@@ -5304,6 +5309,8 @@ async function buildPatternScan(ctx: Ctx): Promise<PatternScanOut> {
         kind: hit.kind,
         date: hit.date,
         note: hit.note,
+        anchorDate:
+          typeof hit.detail.date1 === "string" ? hit.detail.date1 : null,
       });
       try {
         await storePatternSignalIfMissing(
@@ -11556,6 +11563,24 @@ const focusDetailResponse = z.object({
   ),
   events: z.array(calendarEventOut),
   targetPrice: z.number().nullable(),
+  // 支撐壓力 (added 2026-12-11): nearest clustered swing levels
+  // from scanSrVol (engine.ts) over this stock's own bars — the
+  // last 120 sessions' swing highs/lows clustered by price
+  // (1.5% tolerance, >= 2 pivots = clustered level, nearest
+  // single-touch cluster as fallback). Distances are signed %
+  // vs the reference price: the live MIS quote when one exists,
+  // otherwise the latest completed close (reference field says
+  // which). Null when the history is too short to cluster.
+  supportResistance: z
+    .object({
+      basisDate: z.string(),
+      reference: z.number(),
+      referenceLabel: z.string(),
+      ohlc: z.boolean(),
+      support: srLevelOut.nullable(),
+      resistance: srLevelOut.nullable(),
+    })
+    .nullable(),
 });
 
 type FocusDetail = z.infer<typeof focusDetailResponse>;
@@ -11838,6 +11863,7 @@ async function loadFocusDetail(
     news: [],
     events: [],
     targetPrice,
+    supportResistance: null,
   };
 
   // --- Bars ------------------------------------------------------------
@@ -11991,6 +12017,55 @@ async function loadFocusDetail(
       };
       break;
     }
+  }
+
+  // --- Support / resistance (scanSrVol over this stock's bars) --------
+  // Levels rest on COMPLETED bars only: when the live MIS bar for
+  // today was appended above it is excluded from the clustering
+  // (its date is the quote's trade date and it is the last bar);
+  // the live quote itself is the distance reference when present.
+  try {
+    const lastBarDate = bars[bars.length - 1]?.date ?? null;
+    const liveAppended =
+      quote != null &&
+      quote.latest != null &&
+      quote.tradeDate !== "" &&
+      lastBarDate === quote.tradeDate &&
+      bars.length > 1 &&
+      // The appended bar is the only bar carrying the quote date
+      // beyond the completed history: completed bars end earlier.
+      (bars[bars.length - 2]?.date ?? "") < quote.tradeDate &&
+      quote.tradeTime < "13:30";
+    const completedBars = liveAppended ? bars.slice(0, -1) : bars;
+    if (completedBars.length >= SR_VOL_THRESHOLDS.minBars) {
+      const sr = scanSrVol(
+        barsFromRows(
+          completedBars.map((b) => ({
+            date: b.date,
+            open: b.open ?? b.close,
+            high: b.high ?? b.close,
+            low: b.low ?? b.close,
+            close: b.close,
+            volume: b.volumeShares ?? null,
+          })),
+        ),
+        quote?.latest ?? undefined,
+      );
+      if (sr.basisDate != null && sr.close != null) {
+        const useLive =
+          quote?.latest != null && Number.isFinite(quote.latest) && quote.latest > 0;
+        base.supportResistance = {
+          basisDate: sr.basisDate,
+          reference: useLive ? (quote?.latest as number) : sr.close,
+          referenceLabel: useLive ? "即時價" : "最新收盤",
+          ohlc: sr.hasOhlc,
+          support: sr.support,
+          resistance: sr.resistance,
+        };
+      }
+    }
+  } catch {
+    base.supportResistance = null;
   }
 
   // --- Institutional + margin ------------------------------------------
@@ -20144,7 +20219,7 @@ export const Actions = {
 
   getPatternScan: defineAction({
     description:
-      "Returns the 型態與背離掃描 for the 32 Taiwan watchlist stocks: scanPatterns (engine.ts) over Yahoo Finance 1-year daily bars (.TW / .TWO, the same source and completed-session guard as the Taiwan signal lights — today's bar counts only after the 13:30 close; a stale or missing feed yields no signals for that stock, never marks on old data). Three fact families: (1) K線型態 — bullish/bearish engulfing, doji, hammer / hanging man (same shape, named by the prior 10 sessions' drift), double bottom, head & shoulders top/bottom (counted only once price closes through the neckline), and unfilled gaps, occurring in the last 10 sessions (structural completions in the last 20); (2) divergences — price vs RSI(14) and price vs MACD DIF(12,26,9), bottom divergence = lower price swing low with a higher indicator swing low, top mirrored, the two swing points 10–20 sessions apart with the second recent; (3) 量價異常 — volume >= 2x the prior 20-session mean （爆量）, close up on below-mean volume （價漲量縮）, close down on above-mean volume （價跌量增）, in the last 5 sessions. Per kind only the most recent occurrence per stock is returned, each with its occurrence date and a one-line factual note carrying the qualifying numbers — facts only, no buy/sell advice. Stocks whose feed is effectively close-only (no real intraday range — the OTC bond ETFs) are scanned only for what closes can prove (close-pivot double bottom / head & shoulders, divergences, volume) and are flagged in scopes with ohlc=false; nothing is reconstructed for them. Results are cached 10 minutes; hits are also stored in pattern_signals for the basis date when missing.",
+      "Returns the 型態與背離掃描 for the 32 Taiwan watchlist stocks: scanPatterns (engine.ts) over Yahoo Finance 1-year daily bars (.TW / .TWO, the same source and completed-session guard as the Taiwan signal lights — today's bar counts only after the 13:30 close; a stale or missing feed yields no signals for that stock, never marks on old data). Three fact families: (1) K線型態 — bullish/bearish engulfing, doji, hammer / hanging man (same shape, named by the prior 10 sessions' drift), double bottom, head & shoulders top/bottom (counted only once price closes through the neckline), and unfilled gaps, occurring in the last 10 sessions (structural completions in the last 20); (2) divergences — price vs RSI(14) and price vs MACD DIF(12,26,9), bottom divergence = lower price swing low with a higher indicator swing low, top mirrored, the two swing points 10–20 sessions apart with the second recent; (3) 量價異常 — volume >= 2x the prior 20-session mean （爆量）, close up on below-mean volume （價漲量縮）, close down on above-mean volume （價跌量增）, in the last 5 sessions. Per kind only the most recent occurrence per stock is returned, each with its occurrence date and a one-line factual note carrying the qualifying numbers — facts only, no buy/sell advice. Two-point kinds (divergences, double bottoms) also carry anchorDate, the first swing point's date, so the focus page's K線圖 can mark both swing points. Stocks whose feed is effectively close-only (no real intraday range — the OTC bond ETFs) are scanned only for what closes can prove (close-pivot double bottom / head & shoulders, divergences, volume) and are flagged in scopes with ohlc=false; nothing is reconstructed for them. Results are cached 10 minutes; hits are also stored in pattern_signals for the basis date when missing.",
     request: z.object({}),
     response: patternScanResponse,
     async handler(ctx): Promise<PatternScanOut> {
@@ -22754,7 +22829,7 @@ export const Actions = {
 
   getFocusDetail: defineAction({
     description:
-      "Returns the 專注 (focus mode) deep view for one of the 32 watchlist stocks, all live: the latest MIS quote; daily bars (listed: TWSE STOCK_DAY OHLC + volume for ~14 months; the three OTC bond ETFs: closes from TPEx daily quotes, since TPEx has no working per-stock OHLC endpoint — flagged via ohlc=false), each bar carrying MA5/10/20/60 and the per-bar KD / RSI / MACD series for the chart's sub-panels; the latest KD / RSI / MACD / MA5 / MA20 / MA60 / Bollinger values with the same five indicator votes the method-3 model uses; institutional (foreign + trust) net buy/sell in lots for the last 8 sessions with buy/sell streaks (TWSE T86 / TPEx 3insti); the latest margin balance and its day change; the per-stock model's next-day up-probability (same disclosed model as the 排行 boards); the stock's recent MOPS major announcements; its calendar events (e.g. ex-dividend dates); and the user's saved target price for it. Read-only with respect to the simulation ledger, prediction locks, daily records and mantra stats.",
+      "Returns the 專注 (focus mode) deep view for one of the 32 watchlist stocks, all live: the latest MIS quote; daily bars (listed: TWSE STOCK_DAY OHLC + volume for ~14 months; the three OTC bond ETFs: closes from TPEx daily quotes, since TPEx has no working per-stock OHLC endpoint — flagged via ohlc=false), each bar carrying MA5/10/20/60 and the per-bar KD / RSI / MACD series for the chart's sub-panels; the latest KD / RSI / MACD / MA5 / MA20 / MA60 / Bollinger values with the same five indicator votes the method-3 model uses; institutional (foreign + trust) net buy/sell in lots for the last 8 sessions with buy/sell streaks (TWSE T86 / TPEx 3insti); the latest margin balance and its day change; the per-stock model's next-day up-probability (same disclosed model as the 排行 boards); the stock's recent MOPS major announcements; its calendar events (e.g. ex-dividend dates); the nearest support / resistance levels from 120-session swing clustering (scanSrVol over the stock's own completed bars, live quote as distance reference when present); and the user's saved target price for it. Read-only with respect to the simulation ledger, prediction locks, daily records and mantra stats.",
     request: z.object({ symbol: z.string().min(1).max(10) }),
     response: focusDetailResponse,
     async handler(ctx, args): Promise<FocusDetail> {
@@ -22777,6 +22852,7 @@ export const Actions = {
           news: [],
           events: [],
           targetPrice: null,
+          supportResistance: null,
         };
       }
       return loadFocusDetail(ctx, args.symbol);
