@@ -1128,3 +1128,51 @@ export const srVolSignals = sqliteTable("sr_vol_signals", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// history_sessions: the durable per-session store for the
+// 66-session full-market daily history (added 2026-12-11, user
+// request: downloaded data must live in the database, pages show
+// stored data first, and post-close data that cannot change must
+// not be re-downloaded). One row per completed trading session:
+// payload is the JSON of that session's parsed TWSE MI_INDEX +
+// TPEx daily tables (per-stock close / changePct / value / volume
+// for both markets, sector index closes, TAIEX close and index
+// change %). A stored session older than the current latest
+// session is final exchange data and is never refetched or
+// rewritten; buildHistory only downloads sessions that are missing
+// (plus a 30-minute revalidation of the newest session, mirroring
+// the old in-memory cache TTL).
+export const historySessions = sqliteTable("history_sessions", {
+  // Session date, YYYY-MM-DD (Asia/Taipei). Primary key: one stored
+  // payload per session.
+  date: text("date").primaryKey(),
+  // JSON: { indexChangePct, taiexClose, sectorCloses, listed, otc }
+  // with the stock maps serialized as [code, HistStock] entries.
+  payload: text("payload").notNull(),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// board_snapshots: durable computed-payload cache (added 2026-12-11,
+// same request). One row per cache key: the full JSON payload a
+// read action returns (stock boards, institutional boards, year
+// boards, beginner lists, sector rotation, the listed/OTC market
+// tables, ETF basics), the trade date the payload was computed
+// for, and when it was computed. Read paths serve the stored
+// payload immediately when its trade date is still the latest
+// completed session (no recompute, no download); the batched
+// background refreshes (refreshDataBatch + the 14:10 warm) recompute
+// and overwrite a snapshot only when a newer session exists.
+export const boardSnapshots = sqliteTable("board_snapshots", {
+  // Cache key, e.g. "stock_boards", "market_table:listed".
+  key: text("key").primaryKey(),
+  // Session date the payload belongs to, YYYY-MM-DD (Asia/Taipei);
+  // "" when the payload carries no session date.
+  tradeDate: text("trade_date").notNull().default(""),
+  // JSON of the full action payload.
+  payload: text("payload").notNull(),
+  computedAt: integer("computed_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

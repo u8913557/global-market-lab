@@ -54,4 +54,13 @@ export function startScheduler(invoke: Invoke) {
   // 32 watchlist stocks and stores one sr_vol_signals row per
   // detected fact.
   schedule("5 14 * * *", [["updateSrVolScan", {}]]);
+  // Batched background refresh (data-batch-*): quotes every
+  // 30 minutes (off-hours runs are no-ops via local reuse),
+  // closing on weekday afternoons, boards later in the
+  // afternoon once the T86 / margin publications are out, and
+  // international indices each morning.
+  schedule("*/30 * * * *", [["refreshDataBatch", { batch: "quotes" }]]);
+  schedule("20 14 * * 1-5", [["refreshDataBatch", { batch: "closing" }]]);
+  schedule("10 15 * * 1-5", [["refreshDataBatch", { batch: "boards" }]]);
+  schedule("5 6 * * *", [["refreshDataBatch", { batch: "intl" }]]);
 }

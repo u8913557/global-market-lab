@@ -10452,7 +10452,167 @@ const HIST_SESSIONS = 66;
 let histCache: { key: string; at: number; data: HistSession[] } | null = null;
 let histInflight: Promise<HistSession[]> | null = null;
 
-async function buildHistory(latestIso: string): Promise<HistSession[]> {
+// ---------------------------------------------------------------------------
+// Durable history store (history_sessions) + computed-payload cache
+// (board_snapshots). Policy (user request 2026-12-11): everything
+// downloaded is stored in the database; read paths serve the stored
+// copy first; background refreshes run in classified batches; data
+// that cannot change after the close is never re-downloaded or
+// overwritten. A stored history session older than the current
+// latest session is final exchange data — buildHistory reads it
+// from the DB and never fetches it again. Only missing sessions
+// are downloaded, and the newest session is revalidated at most
+// once per 30 minutes (the old in-memory TTL), in case a build ran
+// before the exchange finished publishing that day's file.
+// ---------------------------------------------------------------------------
+
+function serializeHistSession(s: HistSession): string {
+  return JSON.stringify({
+    indexChangePct: s.indexChangePct,
+    taiexClose: s.taiexClose,
+    sectorCloses: [...s.sectorCloses.entries()],
+    listed: [...s.listed.entries()],
+    otc: [...s.otc.entries()],
+  });
+}
+
+function deserializeHistSession(
+  date: string,
+  payload: string,
+): HistSession | null {
+  try {
+    const raw = JSON.parse(payload) as {
+      indexChangePct?: number;
+      taiexClose?: number;
+      sectorCloses?: Array<[string, number]>;
+      listed?: Array<[string, HistStock]>;
+      otc?: Array<[string, HistStock]>;
+    };
+    if (!Array.isArray(raw.listed) || raw.listed.length < 100) return null;
+    return {
+      date,
+      indexChangePct: raw.indexChangePct ?? 0,
+      taiexClose: raw.taiexClose ?? 0,
+      sectorCloses: new Map(raw.sectorCloses ?? []),
+      listed: new Map(raw.listed),
+      otc: new Map(raw.otc ?? []),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function loadStoredHistSessions(
+  ctx: Ctx,
+): Promise<Map<string, { session: HistSession; fetchedAt: number }>> {
+  const out = new Map<string, { session: HistSession; fetchedAt: number }>();
+  try {
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.historySessions)
+      .orderBy(desc(schema.historySessions.date))
+      .limit(90);
+    for (const row of rows) {
+      const session = deserializeHistSession(row.date, row.payload);
+      if (session) {
+        out.set(row.date, {
+          session,
+          fetchedAt: row.fetchedAt.getTime(),
+        });
+      }
+    }
+  } catch {
+    // Durable store unavailable (e.g. migration not applied yet):
+    // fall through to live fetches, exactly the pre-0031 behavior.
+  }
+  return out;
+}
+
+async function saveStoredHistSession(
+  ctx: Ctx,
+  session: HistSession,
+): Promise<void> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const payload = serializeHistSession(session);
+    const now = new Date();
+    await db
+      .insert(schema.historySessions)
+      .values({ date: session.date, payload, fetchedAt: now })
+      .onConflictDoUpdate({
+        target: schema.historySessions.date,
+        set: { payload, fetchedAt: now },
+      });
+  } catch {
+    // A failed store write never fails the read that produced the
+    // session; the in-memory cache still serves this process.
+  }
+}
+
+async function pruneStoredHistSessions(
+  ctx: Ctx,
+  keepFromDate: string,
+): Promise<void> {
+  try {
+    const db = ctx.db<typeof schema>();
+    await db
+      .delete(schema.historySessions)
+      .where(lt(schema.historySessions.date, keepFromDate));
+  } catch {
+    // Pruning is housekeeping only.
+  }
+}
+
+async function loadBoardSnapshot<T>(
+  ctx: Ctx,
+  key: string,
+): Promise<{ tradeDate: string; payload: T; computedAt: number } | null> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.boardSnapshots)
+      .where(eq(schema.boardSnapshots.key, key))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      tradeDate: row.tradeDate,
+      payload: JSON.parse(row.payload) as T,
+      computedAt: row.computedAt.getTime(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function saveBoardSnapshot(
+  ctx: Ctx,
+  key: string,
+  tradeDate: string,
+  payload: unknown,
+): Promise<void> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const text = JSON.stringify(payload);
+    const now = new Date();
+    await db
+      .insert(schema.boardSnapshots)
+      .values({ key, tradeDate, payload: text, computedAt: now })
+      .onConflictDoUpdate({
+        target: schema.boardSnapshots.key,
+        set: { tradeDate, payload: text, computedAt: now },
+      });
+  } catch {
+    // Cache-write failure never fails the read path.
+  }
+}
+
+async function buildHistory(
+  latestIso: string,
+  ctx?: Ctx,
+): Promise<HistSession[]> {
   if (
     histCache &&
     histCache.key === latestIso &&
@@ -10463,6 +10623,9 @@ async function buildHistory(latestIso: string): Promise<HistSession[]> {
   if (histInflight) return histInflight;
   histInflight = (async () => {
     try {
+      const stored = ctx
+        ? await loadStoredHistSessions(ctx)
+        : new Map<string, { session: HistSession; fetchedAt: number }>();
       const sessions: HistSession[] = [];
       const cursor = new Date(`${latestIso}T00:00:00`);
       let scanned = 0;
@@ -10478,12 +10641,24 @@ async function buildHistory(latestIso: string): Promise<HistSession[]> {
         }
         const results = await Promise.all(
           batch.map(async (iso) => {
+            // Stored sessions are served from the database without
+            // any download. Only the newest session (== latestIso)
+            // is revalidated once it is 30+ minutes old; every
+            // older stored session is final and never refetched.
+            const hit = stored.get(iso);
+            if (
+              hit &&
+              (iso !== latestIso ||
+                Date.now() - hit.fetchedAt < 30 * 60 * 1000)
+            ) {
+              return hit.session;
+            }
             const listed = await fetchListedDay(iso).catch(() => null);
             if (!listed || listed.stocks.size < 100) return null;
             const otc = await fetchOtcDay(iso).catch(
               () => new Map<string, HistStock>(),
             );
-            return {
+            const session = {
               date: iso,
               indexChangePct: listed.indexChangePct,
               listed: listed.stocks,
@@ -10491,12 +10666,23 @@ async function buildHistory(latestIso: string): Promise<HistSession[]> {
               sectorCloses: listed.sectorCloses,
               taiexClose: listed.taiexClose,
             } satisfies HistSession;
+            if (ctx) await saveStoredHistSession(ctx, session);
+            return session;
           }),
         );
         for (const r of results) if (r) sessions.push(r);
       }
       sessions.sort((a, b) => a.date.localeCompare(b.date));
       histCache = { key: latestIso, at: Date.now(), data: sessions };
+      // Keep the durable store bounded to the working window plus
+      // a small buffer; older sessions are outside every consumer's
+      // 66-session window.
+      const oldest = sessions[0];
+      if (ctx && oldest) {
+        const keepFrom = new Date(`${oldest.date}T00:00:00`);
+        keepFrom.setDate(keepFrom.getDate() - 14);
+        await pruneStoredHistSessions(ctx, toIsoLocal(keepFrom));
+      }
       return sessions;
     } finally {
       histInflight = null;
@@ -11154,7 +11340,7 @@ async function computeYearBoards(ctx: Ctx): Promise<YearBoards> {
   // (per-stock 12-month fetches are the bottleneck).
   const candidates = new Map<string, { name: string; close: number }>();
   try {
-    const sessions = await buildHistory(latestIso);
+    const sessions = await buildHistory(latestIso, ctx);
     const aligned = alignSeries(sessions);
     const latestIdx = sessions.length - 1;
     type Cand = { code: string; name: string; close: number; changePct: number; value: number };
@@ -11368,7 +11554,7 @@ async function computeBeginnerLists(ctx: Ctx): Promise<BeginnerLists> {
     };
   }
   const latestIso = market.tradeDate;
-  const sessions = await buildHistory(latestIso);
+  const sessions = await buildHistory(latestIso, ctx);
   const aligned = alignSeries(sessions);
   const etfBasics = await fetchEtfBasics().catch(() => null);
   const latestIdx = sessions.length - 1;
@@ -11495,6 +11681,23 @@ const dataStatusResponse = z.object({
   }),
   calendar: z.object({ updatedAt: z.string().nullable() }),
   intl: z.object({ fetchedAt: z.string().nullable() }),
+  // Durable cache status (added 2026-12-11): how many sessions the
+  // history store holds and its newest session, and when the board
+  // snapshots were last computed (and for which session).
+  history: z.object({
+    sessions: z.number(),
+    latestDate: z.string().nullable(),
+  }),
+  boards: z.object({
+    computedAt: z.string().nullable(),
+    tradeDate: z.string().nullable(),
+  }),
+});
+const refreshBatchResponse = z.object({
+  ok: z.boolean(),
+  batch: z.string(),
+  at: z.string(),
+  steps: z.array(warmStepOut),
 });
 const portfolioTradeResponse = z.object({
   ok: z.boolean(),
@@ -11971,7 +12174,7 @@ async function loadFocusDetail(
   let bars: FocusBar[] = [];
   let sessions: HistSession[] = [];
   try {
-    sessions = await buildHistory(latestIso);
+    sessions = await buildHistory(latestIso, ctx);
   } catch {
     sessions = [];
   }
@@ -12705,7 +12908,7 @@ async function computeSectorRotation(ctx: Ctx): Promise<SectorRotation> {
   if (sectorInflight) return sectorInflight;
   sectorInflight = (async (): Promise<SectorRotation> => {
     try {
-      const sessions = await buildHistory(market.tradeDate);
+      const sessions = await buildHistory(market.tradeDate, ctx);
       if (sessions.length < 6) {
         return {
           ...empty,
@@ -13530,7 +13733,7 @@ async function computeFactorBundle(ctx: Ctx): Promise<FactorBundle> {
         // is warm or completes quickly. Its inflight promise keeps
         // warming in the background for later calls either way.
         const hist = await Promise.race([
-          buildHistory(latestIso).catch(() => null),
+          buildHistory(latestIso, ctx).catch(() => null),
           new Promise<null>((resolve) =>
             setTimeout(() => resolve(null), 20000),
           ),
@@ -18384,6 +18587,386 @@ const strategyScheduleResponse = z.object({
 // prediction, lock, grading or ledger logic runs here.
 // ---------------------------------------------------------------------------
 
+// Durable board payloads (board_snapshots). The read paths below are
+// shared by the page actions and by the batched background refreshes
+// (refreshDataBatch / warmMarketData). Each serves the stored
+// payload immediately when it already belongs to the latest
+// completed session — no recompute, no download — and recomputes
+// and overwrites the stored payload only when a newer session
+// exists (a stored failure payload is never served). Sector
+// rotation keeps its 30-minute reuse window (its inputs are not
+// keyed to a single session as strictly). This is the "show the
+// stored data first" half of the 2026-12-11 caching policy; the
+// overwrite half is the background batches keeping the snapshots
+// current so a page open rarely recomputes at all.
+// ---------------------------------------------------------------------------
+
+type InstBoardsOut = z.infer<typeof instBoardsResponse>;
+type MarketTableOut = z.infer<typeof marketTableResponse>;
+
+async function stockBoardsData(ctx: Ctx): Promise<StockBoards> {
+  const market = await loadMarket(ctx);
+  if (!market) {
+    return {
+      ok: false,
+      message: "全市場收盤快照尚未建立（背景預熱尚未完成），請稍後再試。",
+      tradeDate: "",
+      sessionsUsed: 0,
+      up: [],
+      down: [],
+      etfBullish: [],
+      validation: null,
+    };
+  }
+  const snap = await loadBoardSnapshot<StockBoards>(ctx, "stock_boards");
+  if (snap && snap.tradeDate === market.tradeDate && snap.payload.ok) {
+    return snap.payload;
+  }
+  try {
+    const sessions = await buildHistory(market.tradeDate, ctx);
+    if (sessions.length < 30) {
+      return {
+        ok: false,
+        message: "全市場歷史資料不足，模型榜暫時無法計算。",
+        tradeDate: market.tradeDate,
+        sessionsUsed: sessions.length,
+        up: [],
+        down: [],
+        etfBullish: [],
+        validation: null,
+      };
+    }
+    const result = computeStockBoards(sessions);
+    if (result.ok) {
+      await saveBoardSnapshot(ctx, "stock_boards", market.tradeDate, result);
+    }
+    return result;
+  } catch (err) {
+    return {
+      ok: false,
+      message: `模型榜計算失敗：${err instanceof Error ? err.message : String(err)}`,
+      tradeDate: market.tradeDate,
+      sessionsUsed: 0,
+      up: [],
+      down: [],
+      etfBullish: [],
+      validation: null,
+    };
+  }
+}
+
+async function instBoardsData(ctx: Ctx): Promise<InstBoardsOut> {
+  const market = await loadMarket(ctx);
+  if (!market) {
+    return {
+      ok: false,
+      message: "全市場收盤快照尚未建立（背景預熱尚未完成），請稍後再試。",
+      tradeDate: "",
+      daysUsed: 0,
+      netBuy: [],
+      netSell: [],
+      marginUp: [],
+      instDate: "",
+      topBuy: [],
+    };
+  }
+  const snap = await loadBoardSnapshot<InstBoardsOut>(ctx, "inst_boards");
+  if (snap && snap.tradeDate === market.tradeDate && snap.payload.ok) {
+    return snap.payload;
+  }
+  try {
+    const data = await computeInstData(market.tradeDate);
+    const toOut = (
+      r: InstStreakRow,
+      streak: number,
+      total: number,
+    ): z.infer<typeof instRowOut> => ({
+      code: r.code,
+      name: r.name,
+      market: r.market,
+      streak,
+      totalNetLots: Math.round(total / 1000),
+      latestNetLots: Math.round(r.latestNet / 1000),
+    });
+    // The amount ranking is an add-on: if its extra inputs
+    // (history closes) fail, the streak / margin boards still
+    // return with an empty topBuy rather than failing whole.
+    const topBuyResult = await computeTopBuyAmount(
+      data.listedDays,
+      data.otcDays,
+    ).catch(() => ({ instDate: "", topBuy: [] }));
+    const result: InstBoardsOut = {
+      ok: true,
+      message: "法人與融資排行已計算",
+      tradeDate: market.tradeDate,
+      daysUsed: data.daysUsed,
+      netBuy: data.all
+        .filter((r) => r.streakBuy >= 2)
+        .sort((a, b) => b.streakBuy - a.streakBuy || b.buyTotal - a.buyTotal)
+        .slice(0, 30)
+        .map((r) => toOut(r, r.streakBuy, r.buyTotal)),
+      netSell: data.all
+        .filter((r) => r.streakSell >= 2)
+        .sort(
+          (a, b) => b.streakSell - a.streakSell || a.sellTotal - b.sellTotal,
+        )
+        .slice(0, 30)
+        .map((r) => toOut(r, r.streakSell, r.sellTotal)),
+      marginUp: data.marginUp.slice(0, 12),
+      instDate: topBuyResult.instDate,
+      topBuy: topBuyResult.topBuy,
+    };
+    await saveBoardSnapshot(ctx, "inst_boards", market.tradeDate, result);
+    return result;
+  } catch (err) {
+    return {
+      ok: false,
+      message: `法人排行計算失敗：${err instanceof Error ? err.message : String(err)}`,
+      tradeDate: market.tradeDate,
+      daysUsed: 0,
+      netBuy: [],
+      netSell: [],
+      marginUp: [],
+      instDate: "",
+      topBuy: [],
+    };
+  }
+}
+
+async function yearBoardsData(ctx: Ctx): Promise<YearBoards> {
+  const market = await loadMarket(ctx);
+  if (market) {
+    const snap = await loadBoardSnapshot<YearBoards>(ctx, "year_boards");
+    if (snap && snap.tradeDate === market.tradeDate && snap.payload.ok) {
+      return snap.payload;
+    }
+  }
+  try {
+    const result = await computeYearBoards(ctx);
+    if (result.ok && result.tradeDate) {
+      await saveBoardSnapshot(ctx, "year_boards", result.tradeDate, result);
+    }
+    return result;
+  } catch (err) {
+    return {
+      ok: false,
+      message: `一年新高／新低比對失敗：${err instanceof Error ? err.message : String(err)}`,
+      tradeDate: "",
+      coverage: 0,
+      highs: [],
+      lows: [],
+    };
+  }
+}
+
+async function beginnerListsData(ctx: Ctx): Promise<BeginnerLists> {
+  const market = await loadMarket(ctx);
+  if (market) {
+    const snap = await loadBoardSnapshot<BeginnerLists>(
+      ctx,
+      "beginner_lists",
+    );
+    if (snap && snap.tradeDate === market.tradeDate && snap.payload.ok) {
+      return snap.payload;
+    }
+  }
+  try {
+    const result = await computeBeginnerLists(ctx);
+    if (result.ok && result.tradeDate) {
+      await saveBoardSnapshot(
+        ctx,
+        "beginner_lists",
+        result.tradeDate,
+        result,
+      );
+    }
+    return result;
+  } catch (err) {
+    return {
+      ok: false,
+      message: `新手名單計算失敗：${err instanceof Error ? err.message : String(err)}`,
+      tradeDate: "",
+      longEtfs: [],
+      shortPicks: [],
+    };
+  }
+}
+
+async function sectorRotationData(ctx: Ctx): Promise<SectorRotation> {
+  const snap = await loadBoardSnapshot<SectorRotation>(
+    ctx,
+    "sector_rotation",
+  );
+  if (
+    snap &&
+    snap.payload.ok &&
+    Date.now() - snap.computedAt < 30 * 60 * 1000
+  ) {
+    return snap.payload;
+  }
+  const result = await computeSectorRotation(ctx);
+  if (result.ok) {
+    await saveBoardSnapshot(
+      ctx,
+      "sector_rotation",
+      result.tradeDate,
+      result,
+    );
+  }
+  return result;
+}
+
+async function marketTableData(
+  ctx: Ctx,
+  market: "listed" | "otc",
+): Promise<MarketTableOut> {
+  const completed = latestCompletedSession(
+    await latestIndexQuoteRow(ctx).catch(() => null),
+    taipeiNowParts(),
+  );
+  const reusable = (tradeDate: string, at: number): boolean =>
+    (completed != null && tradeDate !== "" && tradeDate >= completed) ||
+    Date.now() - at < 10 * 60 * 1000;
+  const cached = marketTableCache.get(market);
+  if (cached && cached.rows.length > 0 && reusable(cached.tradeDate, cached.at)) {
+    return {
+      ok: true,
+      message: `${cached.message}（沿用本地快取・資料日期 ${cached.tradeDate || "待更新"}）`,
+      tradeDate: cached.tradeDate,
+      rows: cached.rows,
+    };
+  }
+  // Durable copy next: after a server restart the stored table is
+  // served instead of re-downloading the identical closing file.
+  const snap = await loadBoardSnapshot<MarketTableOut>(
+    ctx,
+    `market_table:${market}`,
+  );
+  if (
+    snap &&
+    snap.payload.ok &&
+    snap.payload.rows.length > 0 &&
+    reusable(snap.payload.tradeDate, snap.computedAt)
+  ) {
+    marketTableCache.set(market, {
+      at: snap.computedAt,
+      tradeDate: snap.payload.tradeDate,
+      message: snap.payload.message,
+      rows: snap.payload.rows,
+    });
+    return {
+      ok: true,
+      message: `${snap.payload.message}（沿用資料庫快取・資料日期 ${snap.payload.tradeDate || "待更新"}）`,
+      tradeDate: snap.payload.tradeDate,
+      rows: snap.payload.rows,
+    };
+  }
+  try {
+    if (market === "listed") {
+      const rows = (await fetchJson(STOCK_DAY_ALL_URL, 25000)) as Array<
+        Record<string, string>
+      >;
+      const first = rows[0];
+      const parsed = rows
+        .map((r) => {
+          const close = parseNum(r.ClosingPrice) ?? 0;
+          const change = parseNum(r.Change) ?? 0;
+          const prev = close - change;
+          return {
+            code: r.Code ?? "",
+            name: r.Name ?? "",
+            open: parseNum(r.OpeningPrice),
+            high: parseNum(r.HighestPrice),
+            low: parseNum(r.LowestPrice),
+            close,
+            change,
+            changePct:
+              prev > 0 ? Math.round((change / prev) * 10000) / 100 : 0,
+            volume: parseNum(r.TradeVolume) ?? 0,
+            value: parseNum(r.TradeValue) ?? 0,
+          };
+        })
+        .filter((r) => r.code && r.close > 0 && r.volume > 0);
+      const listedResult: MarketTableOut = {
+        ok: true,
+        message: "上市行情已取得",
+        tradeDate: first?.Date ? rocToIso(first.Date) : "",
+        rows: parsed,
+      };
+      if (parsed.length > 0) {
+        marketTableCache.set(market, {
+          at: Date.now(),
+          tradeDate: listedResult.tradeDate,
+          message: listedResult.message,
+          rows: parsed,
+        });
+        await saveBoardSnapshot(
+          ctx,
+          "market_table:listed",
+          listedResult.tradeDate,
+          listedResult,
+        );
+      }
+      return listedResult;
+    }
+    const rows = (await fetchJson(TPEX_QUOTES_URL, 30000)) as Array<
+      Record<string, string>
+    >;
+    const first = rows[0];
+    const parsed = rows
+      .map((r) => {
+        const close = parseNum(r.Close) ?? 0;
+        const change = parseNum(r.Change) ?? 0;
+        const prev = close - change;
+        return {
+          code: r.SecuritiesCompanyCode ?? "",
+          name: r.CompanyName ?? "",
+          open: parseNum(r.Open),
+          high: parseNum(r.High),
+          low: parseNum(r.Low),
+          close,
+          change,
+          changePct:
+            prev > 0 ? Math.round((change / prev) * 10000) / 100 : 0,
+          volume: parseNum(r.TradingShares) ?? 0,
+          value: parseNum(r.TransactionAmount) ?? 0,
+        };
+      })
+      .filter(
+        (r) =>
+          r.code && r.close > 0 && r.volume > 0 && !/[購售]/.test(r.name),
+      );
+    const otcResult: MarketTableOut = {
+      ok: true,
+      message: "櫃買行情已取得",
+      tradeDate: first?.Date ? rocToIso(first.Date) : "",
+      rows: parsed,
+    };
+    if (parsed.length > 0) {
+      marketTableCache.set(market, {
+        at: Date.now(),
+        tradeDate: otcResult.tradeDate,
+        message: otcResult.message,
+        rows: parsed,
+      });
+      await saveBoardSnapshot(
+        ctx,
+        "market_table:otc",
+        otcResult.tradeDate,
+        otcResult,
+      );
+    }
+    return otcResult;
+  } catch (err) {
+    return {
+      ok: false,
+      message: `行情取得失敗：${err instanceof Error ? err.message : String(err)}`,
+      tradeDate: "",
+      rows: [],
+    };
+  }
+}
+
 async function doWarmMarketData(
   ctx: Ctx,
 ): Promise<z.infer<typeof warmMarketResponse>> {
@@ -18434,7 +19017,7 @@ async function doWarmMarketData(
   const tradeDate = market?.tradeDate ?? "";
   if (tradeDate) {
     await run("history", "66 日全市場歷史與模型榜", async () => {
-      const sessions = await buildHistory(tradeDate);
+      const sessions = await buildHistory(tradeDate, ctx);
       if (sessions.length < 30) {
         return {
           ok: false,
@@ -18479,18 +19062,18 @@ async function doWarmMarketData(
       message: r.ok ? `試算基準日 ${r.asOf ?? "—"}` : r.message,
     };
   });
-  await run("methods", "方法 3／四試算", async () => {
+  await run("methods", "方法3／4試算", async () => {
     const r = await computeMethodTrials(warmParams.tech, warmParams.arima);
     const ok = r.tech != null || r.arima != null;
     return {
       ok,
       message: ok
         ? `試算基準日 ${r.asOf ?? "—"}`
-        : "方法 3／四試算未產生結果",
+        : "方法3／4試算未產生結果",
     };
   });
   await run("sectors", "板塊輪動", async () => {
-    const r = await computeSectorRotation(ctx);
+    const r = await sectorRotationData(ctx);
     return { ok: r.ok, message: r.message };
   });
   await run("intl", "國際指數", async () => {
@@ -18500,11 +19083,167 @@ async function doWarmMarketData(
       message: r.ok ? `已取得 ${r.indices.length} 個指數` : r.message,
     };
   });
+  // Durable board snapshots: precompute the 排行／新手 payloads into
+  // board_snapshots so the pages serve the stored copy on open.
+  // Each data function skips its compute when the stored snapshot
+  // already belongs to the current session, so this step is cheap
+  // on days when nothing changed.
+  await run("boards", "看板快照（法人／一年高低／新手）", async () => {
+    const inst = await instBoardsData(ctx);
+    const year = await yearBoardsData(ctx);
+    const beginner = await beginnerListsData(ctx);
+    const parts = [
+      `法人 ${inst.ok ? "OK" : "失敗"}`,
+      `一年高低 ${year.ok ? "OK" : "失敗"}`,
+      `新手 ${beginner.ok ? "OK" : "失敗"}`,
+    ];
+    return {
+      ok: inst.ok && year.ok && beginner.ok,
+      message: parts.join("・"),
+    };
+  });
+  await run("tables", "行情表快照（上市／櫃買）", async () => {
+    const listed = await marketTableData(ctx, "listed");
+    const otc = await marketTableData(ctx, "otc");
+    return {
+      ok: listed.ok && otc.ok,
+      message: `上市 ${listed.rows.length} 檔・櫃買 ${otc.rows.length} 檔`,
+    };
+  });
 
   return {
     ok: steps.every((s) => s.ok),
     marketTradeDate: tradeDate,
     warmedAt: new Date().toISOString(),
+    steps,
+  };
+}
+
+// Batched background refresh (added 2026-12-11, user request: 定時
+// 背景更新、分類分批下載）. Each batch is one category of data and
+// is run by its own artifact-action cron (see space.json
+// managedCronJobs): "quotes" every 30 minutes (the quote refresh's
+// local-reuse rule makes off-hours runs no-ops), "closing" on
+// weekday afternoons (whole-market snapshot + calendar — both
+// skip when the stored copy already is the latest completed
+// session), "boards" later in the afternoon once the T86 / margin
+// publications are out (history store increment + board snapshots +
+// market tables; every step skips when its stored copy is already
+// current, so unchanged post-close data is never re-downloaded),
+// and "intl" each morning (international indices). The
+// weekly-expectation snapshot steps (closing: TAIEX + Taiwan
+// stocks; boards: second chance; intl: US stocks) are added by
+// the c39 port. Steps are isolated: one failing step never
+// blocks the rest of its batch.
+// ---------------------------------------------------------------------------
+
+async function doRefreshDataBatch(
+  ctx: Ctx,
+  batch: "quotes" | "closing" | "boards" | "intl",
+): Promise<z.infer<typeof refreshBatchResponse>> {
+  const steps: Array<z.infer<typeof warmStepOut>> = [];
+  const run = async (
+    key: string,
+    label: string,
+    fn: () => Promise<{ ok: boolean; message: string }>,
+  ): Promise<void> => {
+    const started = Date.now();
+    try {
+      const r = await fn();
+      steps.push({
+        key,
+        label,
+        ok: r.ok,
+        message: r.message,
+        ms: Date.now() - started,
+      });
+    } catch (err) {
+      steps.push({
+        key,
+        label,
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+        ms: Date.now() - started,
+      });
+    }
+  };
+
+  if (batch === "quotes") {
+    await run("quote", "即時報價", async () => {
+      const r = await doRefreshQuote(ctx, {});
+      return { ok: r.ok, message: r.message };
+    });
+  } else if (batch === "closing") {
+    await run("market", "全市場快照", async () => {
+      const r = await doRefreshMarket(ctx, {});
+      return { ok: r.ok, message: r.message };
+    });
+    await run("calendar", "行事曆", async () => {
+      const r = await doRefreshCalendar(ctx);
+      return { ok: r.ok, message: r.message };
+    });
+  } else if (batch === "boards") {
+    const market = await loadMarket(ctx);
+    const tradeDate = market?.tradeDate ?? "";
+    if (tradeDate) {
+      await run("history", "歷史資料庫（增量）", async () => {
+        const sessions = await buildHistory(tradeDate, ctx);
+        return {
+          ok: sessions.length >= 30,
+          message: `已存 ${sessions.length} 個交易日（最新 ${sessions[sessions.length - 1]?.date ?? "—"}）`,
+        };
+      });
+    } else {
+      steps.push({
+        key: "history",
+        label: "歷史資料庫（增量）",
+        ok: false,
+        message: "全市場快照尚未建立，略過",
+        ms: 0,
+      });
+    }
+    await run("stockboards", "模型榜快照", async () => {
+      const r = await stockBoardsData(ctx);
+      return { ok: r.ok, message: r.message };
+    });
+    await run("instboards", "法人榜快照", async () => {
+      const r = await instBoardsData(ctx);
+      return { ok: r.ok, message: r.message };
+    });
+    await run("yearboards", "一年新高低快照", async () => {
+      const r = await yearBoardsData(ctx);
+      return { ok: r.ok, message: r.message };
+    });
+    await run("beginner", "新手名單快照", async () => {
+      const r = await beginnerListsData(ctx);
+      return { ok: r.ok, message: r.message };
+    });
+    await run("sectors", "板塊輪動快照", async () => {
+      const r = await sectorRotationData(ctx);
+      return { ok: r.ok, message: r.message };
+    });
+    await run("tables", "行情表快照（上市／櫃買）", async () => {
+      const listed = await marketTableData(ctx, "listed");
+      const otc = await marketTableData(ctx, "otc");
+      return {
+        ok: listed.ok && otc.ok,
+        message: `上市 ${listed.rows.length} 檔・櫃買 ${otc.rows.length} 檔`,
+      };
+    });
+  } else {
+    await run("intl", "國際指數", async () => {
+      const r = await computeUsMarket(ctx);
+      return {
+        ok: r.ok,
+        message: r.ok ? `已取得 ${r.indices.length} 個指數` : r.message,
+      };
+    });
+  }
+
+  return {
+    ok: steps.every((s) => s.ok),
+    batch,
+    at: new Date().toISOString(),
     steps,
   };
 }
@@ -19926,9 +20665,23 @@ export const Actions = {
     },
   }),
 
+  refreshDataBatch: defineAction({
+    description:
+      "Runs one classified batch of the scheduled background refresh (user request 2026-12-11: downloaded data is stored in the database and refreshed in the background in batches). batch=quotes: TWSE MIS quotes for the watchlist + TAIEX (local reuse makes off-hours runs no-ops). batch=closing: the whole-market closing snapshot + the calendar (both skip when the stored copy already is the latest completed session). batch=boards: the durable history store increment (only sessions not yet stored are downloaded; stored sessions are final and never refetched) plus the board snapshots （模型榜／法人榜／一年新高低／新手名單／板塊輪動） and the listed/OTC market tables — every step serves/skips when its stored copy is already current, so post-close data that cannot change is never re-downloaded or overwritten. batch=intl: the international indices. Run by the data-batch-* crons; each step is isolated and reported with its own ok/message/duration.",
+    request: z.object({
+      batch: z.enum(["quotes", "closing", "boards", "intl"]),
+    }),
+    response: refreshBatchResponse,
+    async handler(ctx, args): Promise<z.infer<typeof refreshBatchResponse>> {
+      const result = await doRefreshDataBatch(ctx, args.batch);
+      if (result.ok) ctx.invalidateQueries();
+      return result;
+    },
+  }),
+
   getDataStatus: defineAction({
     description:
-      "Returns the per-section data freshness shown on the Today page: when the quote snapshots were last fetched (and their exchange trade date), when the whole-market snapshot was last fetched (and its session date), when the calendar rows were last written, and when the international-index cache was last filled — the durable intl_snapshots row if present, else this server process's in-memory cache (null until the first fetch). Read-only; never triggers a fetch.",
+      "Returns the per-section data freshness shown on the Today page: when the quote snapshots were last fetched (and their exchange trade date), when the whole-market snapshot was last fetched (and its session date), when the calendar rows were last written, and when the international-index cache was last filled — the durable intl_snapshots row if present, else this server process's in-memory cache (null until the first fetch) — plus the durable cache status: the history store's session count and newest session, and the board snapshots' last computation. Read-only; never triggers a fetch.",
     request: z.object({}),
     response: dataStatusResponse,
     async handler(ctx): Promise<z.infer<typeof dataStatusResponse>> {
@@ -19953,6 +20706,16 @@ export const Actions = {
       const intlDb = intlSnap ? intlSnap.fetchedAt : null;
       const intlFetchedAt =
         intlDb && (!intlMem || intlDb > intlMem) ? intlDb : intlMem;
+      const histRows = await db
+        .select({ date: schema.historySessions.date })
+        .from(schema.historySessions)
+        .orderBy(desc(schema.historySessions.date));
+      const boardRows = await db
+        .select()
+        .from(schema.boardSnapshots)
+        .orderBy(desc(schema.boardSnapshots.computedAt))
+        .limit(1);
+      const boardRow = boardRows[0];
       return {
         quote: {
           fetchedAt: quoteRow ? quoteRow.fetchedAt.toISOString() : null,
@@ -19967,6 +20730,14 @@ export const Actions = {
         },
         intl: {
           fetchedAt: intlFetchedAt,
+        },
+        history: {
+          sessions: histRows.length,
+          latestDate: histRows[0]?.date ?? null,
+        },
+        boards: {
+          computedAt: boardRow ? boardRow.computedAt.toISOString() : null,
+          tradeDate: boardRow ? boardRow.tradeDate : null,
         },
       };
     },
@@ -20546,167 +21317,17 @@ export const Actions = {
     }),
     response: marketTableResponse,
     async handler(ctx, args): Promise<z.infer<typeof marketTableResponse>> {
-      const cached = marketTableCache.get(args.market);
-      if (cached && cached.rows.length > 0) {
-        const completed = latestCompletedSession(
-          await latestIndexQuoteRow(ctx).catch(() => null),
-          taipeiNowParts(),
-        );
-        if (
-          (completed != null &&
-            cached.tradeDate !== "" &&
-            cached.tradeDate >= completed) ||
-          Date.now() - cached.at < 10 * 60 * 1000
-        ) {
-          return {
-            ok: true,
-            message: `${cached.message}（沿用本地快取・資料日期 ${cached.tradeDate || "待更新"}）`,
-            tradeDate: cached.tradeDate,
-            rows: cached.rows,
-          };
-        }
-      }
-      try {
-        if (args.market === "listed") {
-          const rows = (await fetchJson(STOCK_DAY_ALL_URL, 25000)) as Array<
-            Record<string, string>
-          >;
-          const first = rows[0];
-          const parsed = rows
-            .map((r) => {
-              const close = parseNum(r.ClosingPrice) ?? 0;
-              const change = parseNum(r.Change) ?? 0;
-              const prev = close - change;
-              return {
-                code: r.Code ?? "",
-                name: r.Name ?? "",
-                open: parseNum(r.OpeningPrice),
-                high: parseNum(r.HighestPrice),
-                low: parseNum(r.LowestPrice),
-                close,
-                change,
-                changePct:
-                  prev > 0 ? Math.round((change / prev) * 10000) / 100 : 0,
-                volume: parseNum(r.TradeVolume) ?? 0,
-                value: parseNum(r.TradeValue) ?? 0,
-              };
-            })
-            .filter((r) => r.code && r.close > 0 && r.volume > 0);
-          const listedResult = {
-            ok: true as const,
-            message: "上市行情已取得",
-            tradeDate: first?.Date ? rocToIso(first.Date) : "",
-            rows: parsed,
-          };
-          if (parsed.length > 0) {
-            marketTableCache.set(args.market, {
-              at: Date.now(),
-              tradeDate: listedResult.tradeDate,
-              message: listedResult.message,
-              rows: parsed,
-            });
-          }
-          return listedResult;
-        }
-        const rows = (await fetchJson(TPEX_QUOTES_URL, 30000)) as Array<
-          Record<string, string>
-        >;
-        const first = rows[0];
-        const parsed = rows
-          .map((r) => {
-            const close = parseNum(r.Close) ?? 0;
-            const change = parseNum(r.Change) ?? 0;
-            const prev = close - change;
-            return {
-              code: r.SecuritiesCompanyCode ?? "",
-              name: r.CompanyName ?? "",
-              open: parseNum(r.Open),
-              high: parseNum(r.High),
-              low: parseNum(r.Low),
-              close,
-              change,
-              changePct:
-                prev > 0 ? Math.round((change / prev) * 10000) / 100 : 0,
-              volume: parseNum(r.TradingShares) ?? 0,
-              value: parseNum(r.TransactionAmount) ?? 0,
-            };
-          })
-          .filter(
-            (r) =>
-              r.code && r.close > 0 && r.volume > 0 && !/[購售]/.test(r.name),
-          );
-        const otcResult = {
-          ok: true as const,
-          message: "櫃買行情已取得",
-          tradeDate: first?.Date ? rocToIso(first.Date) : "",
-          rows: parsed,
-        };
-        if (parsed.length > 0) {
-          marketTableCache.set(args.market, {
-            at: Date.now(),
-            tradeDate: otcResult.tradeDate,
-            message: otcResult.message,
-            rows: parsed,
-          });
-        }
-        return otcResult;
-      } catch (err) {
-        return {
-          ok: false,
-          message: `行情取得失敗：${err instanceof Error ? err.message : String(err)}`,
-          tradeDate: "",
-          rows: [],
-        };
-      }
+      return marketTableData(ctx, args.market);
     },
   }),
 
   getStockBoards: defineAction({
     description:
-      "Computes the per-stock model boards （連漲榜／連空榜） from the last 66 completed sessions of full-market daily quotes (TWSE MI_INDEX by date + TPEx daily quotes by date): for every listed and OTC stock, its consecutive up/down streak and a next-day up-probability from our disclosed model (own 40-session up-day base rate + 5-day momentum and 20-day-mean deviation adjustments, same weights as the index model). 連漲 = up-streak >= 2 ranked by probability, 連空 = down-streak >= 2 ranked by lowest probability; also returns the bullish-ETF list (probability >= 55%) and a validation block replaying the board rule over the last ~20 sessions (next-day excess return vs the TAIEX, hit rates). First computation per session fetches ~66 days of market history server-side and is cached in memory.",
+      "Computes the per-stock model boards （連漲榜／連空榜） from the last 66 completed sessions of full-market daily quotes (TWSE MI_INDEX by date + TPEx daily quotes by date): for every listed and OTC stock, its consecutive up/down streak and a next-day up-probability from our disclosed model (own 40-session up-day base rate + 5-day momentum and 20-day-mean deviation adjustments, same weights as the index model). 連漲 = up-streak >= 2 ranked by probability, 連空 = down-streak >= 2 ranked by lowest probability; also returns the bullish-ETF list (probability >= 55%) and a validation block replaying the board rule over the last ~20 sessions (next-day excess return vs the TAIEX, hit rates). The history comes from the durable history_sessions store (only missing sessions are downloaded; stored sessions are never refetched), and the computed payload is stored in board_snapshots and served from the stored copy while it belongs to the latest completed session.",
     request: z.object({}),
     response: stockBoardsResponse,
     async handler(ctx): Promise<StockBoards> {
-      const market = await loadMarket(ctx);
-      if (!market) {
-        return {
-          ok: false,
-          message: "全市場收盤快照尚未建立（背景預熱尚未完成），請稍後再試。",
-          tradeDate: "",
-          sessionsUsed: 0,
-          up: [],
-          down: [],
-          etfBullish: [],
-          validation: null,
-        };
-      }
-      try {
-        const sessions = await buildHistory(market.tradeDate);
-        if (sessions.length < 30) {
-          return {
-            ok: false,
-            message: "全市場歷史資料不足，模型榜暫時無法計算。",
-            tradeDate: market.tradeDate,
-            sessionsUsed: sessions.length,
-            up: [],
-            down: [],
-            etfBullish: [],
-            validation: null,
-          };
-        }
-        return computeStockBoards(sessions);
-      } catch (err) {
-        return {
-          ok: false,
-          message: `模型榜計算失敗：${err instanceof Error ? err.message : String(err)}`,
-          tradeDate: market.tradeDate,
-          sessionsUsed: 0,
-          up: [],
-          down: [],
-          etfBullish: [],
-          validation: null,
-        };
-      }
+      return stockBoardsData(ctx);
     },
   }),
 
@@ -20716,85 +21337,17 @@ export const Actions = {
     request: z.object({}),
     response: instBoardsResponse,
     async handler(ctx): Promise<z.infer<typeof instBoardsResponse>> {
-      const market = await loadMarket(ctx);
-      if (!market) {
-        return {
-          ok: false,
-          message: "全市場收盤快照尚未建立（背景預熱尚未完成），請稍後再試。",
-          tradeDate: "",
-          daysUsed: 0,
-          netBuy: [],
-          netSell: [],
-          marginUp: [],
-          instDate: "",
-          topBuy: [],
-        };
-      }
-      try {
-        const data = await computeInstData(market.tradeDate);
-        const toOut = (
-          r: InstStreakRow,
-          streak: number,
-          total: number,
-        ): z.infer<typeof instRowOut> => ({
-          code: r.code,
-          name: r.name,
-          market: r.market,
-          streak,
-          totalNetLots: Math.round(total / 1000),
-          latestNetLots: Math.round(r.latestNet / 1000),
-        });
-        // The amount ranking is an add-on: if its extra inputs
-        // (history closes) fail, the streak / margin boards still
-        // return with an empty topBuy rather than failing whole.
-        const topBuyResult = await computeTopBuyAmount(
-          data.listedDays,
-          data.otcDays,
-        ).catch(() => ({ instDate: "", topBuy: [] }));
-        return {
-          ok: true,
-          message: "法人與融資排行已計算",
-          tradeDate: market.tradeDate,
-          daysUsed: data.daysUsed,
-          netBuy: data.all
-            .filter((r) => r.streakBuy >= 2)
-            .sort((a, b) => b.streakBuy - a.streakBuy || b.buyTotal - a.buyTotal)
-            .slice(0, 30)
-            .map((r) => toOut(r, r.streakBuy, r.buyTotal)),
-          netSell: data.all
-            .filter((r) => r.streakSell >= 2)
-            .sort(
-              (a, b) => b.streakSell - a.streakSell || a.sellTotal - b.sellTotal,
-            )
-            .slice(0, 30)
-            .map((r) => toOut(r, r.streakSell, r.sellTotal)),
-          marginUp: data.marginUp.slice(0, 12),
-          instDate: topBuyResult.instDate,
-          topBuy: topBuyResult.topBuy,
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          message: `法人排行計算失敗：${err instanceof Error ? err.message : String(err)}`,
-          tradeDate: market.tradeDate,
-          daysUsed: 0,
-          netBuy: [],
-          netSell: [],
-          marginUp: [],
-          instDate: "",
-          topBuy: [],
-        };
-      }
+      return instBoardsData(ctx);
     },
   }),
 
   getSectorRotation: defineAction({
     description:
-      "Computes the 板塊 (sector rotation) view for all 37 TWSE sector indices, live at open: each sector's 1/5/20-session returns from the official sector index closes in the 66-session full-market history (MI_INDEX by date), relative strength vs the TAIEX, an RRG-style rotation category （強勢/轉強/轉弱/弱勢 from the 5- and 20-session relative strength signs), constituent volume change (latest session vs the prior-5-session average, constituents from the official TWSE/TPEx industry classification), foreign + trust net buying summed over constituents (latest session and last 5 sessions, lots, from TWSE T86 / TPEx institutional reports), and the sector's leading / lagging stock on the latest session. Also returns the 資金流向分布 (money-flow distribution): the three institutional parties split out — foreign, investment trust, and dealers (the dealer leg is new; T86 column 11 / TPEx 3insti column 22, 自行買賣＋避險） — as per-sector net amounts in NT$ 億 (net shares × that session's close, latest session and 5-session cumulative) plus whole-market party totals over every stock in the two reports. Computed server-side and cached in memory per session (30 min); no stored rows are read or written.",
+      "Computes the 板塊 (sector rotation) view for all 37 TWSE sector indices, live at open: each sector's 1/5/20-session returns from the official sector index closes in the 66-session full-market history (MI_INDEX by date), relative strength vs the TAIEX, an RRG-style rotation category （強勢/轉強/轉弱/弱勢 from the 5- and 20-session relative strength signs), constituent volume change (latest session vs the prior-5-session average, constituents from the official TWSE/TPEx industry classification), foreign + trust net buying summed over constituents (latest session and last 5 sessions, lots, from TWSE T86 / TPEx institutional reports), and the sector's leading / lagging stock on the latest session. Also returns the 資金流向分布 (money-flow distribution): the three institutional parties split out — foreign, investment trust, and dealers (the dealer leg is new; T86 column 11 / TPEx 3insti column 22, 自行買賣＋避險） — as per-sector net amounts in NT$ 億 (net shares × that session's close, latest session and 5-session cumulative) plus whole-market party totals over every stock in the two reports. The computed payload is stored in board_snapshots and served from the stored copy within a 30-minute reuse window; recomputed only after that.",
     request: z.object({}),
     response: sectorRotationResponse,
     async handler(ctx): Promise<SectorRotation> {
-      return computeSectorRotation(ctx);
+      return sectorRotationData(ctx);
     },
   }),
 
@@ -20863,18 +21416,7 @@ export const Actions = {
     request: z.object({}),
     response: yearBoardsResponse,
     async handler(ctx): Promise<YearBoards> {
-      try {
-        return await computeYearBoards(ctx);
-      } catch (err) {
-        return {
-          ok: false,
-          message: `一年新高／新低比對失敗：${err instanceof Error ? err.message : String(err)}`,
-          tradeDate: "",
-          coverage: 0,
-          highs: [],
-          lows: [],
-        };
-      }
+      return yearBoardsData(ctx);
     },
   }),
 
@@ -20884,17 +21426,7 @@ export const Actions = {
     request: z.object({}),
     response: beginnerResponse,
     async handler(ctx): Promise<BeginnerLists> {
-      try {
-        return await computeBeginnerLists(ctx);
-      } catch (err) {
-        return {
-          ok: false,
-          message: `ETF 名單計算失敗：${err instanceof Error ? err.message : String(err)}`,
-          tradeDate: "",
-          longEtfs: [],
-          shortPicks: [],
-        };
-      }
+      return beginnerListsData(ctx);
     },
   }),
 
@@ -20912,18 +21444,39 @@ export const Actions = {
         }),
       ),
     }),
-    async handler(): Promise<{
+    async handler(ctx): Promise<{
       ok: boolean;
       tradeDate: string;
       rows: Array<{ code: string; units: number }>;
     }> {
+      // Durable copy first (board_snapshots "etf_basics", 6-hour
+      // reuse window matching the in-memory fetch cache): the
+      // t187ap47_L file changes at most daily, so a stored copy
+      // inside the window is served without a download.
+      const snap = await loadBoardSnapshot<{
+        ok: boolean;
+        tradeDate: string;
+        rows: Array<{ code: string; units: number }>;
+      }>(ctx, "etf_basics");
+      if (
+        snap &&
+        snap.payload.ok &&
+        snap.payload.rows.length > 0 &&
+        Date.now() - snap.computedAt < 6 * 60 * 60 * 1000
+      ) {
+        return snap.payload;
+      }
       try {
         const { tradeDate, map } = await fetchEtfBasics();
-        return {
+        const result = {
           ok: true,
           tradeDate,
           rows: [...map.entries()].map(([code, units]) => ({ code, units })),
         };
+        if (result.rows.length > 0) {
+          await saveBoardSnapshot(ctx, "etf_basics", tradeDate, result);
+        }
+        return result;
       } catch {
         return { ok: false, tradeDate: "", rows: [] };
       }
@@ -22066,7 +22619,7 @@ export const Actions = {
       const otcCodes = codes.filter((c) => OTC_SYMBOLS.has(c));
       if (otcCodes.length > 0) {
         try {
-          const sessions = await buildHistory(latestIso);
+          const sessions = await buildHistory(latestIso, ctx);
           const aligned = alignSeries(sessions);
           for (const code of otcCodes) {
             const entry = aligned.get(`otc:${code}`);
@@ -22994,6 +23547,7 @@ export const Actions = {
           news: [],
           events: [],
           targetPrice: null,
+          supportResistance: null,
         };
       }
     },

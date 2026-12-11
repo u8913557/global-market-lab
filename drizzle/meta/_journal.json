@@ -225,6 +225,13 @@
       "when": 1796983179521,
       "tag": "0032_add_sr_vol_signals",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1796983421633,
+      "tag": "0033_add_history_sessions_and_board_snapshots",
+      "breakpoints": true
     }
   ]
 }

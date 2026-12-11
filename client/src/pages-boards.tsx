@@ -1,7 +1,7 @@
 // 排行 page module (boards / facts / quotes / ETF browser + the
 // shared BoardGuide). Split out of pages.tsx; pages.tsx re-exports.
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
 FavStar,
@@ -385,6 +385,8 @@ function StrengthBoardContent({
   const query = useQuery({
     queryKey: ["stock-boards"],
     queryFn: () => api.getStockBoards({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   const boards = query.data;
   const rows = boards?.ok ? (mode === "up" ? boards.up : boards.down) : [];
@@ -753,11 +755,15 @@ function FactsContent({
     queryKey: ["inst-boards"],
     queryFn: () => api.getInstBoards({}),
     enabled: isInstTab,
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   const year = useQuery({
     queryKey: ["year-boards"],
     queryFn: () => api.getYearBoards({}),
     enabled: isYearTab,
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   const rows: Mover[] =
     side == null
@@ -1274,6 +1280,8 @@ function QuotesContent({
   const query = useQuery({
     queryKey: ["market-table", mkt],
     queryFn: () => api.getMarketTable({ market: mkt }),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   const favRows = useMemo(
     () => (query.data?.rows ?? []).filter((r) => favs.has(r.code)),
@@ -1805,15 +1813,21 @@ function EtfBrowser({
   const query = useQuery({
     queryKey: ["market-table", "listed"],
     queryFn: () => api.getMarketTable({ market: "listed" }),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   const etfData = useQuery({
     queryKey: ["etf-data"],
     queryFn: () => api.getEtfData({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   const boards = useQuery({
     queryKey: ["stock-boards"],
     queryFn: () => api.getStockBoards({}),
     enabled: tab === "bullish",
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   // The merged long-term screen: the old 新手 page's long-term ETF
   // table and short-term stock screen, both from getBeginnerLists.
@@ -1821,6 +1835,8 @@ function EtfBrowser({
     queryKey: ["beginner-lists"],
     queryFn: () => api.getBeginnerLists({}),
     enabled: tab === "long",
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
   });
   const unitsByCode = useMemo(() => {
     const map = new Map(

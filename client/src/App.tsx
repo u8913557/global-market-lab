@@ -477,6 +477,56 @@ function TodayPage({
               更新中…
             </span>
           )}
+          {!publicDemo && (
+            <span>
+              最後更新：全市場{" "}
+              {dataStatus?.market.tradeDate
+                ? `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤（${fmtFetchedAt(dataStatus?.market.fetchedAt)}）`
+                : "待更新"}
+              ・行事曆 {fmtFetchedAt(dataStatus?.calendar.updatedAt)}・國際{" "}
+              {fmtFetchedAt(dataStatus?.intl.fetchedAt)}
+              {/* Durable cache status （項目7 客戶端）：歷史庫存檔數／看板
+                  與週期望值的上次彙整時間。欄位由 getDataStatus 的
+                  history／boards／weekly 提供（項目7 伺服器端）；尚未
+                  提供時如實顯示尚無，不編造時間。 */}
+              {(() => {
+                const cache = dataStatus as
+                  | (NonNullable<typeof dataStatus> & {
+                      history?: {
+                        sessions: number;
+                        latestDate: string | null;
+                      };
+                      boards?: {
+                        computedAt: string | null;
+                        tradeDate: string | null;
+                      };
+                      weekly?: {
+                        computedAt: string | null;
+                        taiexAsOf: string | null;
+                        twAsOf: string | null;
+                        usAsOf: string | null;
+                      };
+                    })
+                  | undefined;
+                return (
+                  <>
+                    ・歷史{" "}
+                    {cache?.history?.sessions
+                      ? `${cache.history.sessions} 日（最新 ${cache.history.latestDate?.slice(5).replace("-", "/") ?? "—"}）`
+                      : "尚無"}
+                    ・看板{" "}
+                    {cache?.boards?.computedAt
+                      ? fmtFetchedAt(cache.boards.computedAt)
+                      : "尚無"}
+                    ・週期望值{" "}
+                    {cache?.weekly?.computedAt
+                      ? fmtFetchedAt(cache.weekly.computedAt)
+                      : "尚無"}
+                  </>
+                );
+              })()}
+            </span>
+          )}
           <span>
             <span className="up">紅漲</span>／<span className="down">綠跌</span>
           </span>
