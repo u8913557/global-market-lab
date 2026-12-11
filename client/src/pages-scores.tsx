@@ -18,8 +18,7 @@ fmtPrice,
 fmtSigned
 } from "./shared";
 import { MANTRAS, MANTRA_NOTES, SNAPSHOT_HOLDINGS, WATCHLIST } from "./data";
-import { SnapshotsSection, type ScoreMethod } from "./snapshots";
-import { ScenarioBlocks } from "./scenario";
+import { SCORE_METHOD_LABELS, SnapshotsSection, type ScoreMethod } from "./snapshots";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Preview = ApiResponse<typeof api, "getPredictionPreview">;
@@ -206,13 +205,14 @@ function LatestLockZone({
 }
 
 // --- Prediction Hub -------------------------------------------------------
-// The 成績 page is ONE hub for all eight methods: a sticky view switch
+// The 成績 page is ONE hub for all eight methods: a view switch
 // （鎖定 / 回測 / 比較） drives every method card, so each method
 // renders its lock table exactly once and its backtest exactly once.
-// The 比較 view replaces the old 10-row comparison table with one
-// summary row per method; every method card also carries the same
-// one-line score summary under its title in the other views. Locks
-// and backtests are still scored per method and never combined.
+// The 比較 view shows one summary row per method (lock + backtest);
+// each method card's ScoreLine carries only its lock tally — backtest
+// figures appear in the 回測 view and the 比較 table, not repeated on
+// the card. Locks and backtests are scored per method, never combined
+// (the shared rules are stated once in ScoringRules at the page foot).
 
 type HubView = "lock" | "backtest" | "compare";
 
@@ -236,8 +236,9 @@ function ScoreLine({ children }: { children: ReactNode }) {
 }
 
 // --- 八法共用：參數面板（手動調整＋自動優化） ------------------------------
-// One panel per method section, all fed by the single getMethodParams
-// query. Parameters steer future trials / locks / backtest replays
+// One panel instance at a time inside ParamsHub (below), fed by the
+// single getMethodParams query; method cards link to it via ParamsLink.
+// Parameters steer future trials / locks / backtest replays
 // only; the optimizer (runParamOptimization, also scheduled weekly)
 // is guarded by the 20 graded locked days rule and walk-forward
 // validation, and large moves wait here as pending proposals.
@@ -301,15 +302,6 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
     },
     onError: fail,
   });
-  const optimize = useMutation({
-    mutationFn: async () => await api.runParamOptimization({}),
-    onSuccess: (result) => {
-      setMsg(result.message);
-      setDraftText(null);
-      invalidateAll();
-    },
-    onError: fail,
-  });
   const resolve = useMutation({
     mutationFn: async (approve: boolean) =>
       await api.resolveMethodParamPending({ method, approve }),
@@ -319,7 +311,7 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
     },
     onError: fail,
   });
-  const busy = save.isPending || optimize.isPending || resolve.isPending;
+  const busy = save.isPending || resolve.isPending;
 
   const onSave = () => {
     if (!entry) return;
@@ -344,7 +336,7 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
 
   return (
     <div className="params-panel">
-      <h3>參數與自動優化</h3>
+      <h3>{SCORE_METHOD_LABELS[method]}</h3>
       {q.isPending || !entry ? (
         <p className="sub">參數載入中…</p>
       ) : (
@@ -440,26 +432,12 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
             >
               恢復預設
             </button>
-            <button
-              type="button"
-              className="refresh-btn"
-              disabled={busy}
-              onClick={() => optimize.mutate()}
-            >
-              {optimize.isPending
-                ? "自動優化執行中…（需回測各方法，請稍候）"
-                : "執行自動優化（全部方法）"}
-            </button>
             {msg && (
               <span style={{ fontSize: 13 }} role="status">
                 {msg}
               </span>
             )}
           </div>
-          <p className="sub">
-            自動優化每週一早上執行一次：先以歷史回測做格點搜尋找命中率最高的參數組合，再用
-            walk-forward 驗證把關（前段選參、後段驗證，候補參數必須在驗證段贏過現行參數才採用，避免過度擬合）；變動幅度大時列為待確認提案、不自動套用，小幅調整自動套用並留紀錄。參數只影響之後的試算、鎖定與回測，既有鎖定紀錄與成績不重算。
-          </p>
           {entry.log.length > 0 && (
             <>
               <button
@@ -493,7 +471,186 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
   );
 }
 
-// --- 方法 1：大盤預測模型 -------------------------------------------------
+// --- 參數區（全頁一處）＋計分規則（頁尾收合） ------------------------------
+// 2026-12-11 layout pass: the eight method cards used to each carry a
+// full copy of the params panel (and the page-wide 執行自動優化 button
+// eight times). Now each card keeps a one-line ParamsLink and the single
+// panel lives in ParamsHub below the cards; the shared scoring rules
+// （分開計分、門檻、對照組、自動優化把關） live once in the collapsed
+// ScoringRules at the page foot instead of being restated per card.
+
+const PARAM_METHOD_ORDER: ScoreMethod[] = [
+  "gp",
+  "mantra",
+  "tech",
+  "arima",
+  "lstm",
+  "weekly",
+  "hht",
+  "bbands",
+];
+
+function goToParams(method: ScoreMethod) {
+  window.dispatchEvent(
+    new CustomEvent("scores-params-select", { detail: method }),
+  );
+}
+
+/** One-line stand-in for the params panel on each method card. */
+function ParamsLink({ method }: { method: ScoreMethod }) {
+  const q = useQuery({
+    queryKey: ["method-params"],
+    queryFn: () => api.getMethodParams({}),
+    staleTime: 60 * 1000,
+  });
+  const entry = q.data?.methods.find((m) => m.method === method) ?? null;
+  return (
+    <p className="params-link">
+      <span>
+        參數與自動優化
+        {entry
+          ? `：鎖定資料 ${entry.lockedDays}／20 日${entry.pending ? "・有待確認提案" : ""}`
+          : ""}
+      </span>
+      <button
+        type="button"
+        className="params-link-btn"
+        onClick={() => goToParams(method)}
+      >
+        前往參數區 →
+      </button>
+    </p>
+  );
+}
+
+function ParamsHub({
+  method,
+}: {
+  method: ScoreMethod | null;
+}) {
+  const queryClient = useQueryClient();
+  const [msg, setMsg] = useState("");
+  const q = useQuery({
+    queryKey: ["method-params"],
+    queryFn: () => api.getMethodParams({}),
+    staleTime: 60 * 1000,
+  });
+  const optimize = useMutation({
+    mutationFn: async () => await api.runParamOptimization({}),
+    onSuccess: (result) => {
+      setMsg(result.message);
+      void queryClient.invalidateQueries({ queryKey: ["method-params"] });
+      void queryClient.invalidateQueries({ queryKey: ["method-forecasts"] });
+      void queryClient.invalidateQueries({ queryKey: ["weekly-expectation"] });
+      void queryClient.invalidateQueries({ queryKey: ["mantra-backtest"] });
+      void queryClient.invalidateQueries({ queryKey: ["prediction-preview"] });
+      void queryClient.invalidateQueries({ queryKey: ["ledger"] });
+    },
+    onError: (error) =>
+      setMsg(error instanceof Error ? error.message : "操作失敗，請稍後再試。"),
+  });
+  const pendingMethods = (q.data?.methods ?? []).filter((m) => m.pending);
+  const otherPending = pendingMethods.filter((m) => m.method !== method);
+  return (
+    <section className="card" id="scores-params" aria-label="參數與自動優化">
+      <h2>參數與自動優化</h2>
+      <p className="sub">
+        跟著上方的方法選擇顯示；參數只影響之後的試算、鎖定與回測，既有鎖定紀錄與成績不重算。
+      </p>
+      {method ? (
+        <MethodParamsPanel key={method} method={method} />
+      ) : (
+        <p style={{ fontSize: 14 }}>
+          目前選「全部方法」。在上方選一個方法，這裡就顯示該方法的參數與自動優化。
+        </p>
+      )}
+      {otherPending.length > 0 && (
+        <p className="sub" style={{ margin: "8px 0 6px" }}>
+          其他方法有待確認提案：
+          {otherPending.map((m) => m.label).join("、")}
+          （在上方切換到該方法即可套用或駁回）
+        </p>
+      )}
+      <div className="params-btnrow">
+        <button
+          type="button"
+          className="refresh-btn"
+          disabled={optimize.isPending}
+          onClick={() => optimize.mutate()}
+        >
+          {optimize.isPending
+            ? "自動優化執行中…（需回測各方法，請稍候）"
+            : "執行自動優化（全部方法）"}
+        </button>
+        {msg && (
+          <span style={{ fontSize: 13 }} role="status">
+            {msg}
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Shared scoring rules, once, collapsed at the page foot. */
+function ScoringRules() {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="card" aria-label="計分規則">
+      <h2 style={{ margin: 0 }}>
+        <button
+          type="button"
+          className="rules-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+        >
+          計分規則
+          <span className="rules-toggle-note">
+            分開計分・方向門檻・對照組・自動優化把關
+          </span>
+          <span aria-hidden="true">{open ? "▴" : "▾"}</span>
+        </button>
+      </h2>
+      {open && (
+        <div className="rules-body">
+          <h3>分開計分</h3>
+          <p>
+            八種方法各自計分、互不合計；每種方法的實際鎖定紀錄與歷史回測也分開呈現、分開計算，不相加。方法6為週頻（每週五鎖定下週方向），與七種日頻方法分開看，兩個窗口（3
+            個月／6 個月）也分開計分。
+          </p>
+          <h3>方向門檻與驗收</h3>
+          <p>
+            上漲機率 ≥55% 記偏漲、≤45%
+            記偏跌、其餘記持平（方法6以期望週漲幅對照持平帶，預設 ±0.3%）。驗收時實際漲跌在
+            ±0.3%
+            內記持平（本站自訂規則，參考站未公布其容忍幅度）；預測與實際同向記方向對、反向記方向錯、任一邊持平記未明確判定。三向命中率＝方向對÷全部天數；二元命中率只計有明確方向的日子。命中率＝方向對÷（方向對＋方向錯）時未明確判定不列入分母（口訣統計與長歷史回測採此慣例，表內有標示）。
+          </p>
+          <h3>對照組</h3>
+          <p>
+            鎖定與回測都附對照組，用同一批紀錄、同樣的三向規則評分：固定猜漲＝每天都猜漲；沿用前一日方向＝拿前一交易日的實際方向當今天的方向（方法6為沿用前一週方向）；方法1回測另有基準率對照（以前
+            100 日上漲比例固定給方向）。複雜方法要先贏過對照組才有意義。
+          </p>
+          <h3>樣本與判讀</h3>
+          <p>
+            樣本累積到可判讀的量之後再下結論：口訣每條約出現 5–10
+            次可初步判讀、20 次以上較有信心；長歷史回測命中率 ≥55%
+            記「偏有效」、≤45% 記「偏無效」，其間記「未分高下」（判定次數未滿 20
+            次記「樣本不足」）。
+          </p>
+          <h3>參數與自動優化把關</h3>
+          <p>
+            自動優化每週一早上執行一次：先以歷史回測做格點搜尋找命中率最高的參數組合，再用
+            walk-forward
+            驗證把關（前段選參、後段驗證，候補參數必須在驗證段贏過現行參數才採用，避免過度擬合）；變動幅度大時列為待確認提案、不自動套用，小幅調整自動套用並留紀錄。鎖定資料未達
+            20 個交易日的方法，自動優化不會調整（手動調整不受限）。
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// --- 方法1：大盤預測模型 -------------------------------------------------
 
 function ModelScores({
   ledger,
@@ -504,27 +661,18 @@ function ModelScores({
   preview: Preview | undefined;
   view: HubView;
 }) {
-  const boards = useQuery({
-    queryKey: ["stock-boards"],
-    queryFn: () => api.getStockBoards({}),
-  });
   const bt = preview?.backtest ?? null;
 
   const m1Lock = finalLockStat(ledger?.predictions ?? []);
   return (
     <section className="card" id="method-1" aria-label="大盤預測模型成績">
-      <h2>方法 1・大盤預測模型</h2>
+      <h2>方法1・大盤預測模型</h2>
       <p className="sub">
-        只預測下一個交易日的加權指數方向與上漲機率（機率 ≥55% 記偏漲、≤45%
-        記偏跌、其餘記持平）。實際鎖定紀錄與歷史回測分開呈現、分開計算，不合計；
-        兩邊都附對照組（固定猜漲、沿用前一日方向）一起比。
+        只預測下一個交易日的加權指數方向與上漲機率；鎖定與回測兩邊都附對照組（固定猜漲、沿用前一日方向）一起比。
       </p>
       <ScoreLine>
         <span>
           鎖定（定案）：{m1Lock.graded > 0 ? `命中 ${m1Lock.right}/${m1Lock.graded} 筆` : "尚無已驗收紀錄"}
-        </span>
-        <span>
-          回測：{bt ? `三向命中率 ${bt.threeWayRate ?? "—"}%（近 ${bt.days} 日）` : "載入中"}
         </span>
       </ScoreLine>
 
@@ -550,7 +698,7 @@ function ModelScores({
         indexQuote={ledger?.indexQuote ?? null}
         emptyText="尚無鎖定紀錄。每日 21:30 初估、07:30 定案自動鎖定後，這裡會逐日列出：日期、鎖定機率、偏漲／偏跌／持平、實際收盤與漲跌、猜對／未猜對，並用同一批紀錄算對照組（固定猜漲、沿用前一日方向）的命中率。"
         showBasis={false}
-        footerNote="對照組以同一批鎖定紀錄的實際漲跌計算（±0.3% 內記持平）：固定猜漲＝每天都猜漲；沿用前一日方向＝拿前一筆鎖定日的實際方向當今天的方向。這一區只算實際鎖定成績，與回測不相加。"
+        footerNote="對照組以同一批鎖定紀錄的實際漲跌計算（±0.3% 內記持平）：固定猜漲＝每天都猜漲；沿用前一日方向＝拿前一筆鎖定日的實際方向當今天的方向。"
       />
       </>
       )}
@@ -589,9 +737,7 @@ function ModelScores({
             日每天都猜漲；沿用前一日方向＝拿前一交易日的實際方向當今天的方向。
             另有基準率對照（以前 100 日上漲比例固定給方向）：{" "}
             {bt.controlBaseRate != null ? `${bt.controlBaseRate}%` : "—"}。
-            持平判定帶 ±0.3% 為本站自訂規則（參考站未公布其容忍幅度）。
-            籌碼、夜盤與國際指數訊號沒有歷史序列，回測僅含技術子模型，已如實標示；
-            回測成績不併入上方實際鎖定紀錄。
+            籌碼、夜盤與國際指數訊號沒有歷史序列，回測僅含技術子模型，已如實標示。
           </p>
           <p className="sub" style={{ margin: "10px 0 2px" }}>
             最近 20 天回測（由新到舊）
@@ -625,7 +771,26 @@ function ModelScores({
         </>
       )}
 
-      <h3 style={{ marginTop: 20 }}>個股模型榜驗證（連漲／連空・相對大盤）</h3>
+      </>
+      )}
+      <ParamsLink method="gp" />
+    </section>
+  );
+}
+
+// --- 個股模型榜驗證（獨立區塊，非方法成績） -------------------------------
+// Moved out of the 方法1 card (2026-12-11 layout pass): it validates the
+// 排行頁連漲／連空榜， not any of the eight prediction methods, and
+// sitting inside 方法1's backtest view read as 方法1's own score.
+function StockBoardValidation() {
+  const boards = useQuery({
+    queryKey: ["stock-boards"],
+    queryFn: () => api.getStockBoards({}),
+  });
+  return (
+    <section className="card" aria-label="個股模型榜驗證">
+      <h2>個股模型榜驗證（連漲／連空・相對大盤）</h2>
+      <p className="sub">排行頁連漲／連空榜的歷史回放驗證，不屬於八種預測方法任何一法的成績。</p>
       {boards.isPending ? (
         <p style={{ fontSize: 14 }}>個股驗證資料計算中…</p>
       ) : !boards.data?.ok || !boards.data.validation ? (
@@ -673,19 +838,15 @@ function ModelScores({
             {boards.data.validation.evalDays}{" "}
             個交易日，每日榜單（相對機率排序前段，連漲／連空各前 20
             名）看次一交易日相對加權指數的表現；樣本為檔次合計。
-            這是歷史回放，與上方大盤模型的實際鎖定紀錄分開計算；
-            個股層級不做每日定案／初估鎖定，榜單每日依最新收盤重算（排行頁）。
+            這是歷史回放；個股層級不做每日定案／初估鎖定，榜單每日依最新收盤重算（排行頁）。
           </p>
         </>
       )}
-      </>
-      )}
-      <MethodParamsPanel method="gp" />
     </section>
   );
 }
 
-// --- 方法 2・口訣歷史回測（1999 至今・日線近似） ---------------------------
+// --- 方法2・口訣歷史回測（1999 至今・日線近似） ---------------------------
 
 type MantraBacktest = ApiResponse<typeof api, "getMantraBacktest">;
 type MantraBacktestRow = NonNullable<MantraBacktest["snapshot"]>["rows"][number];
@@ -833,10 +994,6 @@ function MantraBacktestSection() {
               })}
             </tbody>
           </table>
-          <p className="sub" style={{ marginTop: 10 }}>
-            命中率＝方向對 ÷（方向對＋方向錯），未明確判定不列入分母（與上方即時統計同一慣例）；
-            判讀門檻：命中率 ≥55% 記「偏有效」、≤45% 記「偏無效」，其間記「未分高下」（判定次數未滿 20 次記「樣本不足」）。
-          </p>
         </>
       ) : (
         <p style={{ fontSize: 14 }}>
@@ -850,7 +1007,7 @@ function MantraBacktestSection() {
         口訣在即時觀察中用的是盤中 09:05、12:10、13:20
         的實際價位，這些歷史盤中快照沒有公開來源，因此回測改用每日開高低收近似：09:05→開盤價、下午盤勢→當日收盤漲跌、13:20→收盤價、沖高／跳水→當日最高／最低價，門檻用本方法的參數（本快照：大漲／大跌
         ±{snap?.paramsUsed?.bigMove ?? 1}%、橫盤 ±{snap?.paramsUsed?.flatBand ?? 0.3}%）。每條口訣的實際套用規則列在上表各列。
-        回測結果與上方自 2026-11-26 起的即時觀察紀錄分開計算、永不合計；歷史有效不代表未來有效。
+        歷史有效不代表未來有效。
       </div>
       {snap?.paramsUsed &&
         mantraEntry &&
@@ -883,7 +1040,122 @@ function MantraBacktestSection() {
   );
 }
 
-// --- 方法 2：口訣預測（自今日頁移入） -------------------------------------
+// --- 方法2：口訣預測（自今日頁移入） -------------------------------------
+
+/** One day's expanded detail for 方法2: 情境判斷 steps + 收盤回顧，
+ *  shown inside that day's row (the three formerly separate sections
+ *  repeated the same day three times; 2026-12-11 layout pass). */
+function MantraDayDetail({ day }: { day: DayRow }) {
+  const steps = day.matched
+    .split("；")
+    .map((seg) => seg.trim())
+    .filter((seg) => seg !== "");
+  return (
+    <div className="m2-rec-body">
+      <div className="m2-rec-field">
+        <div className="m2-rec-lab">情境判斷（觀察用，非操作建議）</div>
+        <ol className="m2-steps">
+          {steps.map((seg, i) => {
+            const when = seg.includes("12:10")
+              ? "12:10"
+              : seg.includes("13:20")
+                ? "13:20"
+                : seg.includes("09:05")
+                  ? "09:05"
+                  : seg.startsWith("盤前")
+                    ? "盤前"
+                    : seg.startsWith("盤間")
+                      ? "盤中"
+                      : seg.startsWith("開盤")
+                        ? "開盤"
+                        : seg.startsWith("尾盤")
+                          ? "尾盤"
+                          : null;
+            return (
+              <li className="m2-step" key={i}>
+                <span className="m2-step-no" aria-hidden="true">
+                  {i + 1}
+                </span>
+                <span className="m2-step-body">
+                  {when && <span className="m2-step-when">{when}</span>}
+                  {seg}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+      <div className="m2-rec-field">
+        <div className="m2-rec-lab">收盤回顧</div>
+        <div className="m2-close">
+          <span className="m2-close-lab">加權指數收盤</span>
+          <span className="m2-close-val num">{fmtPrice(day.close ?? 0)}</span>
+          <span className={`m2-close-chg num ${chgCls(day.changePct)}`}>
+            {arrow(day.changePct)}
+            {day.changePoints != null && day.changePoints >= 0
+              ? "+"
+              : day.changePoints != null
+                ? "−"
+                : ""}
+            {fmtPrice(Math.abs(day.changePoints ?? 0))} 點（
+            {fmtPct(day.changePct)}）
+          </span>
+          <span className="m2-close-trades">
+            當日模擬交易{" "}
+            <b>{day.trades.filter((t) => t.mantra !== "").length} 筆</b>
+            （口訣觸發）
+          </span>
+        </div>
+        <div className="m2-ohlc">
+          <div className="m2-ohlc-item">
+            <div className="l">開盤</div>
+            <div className="v num">{fmtPrice(day.open ?? 0)}</div>
+          </div>
+          <div className="m2-ohlc-item">
+            <div className="l">最高</div>
+            <div className="v num up">{fmtPrice(day.high ?? 0)}</div>
+          </div>
+          <div className="m2-ohlc-item">
+            <div className="l">最低</div>
+            <div className="v num down">{fmtPrice(day.low ?? 0)}</div>
+          </div>
+          <div className="m2-ohlc-item">
+            <div className="l">昨收</div>
+            <div className="v num">{fmtPrice(day.prevClose ?? 0)}</div>
+          </div>
+        </div>
+        {(day.high ?? 0) > (day.low ?? 0) && (
+          <div className="m2-range" aria-hidden="true">
+            <div className="m2-range-track">
+              <span
+                className="m2-range-fill"
+                style={{ left: "0%", width: "100%" }}
+              />
+              <span
+                className="m2-range-close"
+                style={{
+                  left: `${Math.min(100, Math.max(0, (((day.close ?? 0) - (day.low ?? 0)) / ((day.high ?? 1) - (day.low ?? 0))) * 100))}%`,
+                }}
+              />
+            </div>
+            <div className="m2-range-labs">
+              <span>低 {fmtPrice(day.low ?? 0)}</span>
+              <span>收盤在當日區間的位置</span>
+              <span>高 {fmtPrice(day.high ?? 0)}</span>
+            </div>
+          </div>
+        )}
+        <div className="m2-verdict">
+          <div className="m2-verdict-head">
+            <span className="m2-verdict-lab">對答案（收盤驗收）</span>
+            <OutcomeTag outcome={dayOutcome(day)} />
+          </div>
+          <p>{day.verdict}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function MantraScores({
   ledger,
@@ -893,7 +1165,6 @@ function MantraScores({
   view: HubView;
 }) {
   const days = ledger?.days ?? [];
-  const [selectedDate, setSelectedDate] = useState<string>("");
   const [tab, setTab] = useState<"daily" | "stats" | "backtest">("daily");
   // The hub's view switch steers this section too: 回測 view opens
   // the backtest tab, 鎖定 view returns to the daily judgments.
@@ -902,9 +1173,6 @@ function MantraScores({
     else if (view === "lock") setTab("daily");
   }, [view]);
   const [showMantras, setShowMantras] = useState(false);
-  const effectiveDate = selectedDate || days[0]?.date || "2026-11-27";
-  const selectedDay = days.find((d) => d.date === effectiveDate) ?? null;
-  const latestDay = days[0] ?? null;
 
   const pf = ledger?.portfolio ?? null;
   const mantraTrades = (pf?.trades ?? []).filter((t) => t.mantra !== "");
@@ -929,36 +1197,18 @@ function MantraScores({
   return (
     <>
       <section className="card" id="method-2" aria-label="口訣預測">
-        <h2>方法 2・口訣預測</h2>
+        <h2>方法2・口訣預測</h2>
         <p className="sub">
           以八條口訣對照當日盤勢做情境判斷、收盤後驗收；這裡只計預測準不準，買賣執行在「模擬交易」頁的口訣策略帳本。
-          與方法 1（大盤預測模型）分開呈現、各自計分。
         </p>
         <ScoreLine>
           <span>
             每日判定（{days.length} 日）：方向對 {formalRight}・方向錯 {formalWrong}・未明確判定 {formalUnclear}
           </span>
-          <span>
-            口訣策略帳本（模擬交易頁）：{pf ? `總值 NT$${fmtInt(pf.totalAssets)}` : "載入中"}
-          </span>
         </ScoreLine>
-        <div className="note-box" style={{ marginTop: 0, marginBottom: 14 }}>
-          <b>最新一筆判斷</b>：口訣無盤前預測——本方法在盤中（09:05／12:10／13:20）依當日盤勢判斷、收盤後驗收，沒有開盤前鎖定的預測。
-          {latestDay ? (
-            <>
-              最新判斷為上一交易日 {latestDay.date} 的收盤驗收：加權指數收{" "}
-              {fmtPrice(latestDay.close ?? 0)}（{fmtPct(latestDay.changePct)}），當日判定{" "}
-              {dayOutcome(latestDay) === "right"
-                ? "方向對"
-                : dayOutcome(latestDay) === "wrong"
-                  ? "方向錯"
-                  : "未明確判定"}
-              （詳見下方「每日判斷」分頁）。
-            </>
-          ) : (
-            "目前尚無每日紀錄。"
-          )}
-        </div>
+        <p className="sub" style={{ marginTop: 0 }}>
+          口訣無盤前預測：盤中（09:05／12:10／13:20）依當日盤勢判斷、收盤後驗收；最新一日在下方「每日判斷」第一列。
+        </p>
         <div className="seg segwrap" role="group" aria-label="口訣預測分頁">
           <button
             type="button"
@@ -988,169 +1238,112 @@ function MantraScores({
 
         {tab === "daily" && (
         <>
-        <h3>歷史日期</h3>
-        <p className="sub">選日期查看該日的口訣情境判斷、收盤回顧與驗證紀錄</p>
-        <div className="datebar">
-          <input
-            type="date"
-            aria-label="選擇日期"
-            value={effectiveDate}
-            min="2026-11-26"
-            onChange={(e) => setSelectedDate(e.target.value)}
-          />
-          {days.map((d) => (
-            <button
-              key={d.date}
-              type="button"
-              className={`date-chip ${d.date === effectiveDate ? "on" : ""}`}
-              onClick={() => setSelectedDate(d.date)}
-            >
-              {d.date.slice(5).replace("-", "/")}
-            </button>
-          ))}
-        </div>
-        <p className="sub" style={{ margin: 0 }}>
-          目前有紀錄的日期：{days.map((d) => d.date).join("、") || "尚無"}；
-          之後每個交易日由排程新增。
-        </p>
-
-        <h3 style={{ marginTop: 18 }}>情境判斷・{effectiveDate}</h3>
-        <p className="sub">口訣情境對照（觀察用，非操作建議）</p>
-        {selectedDay ? (
-          <>
-            {selectedDay.matched ? <ScenarioBlocks text={selectedDay.matched} /> : <p className="sub">尚無情境判斷。</p>}
-            <div className="strip" aria-label="近二十日驗證紀錄">
-              {Array.from({ length: 20 }).map((_, i) => {
-                const d = days[i];
-                return (
-                  <span
-                    key={i}
-                    className={`sq ${d ? dayOutcome(d) : ""}`}
-                    title={
-                      d
-                        ? `${d.date}：${dayOutcome(d) === "right" ? "方向對" : dayOutcome(d) === "wrong" ? "方向錯" : "未明確判定"}`
-                        : "尚無紀錄"
-                    }
-                  />
-                );
-              })}
-            </div>
-            <div className="legend">
-              <span>
-                <span className="sq right" />
-                方向對
-              </span>
-              <span>
-                <span className="sq wrong" />
-                方向錯
-              </span>
-              <span>
-                <span className="sq unclear" />
-                未明確判定
-              </span>
-              <span>
-                <span className="sq" />
-                尚無紀錄
-              </span>
-            </div>
-            <p className="sub" style={{ marginTop: 8 }}>
-              觀察自 2026-11-26 開始，目前累積 {days.length}{" "}
-              日，樣本不足以計算有意義的勝率；累積約 20 個交易日後再做初步判讀。
-            </p>
-          </>
-        ) : (
-          <p style={{ fontSize: 14 }}>
-            {effectiveDate} 尚無每日紀錄（目前有紀錄的是{" "}
-            {days.map((d) => d.date).join("、")}）。
-          </p>
-        )}
-
-        <h3 style={{ marginTop: 18 }}>
-          收盤回顧・{effectiveDate.slice(5).replace("-", "/")}
-        </h3>
-        {selectedDay ? (
-          <>
-            <p style={{ margin: "6px 0", fontSize: 14 }}>
-              加權指數收 {fmtPrice(selectedDay.close ?? 0)} 點，
-              {selectedDay.changePoints != null &&
-              selectedDay.changePoints >= 0
-                ? "上漲"
-                : "下跌"}{" "}
-              {fmtPrice(Math.abs(selectedDay.changePoints ?? 0))} 點（
-              {fmtPct(selectedDay.changePct)}），開{" "}
-              {fmtPrice(selectedDay.open ?? 0)}、高{" "}
-              {fmtPrice(selectedDay.high ?? 0)}、低{" "}
-              {fmtPrice(selectedDay.low ?? 0)}，昨收{" "}
-              {fmtPrice(selectedDay.prevClose ?? 0)}。
-            </p>
-            <p style={{ margin: "6px 0", fontSize: 14 }}>
-              <b>對答案（收盤驗收）：</b>
-              {selectedDay.verdict}
-            </p>
-            <p style={{ margin: "6px 0", fontSize: 14 }}>
-              當日模擬交易 {selectedDay.trades.filter((t) => t.mantra !== "").length}{" "}
-              筆（口訣觸發）。
-            </p>
-            <p className="sub" style={{ margin: "2px 0 0" }}>
-              收盤驗收規則：01
-              賣出假設以「收盤漲幅 ÷
-              盤中最大漲幅」判定——不到一半為方向對、守住八成以上為方向錯、之間為未明確判定；07／03
-              橫盤以收盤是否守住 ±0.3% 帶判定。沒有訊號就是不交易。
-            </p>
-          </>
-        ) : (
-          <p style={{ fontSize: 14 }}>{effectiveDate} 尚無收盤紀錄。</p>
-        )}
-        <h3 style={{ marginTop: 18 }}>口訣驗證紀錄</h3>
-        <p className="sub">每日情境對照與收盤判定・僅供事後驗證</p>
-        <div className="stat-grid mantra-verification-stats">
-          <div className="stat">
+        <div className="m2-summary" role="group" aria-label="每日判斷總計">
+          <div className="m2-summary-item">
             <div className="v num">{days.length}</div>
             <div className="l">觀察天數</div>
           </div>
-          <div className="stat">
+          <div className="m2-summary-item">
             <div className="v num">
               {(ledger?.mantraStats ?? []).reduce((s, x) => s + x.appear, 0)}
             </div>
             <div className="l">訊號次數</div>
           </div>
-          <div className="stat">
+          <div className="m2-summary-item is-right">
             <div className="v num">{formalRight}</div>
             <div className="l">方向對</div>
           </div>
-          <div className="stat">
+          <div className="m2-summary-item is-wrong">
             <div className="v num">{formalWrong}</div>
             <div className="l">方向錯</div>
           </div>
-          <div className="stat">
+          <div className="m2-summary-item">
             <div className="v num">{formalUnclear}</div>
             <div className="l">未明確判定</div>
           </div>
         </div>
-        <p className="sub" style={{ margin: "2px 0 8px" }}>
-          正式判定不含 05 弱訊號。
+        <p className="m2-progress-note">
+          觀察自 2026-11-26 起累積 {days.length}{" "}
+          日，正式判定不含 05 弱訊號；之後每個交易日由排程新增。點任一日展開當日的情境判斷與收盤回顧。
         </p>
-        {days.map((d) => (
-          <XRow
-            key={d.id}
-            head={
-              <>
-                <span className="mantra-verification-day">
-                  <b>{d.date}</b>
-                  {d.close != null && <span className="num">收 {fmtPrice(d.close)} 點</span>}
-                  {d.changePct != null && <span className={`num ${chgCls(d.changePct)}`}>{fmtPct(d.changePct)}</span>}
-                </span>
-                <OutcomeTag outcome={dayOutcome(d)} />
-              </>
-            }
-          >
-            {d.matched && <ScenarioBlocks text={d.matched} />}
-            <div className="report-scenario-verdict">
-              <h4>收盤驗收</h4>
-              <p>{d.verdict || "尚無驗收紀錄。"}</p>
-            </div>
-          </XRow>
-        ))}
+        <div className="m2-stripbar">
+          <span className="m2-strip-lab">近 20 日驗證</span>
+          <div className="strip" aria-label="近二十日驗證紀錄">
+            {Array.from({ length: 20 }).map((_, i) => {
+              const d = days[i];
+              return (
+                <span
+                  key={i}
+                  className={`sq ${d ? dayOutcome(d) : ""}`}
+                  title={
+                    d
+                      ? `${d.date}：${dayOutcome(d) === "right" ? "方向對" : dayOutcome(d) === "wrong" ? "方向錯" : "未明確判定"}`
+                      : "尚無紀錄"
+                  }
+                />
+              );
+            })}
+          </div>
+          <div className="legend">
+            <span>
+              <span className="sq right" />
+              方向對
+            </span>
+            <span>
+              <span className="sq wrong" />
+              方向錯
+            </span>
+            <span>
+              <span className="sq unclear" />
+              未明確判定
+            </span>
+            <span>
+              <span className="sq" />
+              尚無紀錄
+            </span>
+          </div>
+        </div>
+        {days.length === 0 ? (
+          <p style={{ fontSize: 14 }}>尚無每日紀錄。</p>
+        ) : (
+          <div className="m2-records">
+            {days.map((d, i) => (
+              <XRow
+                key={d.id}
+                defaultOpen={i === 0}
+                head={
+                  <>
+                    <span className="m2-rec-date">
+                      <span className="d">{d.date.slice(5).replace("-", "/")}</span>
+                      <span className="y">{d.date.slice(0, 4)}</span>
+                    </span>
+                    <span className="m2-rec-main">
+                      {d.matched.split("；")[0]}
+                      <span className="m2-rec-sub">
+                        收 {fmtPrice(d.close ?? 0)}・
+                        {d.trades.filter((t) => t.mantra !== "").length}{" "}
+                        筆口訣交易
+                      </span>
+                    </span>
+                    <span className="m2-rec-right">
+                      <span className={`p num ${chgCls(d.changePct)}`}>
+                        {fmtPct(d.changePct)}
+                      </span>
+                      <OutcomeTag outcome={dayOutcome(d)} />
+                    </span>
+                  </>
+                }
+              >
+                <MantraDayDetail day={d} />
+              </XRow>
+            ))}
+          </div>
+        )}
+        <p className="m2-rule">
+          收盤驗收規則：01 賣出假設以「收盤漲幅 ÷
+          盤中最大漲幅」判定——不到一半為方向對、守住八成以上為方向錯、之間為未明確判定；07／03
+          橫盤以收盤是否守住 ±0.3% 帶判定。沒有訊號就是不交易。
+        </p>
         </>
         )}
 
@@ -1159,7 +1352,7 @@ function MantraScores({
         <h3>八條口訣・出現與判定統計</h3>
         <p className="sub">
           逐日累計每條口訣的出現次數與方向對／錯／未明確判定・觀察自 2026-11-26
-          起，目前 {days.length} 天；整體總計見「每日判斷」分頁的口訣驗證紀錄。
+          起，目前 {days.length} 天；整體總計見「每日判斷」分頁。
         </p>
         <p className="sub" style={{ margin: "2px 0 4px" }}>
           本週模擬交易 {mantraTrades.length}{" "}
@@ -1168,11 +1361,11 @@ function MantraScores({
           盤中出現偏陰弱訊號，未執行交易、結果未明確判定，不列入上述正式判定計數。
         </p>
         <div className="note-box" style={{ margin: "10px 0 14px" }}>
-          <b>樣本門檻：</b>每條口訣約出現 <b>5–10 次</b>才可初步判讀勝率，
+          <b>樣本門檻：</b>每條口訣約出現 <b>5–10 次</b>才可初步判讀命中率，
           <b>20 次以上</b>
           較有信心。目前每條最多僅出現 {maxAppear}{" "}
-          次，<b>樣本不足，不計算勝率</b>
-          ——勝率欄一律顯示「—」，僅呈現逐日紀錄與累計次數；待次數達門檻後，勝率會自動顯示。
+          次，<b>樣本不足，不計算命中率</b>
+          ——命中率欄一律顯示「—」，僅呈現逐日紀錄與累計次數；待次數達門檻後，命中率會自動顯示。
           <div className="wr-progress" aria-hidden="true">
             <i style={{ width: `${Math.min(100, (maxAppear / 5) * 100)}%` }} />
           </div>
@@ -1187,7 +1380,7 @@ function MantraScores({
           <span className="r">對</span>
           <span className="r">錯</span>
           <span className="r">未判定</span>
-          <span className="r">勝率</span>
+          <span className="r">命中率</span>
           <span>逐日走勢</span>
           <span>樣本狀態</span>
         </div>
@@ -1218,7 +1411,7 @@ function MantraScores({
                   {m.txt}
                   <small>{MANTRA_NOTES[m.no] ?? ""}</small>
                   <span className="wr-counts-m">
-                    出現 {appear}・對 {right}・錯 {wrong}・未判定 {unclear}・勝率{" "}
+                    出現 {appear}・對 {right}・錯 {wrong}・未判定 {unclear}・命中率{" "}
                     {rate}
                   </span>
                 </span>
@@ -1308,7 +1501,7 @@ function MantraScores({
         )}
         </>
         )}
-        <MethodParamsPanel method="mantra" />
+        <ParamsLink method="mantra" />
       </section>
 
       {tab === "backtest" && <MantraBacktestSection />}
@@ -1323,8 +1516,12 @@ function MantraScores({
 // portfolio opened 2026-11-26, untouched by the move.
 export function MantraLedgerDetail({
   ledger,
+  archiveCurve,
 }: {
   ledger: Ledger | undefined;
+  /** Archive equity curve, rendered inside the single archive
+   *  section below (the sim page owns the curve component). */
+  archiveCurve?: ReactNode;
 }) {
   const days = ledger?.days ?? [];
   const latestDay = days[0] ?? null;
@@ -1341,7 +1538,7 @@ export function MantraLedgerDetail({
   return (
       <section className="card" aria-label="口訣策略帳本">
         <h2 style={{ fontSize: 19 }}>
-          口訣策略・完整帳本{" "}
+          方法 2・口訣策略・完整帳本{" "}
           <span className="mode-badge sim">模擬交易・紙上帳本</span>
         </h2>
         <p className="sub">
@@ -1378,43 +1575,15 @@ export function MantraLedgerDetail({
                 <div className="val num">{mantraTrades.length}</div>
               </div>
             </div>
-            {pf.era >= 2 ? (
-              <p className="kv" style={{ margin: "4px 0" }}>
-                重新開局（{pf.openDate}）：現金 NT$1,000,000、持股
-                0，開局總值 NT$1,000,000。目前較開局{" "}
-                <b className={chgCls(pf.totalAssets - pf.openingTotal)}>
-                  {fmtSigned(pf.totalAssets - pf.openingTotal)}（
-                  {fmtPct(
-                    ((pf.totalAssets - pf.openingTotal) / pf.openingTotal) *
-                      100,
-                  )}
-                  ）
-                </b>
-                。交易全由口訣觸發（費用 0、整張買賣）；2026-11-26
-                的舊帳本已封存，見下方封存紀錄。
-              </p>
-            ) : (
-              <p className="kv" style={{ margin: "4px 0" }}>
-                開局（2026-11-26）：現金 NT$1,000,000 ＋ 16 檔各 1
-                張，開局總值 NT${fmtInt(pf.openingTotal)}。目前較開局{" "}
-                <b className={chgCls(pf.totalAssets - pf.openingTotal)}>
-                  {fmtSigned(pf.totalAssets - pf.openingTotal)}（
-                  {pf.openingTotal > 0
-                    ? fmtPct(
-                        ((pf.totalAssets - pf.openingTotal) /
-                          pf.openingTotal) *
-                          100,
-                      )
-                    : "—"}
-                  ）
-                </b>
-                ，尚無任何口訣觸發交易時，全數來自持股漲跌。
-              </p>
-            )}
+            <p className="kv" style={{ margin: "4px 0" }}>
+              開局（{pf.openDate}）：現金 NT$1,000,000、持股
+              0。交易全由口訣觸發（費用 0、整張買賣）。
+            </p>
 
             <h4 className="sim-h">
-              {pf.era >= 2 ? "模擬持股" : "模擬持股（16 檔）"}
+              模擬持股
             </h4>
+            <div className="tbl-scroll">
             <HoldingsTable
               mode="sim"
               priceLabel="最新價"
@@ -1429,10 +1598,12 @@ export function MantraLedgerDetail({
                 pnlPct: p.unrealizedPct,
               }))}
             />
+            </div>
 
             <h4 className="sim-h">
               自選股（候選 {PICK_CODES.length} 檔・最多同時持有 10 檔）
             </h4>
+            <div className="tbl-scroll">
             <table className="mini">
               <thead>
                 <tr>
@@ -1441,7 +1612,7 @@ export function MantraLedgerDetail({
                   <th className="r">最新價</th>
                   <th className="r">漲跌幅</th>
                   <th className="r">持有股數</th>
-                  <th className="hide-m">狀態</th>
+                  <th>狀態</th>
                 </tr>
               </thead>
               <tbody>
@@ -1468,6 +1639,7 @@ export function MantraLedgerDetail({
                 })}
               </tbody>
             </table>
+            </div>
 
             <h4 className="sim-h">交易紀錄</h4>
             <p className="kv" style={{ margin: "4px 0" }}>
@@ -1482,6 +1654,7 @@ export function MantraLedgerDetail({
               。
             </p>
             {mantraTrades.length > 0 && (
+              <div className="tbl-scroll">
               <table className="mini">
                 <thead>
                   <tr>
@@ -1506,8 +1679,10 @@ export function MantraLedgerDetail({
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
-            <XRow head={<span>開局起始持有（2026-11-26・{openingTrades.length} 筆）</span>}>
+            {openingTrades.length > 0 && (
+            <XRow head={<span>開局起始持有（{openingTrades[0]?.date}・{openingTrades.length} 筆）</span>}>
               <table className="mini">
                 <thead>
                   <tr>
@@ -1533,13 +1708,10 @@ export function MantraLedgerDetail({
                 </tbody>
               </table>
               <p className="sub" style={{ marginTop: 6 }}>
-                開局起始持有不扣現金，金額合計 NT$
-                {fmtInt(
-                  openingTrades.reduce((s, t) => s + t.amount, 0),
-                )}
-                。
+                開局起始持有不扣現金，金額合計 NT$736,790。
               </p>
             </XRow>
+            )}
 
             {pf.archive && (
               <XRow
@@ -1561,11 +1733,12 @@ export function MantraLedgerDetail({
                   <b className={chgCls(pf.archive.returnPct)}>
                     {fmtPct(pf.archive.returnPct)}
                   </b>
-                  。2026-12-10
-                  起新帳本以現金 NT$1,000,000、零持股重新開局；本封存紀錄不刪除、不重算。
+                  。封存紀錄不刪除、不重算。
                 </p>
+                {archiveCurve}
                 <h4 className="sim-h">封存時持股</h4>
                 {pf.archive.positions.length > 0 ? (
+                  <div className="tbl-scroll">
                   <table className="mini">
                     <thead>
                       <tr>
@@ -1590,6 +1763,7 @@ export function MantraLedgerDetail({
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 ) : (
                   <p className="kv" style={{ margin: "4px 0" }}>
                     封存時無持股。
@@ -1597,6 +1771,7 @@ export function MantraLedgerDetail({
                 )}
                 <h4 className="sim-h">封存交易紀錄</h4>
                 {pf.archive.trades.length > 0 ? (
+                  <div className="tbl-scroll">
                   <table className="mini">
                     <thead>
                       <tr>
@@ -1626,6 +1801,7 @@ export function MantraLedgerDetail({
                       ))}
                     </tbody>
                   </table>
+                  </div>
                 ) : (
                   <p className="kv" style={{ margin: "4px 0" }}>
                     舊帳本沒有交易紀錄。
@@ -1650,17 +1826,26 @@ export function MantraLedgerDetail({
               </>
             )}
 
-            <div className="note-box">
-              <b>規則說明：</b>
+            <details className="bt-fold" style={{ marginTop: 14 }}>
+              <summary>
+                規則說明
+                <span className="bt-fold-note">核心保留・自選池・檢查點・費用</span>
+              </summary>
+              <div className="bt-fold-body">
+              <p className="sub" style={{ margin: 0 }}>
               目標是股票總市值＋現金最大化。16
-              檔核心持股各至少保留 1
+              檔核心建立部位後每檔至少保留 1
               張，賣出只賣超過 1
-              張的部分；自選股最多 5
-              檔，換股須先賣掉整檔；整張買賣、不買零股；不當沖，當日買進不能當日賣出（伺服器端強制）。交易點只有日盤三個（開盤
+              張的部分；自選股池子為觀察名單（16
+              檔核心以外都是候選，含
+              ETF；觀察名單增減時池子跟著變），同時持有最多 10
+              檔，換股須先賣掉整檔空出名額；整張買賣、不買零股；不當沖，當日買進不能當日賣出（伺服器端強制）。交易點只有日盤三個（開盤
               09:05、盤中約 12:10、尾盤約
               13:20），盤後與夜盤訊號只作隔日依據。手續費
               0、做多 only。所有買賣由助手依總值最大化決定並記錄，不設手動買賣表單。
-            </div>
+              </p>
+              </div>
+            </details>
             <p className="sub" style={{ marginTop: 8 }}>
               模擬僅供觀察口訣效益，絕非投資建議。
             </p>
@@ -1672,7 +1857,7 @@ export function MantraLedgerDetail({
   );
 }
 
-// --- 方法 3／四／五共用：回測與鎖定紀錄 -----------------------------------
+// --- 方法3／4／5共用：回測與鎖定紀錄 -----------------------------------
 
 function MethodBacktestBlock({
   bt,
@@ -1952,7 +2137,7 @@ function OutcomeStrip({
   );
 }
 
-// --- 方法 3：技術指標投票 ---------------------------------------------------
+// --- 方法3：技術指標投票 ---------------------------------------------------
 
 function TechScores({
   methods,
@@ -1970,8 +2155,8 @@ function TechScores({
   return (
     <section className="card" id="method-3" aria-label="技術指標投票成績">
       <h2>
-        方法 3・技術指標投票
-        <InfoTip text="八個指標投票：KD、RSI、MACD、均線（MA5／MA20）、布林通道五個技術指標，加上三個國際指標——美股大盤（S&P 500／那斯達克／道瓊平均漲跌）、日經 225、韓國 KOSPI——各自依公開規則給出隔日方向訊號，多數決決定方向；上漲機率＝50%＋淨票數×5 個百分點，再套同一套門檻（≥55% 偏漲、≤45% 偏跌、其餘持平）。技術指標以加權指數收盤序列計算（證交所 FMTQIK）；FMTQIK 只有收盤價，KD 的 RSV 以近 9 日收盤區間近似，如實標示。國際指標用目標日之前最近一個該市場交易日的漲跌：超過 +0.3% 投偏漲、低於 −0.3% 投偏跌、其餘中性；美股為隔夜收盤，日韓開盤雖早於台股，但鎖定時點（21:30／07:30）當日盤尚未收，用前一交易日收盤；資料過時（逾 6 天）或未取得時該票自動中性並在數值欄標示。" />
+        方法3・技術指標投票
+        <InfoTip text="八個指標投票：KD、RSI、MACD、均線（MA5／MA20）、布林通道五個技術指標，加上三個國際指標——美股大盤（S&P 500／那斯達克／道瓊平均漲跌）、日經 225、韓國 KOSPI——各自依公開規則給出隔日方向訊號，多數決決定方向；上漲機率＝50%＋淨票數×5 個百分點。技術指標以加權指數收盤序列計算（證交所 FMTQIK）；FMTQIK 只有收盤價，KD 的 RSV 以近 9 日收盤區間近似，如實標示。國際指標用目標日之前最近一個該市場交易日的漲跌：超過 +0.3% 投偏漲、低於 −0.3% 投偏跌、其餘中性；美股為隔夜收盤，日韓開盤雖早於台股，但鎖定時點（21:30／07:30）當日盤尚未收，用前一交易日收盤；資料過時（逾 6 天）或未取得時該票自動中性並在數值欄標示。" />
       </h2>
       <p className="sub">
         八指標投票（五技術＋三國際），多數決決定方向；與專注頁共用同一套指標投票渲染與規則。
@@ -1979,9 +2164,6 @@ function TechScores({
       <ScoreLine>
         <span>
           鎖定（定案）：{lockStat.graded > 0 ? `命中 ${lockStat.right}/${lockStat.graded} 筆` : "尚無已驗收紀錄"}
-        </span>
-        <span>
-          回測：{bt ? `三向命中率 ${bt.threeWayRate ?? "—"}%（近 ${bt.days} 日）` : "載入中"}
         </span>
       </ScoreLine>
       {view === "lock" && (
@@ -2027,16 +2209,16 @@ function TechScores({
       <h3>歷史回測（近 60 個交易日）</h3>
       <MethodBacktestBlock
         bt={bt}
-        note="回測以同一套八指標投票規則逐日回放（技術指標只用當日以前的收盤計算；國際票用目標日之前最近一個該市場交易日）；對照組用同樣的三向規則（±0.3% 內記持平）評分。回測與實際鎖定紀錄分開計算，不合計。"
+        note="回測以同一套八指標投票規則逐日回放（技術指標只用當日以前的收盤計算；國際票用目標日之前最近一個該市場交易日）。"
       />
       </>
       )}
-      <MethodParamsPanel method="tech" />
+      <ParamsLink method="tech" />
     </section>
   );
 }
 
-// --- 方法 4：ARIMAX 統計基準 ------------------------------------------------
+// --- 方法4：ARIMAX 統計基準 ------------------------------------------------
 
 function ArimaScores({
   methods,
@@ -2054,8 +2236,8 @@ function ArimaScores({
   return (
     <section className="card" id="method-4" aria-label="ARIMAX 統計基準成績">
       <h2>
-        方法 4・ARIMAX 統計基準
-        <InfoTip text="在 ARIMA 之外加入外生變數：對加權指數收盤差分序列配適 ARIMAX(p,1,q)（p、q 在 0–2 間以 AIC 選階、迭代條件最小平方法估計），外生變數是目標日開盤前已知、且統計上領先台股的兩個國際訊號——美股大盤（S&P 500／那斯達克／道瓊）平均漲跌與日韓大盤（KOSPI／日經 225）平均漲跌，各取目標日之前最近一個交易日；係數由歷史資料配適估計（美股／日韓每漲 1% 對台股隔日點數的平均影響），不是人工設定。預測隔日收盤；上漲機率＝Φ（預測漲幅／殘差 σ）（常態假設），再套同一套門檻（≥55% 偏漲、≤45% 偏跌、其餘持平）。定位是統計基準：複雜方法要先贏過它才有意義。國際指數來源暫時無回應時，本次配適退回 ARIMA 單變量並在模型階數欄如實標示。" />
+        方法4・ARIMAX 統計基準
+        <InfoTip text="在 ARIMA 之外加入外生變數：對加權指數收盤差分序列配適 ARIMAX(p,1,q)（p、q 在 0–2 間以 AIC 選階、迭代條件最小平方法估計），外生變數是目標日開盤前已知、且統計上領先台股的兩個國際訊號——美股大盤（S&P 500／那斯達克／道瓊）平均漲跌與日韓大盤（KOSPI／日經 225）平均漲跌，各取目標日之前最近一個交易日；係數由歷史資料配適估計（美股／日韓每漲 1% 對台股隔日點數的平均影響），不是人工設定。預測隔日收盤；上漲機率＝Φ（預測漲幅／殘差 σ）（常態假設）。定位是統計基準：複雜方法要先贏過它才有意義。國際指數來源暫時無回應時，本次配適退回 ARIMA 單變量並在模型階數欄如實標示。" />
       </h2>
       <p className="sub">
         ARIMA 加美股／日韓外生變數的統計基準；複雜方法要先贏過它才有意義。
@@ -2063,9 +2245,6 @@ function ArimaScores({
       <ScoreLine>
         <span>
           鎖定（定案）：{lockStat.graded > 0 ? `命中 ${lockStat.right}/${lockStat.graded} 筆` : "尚無已驗收紀錄"}
-        </span>
-        <span>
-          回測：{bt ? `三向命中率 ${bt.threeWayRate ?? "—"}%（近 ${bt.days} 日）` : "載入中"}
         </span>
       </ScoreLine>
       {view === "lock" && (
@@ -2149,16 +2328,16 @@ function ArimaScores({
       <h3>歷史回測（近 60 個交易日）</h3>
       <MethodBacktestBlock
         bt={bt}
-        note="回測逐日以當日以前的收盤重新配適 ARIMAX（滾動視窗 160 日；外生變數只用目標日之前已收盤的美股／日韓交易日）再預測次日；對照組用同樣的三向規則（±0.3% 內記持平）評分。回測與實際鎖定紀錄分開計算，不合計。"
+        note="回測逐日以當日以前的收盤重新配適 ARIMAX（滾動視窗 160 日；外生變數只用目標日之前已收盤的美股／日韓交易日）再預測次日。"
       />
       </>
       )}
-      <MethodParamsPanel method="arima" />
+      <ParamsLink method="arima" />
     </section>
   );
 }
 
-// --- 方法 5：LSTM 深度學習（AI 序列預測） -----------------------------------
+// --- 方法5：LSTM 深度學習（AI 序列預測） -----------------------------------
 
 function LstmScores({
   methods,
@@ -2175,8 +2354,8 @@ function LstmScores({
   return (
     <section className="card" id="method-5" aria-label="LSTM 深度學習成績">
       <h2>
-        方法 5・LSTM 深度學習（AI 序列預測）
-        <InfoTip text="以 AI 做序列學習式判讀：輸入與 LSTM 相同的序列特徵——近 30 個交易日的加權指數收盤、漲跌幅、KD、RSI、MACD、MA5／MA20，加上最新法人（外資＋投信）買賣超、融資餘額變化、台指期夜盤與國際指數（美股三大指數隔夜漲跌、韓國 KOSPI 與日經 225 最新漲跌），由 AI 推估隔日上漲機率，套同一套門檻（≥55% 偏漲、≤45% 偏跌、其餘持平）。本站執行環境不做本機神經網路權重訓練，預測於每日鎖定時由 AI 產生，方法限制如實標示；也不做歷史回測（AI 無法回放過去），只累積實際鎖定紀錄驗收。" />
+        方法5・LSTM 深度學習（AI 序列預測）
+        <InfoTip text="以 AI 做序列學習式判讀：輸入與 LSTM 相同的序列特徵——近 30 個交易日的加權指數收盤、漲跌幅、KD、RSI、MACD、MA5／MA20，加上最新法人（外資＋投信）買賣超、融資餘額變化、台指期夜盤與國際指數（美股三大指數隔夜漲跌、韓國 KOSPI 與日經 225 最新漲跌），由 AI 推估隔日上漲機率。本站執行環境不做本機神經網路權重訓練，預測於每日鎖定時由 AI 產生，方法限制如實標示；也不做歷史回測（AI 無法回放過去），只累積實際鎖定紀錄驗收。" />
       </h2>
       <p className="sub">
         AI 序列預測，於每日鎖定時產生；不做歷史回測，只累積鎖定紀錄驗收。
@@ -2185,7 +2364,6 @@ function LstmScores({
         <span>
           鎖定（定案）：{lockStat.graded > 0 ? `命中 ${lockStat.right}/${lockStat.graded} 筆` : "尚無已驗收紀錄"}
         </span>
-        <span>回測：無（AI 無法回放過去）</span>
       </ScoreLine>
       {view === "backtest" ? (
         <p style={{ fontSize: 14 }}>
@@ -2223,12 +2401,12 @@ function LstmScores({
       />
       </>
       )}
-      <MethodParamsPanel method="lstm" />
+      <ParamsLink method="lstm" />
     </section>
   );
 }
 
-// --- 方法 6：週期望值預測 ---------------------------------------------------
+// --- 方法6：週期望值預測 ---------------------------------------------------
 // The weekly track: the mean weekly change over the trailing 3
 // months (≈60 sessions) or 6 months (≈120 sessions) is the expected
 // value for next week; the two windows are shown and scored
@@ -2267,11 +2445,11 @@ function WeeklyScores({
   return (
     <section className="card" id="method-6" aria-label="週期望值預測成績">
       <h2>
-        方法 6・週期望值預測
-        <InfoTip text="唯一週頻方法：用過去一段時間的平均週漲幅當下週的期望值。兩個窗口分開計算、分開計分——窗口長度與持平帶寬是本方法的參數，可在下方參數面板調整（預設過去 3 個月約 60 個交易日、過去 6 個月約 120 個交易日，持平帶 ±0.3%）：期望值高於持平帶偏漲、低於負持平帶偏跌、其餘持平。每週五收盤後鎖定下週方向，次週五收盤後以該週實際漲幅（週末收盤 vs 前一週末收盤）驗收。資料為證交所 FMTQIK 加權指數日線；本方法沒有機率，期望週漲幅本身就是預測。" />
+        方法6・週期望值預測
+        <InfoTip text="唯一週頻方法：用過去一段時間的平均週漲幅當下週的期望值。窗口長度與持平帶寬是本方法的參數，可在頁尾參數區調整（預設過去 3 個月約 60 個交易日、過去 6 個月約 120 個交易日）：期望值高於持平帶偏漲、低於負持平帶偏跌、其餘持平。每週五收盤後鎖定下週方向，次週五收盤後以該週實際漲幅（週末收盤 vs 前一週末收盤）驗收。資料為證交所 FMTQIK 加權指數日線；本方法沒有機率，期望週漲幅本身就是預測。" />
       </h2>
       <p className="sub">
-        兩個窗口（預設過去 3 個月／6 個月）的平均週漲幅當期望值，專猜下週加權指數漲跌；兩窗口分開計分。
+        兩個窗口（預設過去 3 個月／6 個月）的平均週漲幅當期望值，專猜下週加權指數漲跌。
       </p>
       <ScoreLine>
         <span>
@@ -2279,21 +2457,6 @@ function WeeklyScores({
           {windows.length > 0
             ? windows
                 .map((w) => `${w.label} ${lockText(tally(w.windowDays))}`)
-                .join("・")
-            : "載入中"}
-        </span>
-        <span>
-          回測：
-          {windows.length > 0
-            ? windows
-                .map(
-                  (w) =>
-                    `${w.label} ${
-                      w.backtest
-                        ? `三向命中率 ${w.backtest.threeWayRate ?? "—"}%（${w.backtest.days} 週）`
-                        : "—"
-                    }`,
-                )
                 .join("・")
             : "載入中"}
         </span>
@@ -2316,7 +2479,7 @@ function WeeklyScores({
           <h3>
             最新一筆預測・試算
             {weekly?.asOf && weekly?.targetWeekEnd
-              ? `（目標週五 ${weekly.targetWeekEnd}・以 ${weekly.asOf} 收盤即時計算，尚未鎖定；每週五收盤後鎖定）`
+              ? `（目標週五 ${weekly.targetWeekEnd}・以 ${weekly.asOf} 收盤計算，尚未鎖定；結果存快照，最新交易日與參數沒變不重算；每週五收盤後鎖定）`
               : ""}
           </h3>
           {win && win.expectedPct != null && win.direction != null ? (
@@ -2420,16 +2583,20 @@ function WeeklyScores({
           <MethodBacktestBlock
             bt={win?.backtest ?? null}
             recentLabel="最近 20 週回測（由新到舊）"
-            note={`回測以同一規則逐週回放：每週五收盤後以當時可得的過去 ${sel} 個交易日算平均週漲幅、猜次週方向，再與次週實際週漲幅對照（±${band}% 內記持平）；對照組為固定猜漲與沿用前一週方向。統計格的筆數單位是「週」。回測與實際鎖定紀錄分開計算，不合計；兩窗口也分開計分。`}
+            note={`回測以同一規則逐週回放：每週五收盤後以當時可得的過去 ${sel} 個交易日算平均週漲幅、猜次週方向，再與次週實際週漲幅對照（±${band}% 內記持平）；對照組為固定猜漲與沿用前一週方向。統計格的筆數單位是「週」。`}
           />
         </>
       )}
-      <MethodParamsPanel method="weekly" />
+      <ParamsLink method="weekly" />
     </section>
   );
 }
 
-// --- 方法 7：HHT 週期預測（EMD＋希爾伯特轉換） ------------------------------
+// --- 八種方法比較（每方法1行摘要） -------------------------------------
+// One row per method, with its lock tally and its backtest figure
+// side by side; on phones each row becomes a card (compare-table CSS).
+
+// --- 方法7：HHT 週期預測（EMD＋希爾伯特轉換） ------------------------------
 
 function HhtScores({
   methods,
@@ -2447,8 +2614,8 @@ function HhtScores({
   return (
     <section className="card" id="method-7" aria-label="HHT 週期預測成績">
       <h2>
-        方法 7・HHT 週期預測
-        <InfoTip text="希爾伯特-黃轉換（Hilbert-Huang Transform）：先以經驗模態分解（EMD）把加權指數收盤序列拆成數個本質模態函數（IMF，每個對應一個時間尺度的波動）與一條長期趨勢殘差，再對每個 IMF 做希爾伯特轉換，取瞬時相位、瞬時頻率與振幅——由瞬時頻率得到各分量的週期（天），由相位速度方向判斷該分量目前往上還是往下。各分量以變異數（能量）占比加權，加上趨勢分量的 10 日斜率，合成 −1～+1 的方向分數，再線性映射為上漲機率，套全站共同門檻（≥55% 偏漲、≤45% 偏跌、其餘持平；驗收 ±0.3% 持平帶）。EMD 的篩分用三次樣條包絡、SD<0.25 停止；希爾伯特轉換以 FFT 解析訊號計算。全部是確定性的古典訊號處理，沒有 AI 參與。" />
+        方法7・HHT 週期預測
+        <InfoTip text="希爾伯特-黃轉換（Hilbert-Huang Transform）：先以經驗模態分解（EMD）把加權指數收盤序列拆成數個本質模態函數（IMF，每個對應一個時間尺度的波動）與一條長期趨勢殘差，再對每個 IMF 做希爾伯特轉換，取瞬時相位、瞬時頻率與振幅——由瞬時頻率得到各分量的週期（天），由相位速度方向判斷該分量目前往上還是往下。各分量以變異數（能量）占比加權，加上趨勢分量的 10 日斜率，合成 −1～+1 的方向分數，再線性映射為上漲機率。EMD 的篩分用三次樣條包絡、SD<0.25 停止；希爾伯特轉換以 FFT 解析訊號計算。全部是確定性的古典訊號處理，沒有 AI 參與。" />
       </h2>
       <p className="sub">
         把指數拆成不同時間尺度的波動與長期趨勢，看目前站在哪個週期的哪個位置。
@@ -2456,9 +2623,6 @@ function HhtScores({
       <ScoreLine>
         <span>
           鎖定（定案）：{lockStat.graded > 0 ? `命中 ${lockStat.right}/${lockStat.graded} 筆` : "尚無已驗收紀錄"}
-        </span>
-        <span>
-          回測：{bt ? `三向命中率 ${bt.threeWayRate ?? "—"}%（近 ${bt.days} 日）` : "載入中"}
         </span>
       </ScoreLine>
       {view === "lock" && (
@@ -2563,22 +2727,119 @@ function HhtScores({
       <h3>歷史回測（近 60 個交易日）</h3>
       <MethodBacktestBlock
         bt={bt}
-        note="回測逐日只用當日以前的收盤做 EMD 分解與希爾伯特轉換（窗口 160 日）再預測次日；對照組用同樣的三向規則（±0.3% 內記持平）評分。回測與實際鎖定紀錄分開計算，不合計。"
+        note="回測逐日只用當日以前的收盤做 EMD 分解與希爾伯特轉換（窗口 160 日）再預測次日。"
       />
       </>
       )}
-      <MethodParamsPanel method="hht" />
+      <ParamsLink method="hht" />
     </section>
   );
 }
 
-type BollingerAccount = ApiResponse<typeof api, "getSimAccounts">["accounts"][number];
-type BollingerRun = ApiResponse<typeof api, "getStrategyPositions">["runs"][number];
+// --- 方法8：布林帶均值回歸（與模擬交易布林帶帳戶同一套規則） ------------
 
-function bollingerRunText(run: BollingerRun | undefined, loading: boolean) {
-  if (loading) return "載入中";
-  if (!run) return "尚無保存的回測紀錄";
-  return `${run.runSymbol}・${run.runFrom} ～ ${run.runTo}・${run.orderCount} 筆委託`;
+function BbandsScores({
+  methods,
+  view,
+  indexQuote,
+}: {
+  methods: Methods | undefined;
+  view: HubView;
+  indexQuote?: IndexQuoteLike | null;
+}) {
+  const b = methods?.bbands ?? null;
+  const locks = (methods?.locks ?? []).filter((l) => l.method === "bbands");
+  const lockStat = finalLockStat(locks);
+  const bt = methods?.bbandsBacktest ?? null;
+  return (
+    <section className="card" id="method-8" aria-label="布林帶均值回歸成績">
+      <h2>
+        方法8・布林帶均值回歸
+        <InfoTip text="與模擬交易的布林帶帳戶同一套規則：以加權指數收盤計算布林帶（預設 20 日均線 ±2σ，母體標準差）。收盤下穿下軌＝超賣、預期反彈，記偏漲；上穿上軌＝超買、預期拉回，記偏跌；未穿越＝無訊號，記持平（上漲機率 50%）。穿越日的機率依收盤超出軌道的距離（以 σ 為單位）縮放：20 個百分點起跳、每多 1σ 加 10 點、最多 ±30 點。穿越是稀有事件：大多數日子本方法都給持平，二元命中率只計有穿越的日子。" />
+      </h2>
+      <p className="sub">
+        指數衝出布林帶軌道時，押它回到均值：下穿下軌偏漲、上穿上軌偏跌，沒穿越就持平。
+      </p>
+      <ScoreLine>
+        <span>
+          鎖定（定案）：{lockStat.graded > 0 ? `命中 ${lockStat.right}/${lockStat.graded} 筆` : "尚無已驗收紀錄"}
+        </span>
+      </ScoreLine>
+      {view === "lock" && (
+      <>
+      <h3>
+        最新一筆預測・試算
+        {methods?.asOf
+          ? `（目標日 ${nextWeekdayIso(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
+          : ""}
+      </h3>
+      {b ? (
+        <>
+          <div
+            className={`pred-dir ${b.direction === "up" ? "up" : b.direction === "down" ? "down" : ""}`}
+          >
+            {dirText(b.direction)}・上漲機率 {b.probability.toFixed(1)}%
+          </div>
+          <ProbBar probability={b.probability} direction={b.direction} />
+          <table className="mini">
+            <tbody>
+              <tr>
+                <td>穿越狀態</td>
+                <td className="num">
+                  {b.cross === "down"
+                    ? "下穿下軌（超賣・預期反彈）"
+                    : b.cross === "up"
+                      ? "上穿上軌（超買・預期拉回）"
+                      : "未穿越（無訊號）"}
+                </td>
+              </tr>
+              <tr>
+                <td>收盤／中線（{b.period} 日均線）</td>
+                <td className="num">
+                  {fmtPrice(b.close)}／{fmtPrice(b.mid)}
+                </td>
+              </tr>
+              <tr>
+                <td>上軌／下軌（±{b.mult}σ）</td>
+                <td className="num">
+                  {fmtPrice(b.upper)}／{fmtPrice(b.lower)}
+                </td>
+              </tr>
+              <tr>
+                <td>%B（收盤在帶內的相對位置）</td>
+                <td className="num">{b.pctB.toFixed(2)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </>
+      ) : (
+        <p style={{ fontSize: 14 }}>
+          {methods?.ok === false
+            ? methods.message
+            : "布林帶試算載入中或待更新（—／待更新）。"}
+        </p>
+      )}
+      <h3 style={{ marginTop: 20 }}>實際鎖定紀錄（鎖定預測 vs 實際收盤）</h3>
+      <LatestLockZone locks={locks} indexQuote={indexQuote} />
+      <MethodLockScores
+        locks={locks}
+        indexQuote={indexQuote}
+        emptyText="尚無布林帶的鎖定紀錄。每日 21:30 初估、07:30 定案自動鎖定後，這裡會逐日列出並以實際收盤驗收（與其他方法同一套鎖定排程）。"
+      />
+      </>
+      )}
+      {view === "backtest" && (
+      <>
+      <h3>歷史回測（近 60 個交易日）</h3>
+      <MethodBacktestBlock
+        bt={bt}
+        note="回測逐日只用當日以前的收盤計算布林帶：前一日收盤穿越軌道才是當日的方向訊號，未穿越記持平。穿越日稀少，二元命中率的樣本會比其他方法少。"
+      />
+      </>
+      )}
+      <ParamsLink method="bbands" />
+    </section>
+  );
 }
 
 function CompareSummary({
@@ -2586,17 +2847,11 @@ function CompareSummary({
   preview,
   methods,
   weekly,
-  bollinger,
-  bollingerRun,
-  bollingerLoading,
 }: {
   ledger: Ledger | undefined;
   preview: Preview | undefined;
   methods: Methods | undefined;
   weekly: Weekly | undefined;
-  bollinger: BollingerAccount | undefined;
-  bollingerRun: BollingerRun | undefined;
-  bollingerLoading: boolean;
 }) {
   const bt = preview?.backtest ?? null;
   const days = ledger?.days ?? [];
@@ -2661,44 +2916,44 @@ function CompareSummary({
     status: string;
   }> = [
     {
-      name: "方法 1・大盤預測模型",
+      name: "方法1・大盤預測模型",
       lock: lockText(m1Lock),
       backtest: bt
         ? `三向命中率 ${bt.threeWayRate ?? "—"}%（對照組較強者 ${bestControl ?? "—"}%）`
         : "回測載入中",
-      status: "回測僅含技術子模型；鎖定與回測分開計算",
+      status: "回測僅含技術子模型",
     },
     {
-      name: "方法 2・口訣預測",
+      name: "方法2・口訣預測",
       lock: `每日判定 ${days.length} 日：對 ${fr}・錯 ${fw}・未明確判定 ${fu}`,
       backtest:
         mantraSnap && mantraBest && mantraWorst
           ? `命中率最高 ${mantraBest.mantra} 號 ${mantraBest.hitRate}%・最低 ${mantraWorst.mantra} 號 ${mantraWorst.hitRate}%（${fmtInt(mantraSnap.sessions)} 個交易日）`
-          : "回測待更新（見方法 2）",
+          : "回測待更新（見方法2）",
       status: ledger?.portfolio
-        ? `口訣策略帳本總值 ${fmtInt(ledger.portfolio.totalAssets)}（開局總值已移除，帳本在模擬交易頁）；樣本不足，不計算勝率`
+        ? `口訣策略帳本總值 ${fmtInt(ledger.portfolio.totalAssets)}（${ledger.portfolio.openDate} 開局 ${fmtInt(ledger.portfolio.openingTotal)}，帳本在模擬交易頁）`
         : "口訣策略帳本載入中",
     },
     {
-      name: "方法 3・技術指標投票",
+      name: "方法3・技術指標投票",
       lock: lockText(techLock),
       backtest: btText(techBt),
       status: "八指標多數決（五技術＋三國際）；回測不代表實際成績",
     },
     {
-      name: "方法 4・ARIMAX 統計基準",
+      name: "方法4・ARIMAX 統計基準",
       lock: lockText(arimaLock),
       backtest: btText(arimaBt),
       status: "指數自身歷史＋美股／日韓外生變數；基準本色多為持平",
     },
     {
-      name: "方法 5・LSTM 深度學習",
+      name: "方法5・LSTM 深度學習",
       lock: lockText(lstmLock),
       backtest: "無歷史回測",
       status: "AI 序列預測；只累積鎖定紀錄",
     },
     {
-      name: "方法 6・週期望值預測",
+      name: "方法6・週期望值預測",
       lock: (() => {
         const t = (days: number) => {
           const rows = (weekly?.locks ?? []).filter(
@@ -2724,25 +2979,27 @@ function CompareSummary({
               .join("・")
           : "回測載入中";
       })(),
-      status: "週頻：每週五鎖定下週方向；兩窗口分開計分，不與日頻方法合計",
+      status: "週頻：每週五鎖定下週方向",
     },
     {
-      name: "方法 7・HHT 週期預測",
+      name: "方法7・HHT 週期預測",
       lock: lockText(
         finalLockStat(
           (methods?.locks ?? []).filter((l) => l.method === "hht"),
         ),
       ),
       backtest: btText(methods?.hhtBacktest ?? null),
-      status: "EMD＋希爾伯特轉換的週期方向合成；與其他方法分開計分",
+      status: "EMD＋希爾伯特轉換的週期方向合成",
     },
     {
-      name: "方法 8・布林帶均值回歸",
-      lock: "不適用（條件交易）",
-      backtest: bollingerRunText(bollingerRun, bollingerLoading),
-      status: bollinger
-        ? `0050 模擬報酬 ${fmtPct(bollinger.returnSinceStartPct)}・${bollinger.tradeCount} 筆交易`
-        : "模擬帳戶依上下軌穿越訊號交易 0050",
+      name: "方法8・布林帶均值回歸",
+      lock: lockText(
+        finalLockStat(
+          (methods?.locks ?? []).filter((l) => l.method === "bbands"),
+        ),
+      ),
+      backtest: btText(methods?.bbandsBacktest ?? null),
+      status: "與模擬交易布林帶帳戶同規則（20 日、2σ）；穿越日稀少，多數日子持平",
     },
   ];
 
@@ -2750,9 +3007,9 @@ function CompareSummary({
     <section className="card" aria-label="八種方法比較">
       <h2>八種方法比較</h2>
       <p className="sub">
-        各方法分開呈現。方法 6按週評估；方法 8看策略回測紀錄和模擬報酬。
+        每一方法1行，鎖定成績與回測成績並排；方法6為週頻，與七種日頻方法分開看。
       </p>
-      <table className="mini">
+      <table className="mini compare-table">
         <thead>
           <tr>
             <th>方法</th>
@@ -2764,12 +3021,12 @@ function CompareSummary({
         <tbody>
           {rows.map((r) => (
             <tr key={r.name}>
-              <td>
+              <td className="compare-name">
                 <b>{r.name}</b>
               </td>
-              <td>{r.lock}</td>
-              <td>{r.backtest}</td>
-              <td>{r.status}</td>
+              <td data-label="鎖定成績（定案）">{r.lock}</td>
+              <td data-label="回測成績">{r.backtest}</td>
+              <td data-label="狀態">{r.status}</td>
             </tr>
           ))}
         </tbody>
@@ -2781,13 +3038,9 @@ function CompareSummary({
 export function ScoresPage({
   ledger,
   preview,
-  onGoBacktest,
-  onGoSim,
 }: {
   ledger: Ledger | undefined;
   preview: Preview | undefined;
-  onGoBacktest: () => void;
-  onGoSim: () => void;
 }) {
   const methods = useQuery({
     queryKey: ["method-forecasts"],
@@ -2800,29 +3053,51 @@ export function ScoresPage({
     staleTime: 5 * 60 * 1000,
   });
   const [view, setView] = useState<HubView>("lock");
-  // Method filter （方法下拉選單）: "all" shows every method's
+  // Method filter （方法下拉選單）: defaults to 方法1 (gp) so the
+  // page opens on one method's detail; "all" shows every method's
   // sections; picking one method shows only that method's 成績／
-  // 試算／回測／鎖定紀錄. Defaults to 方法 1 so the page opens
-  // with a single method instead of all seven expanded.
+  // 試算／回測／鎖定紀錄 (the 比較 summary is cross-method, so with
+  // a single method selected it falls back to that method's 鎖定
+  // view and the 比較 button is disabled with a hint).
   const [methodSel, setMethodSel] = useState<string>("method-1");
   const showAll = methodSel === "all";
-  const showBollinger = showAll || methodSel === "method-8";
-  const bollingerSim = useQuery({
-    queryKey: ["sim-accounts"],
-    queryFn: () => api.getSimAccounts({}),
-    enabled: showBollinger,
-    staleTime: 60_000,
-    select: (data) => data.accounts.find((account) => account.key === "bbands"),
-  });
-  const bollingerRuns = useQuery({
-    queryKey: ["strategyPositions"],
-    queryFn: () => api.getStrategyPositions({}),
-    enabled: showBollinger,
-    staleTime: 60_000,
-    select: (data) => data.runs.find((run) => run.strategy === "bbands"),
-  });
   const effView: HubView =
     !showAll && view === "compare" ? "lock" : view;
+  const selMethod: ScoreMethod | null =
+    methodSel === "method-1"
+      ? "gp"
+      : methodSel === "method-2"
+        ? "mantra"
+        : methodSel === "method-3"
+          ? "tech"
+          : methodSel === "method-4"
+            ? "arima"
+            : methodSel === "method-5"
+              ? "lstm"
+              : methodSel === "method-6"
+                ? "weekly"
+                : methodSel === "method-7"
+                  ? "hht"
+                  : methodSel === "method-8"
+                    ? "bbands"
+                    : null;
+  // A method card's 「前往參數區」 link selects that method at the
+  // page level (the params hub follows this selection), then scrolls.
+  useEffect(() => {
+    const onSelect = (e: Event) => {
+      const detail = (e as CustomEvent<ScoreMethod>).detail;
+      const idx = PARAM_METHOD_ORDER.indexOf(detail);
+      if (idx < 0) return;
+      setMethodSel(`method-${idx + 1}`);
+      window.setTimeout(() => {
+        document
+          .getElementById("scores-params")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    };
+    window.addEventListener("scores-params-select", onSelect);
+    return () => window.removeEventListener("scores-params-select", onSelect);
+  }, []);
   const goMethod = (id: string) => {
     if (view === "compare") setView("lock");
     window.setTimeout(() => {
@@ -2831,7 +3106,6 @@ export function ScoresPage({
         ?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 60);
   };
-
   return (
     <div className="wrap">
       <div className="subnav">
@@ -2852,14 +3126,22 @@ export function ScoresPage({
             onChange={(e) => setMethodSel(e.target.value)}
           >
             <option value="all">全部方法</option>
-            <option value="method-1">方法 1・gp 式大盤預測模型</option>
-            <option value="method-2">方法 2・口訣預測</option>
-            <option value="method-3">方法 3・技術指標投票</option>
-            <option value="method-4">方法 4・ARIMAX 統計基準</option>
-            <option value="method-5">方法 5・LSTM 深度學習</option>
-            <option value="method-6">方法 6・週期望值預測</option>
-            <option value="method-7">方法 7・HHT 週期預測</option>
-            <option value="method-8">方法 8・布林帶均值回歸</option>
+            {(
+              [
+                ["method-1", "gp"],
+                ["method-2", "mantra"],
+                ["method-3", "tech"],
+                ["method-4", "arima"],
+                ["method-5", "lstm"],
+                ["method-6", "weekly"],
+                ["method-7", "hht"],
+                ["method-8", "bbands"],
+              ] as const
+            ).map(([value, key]) => (
+              <option value={value} key={value}>
+                {SCORE_METHOD_LABELS[key]}
+              </option>
+            ))}
           </select>
         </label>
         <div className="seg" role="group" aria-label="預測中樞視圖">
@@ -2869,7 +3151,7 @@ export function ScoresPage({
             aria-pressed={effView === "lock"}
             onClick={() => setView("lock")}
           >
-            {methodSel === "method-8" ? "模擬成績" : "鎖定"}
+            鎖定
           </button>
           <button
             type="button"
@@ -2879,28 +3161,29 @@ export function ScoresPage({
           >
             回測
           </button>
-          {showAll && (
-            <button
-              type="button"
-              className={view === "compare" ? "on" : ""}
-              aria-pressed={view === "compare"}
-              onClick={() => setView("compare")}
-            >
-              比較
-            </button>
-          )}
+          <button
+            type="button"
+            className={view === "compare" && showAll ? "on" : ""}
+            aria-pressed={view === "compare" && showAll}
+            disabled={!showAll}
+            title={showAll ? undefined : "選全部方法可比較"}
+            onClick={() => setView("compare")}
+          >
+            比較
+          </button>
         </div>
+        {!showAll && <span className="compare-hint">選全部方法可比較</span>}
         {showAll &&
           (
             [
-              ["method-1", "方法 1"],
-              ["method-2", "方法 2"],
-              ["method-3", "方法 3"],
-              ["method-4", "方法 4"],
-              ["method-5", "方法 5"],
-              ["method-6", "方法 6"],
-              ["method-7", "方法 7"],
-              ["method-8", "方法 8"],
+              ["method-1", "方法1"],
+              ["method-2", "方法2"],
+              ["method-3", "方法3"],
+              ["method-4", "方法4"],
+              ["method-5", "方法5"],
+              ["method-6", "方法6"],
+              ["method-7", "方法7"],
+              ["method-8", "方法8"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -2919,9 +3202,6 @@ export function ScoresPage({
           preview={preview}
           methods={methods.data}
           weekly={weekly.data}
-          bollinger={bollingerSim.data}
-          bollingerRun={bollingerRuns.data}
-          bollingerLoading={bollingerRuns.isPending}
         />
       ) : (
         <>
@@ -2962,49 +3242,21 @@ export function ScoresPage({
               indexQuote={ledger?.indexQuote ?? null}
             />
           )}
-          {showBollinger && (
-            <section id="method-8" className="card">
-              <h2>方法 8・布林帶均值回歸</h2>
-              <p className="sub">模擬帳戶以 0050 執行，價格下穿下軌時買進，上穿上軌時賣出。策略依價格條件產生交易訊號。</p>
-              {effView === "backtest" ? (
-                <>
-                  <p>{bollingerRunText(bollingerRuns.data, bollingerRuns.isPending)}</p>
-                  <button type="button" className="refresh-btn" onClick={onGoBacktest}>前往回測</button>
-                </>
-              ) : (
-                <>
-                  <p>{bollingerSim.data
-                    ? `自 ${bollingerSim.data.startDate} 開局・報酬 ${fmtPct(bollingerSim.data.returnSinceStartPct)}・最大回撤 ${fmtPct(bollingerSim.data.maxDrawdownPct)}・${bollingerSim.data.tradeCount} 筆交易`
-                    : bollingerSim.isPending ? "模擬帳本載入中…" : "尚無可讀取的模擬帳本。"}</p>
-                  <button type="button" className="refresh-btn" onClick={onGoSim}>前往模擬交易</button>
-                </>
-              )}
-              <MethodParamsPanel method="bbands" />
-            </section>
+          {(showAll || methodSel === "method-8") && (
+            <BbandsScores
+              methods={methods.data}
+              view={effView}
+              indexQuote={ledger?.indexQuote ?? null}
+            />
           )}
         </>
       )}
-      {methodSel !== "method-8" && <SnapshotsSection
-        methodFilter={
-          methodSel === "method-1"
-            ? "gp"
-            : methodSel === "method-2"
-              ? "mantra"
-              : methodSel === "method-3"
-                ? "tech"
-                : methodSel === "method-4"
-                  ? "arima"
-                  : methodSel === "method-5"
-                    ? "lstm"
-                    : methodSel === "method-6"
-                      ? "weekly"
-                      : methodSel === "method-7"
-                        ? "hht"
-                        : methodSel === "method-8"
-                          ? "bbands"
-                          : null
-        }
-      />}
+      {effView === "backtest" && (showAll || methodSel === "method-1") && (
+        <StockBoardValidation />
+      )}
+      <ParamsHub method={selMethod} />
+      <SnapshotsSection methodFilter={selMethod} />
+      <ScoringRules />
     </div>
   );
 }

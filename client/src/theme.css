@@ -976,3 +976,175 @@ table.hold.wl-table tr.wl-detail td { background: var(--soft); padding: 14px 16p
   }
   .wl-cards .anno-glabel { width: 60px; font-size: 10px; }
 }
+
+/* ---------- 成績頁收斂（2026-12-11，c49 自 Space 移植） ---------- */
+.m2-steps { list-style: none; margin: 10px 0 0; padding: 0; }
+.m2-step { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; position: relative; padding: 0 0 12px; }
+.m2-step:last-child { padding-bottom: 2px; }
+.m2-step::before {
+  content: ""; position: absolute; left: 14px; top: 30px; bottom: 0;
+  width: 2px; background: var(--line-soft);
+}
+.m2-step:last-child::before { display: none; }
+.m2-step-no {
+  width: 30px; height: 30px; border-radius: 50%; flex: none; z-index: 1;
+  background: var(--navy); color: #fff; font-size: 12.5px; font-weight: 900;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.m2-step-body { font-size: 14.5px; line-height: 1.75; padding-top: 3px; min-width: 0; }
+.m2-step-body .m2-step-when {
+  display: inline-block; font-size: 11.5px; font-weight: 700; color: var(--accent);
+  background: var(--accent-soft); border-radius: 4px; padding: 0 6px; margin-right: 7px;
+  vertical-align: 1px; white-space: nowrap;
+}
+/* Near-20-day outcome strip + legend share one wrapping row. */
+.m2-stripbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px;
+  margin-top: 12px; padding: 10px 12px;
+  background: var(--soft); border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+}
+.m2-stripbar .m2-strip-lab { font-size: 12px; font-weight: 700; color: var(--dim); letter-spacing: 0.04em; white-space: nowrap; }
+.m2-stripbar .strip { margin: 0; }
+.m2-stripbar .legend { margin-left: auto; }
+.m2-sample-note { font-size: 12.5px; color: var(--dim); line-height: 1.6; margin: 8px 2px 0; }
+
+/* 收盤回顧: close hero + OHLC tiles + intraday range bar. */
+.m2-close {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 8px;
+}
+.m2-close .m2-close-lab { font-size: 12px; color: var(--dim); letter-spacing: 0.06em; width: 100%; }
+.m2-close .m2-close-val { font-size: 30px; line-height: 1.2; }
+.m2-close .m2-close-chg { font-size: 16px; font-weight: 900; }
+.m2-close .m2-close-trades { margin-left: auto; font-size: 13px; color: var(--dim); }
+.m2-close .m2-close-trades b { color: var(--text); }
+.m2-ohlc { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+.m2-ohlc-item {
+  background: var(--soft); border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+  padding: 8px 12px; min-width: 0;
+}
+.m2-ohlc-item .l { font-size: 11.5px; color: var(--dim); letter-spacing: 0.05em; }
+.m2-ohlc-item .v { font-size: 17px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m2-range { margin-top: 12px; }
+.m2-range-track { position: relative; height: 8px; border-radius: 4px; background: var(--line-soft); }
+.m2-range-fill { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: var(--grey-2); opacity: 0.45; }
+.m2-range-close {
+  position: absolute; top: -4px; width: 4px; height: 16px; border-radius: 2px;
+  background: var(--navy-2); transform: translateX(-2px);
+}
+@media (prefers-color-scheme: dark) { .m2-range-close { background: var(--accent); } }
+.m2-range-labs { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--dim); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.m2-verdict {
+  margin-top: 14px; background: var(--soft); border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm); padding: 12px 14px;
+}
+.m2-verdict-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.m2-verdict-head .m2-verdict-lab { font-size: 12px; font-weight: 700; color: var(--dim); letter-spacing: 0.06em; }
+.m2-verdict p { margin: 0; font-size: 14.5px; line-height: 1.8; }
+.m2-rule { font-size: 12.5px; color: var(--dim); line-height: 1.65; margin: 10px 2px 0; }
+
+/* 口訣驗證紀錄: one summary bar (five counts with dividers) instead
+   of four detached stat boxes + a separate unclear line. */
+.m2-summary {
+  display: flex; flex-wrap: wrap; margin-top: 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface-2); overflow: hidden;
+}
+.m2-summary-item { flex: 1 1 96px; padding: 10px 8px 9px; text-align: center; min-width: 0; }
+.m2-summary-item + .m2-summary-item { border-left: 1px solid var(--line-soft); }
+.m2-summary-item .v { font-size: 22px; line-height: 1.25; }
+.m2-summary-item .l { font-size: 11.5px; color: var(--dim); margin-top: 1px; }
+.m2-summary-item.is-right .v { color: var(--sq-right-line); }
+.m2-summary-item.is-wrong .v { color: var(--sq-wrong-line); }
+.m2-progress-note { font-size: 12.5px; color: var(--dim); margin: 8px 2px 2px; line-height: 1.6; }
+/* Record rows: date block | scenario text | close change + outcome. */
+.m2-records { margin-top: 6px; }
+.m2-rec-date { flex: none; text-align: center; min-width: 52px; }
+.m2-rec-date .d { display: block; font-size: 15px; font-weight: 900; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.m2-rec-date .y { display: block; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.m2-rec-main { flex: 1; min-width: 0; font-size: 14px; line-height: 1.55; }
+.m2-rec-main .m2-rec-sub { display: block; font-size: 12.5px; color: var(--dim); margin-top: 1px; }
+.m2-rec-right { margin-left: auto; text-align: right; flex: none; }
+.m2-rec-right .p { font-size: 14.5px; }
+.m2-rec-right .c { font-size: 12.5px; font-weight: 700; display: block; }
+.m2-rec-body { display: grid; gap: 10px; }
+.m2-rec-field .m2-rec-lab { font-size: 11.5px; font-weight: 700; color: var(--accent); letter-spacing: 0.06em; margin-bottom: 2px; }
+.m2-rec-field p { margin: 0; font-size: 13.5px; line-height: 1.75; }
+.m2-rec-ohlc { font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; line-height: 1.6; }
+.m2-rec-ohlc b { color: var(--text); font-weight: 700; }
+
+@media (max-width: 560px) {
+  .m2-toolbar .m2-count { margin-left: 0; width: 100%; }
+  .m2-ohlc { grid-template-columns: 1fr 1fr; }
+  .m2-close .m2-close-val { font-size: 26px; }
+  .m2-close .m2-close-trades { margin-left: 0; width: 100%; }
+  .m2-summary-item { flex-basis: 30%; }
+  .m2-summary-item + .m2-summary-item { border-left: none; }
+  .m2-summary { gap: 0; }
+  .m2-rec-date { min-width: 44px; }
+  .m2-head .m2-head-right { margin-left: 0; }
+}
+
+/* ---------- 成績頁收斂（2026-12-11）：參數連結／計分規則／比較表 ---------- */
+/* One-line params stand-in at each method card's foot. */
+.params-link {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+  margin: 18px 0 0; padding-top: 12px; border-top: 1px solid var(--line-soft);
+  font-size: 13px; color: var(--dim);
+}
+.params-link-btn {
+  background: none; border: none; cursor: pointer; font: inherit;
+  color: var(--accent); font-weight: 700; padding: 4px 0; min-height: 32px;
+  margin-left: auto;
+}
+/* The single params panel now sits inside its own card. */
+#scores-params .params-panel { margin-top: 6px; border-top: none; padding-top: 0; }
+.compare-hint { font-size: 12.5px; color: var(--dim); white-space: nowrap; }
+/* Collapsed 計分規則 at the page foot. */
+.rules-toggle {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
+  width: 100%; background: none; border: none; cursor: pointer;
+  font: inherit; color: inherit; padding: 2px 0; min-height: 36px;
+  text-align: left;
+}
+.rules-toggle-note { font-size: 12.5px; font-weight: 400; color: var(--dim); }
+.rules-toggle > span:last-child { margin-left: auto; color: var(--grey-2); font-size: 13px; }
+.rules-body { margin-top: 6px; }
+.rules-body h3 { margin: 16px 0 4px; }
+.rules-body p { margin: 0; font-size: 13.5px; line-height: 1.75; color: var(--ink-2); }
+/* 八種方法比較：手機改一方法一卡，欄名以 data-label 呈現。 */
+@media (max-width: 700px) {
+  table.mini.compare-table, table.mini.compare-table tbody,
+  table.mini.compare-table tr, table.mini.compare-table td { display: block; }
+  table.mini.compare-table thead { display: none; }
+  table.mini.compare-table tr {
+    border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+    padding: 10px 12px; margin-bottom: 10px; background: var(--soft);
+  }
+  table.mini.compare-table td { border-bottom: none; padding: 3px 0; }
+  table.mini.compare-table td.compare-name { font-size: 14.5px; padding-bottom: 6px; }
+  table.mini.compare-table td[data-label]::before {
+    content: attr(data-label); display: block;
+    font-size: 11.5px; color: var(--dim); letter-spacing: 0.05em; margin-bottom: 1px;
+  }
+}
+
+/* ---------- 日報收斂（2026-12-11）：錨點導覽／收合切換／依據列 ---------- */
+/* 規則說明／表格捲動（成績頁方法2帳本共用） */
+.bt-fold { border-top: 1px solid var(--line-soft); padding: 4px 0; }
+.bt-fold:first-of-type { border-top: none; }
+.bt-fold > summary {
+  cursor: pointer; font-size: 14.5px; font-weight: 700; color: var(--text);
+  padding: 8px 2px; list-style-position: outside; min-height: 36px;
+}
+.bt-fold > summary:hover, .bt-fold > summary:focus-visible { color: var(--accent); }
+.bt-fold .bt-fold-note { font-size: 12.5px; font-weight: 400; color: var(--dim); margin-left: 8px; }
+.bt-fold-body { padding: 2px 2px 12px; }
+.tbl-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.tbl-scroll table.hold th, .tbl-scroll table.hold td { white-space: nowrap; }
+.tbl-scroll table.hold td:first-child { white-space: normal; min-width: 110px; }
+@media (max-width: 560px) {
+  .tbl-scroll table.hold th.hide-m, .tbl-scroll table.hold td.hide-m,
+  .tbl-scroll table.mini th.hide-m, .tbl-scroll table.mini td.hide-m {
+    display: table-cell;
+  }

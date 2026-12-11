@@ -1731,8 +1731,6 @@ export function App() {
           <ScoresPage
             ledger={ledger.data}
             preview={preview.data}
-            onGoBacktest={() => setPage("backtest")}
-            onGoSim={() => setPage("sim")}
           />
         )}
         {page === "report" && (
