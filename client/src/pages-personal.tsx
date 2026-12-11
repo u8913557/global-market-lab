@@ -618,7 +618,6 @@ function HoldingsValueChart({
     <section className="card" aria-label="總市值走勢">
       <h2>
         總市值走勢{" "}
-        <span className="mode-badge real">持有・券商部位</span>
         <InfoTip text="以系統保存的每日報價快照計算：每個交易日取當日最後一筆快照價格，乘上當日股數——券商截圖部位（帳號一自 2026-11-18、帳號二自 2026-12-01 的部位紀錄起算）以該日以前的手動買賣紀錄還原。快照開始之前的日期改用 Yahoo 歷史收盤價，股數以同一份部位紀錄回推計算，所以曲線能往前延伸到歷史收盤價涵蓋的最早日期（約一年）；那段是回推值，不是當日實際紀錄的市值。某日只要有一檔持股缺當日價格，該日就不列入，不補值、不推估；今日的點是當日最新一筆快照，盤中會隨行情變動。合併合計只計兩帳戶同日都有價格的日子。切換到未實現損益時，每個紀錄日的損益＝當日總市值 − 當日總成本，當日成本以當日各檔股數 × 當日平均成本（同樣的部位重建方式）逐檔加總，與持股總覽的未實現損益同一口徑；零線以上為賺、以下為虧，成本無法完整重建的日子同樣不列入、不補值。" />
       </h2>
       <div
@@ -1128,22 +1127,6 @@ function SignalLightDetail({
 
 
 // "2026-12-03T02:42:35.423Z" -> "12/3 10:42"（Asia/Taipei).
-function fmtQuoteFetchedAt(iso: string | null): string {
-  if (!iso) return "待更新";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "待更新";
-  const parts = new Intl.DateTimeFormat("zh-TW", {
-    timeZone: "Asia/Taipei",
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(d);
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-  return `${get("month")}/${get("day")} ${get("hour")}:${get("minute")}`;
-}
-
 function quoteAgeLabel(iso: string | null, nowMs: number): string {
   if (!iso) return "尚無更新紀錄";
   const t = new Date(iso).getTime();
@@ -1154,7 +1137,9 @@ function quoteAgeLabel(iso: string | null, nowMs: number): string {
   return `${Math.floor(mins / 60)} 小時前更新`;
 }
 
-// Quote freshness for the holdings and watchlist pages.
+// Quote freshness for the holdings and watchlist pages: the
+// relative label only — the absolute timestamp used to sit beside
+// it saying the same thing.
 function QuoteBar({
   quoteFetchedAt,
   nowMs,
@@ -1165,7 +1150,6 @@ function QuoteBar({
   const marketOpen = isTwMarketOpen(new Date(nowMs));
   return (
     <p className="sub" style={{ margin: "0 0 12px" }}>
-      上次更新 {fmtQuoteFetchedAt(quoteFetchedAt)}・
       {quoteAgeLabel(quoteFetchedAt, nowMs)}
       {marketOpen ? "・盤中每 60 秒自動更新" : ""}
     </p>
@@ -1600,7 +1584,6 @@ export function HoldingsPage({
     totalPnl != null
       ? (totalPnl / (allQuoted ? twFullCost : quotedCost)) * 100
       : null;
-  const totalShares = holdings.reduce((s, h) => s + h.shares, 0);
 
   // Value account 2 positions separately.
   // main account — live quote × its OWN shares and average cost —
@@ -1698,7 +1681,6 @@ export function HoldingsPage({
     account2TotalPnl != null
       ? (account2TotalPnl / (account2AllQuoted ? account2FullCost : account2QuotedCost)) * 100
       : null;
-  const account2TotalShares = account2Holdings.reduce((s, h) => s + h.shares, 0);
 
   // 損益貢獻分解 (added 2026-12-11): per-stock unrealised P/L
   // across BOTH accounts combined for the decomposition card
@@ -1802,6 +1784,13 @@ export function HoldingsPage({
         : best,
     null,
   );
+  const heldWorst = holdings.reduce<(typeof holdings)[number] | null>(
+    (worst, h) =>
+      h.chg != null && (worst == null || (worst.chg ?? Infinity) > h.chg)
+        ? h
+        : worst,
+    null,
+  );
 
   // The holdings table itself sorts by daily change (the old
   // 漲幅／跌幅 Top 10 cards were just this table re-sorted twice).
@@ -1898,35 +1887,65 @@ export function HoldingsPage({
               </div>
             </div>
             <div>
+              <div className="lab">帳號一總成本（元）</div>
+              <div className="big">{fmtInt(twFullCost)}</div>
+              <div className="note">
+                {holdings.length} 檔・各檔成本逐檔加總（含買進手續費）
+              </div>
+            </div>
+            <div>
               <div className="lab">今日最強持股（帳號一）</div>
               <div className="big" style={{ fontSize: 20 }}>
                 {heldBest ? `${heldBest.name} ${fmtPct(heldBest.chg)}` : "—"}
               </div>
               <div className="note">
                 今日上漲 {heldChgs.length ? heldUp : "—"} 檔・下跌{" "}
-                {heldChgs.length ? heldDown : "—"} 檔・16 檔平均{" "}
+                {heldChgs.length ? heldDown : "—"} 檔・{heldChgs.length} 檔平均{" "}
                 {fmtPct(heldAvg)}
+                {heldWorst
+                  ? `・最弱 ${heldWorst.name} ${fmtPct(heldWorst.chg)}`
+                  : ""}
               </div>
             </div>
           </div>
         </div>
-        <div className="seg segwrap compact" role="group" aria-label="持股排序">
-          <button
-            type="button"
-            className={holdSort === "desc" ? "on" : ""}
-            aria-pressed={holdSort === "desc"}
-            onClick={() => setHoldSort("desc")}
-          >
-            漲跌幅 高→低
-          </button>
-          <button
-            type="button"
-            className={holdSort === "asc" ? "on" : ""}
-            aria-pressed={holdSort === "asc"}
-            onClick={() => setHoldSort("asc")}
-          >
-            漲跌幅 低→高
-          </button>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          <div className="seg segwrap compact" role="group" aria-label="持股排序">
+            <button
+              type="button"
+              className={holdSort === "default" ? "on" : ""}
+              aria-pressed={holdSort === "default"}
+              onClick={() => setHoldSort("default")}
+            >
+              預設順序
+            </button>
+            <button
+              type="button"
+              className={holdSort === "desc" ? "on" : ""}
+              aria-pressed={holdSort === "desc"}
+              onClick={() => setHoldSort("desc")}
+            >
+              漲跌幅 高→低
+            </button>
+            <button
+              type="button"
+              className={holdSort === "asc" ? "on" : ""}
+              aria-pressed={holdSort === "asc"}
+              onClick={() => setHoldSort("asc")}
+            >
+              漲跌幅 低→高
+            </button>
+          </div>
+          <span className="sub" style={{ margin: 0 }}>
+            帳號二跟隨同一排序
+          </span>
         </div>
         <HoldingsTable
           mode="real"
@@ -1965,7 +1984,7 @@ export function HoldingsPage({
                     : `合計・帳號一（已取得 ${quotedCount}/${holdings.length} 檔）`}
                 </td>
                 <td className="hide-m">—</td>
-                <td className="r num">{fmtInt(totalShares)}</td>
+                <td className="r">—</td>
                 <td className="r hide-m">—</td>
                 <td className="r">—</td>
                 <td className="r hide-m">—</td>
@@ -1991,11 +2010,11 @@ export function HoldingsPage({
         >
           <h3>
             帳號二・{account2Holdings.length} 檔{" "}
-            <span className="mode-badge real">持有・帳號二</span>
-            <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。" />
+            <span className="mode-badge real">持有・第二帳戶</span>
           </h3>
           <p className="sub">
-            股數與平均成本為帳號二自己的數字，與帳號一分開記；下方合計只計這 {account2Holdings.length} 檔。
+            股數與平均成本是帳號二自己的數字，與帳號一分開記、不併入帳號一的總覽與成本；同一代號在兩帳戶的平均成本各自保留、不合併；下方合計只計這{" "}
+            {account2Holdings.length} 檔，為本帳戶小計。
           </p>
           <div className="sim-grid" style={{ margin: "10px 0 14px" }}>
             <div className="pf-box">
@@ -2028,7 +2047,7 @@ export function HoldingsPage({
               <div className="lab">帳號二總成本（含買進手續費）</div>
               <div className="val num">{fmtInt(account2FullCost)}</div>
               <div className="note">
-                {account2Holdings.length} 檔合計 {fmtInt(account2TotalShares)} 股
+                {account2Holdings.length} 檔・各檔股數 × 各自平均成本逐檔加總
               </div>
             </div>
           </div>
@@ -2037,6 +2056,7 @@ export function HoldingsPage({
             onPick={onGoFocus}
             priceLabel={live ? "最新價" : "收盤價"}
             showWeekly
+            weeklyDupCodes={new Set(holdings.map((h) => h.code))}
             rows={visibleAccount2Holdings.map((h) => ({
               code: h.code,
               name: h.name,
@@ -2066,7 +2086,7 @@ export function HoldingsPage({
                       : `合計・帳號二（已取得 ${account2QuotedCount}/${account2Holdings.length} 檔）`}
                   </td>
                   <td className="hide-m">—</td>
-                  <td className="r num">{fmtInt(account2TotalShares)}</td>
+                  <td className="r">—</td>
                   <td className="r hide-m">—</td>
                   <td className="r">—</td>
                   <td className="r hide-m">—</td>
@@ -2081,9 +2101,6 @@ export function HoldingsPage({
               </tfoot>
             }
           />
-          <p className="sub" style={{ marginTop: 8 }}>
-            此合計為帳號二小計，未併入上方帳號一的總市值與未實現損益。
-          </p>
           {weekly.isError ? (
             <p className="sub" style={{ marginTop: 8 }}>
               下週預測暫時無法取得，稍後會自動再試。

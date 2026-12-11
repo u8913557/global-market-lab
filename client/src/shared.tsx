@@ -587,6 +587,7 @@ export function HoldingsTable({
   footer,
   onPick,
   showWeekly,
+  weeklyDupCodes,
 }: {
   mode: "real" | "sim";
   rows: HoldingRow[];
@@ -600,6 +601,11 @@ export function HoldingsTable({
    *  after 漲跌幅. Callers that pass this must also add one matching
    *  cell to their `footer`. */
   showWeekly?: boolean;
+  /** Codes whose full weekly forecast is already shown in an
+   *  earlier table on the same page (the same code held in both
+   *  accounts): their cell shows a one-line "same as above" note
+   *  instead of repeating both forecast windows. */
+  weeklyDupCodes?: Set<string>;
 }) {
   const real = mode === "real";
   return (
@@ -662,7 +668,19 @@ export function HoldingsTable({
             )}
             {real && showWeekly && (
               <td className="r">
-                <WeeklyExpectCell windows={h.weekly} />
+                {weeklyDupCodes?.has(h.code) ? (
+                  <span
+                    style={{
+                      fontSize: 12.5,
+                      color: "var(--dim)",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    同帳號一・見上表
+                  </span>
+                ) : (
+                  <WeeklyExpectCell windows={h.weekly} />
+                )}
               </td>
             )}
             {!real && <td className="r num hide-m">{fmtInt(h.shares)}</td>}
