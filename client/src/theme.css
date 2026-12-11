@@ -599,6 +599,11 @@ footer.pagefoot { color: var(--dim); font-size: 12px; text-align: center; paddin
 .rot-chip { font-size: 12.5px; padding: 2px 9px; border-radius: 20px; border: 1px solid var(--border); background: var(--soft); white-space: nowrap; }
 .rot-chip b { font-weight: 900; }
 table.hold td .lead-note { display: block; font-size: 12px; color: var(--dim); margin-top: 1px; line-height: 1.5; }
+/* Phone-only detail line inside a table's first cell: carries the
+   values of the columns the phone layout hides (hide-m), so they stay
+   reachable without a sideways scroll. */
+.only-m, table.hold td .only-m { display: none; }
+@media (max-width: 560px) { table.hold td .only-m { display: block; } }
 
 /* ---------- Strategy page （策略回測） ---------- */
 .strat-grid { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-end; margin-top: 6px; }

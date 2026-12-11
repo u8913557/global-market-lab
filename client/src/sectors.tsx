@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
@@ -32,6 +32,20 @@ const CAT_TAG: Record<Category, string> = {
 };
 type CountCat = "strong" | "turningUp" | "turningDown" | "weak";
 const CAT_ORDER: CountCat[] = ["strong", "turningUp", "turningDown", "weak"];
+
+/** A switch row with a small visible group label （市場／期間／法人別／
+ *  分類）, mirroring the boards page's LabeledSeg so switch layers no
+ *  longer look identical with only an aria-label to tell them apart. */
+function SegRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+      <span className="seg-lab" aria-hidden="true">
+        {label}
+      </span>
+      <div>{children}</div>
+    </div>
+  );
+}
 
 /* ---------- 資金流向分布 (three-party money flow) ---------- */
 type FlowParty = "total" | "foreign" | "trust" | "dealer";
@@ -224,9 +238,6 @@ function TwSectorsContent() {
             ? `以最近 ${data.sessionsUsed} 個交易日計算・法人資料近 ${data.instDaysUsed} 日`
             : "開啟時即時彙整類股指數、全市場逐日行情與法人買賣超"}
         </span>
-        <span>
-          漲跌慣例：<span className="up">紅漲</span>／<span className="down">綠跌</span>
-        </span>
       </p>
 
       {query.isPending ? (
@@ -248,59 +259,31 @@ function TwSectorsContent() {
           <section className="card" aria-label="輪動總覽">
             <h2>輪動總覽</h2>
             <p className="sub">
-              {data.tradeDate} 收盤・加權指數近 1 日 {fmtPct(data.taiex.chg1d)}、近
-              5 日 {fmtPct(data.taiex.chg5d)}、近 20 日 {fmtPct(data.taiex.chg20d)}
-              ，各類股與大盤同期間比較
+              加權指數近 1 日 {fmtPct(data.taiex.chg1d)}、近 5 日{" "}
+              {fmtPct(data.taiex.chg5d)}、近 20 日 {fmtPct(data.taiex.chg20d)}
+              ，各板塊與大盤同期間比較
             </p>
             <div className="stat-grid">
               <div className="stat">
                 <div className="v num up">{data.counts.strong}</div>
-                <div className="l">強勢類股</div>
+                <div className="l">強勢板塊</div>
               </div>
               <div className="stat">
                 <div className="v num">{data.counts.turningUp}</div>
-                <div className="l">轉強類股</div>
+                <div className="l">轉強板塊</div>
               </div>
               <div className="stat">
                 <div className="v num">{data.counts.turningDown}</div>
-                <div className="l">轉弱類股</div>
+                <div className="l">轉弱板塊</div>
               </div>
               <div className="stat">
                 <div className="v num down">{data.counts.weak}</div>
-                <div className="l">弱勢類股</div>
+                <div className="l">弱勢板塊</div>
               </div>
             </div>
-            {CAT_ORDER.map((cat) => {
-              const members = data.sectors.filter((r) => r.category === cat);
-              if (members.length === 0) return null;
-              return (
-                <div key={cat} style={{ marginTop: 8 }}>
-                  <span className={CAT_TAG[cat]}>{CAT_LABEL[cat]}</span>{" "}
-                  <span className="rot-chips" style={{ display: "inline-flex" }}>
-                    {members.map((r) => (
-                      <span key={r.name} className="rot-chip">
-                        {r.name}
-                        {r.rs20 != null && (
-                          <>
-                            {" "}
-                            <b className={chgCls(r.rs20)}>
-                              {r.rs20 > 0 ? "+" : r.rs20 < 0 ? "−" : ""}
-                              {Math.abs(r.rs20).toFixed(1)}
-                            </b>
-                          </>
-                        )}
-                      </span>
-                    ))}
-                  </span>
-                </div>
-              );
-            })}
-            <div className="note-box">
-              分類規則（相對強弱 RS＝類股漲跌幅 − 加權指數同期漲跌幅，單位為百分點；晶片數字為近
-              20 日 RS）：<b>強勢</b>＝近 5 日與近 20 日 RS 都 ≥ 0；<b>轉強</b>＝近
-              20 日 RS &lt; 0、近 5 日 RS ≥ 0（短線由弱轉強）；<b>轉弱</b>＝近 20
-              日 RS ≥ 0、近 5 日 RS &lt; 0；<b>弱勢</b>＝兩者都 &lt; 0。
-            </div>
+            <p className="sub" style={{ marginTop: 8 }}>
+              分類依相對強弱（RS）判定，各板塊的分類與 RS20 見下方總表；規則見頁尾「板塊說明」。
+            </p>
           </section>
 
           <section className="card" aria-label="資金流向分布">
@@ -310,8 +293,7 @@ function TwSectorsContent() {
               {data.flow.latestDate
                 ? `・最新法人日 ${data.flow.latestDate}${flowPeriod === "d5" ? " 起近 5 個交易日累計" : ""}`
                 : ""}
-              ・外資、投信、自營商三方分開看；金額以買賣超股數 ×
-              當日收盤價估算。板塊分布只計主要類股，複合指數（電子工業、機電、化學生技醫療、水泥窯製、塑膠化工）不重複計入
+              ・金額以買賣超股數 × 當日收盤價估算；口徑與來源見頁尾「板塊說明」
             </p>
             {!flowReady ? (
               <p style={{ fontSize: 14 }}>
@@ -327,34 +309,38 @@ function TwSectorsContent() {
                     alignItems: "flex-start",
                   }}
                 >
-                  <div className="seg" role="group" aria-label="資金流向期間">
-                    <button
-                      type="button"
-                      className={flowPeriod === "latest" ? "on" : ""}
-                      onClick={() => setFlowPeriod("latest")}
-                    >
-                      最新一天
-                    </button>
-                    <button
-                      type="button"
-                      className={flowPeriod === "d5" ? "on" : ""}
-                      onClick={() => setFlowPeriod("d5")}
-                    >
-                      近 5 日
-                    </button>
-                  </div>
-                  <div className="seg segwrap" role="group" aria-label="資金流向法人別">
-                    {PARTIES.map((p) => (
+                  <SegRow label="期間">
+                    <div className="seg" role="group" aria-label="資金流向期間">
                       <button
-                        key={p}
                         type="button"
-                        className={flowParty === p ? "on" : ""}
-                        onClick={() => setFlowParty(p)}
+                        className={flowPeriod === "latest" ? "on" : ""}
+                        onClick={() => setFlowPeriod("latest")}
                       >
-                        {PARTY_LABEL[p]}
+                        最新一天
                       </button>
-                    ))}
-                  </div>
+                      <button
+                        type="button"
+                        className={flowPeriod === "d5" ? "on" : ""}
+                        onClick={() => setFlowPeriod("d5")}
+                      >
+                        近 5 日
+                      </button>
+                    </div>
+                  </SegRow>
+                  <SegRow label="法人別">
+                    <div className="seg segwrap" role="group" aria-label="資金流向法人別">
+                      {PARTIES.map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          className={flowParty === p ? "on" : ""}
+                          onClick={() => setFlowParty(p)}
+                        >
+                          {PARTY_LABEL[p]}
+                        </button>
+                      ))}
+                    </div>
+                  </SegRow>
                 </div>
                 <div className="stat-grid" style={{ marginTop: 2 }}>
                   {flowTiles.map((t) => (
@@ -367,7 +353,7 @@ function TwSectorsContent() {
                 <div className="flow-cols">
                   <div>
                     <h3>
-                      淨流入排行・{PARTY_LABEL[flowParty]}
+                      淨流入排行（前 10 名）・{PARTY_LABEL[flowParty]}
                       {flowPeriod === "d5" ? "（近 5 日）" : ""}
                     </h3>
                     <FlowList
@@ -379,7 +365,7 @@ function TwSectorsContent() {
                   </div>
                   <div>
                     <h3>
-                      淨流出排行・{PARTY_LABEL[flowParty]}
+                      淨流出排行（前 10 名）・{PARTY_LABEL[flowParty]}
                       {flowPeriod === "d5" ? "（近 5 日）" : ""}
                     </h3>
                     <FlowList
@@ -390,45 +376,42 @@ function TwSectorsContent() {
                     />
                   </div>
                 </div>
-                <p className="sub" style={{ marginTop: 10 }}>
-                  資料來源：證交所 T86 與櫃買中心三大法人買賣超日報（外資含外資自營商；自營商為自行買賣＋避險合計），
-                  成分股依證交所／櫃買中心公司基本資料的產業別歸類（上市＋上櫃）。全市場合計涵蓋兩份報表的全部股票，
-                  不受產業歸類影響；占比＝該板塊淨額 ÷ 全部主要類股同向淨額合計。各板塊的三方拆分列在每列下方，
-                  與上方輪動總表的張數口徑（外資＋投信）不同，本節為三方金額口徑。本表為市場事實彙整，非投資建議。
-                </p>
               </>
             )}
           </section>
 
-          <section className="card" aria-label="類股輪動總表">
-            <h2>類股輪動總表</h2>
+          <section className="card" aria-label="板塊輪動總表">
+            <h2>板塊輪動總表</h2>
             <p className="sub">
-              37 個類股・依輪動分類與近 20 日相對強弱排序；量能變化＝最新交易日成分股成交股數合計
+              共 37 個板塊；排序：先依輪動分類（強勢→轉強→轉弱→弱勢），同分類依近
+              20 日相對強弱（RS20）由高至低。量能變化＝最新交易日成分股成交股數合計
               vs 前 5 日平均；法人＝外資＋投信買賣超合計（張）
             </p>
-            <div className="seg segwrap" role="group" aria-label="輪動分類篩選">
-              <button
-                type="button"
-                className={filter === "all" ? "on" : ""}
-                onClick={() => setFilter("all")}
-              >
-                全部 {data.sectors.length}
-              </button>
-              {CAT_ORDER.map((cat) => (
+            <SegRow label="分類">
+              <div className="seg segwrap" role="group" aria-label="輪動分類篩選">
                 <button
-                  key={cat}
                   type="button"
-                  className={filter === cat ? "on" : ""}
-                  onClick={() => setFilter(cat)}
+                  className={filter === "all" ? "on" : ""}
+                  onClick={() => setFilter("all")}
                 >
-                  {CAT_LABEL[cat]} {data.counts[cat]}
+                  全部 {data.sectors.length}
                 </button>
-              ))}
-            </div>
+                {CAT_ORDER.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={filter === cat ? "on" : ""}
+                    onClick={() => setFilter(cat)}
+                  >
+                    {CAT_LABEL[cat]} {data.counts[cat]}
+                  </button>
+                ))}
+              </div>
+            </SegRow>
             <table className="hold">
               <thead>
                 <tr>
-                  <th>類股</th>
+                  <th>板塊</th>
                   <th className="r">近 1 日</th>
                   <th className="r">近 5 日</th>
                   <th className="r">近 20 日</th>
@@ -446,13 +429,18 @@ function TwSectorsContent() {
                       <span className={CAT_TAG[r.category]}>
                         {CAT_LABEL[r.category]}
                       </span>
-                      <span className="lead-note">
+                      <span className="lead-note" style={{ fontSize: 11.5 }}>
                         指數 {r.close != null ? fmtPrice(r.close) : "—"}・成分股{" "}
                         {fmtInt(r.stockCount)} 檔
+                        {leadLine(r) ? `・${leadLine(r)}` : ""}
                       </span>
-                      {leadLine(r) && (
-                        <span className="lead-note">{leadLine(r)}</span>
-                      )}
+                      <span className="lead-note only-m">
+                        相對大盤 20 日 {r.rs20 != null ? fmtPct(r.rs20) : "—"}
+                        ・量能 {fmtPct(r.volumeChangePct)}・法人最新日{" "}
+                        {r.instLatestLots != null
+                          ? `${fmtSigned(r.instLatestLots)} 張`
+                          : "—"}
+                      </span>
                     </td>
                     <td className={`r num ${chgCls(r.chg1d)}`}>
                       {arrow(r.chg1d)}
@@ -483,20 +471,14 @@ function TwSectorsContent() {
                 {rows.length === 0 && (
                   <tr>
                     <td colSpan={8} style={{ color: "var(--dim)" }}>
-                      此分類目前沒有類股。
+                      此分類目前沒有板塊。
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
             <p className="sub" style={{ marginTop: 10 }}>
-              資料來源：類股指數收盤與漲跌幅為證交所 MI_INDEX
-              類股指數（逐日歷史）；成分股依證交所／櫃買中心公司基本資料的產業別歸類（上市＋上櫃）；
-              法人買賣超為證交所 T86 與櫃買中心三大法人報表的外資＋投信合計，與排行頁連買／連賣同一口徑。
-              複合指數成分：電子工業＝八個電子次產業合計、化學生技醫療＝化學＋生技醫療、水泥窯製＝水泥＋玻璃陶瓷、
-              塑膠化工＝塑膠＋化學、機電＝電機機械＋電器電纜＋電子工業。領漲／領跌股取最新交易日漲跌幅最大／最小者，
-              以成交值達新台幣 500 萬元的成分股為準（無符合者放寬至全部成分股）。上櫃的文化創意、農業科技無對應類股指數，不列入。
-              本表為市場事實彙整，非投資建議。
+              資料來源與口徑（成分股歸類、複合指數成分、領漲／領跌定義）見頁尾「板塊說明」。
             </p>
           </section>
         </>
@@ -532,9 +514,6 @@ function UsSectorsContent() {
             ? "Yahoo Finance 日線・相對強弱基準為 S&P 500"
             : "開啟時即時彙整板塊 ETF 與 S&P 500 日線"}
         </span>
-        <span>
-          漲跌慣例：<span className="up">紅漲</span>／<span className="down">綠跌</span>
-        </span>
       </p>
 
       {query.isPending ? (
@@ -556,13 +535,10 @@ function UsSectorsContent() {
           <section className="card" aria-label="美股輪動總覽">
             <h2>輪動總覽</h2>
             <p className="sub">
-              {data.tradeDate} 收盤（美東）・S&P 500 近 1 日{" "}
-              {fmtPct(data.benchmark.chg1d)}、近 5 日{" "}
+              S&P 500 近 1 日 {fmtPct(data.benchmark.chg1d)}、近 5 日{" "}
               {fmtPct(data.benchmark.chg5d)}、近 20 日{" "}
               {fmtPct(data.benchmark.chg20d)}
-              ，各板塊 ETF 與 S&P 500 同期間比較。板塊以 GICS 分類的 SPDR
-              ETF 為代表（每檔背後為該產業數十至上百檔股票），11 檔 ETF
-              僅供顯示，不進觀察名單、模擬交易與口訣。
+              ，各板塊 ETF 與 S&P 500 同期間比較
             </p>
             <div className="stat-grid">
               <div className="stat">
@@ -582,78 +558,47 @@ function UsSectorsContent() {
                 <div className="l">弱勢板塊</div>
               </div>
             </div>
-            {CAT_ORDER.map((cat) => {
-              const members = data.sectors.filter((r) => r.category === cat);
-              if (members.length === 0) return null;
-              return (
-                <div key={cat} style={{ marginTop: 8 }}>
-                  <span className={CAT_TAG[cat]}>{CAT_LABEL[cat]}</span>{" "}
-                  <span className="rot-chips" style={{ display: "inline-flex" }}>
-                    {members.map((r) => (
-                      <span key={r.etf} className="rot-chip">
-                        {r.name}（{r.etf}）
-                        {r.rs20 != null && (
-                          <>
-                            {" "}
-                            <b className={chgCls(r.rs20)}>
-                              {r.rs20 > 0 ? "+" : r.rs20 < 0 ? "−" : ""}
-                              {Math.abs(r.rs20).toFixed(1)}
-                            </b>
-                          </>
-                        )}
-                      </span>
-                    ))}
-                  </span>
-                </div>
-              );
-            })}
-            <div className="note-box">
-              分類規則與台股板塊頁同一套（相對強弱 RS＝板塊漲跌幅 − S&P
-              500 同期漲跌幅，單位為百分點；晶片數字為近 20 日 RS）：
-              <b>強勢</b>＝近 5 日與近 20 日 RS 都 ≥ 0；<b>轉強</b>＝近 20
-              日 RS &lt; 0、近 5 日 RS ≥ 0；<b>轉弱</b>＝近 20 日 RS ≥
-              0、近 5 日 RS &lt; 0；<b>弱勢</b>＝兩者都 &lt; 0。
-            </div>
-          </section>
-
-          <section className="card" aria-label="美股資金流向說明">
-            <h2>資金流向分布</h2>
-            <p style={{ fontSize: 14 }}>
-              美股板塊不提供資金流向：本站沒有美股法人買賣超資料來源（美國市場不公布
-              逐檔法人買賣超），無法像台股版那樣以三大法人金額估算各板塊的淨流入／流出，
-              故本節不做、不以其他數據替代。台股版的資金流向分布請切換到「台股」查看。
+            <p className="sub" style={{ marginTop: 8 }}>
+              分類依相對強弱（RS）判定，各板塊的分類與 RS20 見下方總表；規則見頁尾「板塊說明」。
             </p>
           </section>
+
+          <p className="sub" style={{ margin: "2px 2px 12px" }}>
+            美股板塊不提供資金流向：美國市場不公布逐檔法人買賣超，本站沒有可用的資料來源；台股版請切換到「台股」查看。
+          </p>
 
           <section className="card" aria-label="美股板塊輪動總表">
             <h2>板塊輪動總表</h2>
             <p className="sub">
-              11 個板塊・依輪動分類與近 20 日相對強弱排序；每個板塊下方列出觀察名單中
+              共 11 個板塊；排序：先依輪動分類（強勢→轉強→轉弱→弱勢），同分類依近
+              20 日相對強弱（RS20）由高至低。每個板塊下方列出觀察名單中
               屬於該板塊的美股（漲跌幅、訊號燈、方法6・下週預測）
             </p>
-            <div className="seg segwrap" role="group" aria-label="輪動分類篩選">
-              <button
-                type="button"
-                className={filter === "all" ? "on" : ""}
-                onClick={() => setFilter("all")}
-              >
-                全部 {data.sectors.length}
-              </button>
-              {CAT_ORDER.map((cat) => (
+            <SegRow label="分類">
+              <div className="seg segwrap" role="group" aria-label="輪動分類篩選">
                 <button
-                  key={cat}
                   type="button"
-                  className={filter === cat ? "on" : ""}
-                  onClick={() => setFilter(cat)}
+                  className={filter === "all" ? "on" : ""}
+                  onClick={() => setFilter("all")}
                 >
-                  {CAT_LABEL[cat]} {data.counts[cat]}
+                  全部 {data.sectors.length}
                 </button>
-              ))}
-            </div>
+                {CAT_ORDER.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={filter === cat ? "on" : ""}
+                    onClick={() => setFilter(cat)}
+                  >
+                    {CAT_LABEL[cat]} {data.counts[cat]}
+                  </button>
+                ))}
+              </div>
+            </SegRow>
             <table className="hold">
               <thead>
                 <tr>
-                  <th>板塊（ETF）／你的股票</th>
+                  <th>板塊（ETF）</th>
                   <th className="r">近 1 日</th>
                   <th className="r hide-m">近 5 日</th>
                   <th className="r">近 20 日</th>
@@ -662,62 +607,79 @@ function UsSectorsContent() {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.etf}>
-                    <td>
-                      <span className="stk-name">{r.name}</span>{" "}
-                      <span className="stk-code">{r.etf}</span>{" "}
-                      <span className={CAT_TAG[r.category]}>
-                        {CAT_LABEL[r.category]}
-                      </span>
-                      <span className="lead-note">
-                        ETF {r.close != null ? fmtPrice(r.close) : "—"} 美元
-                      </span>
-                      {r.members.length === 0 ? (
-                        <span className="lead-note">
-                          觀察名單中沒有屬於此板塊的美股
+                  <Fragment key={r.etf}>
+                    <tr>
+                      <td>
+                        <span className="stk-name">{r.name}</span>{" "}
+                        <span className="stk-code">{r.etf}</span>{" "}
+                        <span className={CAT_TAG[r.category]}>
+                          {CAT_LABEL[r.category]}
                         </span>
-                      ) : (
-                        r.members.map((m) => (
-                          <span
-                            key={m.symbol}
-                            className="lead-note"
-                            style={{
-                              display: "flex",
-                              flexWrap: "wrap",
-                              gap: "2px 10px",
-                              alignItems: "flex-start",
-                              marginTop: 6,
-                            }}
-                          >
-                            <span>
-                              {m.name}（{m.symbol}）{" "}
-                              <b className={chgCls(m.changePct)}>
-                                {arrow(m.changePct)}
-                                {fmtPct(m.changePct)}
-                              </b>
-                            </span>
-                            <UsLightTag light={m.light} date={m.lightDate} />
-                            <span style={{ minWidth: 120 }}>
-                              <WeeklyForecastCell entry={m.weekly} />
-                            </span>
-                          </span>
-                        ))
-                      )}
-                    </td>
-                    <td className={`r num ${chgCls(r.chg1d)}`}>
-                      {arrow(r.chg1d)}
-                      {fmtPct(r.chg1d)}
-                    </td>
-                    <td className={`r num hide-m ${chgCls(r.chg5d)}`}>
-                      {fmtPct(r.chg5d)}
-                    </td>
-                    <td className={`r num ${chgCls(r.chg20d)}`}>
-                      {fmtPct(r.chg20d)}
-                    </td>
-                    <td className={`r num hide-m ${chgCls(r.rs20)}`}>
-                      {r.rs20 != null ? fmtPct(r.rs20) : "—"}
-                    </td>
-                  </tr>
+                        <span className="lead-note">
+                          ETF {r.close != null ? fmtPrice(r.close) : "—"} 美元
+                        </span>
+                        <span className="lead-note only-m">
+                          近 5 日 {fmtPct(r.chg5d)}・相對 S&P 500（20 日）
+                          {r.rs20 != null ? ` ${fmtPct(r.rs20)}` : " —"}
+                        </span>
+                      </td>
+                      <td className={`r num ${chgCls(r.chg1d)}`}>
+                        {arrow(r.chg1d)}
+                        {fmtPct(r.chg1d)}
+                      </td>
+                      <td className={`r num hide-m ${chgCls(r.chg5d)}`}>
+                        {fmtPct(r.chg5d)}
+                      </td>
+                      <td className={`r num ${chgCls(r.chg20d)}`}>
+                        {fmtPct(r.chg20d)}
+                      </td>
+                      <td className={`r num hide-m ${chgCls(r.rs20)}`}>
+                        {r.rs20 != null ? fmtPct(r.rs20) : "—"}
+                      </td>
+                    </tr>
+                    {r.members.length > 0 && (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          style={{
+                            paddingTop: 2,
+                            paddingBottom: 8,
+                            paddingLeft: 14,
+                          }}
+                        >
+                          {r.members.map((m, mi) => (
+                            <div
+                              key={m.symbol}
+                              style={{
+                                display: "flex",
+                                flexWrap: "wrap",
+                                alignItems: "center",
+                                gap: "2px 12px",
+                                padding: "4px 0",
+                                borderTop:
+                                  mi > 0
+                                    ? "1px dashed var(--line-soft)"
+                                    : undefined,
+                              }}
+                            >
+                              <span style={{ fontSize: 13 }}>
+                                {m.name}（{m.symbol}）{" "}
+                                <b
+                                  className={chgCls(m.changePct)}
+                                  style={{ whiteSpace: "nowrap" }}
+                                >
+                                  {arrow(m.changePct)}
+                                  {fmtPct(m.changePct)}
+                                </b>
+                              </span>
+                              <UsLightTag light={m.light} date={m.lightDate} />
+                              <WeeklyForecastCell entry={m.weekly} small />
+                            </div>
+                          ))}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
                 {rows.length === 0 && (
                   <tr>
@@ -728,15 +690,18 @@ function UsSectorsContent() {
                 )}
               </tbody>
             </table>
+            {data.sectors.some((s) => s.members.length === 0) && (
+              <p className="sub" style={{ marginTop: 10 }}>
+                觀察名單中目前沒有股票的板塊：
+                {data.sectors
+                  .filter((s) => s.members.length === 0)
+                  .map((s) => `${s.name}（${s.etf}）`)
+                  .join("、")}
+                。
+              </p>
+            )}
             <p className="sub" style={{ marginTop: 10 }}>
-              資料來源：11 檔 GICS 板塊 SPDR ETF（XLK 科技、XLV 醫療、XLF
-              金融、XLE 能源、XLB 原物料、XLI 工業、XLU 公用、XLP
-              必需消費、XLY 非必需消費、XLRE 房地產、XLC 通訊服務）與
-              S&P 500 的 Yahoo Finance 日線。13 檔美股的板塊歸屬：科技
-              XLK＝NVDA、QCOM、AMD、AVGO、TSM、MSFT、AAPL、FTNT；通訊服務
-              XLC＝GOOGL、META；非必需消費 XLY＝AMZN、TSLA；醫療
-              XLV＝BIIB；其餘板塊目前沒有觀察名單股票。燈號與台股共用同一套燈號引擎，
-              逐條條件見觀察名單頁。本表為市場事實彙整，非投資建議。
+              11 檔板塊 ETF 清單、13 檔美股的板塊歸屬與資料來源見頁尾「板塊說明」。
             </p>
           </section>
         </>
@@ -745,34 +710,112 @@ function UsSectorsContent() {
   );
 }
 
+/** Page-footer guide, collapsed by default (same pattern as the
+ *  boards page's BoardGuide): the classification rules, composite
+ *  index definitions, money-flow caliber and data sources for BOTH
+ *  markets live here exactly once, and the page's single disclaimer
+ *  sits at its end. Each section above keeps only a one-line pointer. */
+function SectorGuide() {
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="card" aria-label="板塊說明" style={{ marginTop: 14 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        <h2 style={{ margin: 0 }}>板塊說明</h2>
+        <button
+          type="button"
+          className="refresh-btn"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "收合說明 ▴" : "展開說明 ▾"}
+        </button>
+      </div>
+      <p className="sub">
+        分類規則、複合指數定義、資金流向口徑與資料來源集中在這一節；漲跌慣例為
+        <span className="up">紅漲</span>／<span className="down">綠跌</span>。
+      </p>
+      {open && (
+        <>
+          <h3>分類規則（台股、美股同一套）</h3>
+          <p style={{ fontSize: 14 }}>
+            相對強弱 RS＝板塊漲跌幅 − 基準指數同期漲跌幅，單位為百分點（台股基準為加權指數、美股基準為
+            S&P 500）：<b>強勢</b>＝近 5 日與近 20 日 RS 都 ≥ 0；<b>轉強</b>＝近
+            20 日 RS &lt; 0、近 5 日 RS ≥ 0（短線由弱轉強）；<b>轉弱</b>＝近 20
+            日 RS ≥ 0、近 5 日 RS &lt; 0；<b>弱勢</b>＝兩者都 &lt;
+            0。總表先依分類（強勢→轉強→轉弱→弱勢）、同分類再依近 20 日 RS
+            由高至低排序。
+          </p>
+          <h3 style={{ marginTop: 16 }}>台股口徑與來源</h3>
+          <p style={{ fontSize: 14 }}>
+            類股指數收盤與漲跌幅為證交所 MI_INDEX
+            類股指數（逐日歷史）；成分股依證交所／櫃買中心公司基本資料的產業別歸類（上市＋上櫃）。
+            複合指數成分：電子工業＝八個電子次產業合計、化學生技醫療＝化學＋生技醫療、水泥窯製＝水泥＋玻璃陶瓷、
+            塑膠化工＝塑膠＋化學、機電＝電機機械＋電器電纜＋電子工業；資金流向分布只計主要板塊，複合指數不重複計入。
+            上櫃的文化創意、農業科技無對應類股指數，不列入。領漲／領跌股取最新交易日漲跌幅最大／最小者，
+            以成交值達新台幣 500 萬元的成分股為準（無符合者放寬至全部成分股）。
+            資金流向分布：法人買賣超為證交所 T86
+            與櫃買中心三大法人買賣超日報（外資含外資自營商；自營商為自行買賣＋避險合計），
+            金額以買賣超股數 × 當日收盤價估算；全市場合計涵蓋兩份報表的全部股票，不受產業歸類影響；
+            占比＝該板塊淨額 ÷ 全部主要板塊同向淨額合計，各板塊的三方拆分列在每列下方。
+            總表的法人欄為外資＋投信買賣超合計（張），與排行頁連買／連賣同一口徑，與資金流向分布的三方金額口徑不同。
+          </p>
+          <h3 style={{ marginTop: 16 }}>美股口徑與來源</h3>
+          <p style={{ fontSize: 14 }}>
+            11 檔 GICS 板塊 SPDR ETF（XLK 科技、XLV 醫療、XLF 金融、XLE
+            能源、XLB 原物料、XLI 工業、XLU 公用、XLP 必需消費、XLY
+            非必需消費、XLRE 房地產、XLC 通訊服務）與 S&P 500 的 Yahoo
+            Finance
+            日線；板塊以該 ETF 為代表（每檔背後為該產業數十至上百檔股票），11
+            檔 ETF 僅供顯示，不進觀察名單、模擬交易與口訣。13
+            檔美股的板塊歸屬：科技 XLK＝NVDA、QCOM、AMD、AVGO、TSM、MSFT、AAPL、FTNT；通訊服務
+            XLC＝GOOGL、META；非必需消費 XLY＝AMZN、TSLA；醫療
+            XLV＝BIIB。燈號與台股共用同一套燈號引擎，逐條條件見觀察名單頁。
+            美股不提供資金流向：美國市場不公布逐檔法人買賣超，本站沒有可用的資料來源，不以其他數據替代。
+          </p>
+          <p className="sub" style={{ marginTop: 12 }}>
+            本頁為市場事實彙整，非投資建議。
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function SectorsPage() {
   const [market, setMarket] = useState<"tw" | "us">("tw");
   return (
     <div className="wrap">
-      <div
-        className="seg"
-        role="group"
-        aria-label="市場切換"
-        style={{ margin: "0 0 10px" }}
-      >
-        <button
-          type="button"
-          className={market === "tw" ? "on" : ""}
-          aria-pressed={market === "tw"}
-          onClick={() => setMarket("tw")}
-        >
-          台股
-        </button>
-        <button
-          type="button"
-          className={market === "us" ? "on" : ""}
-          aria-pressed={market === "us"}
-          onClick={() => setMarket("us")}
-        >
-          美股
-        </button>
+      <div style={{ margin: "0 0 10px" }}>
+        <SegRow label="市場">
+          <div className="seg" role="group" aria-label="市場切換">
+            <button
+              type="button"
+              className={market === "tw" ? "on" : ""}
+              aria-pressed={market === "tw"}
+              onClick={() => setMarket("tw")}
+            >
+              台股
+            </button>
+            <button
+              type="button"
+              className={market === "us" ? "on" : ""}
+              aria-pressed={market === "us"}
+              onClick={() => setMarket("us")}
+            >
+              美股
+            </button>
+          </div>
+        </SegRow>
       </div>
       {market === "tw" ? <TwSectorsContent /> : <UsSectorsContent />}
+      <SectorGuide />
     </div>
   );
 }
