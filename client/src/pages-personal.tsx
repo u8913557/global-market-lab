@@ -10,7 +10,7 @@
 // 持股 page below the real-holdings overview (moved off Today
 // 2026-12-03, with the holdings it belongs to).
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -118,6 +118,305 @@ function adjustPosition(
   }
   return { shares, avgCost: shares > 0 ? cost / shares : 0 };
 }
+
+// ---------------------------------------------------------------------------
+// 總市值走勢 — daily total market value of the real holdings, drawn
+// from the stored quote snapshots (getHoldingsValueHistory): each
+// trade date contributes its LAST recorded quote per symbol, priced
+// against the shares held on that date. The self-hosted positions
+// come from the server-side synced snapshot (current shares per
+// account); shares on a past date are reconstructed by unwinding
+// the manual trades recorded after that date (a later buy means
+// fewer shares held then, a later sell means more). The
+// broker-screenshot base counts only from the date that position
+// record starts （帳號一 from 2026-11-18, 帳號二 from 2026-12-01,
+// the same dates Space uses). A date enters a series only when
+// EVERY symbol held that day has a recorded quote: missing days
+// are omitted, never interpolated or carried forward. The combined
+// series needs both accounts present on the same date. Today's
+// point is the day's latest snapshot so far and moves with the
+// live quotes.
+// ---------------------------------------------------------------------------
+
+type ValuePoint = { date: string; total: number };
+
+type SyncedPosition = ApiResponse<
+  typeof api,
+  "getRealTrades"
+>["positions"][number];
+
+function HoldingsValueChart({
+  trades,
+  positions,
+}: {
+  trades: RealTrade[];
+  positions: SyncedPosition[];
+}) {
+  const [view, setView] = useState<"combined" | "a1" | "a2">("combined");
+  const symbols = useMemo(() => {
+    const set = new Set<string>([
+      ...positions.map((p) => p.code),
+      ...trades.map((t) => t.symbol),
+    ]);
+    return [...set];
+  }, [positions, trades]);
+  const histQ = useQuery({
+    queryKey: ["holdings-value-history", symbols.join(",")],
+    queryFn: () => api.getHoldingsValueHistory({ symbols }),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15 * 60 * 1000,
+    enabled: symbols.length > 0,
+  });
+
+  const series = useMemo(() => {
+    // Shares held in one account on one date: the current synced
+    // position unwound by the account's manual trades after that
+    // date. A symbol with no current shares still counts when a
+    // later sell proves shares were held then, so the symbol set
+    // covers current positions plus every traded symbol.
+    const sharesOn = (
+      account: string,
+      baseFrom: string,
+      date: string,
+    ): Map<string, number> => {
+      const map = new Map<string, number>();
+      if (date < baseFrom) return map;
+      const syms = new Set<string>([
+        ...positions
+          .filter((p) => p.account === account)
+          .map((p) => p.code),
+        ...trades
+          .filter((t) => t.account === account)
+          .map((t) => t.symbol),
+      ]);
+      for (const sym of syms) {
+        let shares =
+          positions.find((p) => p.account === account && p.code === sym)
+            ?.shares ?? 0;
+        for (const t of trades) {
+          if (t.account !== account || t.symbol !== sym || t.date <= date)
+            continue;
+          shares += t.side === "buy" ? -t.shares : t.shares;
+        }
+        if (shares > 0) map.set(sym, shares);
+      }
+      return map;
+    };
+    // Total only when every held symbol has a recorded price that
+    // day — otherwise the day is left out of the series entirely.
+    const totalOn = (
+      shares: Map<string, number>,
+      closes: Record<string, number>,
+    ): number | null => {
+      if (shares.size === 0) return null;
+      let total = 0;
+      for (const [sym, sh] of shares) {
+        const px = closes[sym];
+        if (px == null) return null;
+        total += sh * px;
+      }
+      return total;
+    };
+    const a1: ValuePoint[] = [];
+    const a2: ValuePoint[] = [];
+    const combined: ValuePoint[] = [];
+    for (const d of histQ.data?.days ?? []) {
+      const a1Total = totalOn(
+        sharesOn("帳號一", "2026-11-18", d.date),
+        d.closes,
+      );
+      if (a1Total != null) a1.push({ date: d.date, total: a1Total });
+      const a2Total = totalOn(
+        sharesOn("帳號二", "2026-12-01", d.date),
+        d.closes,
+      );
+      if (a2Total != null) a2.push({ date: d.date, total: a2Total });
+      if (a1Total != null && a2Total != null)
+        combined.push({ date: d.date, total: a1Total + a2Total });
+    }
+    return { a1, a2, combined };
+  }, [histQ.data, positions, trades]);
+
+  const points =
+    view === "combined"
+      ? series.combined
+      : view === "a1"
+        ? series.a1
+        : series.a2;
+  const viewLabel =
+    view === "combined" ? "合併合計" : view === "a1" ? "帳號一" : "帳號二";
+
+  const fmtWan = (v: number) => `${fmtInt(Math.round(v / 10000))} 萬`;
+
+  let chart: ReactNode = null;
+  if (histQ.isPending) {
+    chart = <p className="sub">總市值走勢載入中…</p>;
+  } else if (points.length === 0) {
+    chart = (
+      <p className="sub" style={{ margin: 0 }}>
+        {viewLabel}目前還沒有完整的每日總市值紀錄：某日所有持股都有報價快照才會列入，目前
+        0 個紀錄日，隨每日行情更新逐日累積。
+      </p>
+    );
+  } else if (points.length === 1) {
+    const only = points[0];
+    chart = (
+      <p className="sub" style={{ margin: 0 }}>
+        {viewLabel}目前只有 1 個紀錄日（{only?.date}，總市值{" "}
+        {fmtInt(only?.total ?? 0)} 元），累積到 2
+        個交易日後就會畫出走勢線。
+      </p>
+    );
+  } else {
+    const w = 640;
+    const h = 190;
+    const padL = 6;
+    const padR = 6;
+    const padT = 14;
+    const padB = 24;
+    const totals = points.map((p) => p.total);
+    const min = Math.min(...totals);
+    const max = Math.max(...totals);
+    const span = max - min || 1;
+    const x = (i: number) =>
+      padL + (i / (points.length - 1)) * (w - padL - padR);
+    const y = (v: number) =>
+      h - padB - ((v - min) / span) * (h - padT - padB);
+    const line = points
+      .map((p, i) => `${x(i).toFixed(1)},${y(p.total).toFixed(1)}`)
+      .join(" ");
+    const area = `${padL},${(h - padB).toFixed(1)} ${line} ${(w - padR).toFixed(1)},${(h - padB).toFixed(1)}`;
+    const first = points[0];
+    const last = points[points.length - 1];
+    const change = (last?.total ?? 0) - (first?.total ?? 0);
+    const changePct =
+      first != null && first.total > 0 ? (change / first.total) * 100 : null;
+    chart = (
+      <div>
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          style={{ width: "100%", height: "auto", display: "block" }}
+          role="img"
+          aria-label={`${viewLabel}總市值走勢：${first?.date ?? ""} ${fmtInt(first?.total ?? 0)} 元至 ${last?.date ?? ""} ${fmtInt(last?.total ?? 0)} 元`}
+        >
+          <polygon points={area} fill="var(--accent)" opacity={0.08} />
+          <line
+            x1={padL}
+            y1={y(max)}
+            x2={w - padR}
+            y2={y(max)}
+            stroke="var(--border)"
+            strokeDasharray="3 4"
+          />
+          <line
+            x1={padL}
+            y1={y(min)}
+            x2={w - padR}
+            y2={y(min)}
+            stroke="var(--border)"
+            strokeDasharray="3 4"
+          />
+          <text x={padL} y={y(max) - 4} fontSize={11} fill="var(--dim)">
+            高 {fmtWan(max)}
+          </text>
+          <text x={padL} y={y(min) + 13} fontSize={11} fill="var(--dim)">
+            低 {fmtWan(min)}
+          </text>
+          <polyline
+            points={line}
+            fill="none"
+            stroke="var(--accent)"
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          {points.map((p, i) => (
+            <circle
+              key={p.date}
+              cx={x(i)}
+              cy={y(p.total)}
+              r={i === points.length - 1 ? 3.5 : 2}
+              fill="var(--accent)"
+            />
+          ))}
+          <text
+            x={w - padR}
+            y={y(last?.total ?? 0) - 7}
+            fontSize={12}
+            fontWeight={600}
+            fill="var(--text)"
+            textAnchor="end"
+          >
+            {fmtInt(last?.total ?? 0)}
+          </text>
+          <text x={padL} y={h - 6} fontSize={11} fill="var(--dim)">
+            {first?.date}
+          </text>
+          <text
+            x={w - padR}
+            y={h - 6}
+            fontSize={11}
+            fill="var(--dim)"
+            textAnchor="end"
+          >
+            {last?.date}
+          </text>
+        </svg>
+        <p className="sub" style={{ margin: "4px 0 0" }}>
+          {first?.date} 總市值 {fmtInt(first?.total ?? 0)} → {last?.date}{" "}
+          總市值 {fmtInt(last?.total ?? 0)}・區間變化{" "}
+          <span className={chgCls(change)}>
+            {fmtSigned(change)}（{fmtPct(changePct)}）
+          </span>
+          ・共 {points.length} 個紀錄日
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <section className="card" aria-label="總市值走勢">
+      <h2>
+        總市值走勢{" "}
+        <span className="mode-badge real">持有・券商部位</span>
+        <InfoTip text="以系統保存的每日報價快照計算：每個交易日取當日最後一筆快照價格，乘上當日股數——券商截圖部位（帳號一自 2026-11-18、帳號二自 2026-12-01 的部位紀錄起算）以該日以前的手動買賣紀錄還原。某日只要有一檔持股缺當日報價，該日就不列入，不補值、不推估；今日的點是當日最新一筆快照，盤中會隨行情變動。合併合計只計兩帳戶同日都有紀錄的日子，所以起點會比帳號一單獨看晚幾天。" />
+      </h2>
+      <div
+        className="seg segwrap compact"
+        role="group"
+        aria-label="總市值走勢範圍"
+        style={{ margin: "10px 0 12px" }}
+      >
+        <button
+          type="button"
+          className={view === "combined" ? "on" : ""}
+          aria-pressed={view === "combined"}
+          onClick={() => setView("combined")}
+        >
+          合併合計
+        </button>
+        <button
+          type="button"
+          className={view === "a1" ? "on" : ""}
+          aria-pressed={view === "a1"}
+          onClick={() => setView("a1")}
+        >
+          帳號一
+        </button>
+        <button
+          type="button"
+          className={view === "a2" ? "on" : ""}
+          aria-pressed={view === "a2"}
+          onClick={() => setView("a2")}
+        >
+          帳號二
+        </button>
+      </div>
+      {chart}
+    </section>
+  );
+}
+
 type UsStock = ApiResponse<typeof api, "getUsWatchlist">["stocks"][number];
 
 type SignalStock = ApiResponse<typeof api, "getSignalLights">["stocks"][number];
@@ -1173,6 +1472,13 @@ export function HoldingsPage({
           ) : null}
         </div>
       </section>
+
+      {/* Daily total-market-value trend of the real holdings,
+          reconstructed from the stored quote snapshots (see
+          HoldingsValueChart above): combined by default, with
+          per-account views. Days without a complete set of
+          recorded quotes are omitted, never filled in. */}
+      <HoldingsValueChart trades={realTrades} positions={syncedHoldings} />
 
       {/* Manual entry — the user's own quick forms (dividend
           quick-add + real buy/sell trades) and the trade list. */}

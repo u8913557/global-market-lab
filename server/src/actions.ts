@@ -43,6 +43,7 @@ asc,
 desc,
 eq,
 gte,
+inArray,
 isNotNull,
 isNull,
 lt,
@@ -25558,6 +25559,65 @@ export const Actions = {
           note: r.note,
         })),
       };
+    },
+  }),
+
+  getHoldingsValueHistory: defineAction({
+    description:
+      "Returns the daily closing-price history behind the 持股 page's 總市值走勢 chart: for each trade date present in the stored TWSE MIS quote snapshots, the LAST snapshot price of that date for every requested symbol (the day's final recorded quote — the closest stored record to that day's close; for the current date it is the latest quote so far). Read-only over quote_snapshots: a symbol with no snapshot on a date is simply absent from that date's closes, and nothing is interpolated, carried forward or backfilled, so the client totals a day's market value only when every held symbol has a real recorded price that day.",
+    request: z.object({
+      symbols: z.array(z.string().regex(/^[0-9A-Z]{4,6}$/)).min(1).max(40),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      days: z.array(
+        z.object({
+          date: z.string(),
+          closes: z.record(z.string(), z.number()),
+        }),
+      ),
+    }),
+    handler: async (
+      ctx,
+      args,
+    ): Promise<{
+      ok: boolean;
+      days: Array<{ date: string; closes: Record<string, number> }>;
+    }> => {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({
+          symbol: schema.quoteSnapshots.symbol,
+          tradeDate: schema.quoteSnapshots.tradeDate,
+          latest: schema.quoteSnapshots.latest,
+        })
+        .from(schema.quoteSnapshots)
+        .where(
+          and(
+            inArray(schema.quoteSnapshots.symbol, args.symbols),
+            isNotNull(schema.quoteSnapshots.latest),
+          ),
+        )
+        .orderBy(asc(schema.quoteSnapshots.id));
+      // Rows arrive in insertion order, so the last write per
+      // (date, symbol) is that date's final recorded quote.
+      const byDate = new Map<string, Map<string, number>>();
+      for (const r of rows) {
+        if (r.latest == null) continue;
+        let day = byDate.get(r.tradeDate);
+        if (!day) {
+          day = new Map<string, number>();
+          byDate.set(r.tradeDate, day);
+        }
+        day.set(r.symbol, r.latest);
+      }
+      const days = [...byDate.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([date, closes]) => ({
+          date,
+          closes: Object.fromEntries(closes),
+        }));
+      return { ok: true, days };
     },
   }),
 
