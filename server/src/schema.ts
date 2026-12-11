@@ -1088,3 +1088,43 @@ export const patternSignals = sqliteTable("pattern_signals", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// sr_vol_signals: the 支撐壓力與波動提醒 history (added 2026-12-11) —
+// one row per detected fact from scanSrVol in engine.ts over the
+// 32 Taiwan watchlist stocks' completed daily bars: support /
+// resistance breaks (category "sr": break_support /
+// break_resistance, judged against clustered swing levels computed
+// from the bars before the signal session, no look-ahead) and
+// volatility facts (category "volatility": bias_extreme /
+// bb_squeeze / bb_expand / atr_surge / drawdown_60, each with its
+// published threshold). basis_date is the scan's basis session;
+// signal_date is the session the fact is dated to (always the
+// latest completed session for this scan). note is the one-line
+// factual description with value + threshold; detail is the JSON
+// of the numbers behind it. Rows are written by updateSrVolScan
+// (the daily 14:05 Asia/Taipei cron) and by getSrVolScan when it
+// computes a basis date first; the (basis_date, symbol, kind,
+// signal_date) unique index keeps one row per fact per scan — a
+// stored result is never rewritten. Facts only: no direction call
+// or advice is stored here. Close-only series (the OTC bond ETFs)
+// skip only the ATR fact, which needs a true range.
+export const srVolSignals = sqliteTable("sr_vol_signals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Scan basis session date, YYYY-MM-DD (Asia/Taipei).
+  basisDate: text("basis_date").notNull(),
+  symbol: text("symbol").notNull(),
+  category: text("category", {
+    enum: ["sr", "volatility"],
+  }).notNull(),
+  // SrVolKind from engine.ts (e.g. "break_support", "atr_surge").
+  kind: text("kind").notNull(),
+  // Session the detected fact is dated to, YYYY-MM-DD.
+  signalDate: text("signal_date").notNull(),
+  // One-line factual description with value + threshold.
+  note: text("note").notNull().default(""),
+  // JSON: the numbers behind the note.
+  detail: text("detail").notNull().default("{}"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

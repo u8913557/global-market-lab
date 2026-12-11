@@ -218,6 +218,13 @@
       "when": 1796963689363,
       "tag": "0031_add_pattern_signals",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1796983179521,
+      "tag": "0032_add_sr_vol_signals",
+      "breakpoints": true
     }
   ]
 }

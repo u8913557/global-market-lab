@@ -49,4 +49,9 @@ export function startScheduler(invoke: Invoke) {
   // scanPatterns for the 32 watchlist stocks and stores one
   // pattern_signals row per detected hit.
   schedule("5 14 * * *", [["updatePatternScan", {}]]);
+  // Daily 支撐壓力與波動提醒 history writer: same 14:05
+  // Asia/Taipei post-close slot — recomputes scanSrVol for the
+  // 32 watchlist stocks and stores one sr_vol_signals row per
+  // detected fact.
+  schedule("5 14 * * *", [["updateSrVolScan", {}]]);
 }

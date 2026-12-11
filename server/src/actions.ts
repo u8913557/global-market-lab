@@ -63,6 +63,7 @@ buildStrategySignals,
 computeDrawdowns,
 computeSignalLight,
 scanPatterns,
+scanSrVol,
 computeStats,
 countTradingDays,
 isTradingDay,
@@ -72,6 +73,7 @@ prevTradingDay,
 realCommission,
 realTax,
 SIGNAL_LIGHT_THRESHOLDS,
+SR_VOL_THRESHOLDS,
 simulateBasketBuyHold,
 simulateBuyHold,
 simulateDca,
@@ -92,6 +94,8 @@ type PerfStats,
 type PortfolioLeg,
 type PatternHit,
 type PatternScanResult,
+type SrVolHit,
+type SrVolResult,
 type RealModeOptions,
 type SignalLightKind,
 type SignalLightResult,
@@ -5328,6 +5332,235 @@ async function buildPatternScan(ctx: Ctx): Promise<PatternScanOut> {
     scopes,
   };
   if (value.ok) patternScanCache = { at: Date.now(), value };
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// 支撐壓力與波動提醒 (support / resistance + volatility scan,
+// added 2026-12-11) — scanSrVol (engine.ts) over the SAME 32-stock
+// Taiwan watchlist pool and the SAME Yahoo 1-year daily bars as
+// the pattern scan (fetchTwYearBars + completedTwBars). Two fact
+// families per stock: clustered swing-level breaks (levels from
+// the bars before the latest session, no look-ahead) and the
+// latest session's volatility facts against their published
+// thresholds (SR_VOL_THRESHOLDS). Per-stock nearest support /
+// resistance levels ride along in the same response — the 專注
+// page computes its own copy from its own bars (see
+// loadFocusDetail), the watchlist section reads them here.
+// Close-only series skip only the ATR fact. Results are cached
+// 10 minutes; hits are stored in sr_vol_signals keyed by
+// (basis_date, symbol, kind, signal_date) — the daily writer is
+// updateSrVolScan on the 14:05 Asia/Taipei run, and the read path
+// stores best-effort exactly like the pattern scan.
+// ---------------------------------------------------------------------------
+
+const srLevelOut = z.object({
+  price: z.number(),
+  touches: z.number(),
+  lastDate: z.string(),
+  distancePct: z.number(),
+});
+
+const srVolSignalOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  category: z.enum(["sr", "volatility"]),
+  kind: z.string(),
+  date: z.string(),
+  note: z.string(),
+});
+
+const srVolStockOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  basisDate: z.string().nullable(),
+  ohlc: z.boolean(),
+  close: z.number().nullable(),
+  support: srLevelOut.nullable(),
+  resistance: srLevelOut.nullable(),
+  ma20: z.number().nullable(),
+  biasPct: z.number().nullable(),
+  bbWidthPct: z.number().nullable(),
+  bbPercentile: z.number().nullable(),
+  atr14: z.number().nullable(),
+  atrMedian: z.number().nullable(),
+  atrRatio: z.number().nullable(),
+  high60: z.number().nullable(),
+  drawdownPct: z.number().nullable(),
+});
+
+const srVolScanResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  asOf: z.string().nullable(),
+  thresholds: z.object({
+    lookback: z.number(),
+    clusterTolPct: z.number(),
+    minTouches: z.number(),
+    biasPct: z.number(),
+    bbLookback: z.number(),
+    bbSqueezePctile: z.number(),
+    bbExpandPctile: z.number(),
+    atrPeriod: z.number(),
+    atrLookback: z.number(),
+    atrRatio: z.number(),
+    ddWindow: z.number(),
+    ddPct: z.number(),
+  }),
+  signals: z.array(srVolSignalOut),
+  stocks: z.array(srVolStockOut),
+});
+
+type SrVolScanOut = z.infer<typeof srVolScanResponse>;
+
+const SR_VOL_THRESHOLDS_OUT = {
+  lookback: SR_VOL_THRESHOLDS.lookback,
+  clusterTolPct: SR_VOL_THRESHOLDS.clusterTolPct,
+  minTouches: SR_VOL_THRESHOLDS.minTouches,
+  biasPct: SR_VOL_THRESHOLDS.biasPct,
+  bbLookback: SR_VOL_THRESHOLDS.bbLookback,
+  bbSqueezePctile: SR_VOL_THRESHOLDS.bbSqueezePctile,
+  bbExpandPctile: SR_VOL_THRESHOLDS.bbExpandPctile,
+  atrPeriod: SR_VOL_THRESHOLDS.atrPeriod,
+  atrLookback: SR_VOL_THRESHOLDS.atrLookback,
+  atrRatio: SR_VOL_THRESHOLDS.atrRatio,
+  ddWindow: SR_VOL_THRESHOLDS.ddWindow,
+  ddPct: SR_VOL_THRESHOLDS.ddPct,
+};
+
+type SrVolStockScan = {
+  symbol: string;
+  name: string;
+  stale: boolean;
+  basisDate: string | null;
+  result: SrVolResult | null;
+};
+
+async function computeSrVolScan(): Promise<SrVolStockScan[]> {
+  return Promise.all(
+    TW_SIGNAL_STOCKS.map(async (s) => {
+      let bars: UsYearBar[] = [];
+      try {
+        bars = await fetchTwYearBars(s.symbol);
+      } catch {
+        bars = [];
+      }
+      const { bars: usable, stale } = completedTwBars(bars);
+      if (stale || usable.length === 0) {
+        return {
+          symbol: s.symbol,
+          name: s.name,
+          stale: true,
+          basisDate: usable[usable.length - 1]?.date ?? null,
+          result: null,
+        };
+      }
+      return {
+        symbol: s.symbol,
+        name: s.name,
+        stale: false,
+        basisDate: usable[usable.length - 1]?.date ?? null,
+        result: scanSrVol(barsFromRows(usable)),
+      };
+    }),
+  );
+}
+
+async function storeSrVolSignalIfMissing(
+  ctx: Ctx,
+  basisDate: string,
+  symbol: string,
+  hit: SrVolHit,
+): Promise<boolean> {
+  const db = ctx.db<typeof schema>();
+  const inserted = await db
+    .insert(schema.srVolSignals)
+    .values({
+      basisDate,
+      symbol,
+      category: hit.category,
+      kind: hit.kind,
+      signalDate: hit.date,
+      note: hit.note,
+      detail: JSON.stringify(hit.detail),
+    })
+    .onConflictDoNothing()
+    .returning({ id: schema.srVolSignals.id });
+  return inserted.length > 0;
+}
+
+let srVolScanCache: { at: number; value: SrVolScanOut } | null = null;
+
+async function buildSrVolScan(ctx: Ctx): Promise<SrVolScanOut> {
+  if (
+    srVolScanCache &&
+    Date.now() - srVolScanCache.at < INTL_CACHE_MS
+  ) {
+    return srVolScanCache.value;
+  }
+  const computed = await computeSrVolScan();
+  const signals: SrVolScanOut["signals"] = [];
+  const stocks: SrVolScanOut["stocks"] = [];
+  let asOf: string | null = null;
+  for (const entry of computed) {
+    const r = entry.stale ? null : entry.result;
+    stocks.push({
+      symbol: entry.symbol,
+      name: entry.name,
+      basisDate: r?.basisDate ?? null,
+      ohlc: r?.hasOhlc ?? false,
+      close: r?.close ?? null,
+      support: r?.support ?? null,
+      resistance: r?.resistance ?? null,
+      ma20: r?.ma20 ?? null,
+      biasPct: r?.biasPct ?? null,
+      bbWidthPct: r?.bbWidthPct ?? null,
+      bbPercentile: r?.bbPercentile ?? null,
+      atr14: r?.atr14 ?? null,
+      atrMedian: r?.atrMedian ?? null,
+      atrRatio: r?.atrRatio ?? null,
+      high60: r?.high60 ?? null,
+      drawdownPct: r?.drawdownPct ?? null,
+    });
+    if (entry.stale || !entry.result || !entry.basisDate) continue;
+    if (asOf == null || entry.basisDate > asOf) asOf = entry.basisDate;
+    for (const hit of entry.result.hits) {
+      signals.push({
+        symbol: entry.symbol,
+        name: entry.name,
+        category: hit.category,
+        kind: hit.kind,
+        date: hit.date,
+        note: hit.note,
+      });
+      try {
+        await storeSrVolSignalIfMissing(
+          ctx,
+          entry.basisDate,
+          entry.symbol,
+          hit,
+        );
+      } catch {
+        // Best-effort on the read path; the 14:05 cron action is
+        // the durable writer.
+      }
+    }
+  }
+  signals.sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      a.symbol.localeCompare(b.symbol) ||
+      a.kind.localeCompare(b.kind),
+  );
+  const value: SrVolScanOut = {
+    ok: computed.some((e) => !e.stale),
+    message: "支撐壓力與波動掃描完成",
+    asOf,
+    thresholds: SR_VOL_THRESHOLDS_OUT,
+    signals,
+    stocks,
+  };
+  if (value.ok) srVolScanCache = { at: Date.now(), value };
   return value;
 }
 
@@ -19982,6 +20215,88 @@ export const Actions = {
           scanned > 0
             ? `型態與背離掃描已更新：基準日 ${asOf ?? ""}，${scanned} 檔完成掃描，共標出 ${found} 項，本次新寫入 ${written} 列，歷史表該基準日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
             : "型態與背離掃描未寫入：資料不足或來源暫時無回應。",
+        asOf,
+        found,
+        written,
+        storedRows,
+      };
+    },
+  }),
+
+  getSrVolScan: defineAction({
+    description:
+      "Returns the 支撐壓力與波動提醒掃描 for the Taiwan watchlist stocks: scanSrVol (engine.ts) over Yahoo Finance 1-year daily bars (.TW / .TWO, the same source and completed-session guard as the pattern scan — today's bar counts only after the 13:30 close; a stale or missing feed yields no facts for that stock). Support / resistance levels come from clustering the last 120 sessions' swing highs/lows (5-bar pivots, prices within 1.5% of a cluster median join it, the level is the cluster median; a clustered level needs >= 2 pivots, with the nearest single-touch cluster as fallback). Two fact families, each dated to the latest completed session with a one-line note carrying value + threshold: (1) 支撐壓力 — close breaks below a clustered support / above a clustered resistance, judged against levels computed from the bars BEFORE that session (no look-ahead); (2) 波動 — |close vs MA20| >= 8% （乖離過大）, Bollinger (20, 2σ) bandwidth at/below its 120-session 10th percentile （壓縮） or at/above the 90th （擴張）, ATR(14) >= 1.5x its 120-session median （波動放大）, close drawdown from the 60-session high <= -10%. The response also carries every stock's nearest support / resistance (price, touches, last pivot date, signed distance % vs the latest close) and its indicator values. Stocks whose feed is effectively close-only (the OTC bond ETFs) run everything closes can prove and skip only the ATR fact; nothing is reconstructed. Facts only, no buy/sell advice. Results are cached 10 minutes; hits are also stored in sr_vol_signals for the basis date when missing.",
+    request: z.object({}),
+    response: srVolScanResponse,
+    async handler(ctx): Promise<SrVolScanOut> {
+      try {
+        return await buildSrVolScan(ctx);
+      } catch {
+        return {
+          ok: false,
+          message: "支撐壓力與波動掃描暫時無法取得。",
+          asOf: null,
+          thresholds: SR_VOL_THRESHOLDS_OUT,
+          signals: [],
+          stocks: [],
+        };
+      }
+    },
+  }),
+
+  updateSrVolScan: defineAction({
+    description:
+      "Daily post-close writer for the 支撐壓力與波動提醒 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the pattern scan): recomputes scanSrVol for the watchlist stocks from Yahoo Finance 1-year daily bars (completed Taiwan sessions only; stale or missing feeds are skipped, never stored) and inserts one sr_vol_signals row per detected fact keyed by (basis_date, symbol, kind, signal_date) when that row does not exist yet — a stored scan result for a basis date is never rewritten. Returns the basis date, how many facts the fresh scan found, how many rows were newly written, and how many rows the history table holds for that basis date in total.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      asOf: z.string().nullable(),
+      found: z.number(),
+      written: z.number(),
+      storedRows: z.number(),
+    }),
+    async handler(ctx) {
+      const computed = await computeSrVolScan();
+      let written = 0;
+      let found = 0;
+      let scanned = 0;
+      let asOf: string | null = null;
+      for (const entry of computed) {
+        if (entry.stale || !entry.result || !entry.basisDate) continue;
+        scanned += 1;
+        if (asOf == null || entry.basisDate > asOf) asOf = entry.basisDate;
+        for (const hit of entry.result.hits) {
+          found += 1;
+          if (
+            await storeSrVolSignalIfMissing(
+              ctx,
+              entry.basisDate,
+              entry.symbol,
+              hit,
+            )
+          ) {
+            written += 1;
+          }
+        }
+      }
+      let storedRows = 0;
+      if (asOf) {
+        const db = ctx.db<typeof schema>();
+        const rows = await db
+          .select({ id: schema.srVolSignals.id })
+          .from(schema.srVolSignals)
+          .where(eq(schema.srVolSignals.basisDate, asOf));
+        storedRows = rows.length;
+      }
+      srVolScanCache = null;
+      if (written > 0) ctx.invalidateQueries();
+      return {
+        ok: scanned > 0,
+        message:
+          scanned > 0
+            ? `支撐壓力與波動掃描已更新：基準日 ${asOf ?? ""}，${scanned} 檔完成掃描，共標出 ${found} 項，本次新寫入 ${written} 列，歷史表該基準日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
+            : "支撐壓力與波動掃描未寫入：資料不足或來源暫時無回應。",
         asOf,
         found,
         written,
