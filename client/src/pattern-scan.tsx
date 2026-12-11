@@ -26,8 +26,9 @@ const CATEGORY_LABEL: Record<PatternCategory, string> = {
 const CATEGORY_ORDER: PatternCategory[] = ["pattern", "divergence", "volume"];
 
 /** Label + the definition the page publishes for each kind — the
- *  wording mirrors the server rules in engine.ts scanPatterns. */
-const KIND_INFO: Record<string, { label: string; def: string }> = {
+ *  wording mirrors the server rules in engine.ts scanPatterns.
+ *  Exported for the watchlist table's per-stock scan column. */
+export const KIND_INFO: Record<string, { label: string; def: string }> = {
   bullish_engulfing: {
     label: "多頭吞噬",
     def: "前一日收黑、當日收紅，且當日陽線實體（開盤到收盤）完全包覆前日陰線實體。",

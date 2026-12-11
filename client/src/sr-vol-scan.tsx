@@ -3,7 +3,7 @@
 // user request) — the daily support/resistance + volatility scan
 // over the Taiwan watchlist stocks (getSrVolScan, computed
 // server-side by scanSrVol from Yahoo Finance daily bars) is
-// surfaced per stock in the watchlist table's 標注 column (alert
+// surfaced per stock in the watchlist table's scan column (alert
 // tags + nearest support / resistance prices) and on the 專注
 // page (支撐與壓力 card + K線圖 annotations), so this module now
 // only publishes the kind labels + the 7 definitions / thresholds
@@ -18,7 +18,7 @@ import { api, type ApiResponse } from "./api";
 type SrVolScan = ApiResponse<typeof api, "getSrVolScan">;
 type Thresholds = SrVolScan["thresholds"];
 
-/** Exported for the watchlist table's per-stock 標注 column. */
+/** Exported for the watchlist table's per-stock scan column. */
 export const KIND_LABEL: Record<string, string> = {
   break_support: "跌破支撐",
   break_resistance: "突破壓力",
@@ -72,12 +72,12 @@ const VOL_KINDS = [
 ];
 
 /** The 7 種定義與門檻說明 as a collapsed disclosure, rendered at
- *  the bottom of the 觀察名單 card next to the per-stock 標注
+ *  the bottom of the 觀察名單 card next to the per-stock scan
  *  column (user request 2026-12-11: the per-item alert list and
  *  the per-stock levels table below the watchlist duplicated the
- *  標注 column, so only the definitions stay, folded so they
+ *  scan column, so only the definitions stay, folded so they
  *  take no layout space until opened). The thresholds come from
- *  the same getSrVolScan response the 標注 column already
+ *  the same getSrVolScan response the scan column already
  *  fetches — same query key, so React Query shares one fetch. */
 export function SrVolDefsDisclosure() {
   const scanQ = useQuery({
@@ -102,7 +102,7 @@ export function SrVolDefsDisclosure() {
       <p className="sub">
         每天台股收盤後（14:05）以 Yahoo Finance 日線掃描觀察名單 32
         檔：支撐壓力由近 120
-        日波段高低點群聚算出，結果標在上方每檔（波動小標籤在標注欄、最近支撐與壓力價位在最新價右邊同一行）與專注頁上；以下為各項的判定定義與門檻，只標示事實，不提供買賣建議。
+        日波段高低點群聚算出，結果標在上方每檔（型態／背離／量價異常／波動提醒小標籤列在每檔燈號右邊一欄、最近支撐與壓力價位在最新價右邊同一行）與專注頁上；以下為各項的判定定義與門檻，只標示事實，不提供買賣建議。
         {data?.asOf ? `目前基準日 ${data.asOf}（最新完成交易日）。` : ""}
       </p>
       {t ? (

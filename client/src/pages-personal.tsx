@@ -20,7 +20,8 @@ import {
 import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
 
-import { PatternScanSection } from "./pattern-scan";
+import { KIND_INFO as PATTERN_KIND_INFO, PatternScanSection } from "./pattern-scan";
+import { KIND_LABEL as SR_VOL_KIND_LABEL, SrVolDefsDisclosure } from "./sr-vol-scan";
 import { DividendRecordsCard } from "./dividends";
 import {
 REAL_HOLDINGS_1,
@@ -1762,6 +1763,124 @@ export function HoldingsPage({
 // 觀察名單 page — the 32-stock watchlist
 // ---------------------------------------------------------------------------
 
+type AnnoTagItem = {
+  label: string;
+  group: "pattern" | "divergence" | "volume" | "volatility" | "sr";
+  date: string;
+};
+
+/** Fixed display order of the scan groups (user request
+ *  2026-12-11): 型態 → 背離 → 量價異常 → 波動提醒 → 支撐壓力. */
+const ANNO_GROUP_ORDER: Array<{
+  key: AnnoTagItem["group"];
+  label: string;
+}> = [
+  { key: "pattern", label: "型態" },
+  { key: "divergence", label: "背離" },
+  { key: "volume", label: "量價異常" },
+  { key: "volatility", label: "波動提醒" },
+  { key: "sr", label: "支撐壓力" },
+];
+
+/** Nearest 支撐／壓力 prices, shown inline to the right of the
+ *  current price on the same line (moved out of the scan column's
+ *  支撐壓力 group 2026-12-11 per user request — no separate
+ *  line, not part of the annotation grouping). Clicking goes to
+ *  the 專注 page, where the same levels are drawn on the
+ *  K 線圖. Renders nothing when the scan has no levels. */
+function SrLevelsInline({
+  support,
+  resistance,
+  code,
+  name,
+  onGoFocus,
+}: {
+  support: number | null;
+  resistance: number | null;
+  code: string;
+  name: string;
+  onGoFocus: (code: string) => void;
+}) {
+  if (support == null && resistance == null) return null;
+  return (
+    <button
+      type="button"
+      className="anno-levels"
+      aria-label={`${code} ${name}・支撐 ${support != null ? fmtPrice(support) : "無"}・壓力 ${resistance != null ? fmtPrice(resistance) : "無"}・在專注頁看 K 線圖`}
+      onClick={() => onGoFocus(code)}
+    >
+      {support != null ? `支撐 ${fmtPrice(support)}` : ""}
+      {support != null && resistance != null ? "・" : ""}
+      {resistance != null ? `壓力 ${fmtPrice(resistance)}` : ""}
+    </button>
+  );
+}
+
+/** The per-stock scan cell (added 2026-12-11, next to the 燈號
+ *  column): this stock's current facts from the two daily scans —
+ *  型態／背離／量價異常 tags from getPatternScan, 波動提醒 tags
+ *  and 跌破支撐／突破壓力 tags from getSrVolScan. Tags are grouped
+ *  by category in the fixed order above, one labelled line per
+ *  group. The nearest 支撐／壓力 prices are NOT here: they sit to
+ *  the right of the current price (SrLevelsInline). Every tag is
+ *  a button to the 專注 page, where the stock's K 線圖 draws the
+ *  same facts as chart annotations. Facts only — no buy/sell
+ *  advice, no new judgment. */
+function AnnoTagsCell({
+  items,
+  loading,
+  code,
+  name,
+  onGoFocus,
+}: {
+  items: AnnoTagItem[];
+  loading: boolean;
+  code: string;
+  name: string;
+  onGoFocus: (code: string) => void;
+}) {
+  if (items.length === 0) {
+    return (
+      <span className="anno-empty">{loading ? "掃描中…" : "—"}</span>
+    );
+  }
+  const tagCls = (g: AnnoTagItem["group"]) =>
+    g === "divergence"
+      ? "tag mid"
+      : g === "volatility" || g === "sr"
+        ? "tag ok"
+        : "tag";
+  return (
+    <span className="anno-cell">
+      {ANNO_GROUP_ORDER.map(({ key, label }) => {
+        const gItems = items.filter((it) => it.group === key);
+        if (gItems.length === 0) return null;
+        return (
+          <span key={key} className="anno-group">
+            <span className="anno-glabel" aria-hidden="true">
+              {label}
+            </span>
+            <span className="anno-tags">
+              {gItems.map((it) => (
+                <button
+                  key={`${it.group}-${it.label}-${it.date}`}
+                  type="button"
+                  className={tagCls(it.group)}
+                  style={{ cursor: "pointer", fontFamily: "inherit" }}
+                  aria-label={`${code} ${name}・${label}・${it.label}（${it.date.slice(5).replace("-", "/")}）・在專注頁看 K 線圖`}
+                  onClick={() => onGoFocus(code)}
+                >
+                  {it.label}
+                </button>
+              ))}
+            </span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 export function WatchlistPage({
   ledger,
   refreshing,
@@ -1879,6 +1998,72 @@ export function WatchlistPage({
   }, [twSignalQ.data]);
   const [expandedTwLight, setExpandedTwLight] = useState<string | null>(null);
 
+  // Per-stock scan tags (added 2026-12-11): this stock's current
+  // facts from the two daily scans — identical query keys, so
+  // React Query shares one fetch with the definitions disclosure
+  // at the bottom of this card (and with the 專注 page's chart
+  // annotations, which read the same facts). Neither scan has a
+  // list section of its own anymore in Space; the self-hosted
+  // 型態與背離 list section below this card is kept as-is.
+  const patternScanQ = useQuery({
+    queryKey: ["patternScan"],
+    queryFn: () => api.getPatternScan({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15 * 60 * 1000,
+  });
+  const srVolScanQ = useQuery({
+    queryKey: ["srVolScan"],
+    queryFn: () => api.getSrVolScan({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15 * 60 * 1000,
+  });
+  const annoBySymbol = useMemo(() => {
+    const map = new Map<string, AnnoTagItem[]>();
+    const push = (symbol: string, item: AnnoTagItem) => {
+      const arr = map.get(symbol) ?? [];
+      arr.push(item);
+      map.set(symbol, arr);
+    };
+    for (const s of patternScanQ.data?.signals ?? []) {
+      push(s.symbol, {
+        label: PATTERN_KIND_INFO[s.kind]?.label ?? s.kind,
+        group:
+          s.category === "divergence"
+            ? "divergence"
+            : s.category === "volume"
+              ? "volume"
+              : "pattern",
+        date: s.date,
+      });
+    }
+    for (const s of srVolScanQ.data?.signals ?? []) {
+      push(s.symbol, {
+        label: SR_VOL_KIND_LABEL[s.kind] ?? s.kind,
+        group: s.category === "sr" ? "sr" : "volatility",
+        date: s.date,
+      });
+    }
+    return map;
+  }, [patternScanQ.data, srVolScanQ.data]);
+  const srLevelsBySymbol = useMemo(() => {
+    const map = new Map<
+      string,
+      { support: number | null; resistance: number | null }
+    >();
+    for (const s of srVolScanQ.data?.stocks ?? []) {
+      map.set(s.symbol, {
+        support: s.support?.price ?? null,
+        resistance: s.resistance?.price ?? null,
+      });
+    }
+    return map;
+  }, [srVolScanQ.data]);
+  const annoLoading =
+    (patternScanQ.isLoading && patternScanQ.data == null) ||
+    (srVolScanQ.isLoading && srVolScanQ.data == null);
+
   // Same sorting control as the 持股 tables: default watchlist
   // order, or by daily change high→low / low→high.
   const [sort, setSort] = useState<"default" | "desc" | "asc">("default");
@@ -1973,6 +2158,7 @@ export function WatchlistPage({
                 <th className="r">狀態</th>
                 <th className="r">下週預測</th>
                 <th className="r">燈號</th>
+                <th className="r wl-anno-h" aria-label="每日掃描結果" />
               </tr>
             </thead>
             <tbody>
@@ -1994,7 +2180,16 @@ export function WatchlistPage({
                   </td>
                   <td className="hide-m">{r.cat}</td>
                   <td className="r num">
-                    {r.price != null ? fmtPrice(r.price) : "—"}
+                    <span className="wl-price-line">
+                      <span>{r.price != null ? fmtPrice(r.price) : "—"}</span>
+                      <SrLevelsInline
+                        support={srLevelsBySymbol.get(r.code)?.support ?? null}
+                        resistance={srLevelsBySymbol.get(r.code)?.resistance ?? null}
+                        code={r.code}
+                        name={r.name}
+                        onGoFocus={onGoFocus}
+                      />
+                    </span>
                     {r.priceNote ? (
                       <span
                         style={{
@@ -2032,10 +2227,19 @@ export function WatchlistPage({
                       }
                     />
                   </td>
+                  <td className="r wl-anno-c">
+                    <AnnoTagsCell
+                      items={annoBySymbol.get(r.code) ?? []}
+                      loading={annoLoading}
+                      code={r.code}
+                      name={r.name}
+                      onGoFocus={onGoFocus}
+                    />
+                  </td>
                 </tr>
                 {expanded && sig && sig.light !== "insufficient" ? (
                   <tr>
-                    <td colSpan={7}>
+                    <td colSpan={8}>
                       <SignalLightDetail entry={sig} market="tw" />
                     </td>
                   </tr>
@@ -2050,6 +2254,14 @@ export function WatchlistPage({
               下週預測暫時無法取得，稍後會自動再試。
             </p>
           ) : null}
+          {/* 支撐壓力與波動提醒的 7 種定義與門檻說明 (added
+              2026-12-11; collapsed per user request): the scan's
+              per-item results live in each row's scan column above
+              and each stock's nearest support / resistance sits to
+              the right of its price on the same line (and on the
+              專注 page), so only the definitions stay, folded into
+              this disclosure at the bottom of the stock block. */}
+          <SrVolDefsDisclosure />
         </section>
 
         {/* 型態與背離 (added 2026-12-11): the daily pattern /
