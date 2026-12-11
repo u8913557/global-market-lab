@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -332,6 +333,13 @@ fun TrendChart(
     heightDp: Int = 180,
     xStartLabel: String? = null,
     xEndLabel: String? = null,
+    /**
+     * 月份標示（a53，對照 Space monthStarts）：每月首個紀錄點的
+     * 序號 → 「N月」標籤。序號以第一條序列的位置計（各序列等長時
+     * 與 Space 的 points 序號一致）。非空時底部留白加大到 56dp，
+     * 日期列上移、月份列畫在日期列下方，非首月另畫垂直分隔虛線。
+     */
+    monthLabels: List<Pair<Int, String>> = emptyList(),
 ) {
     val all = series.flatMap { it.values }
     if (all.size < 2) {
@@ -350,7 +358,12 @@ fun TrendChart(
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier.fillMaxWidth().height(heightDp.dp)) {
         val labelW = 48.dp.toPx()
-        val bottomPad = if (xStartLabel != null || xEndLabel != null) 40.dp.toPx() else 8.dp.toPx()
+        val hasXLabels = xStartLabel != null || xEndLabel != null
+        val bottomPad = when {
+            monthLabels.isNotEmpty() -> 56.dp.toPx()
+            hasXLabels -> 40.dp.toPx()
+            else -> 8.dp.toPx()
+        }
         val padL = 4.dp.toPx()
         val padT = 6.dp.toPx()
         val plotW = size.width - padL - labelW
@@ -372,14 +385,42 @@ fun TrendChart(
         // 左 y 軸與底 x 軸。
         drawLine(axisColor, Offset(padL, padT), Offset(padL, padT + plotH), strokeWidth = 1.5f)
         drawLine(axisColor, Offset(padL, padT + plotH), Offset(padL + plotW, padT + plotH), strokeWidth = 1.5f)
-        // x 軸首末標籤。
+        // x 軸首末標籤（有月份列時上移一列，月份列畫在最下方）。
+        val dateBaseline = if (monthLabels.isNotEmpty()) size.height - 22.dp.toPx()
+        else size.height - 4.dp.toPx()
         xStartLabel?.let {
             textPaint.textAlign = Paint.Align.LEFT
-            drawContext.canvas.nativeCanvas.drawText(it, padL, size.height - 4.dp.toPx(), textPaint)
+            drawContext.canvas.nativeCanvas.drawText(it, padL, dateBaseline, textPaint)
         }
         xEndLabel?.let {
             textPaint.textAlign = Paint.Align.RIGHT
-            drawContext.canvas.nativeCanvas.drawText(it, padL + plotW, size.height - 4.dp.toPx(), textPaint)
+            drawContext.canvas.nativeCanvas.drawText(it, padL + plotW, dateBaseline, textPaint)
+        }
+        // 月份標示：每月首點下方畫「N月」，非首月加垂直分隔虛線
+        // （a53，對照 Space：日期列 h−22、月份列 h−6、分隔線自圖頂至繪圖區底）。
+        if (monthLabels.isNotEmpty() && series.isNotEmpty()) {
+            val n = series.first().values.size
+            val dash = PathEffect.dashPathEffect(floatArrayOf(2f, 4f), 0f)
+            for ((index, label) in monthLabels) {
+                if (index !in 0 until n) continue
+                val mx = x(index, n)
+                if (index > 0) {
+                    drawLine(
+                        gridColor,
+                        Offset(mx, padT),
+                        Offset(mx, padT + plotH),
+                        strokeWidth = 1f,
+                        pathEffect = dash,
+                    )
+                }
+                textPaint.textAlign = when (index) {
+                    0 -> Paint.Align.LEFT
+                    n - 1 -> Paint.Align.RIGHT
+                    else -> Paint.Align.CENTER
+                }
+                drawContext.canvas.nativeCanvas.drawText(
+                    label, mx, size.height - 6.dp.toPx(), textPaint)
+            }
         }
         for (s in series) {
             if (s.values.size < 2) continue

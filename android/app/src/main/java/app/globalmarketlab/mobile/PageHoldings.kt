@@ -617,6 +617,13 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(4.dp))
+            // 月份標示（a53，對照 Space monthStarts）：YYYY-MM 變化處
+            // 即每月首個紀錄點，於日期列下方渲染「N月」。
+            val monthLabels = points.mapIndexedNotNull { i, p ->
+                if (i == 0 || p.date.year != points[i - 1].date.year ||
+                    p.date.monthValue != points[i - 1].date.monthValue
+                ) i to "${p.date.monthValue}月" else null
+            }
             TrendChart(
                 series = listOf(
                     ChartSeries(
@@ -630,6 +637,7 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
                 heightDp = 206,
                 xStartLabel = first.date.toString(),
                 xEndLabel = last.date.toString(),
+                monthLabels = monthLabels,
             )
             Spacer(Modifier.height(6.dp))
             // 摘要分兩段直向排列（a51，對照 Space 兩段式摘要）：
