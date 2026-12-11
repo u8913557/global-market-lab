@@ -3,6 +3,8 @@ package app.globalmarketlab.mobile
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -627,18 +629,46 @@ private fun HoldingsValueChartCard(activity: MainActivity) {
                 xEndLabel = last.date.toString(),
             )
             Spacer(Modifier.height(6.dp))
-            Text(
-                "${first.date} 總市值 ${activity.fmt(first.total)} → " +
-                    "${last.date} 總市值 ${activity.fmt(last.total)}・共 ${points.size} 個紀錄日",
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            UpDownText(
-                "區間變化 ${activity.signedWhole(change)}" +
-                    (changePct?.let { "（${activity.pct(it)}）" } ?: ""),
-                change,
-                fontSizeSp = 14,
-            )
+            // 摘要分兩段直向排列（a51，對照 Space 兩段式摘要）：
+            // 第一段日期區間＋紀錄日數，第二段起訖總市值與區間變化
+            // 以 flex-wrap 間距分開；行高 1.7（14sp 字 → 23.8sp）。
+            // 數字與值來源未改。
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "${first.date} → ${last.date}・共 ${points.size} 個紀錄日",
+                    fontSize = 14.sp,
+                    lineHeight = 24.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "${first.date} 總市值 ${activity.fmt(first.total)}",
+                        fontSize = 14.sp,
+                        lineHeight = 24.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "→ ${last.date} 總市值 ${activity.fmt(last.total)}",
+                        fontSize = 14.sp,
+                        lineHeight = 24.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    UpDownText(
+                        "區間變化 ${activity.signedWhole(change)}" +
+                            (changePct?.let { "（${activity.pct(it)}）" } ?: ""),
+                        change,
+                        fontSizeSp = 14,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
