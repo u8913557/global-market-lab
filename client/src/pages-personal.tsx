@@ -2145,7 +2145,8 @@ export function HoldingsPage({
 }
 
 // ---------------------------------------------------------------------------
-// 觀察名單 page — the 32-stock watchlist
+// 觀察名單 page — the Taiwan watchlist (size derived from
+// WATCHLIST.length, never a fixed count)
 // ---------------------------------------------------------------------------
 
 type AnnoTagItem = {
@@ -2310,10 +2311,10 @@ export function WatchlistPage({
   const live = idx != null;
   const indexTradeDate = idx?.tradeDate ?? "";
 
-  // One row per watchlist stock (32 since 2026-12-03): live price /
+  // One row per watchlist stock: live price /
   // change from the same MIS quotes the rest of the site uses; a
   // missing quote shows — with the row kept (never a frozen snapshot
-  // value). isHeld marks the sample research symbols; the other 16 are 觀察 only, exactly as the 專注 page
+  // value). isHeld marks the sample research symbols; the rest are 觀察 only, exactly as the 專注 page
   // labels them.
   const rows = WATCHLIST.map((w) => {
     const q = quotesBySymbol.get(w.code);
@@ -2336,7 +2337,7 @@ export function WatchlistPage({
     };
   });
 
-  // 方法 6・個股週期望值：32 檔觀察股各用自己的收盤價歷史
+  // 方法 6・個股週期望值：觀察名單各檔用自己的收盤價歷史
   // 算下週方向（3個月／6個月窗口，±0.3% 持平帶；即時試算）。
   const weeklyCodes = useMemo(() => WATCHLIST.map((w) => w.code), []);
   const weekly = useStockWeekly(weeklyCodes);
@@ -2505,7 +2506,7 @@ export function WatchlistPage({
         <section className="card" aria-label="觀察名單">
           <h2>
             觀察名單{" "}
-            <span className="mode-badge real">32 檔觀察股</span>
+            <span className="mode-badge real">{WATCHLIST.length} 檔觀察股</span>
             <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。口訣模擬帳戶的自選股池子即為觀察名單（16 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。" />
           </h2>
           <p className="sub">

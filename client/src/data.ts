@@ -76,7 +76,14 @@ export const MANTRAS = [
 // Published defaults omit user records.
 export const MANTRA_NOTES: Record<string, string> = {};
 
-// Research watchlist.
+// Research watchlist — the 16 real holdings, the 5 original picks,
+// the 11 stocks added 2026-12-03, and 7805 威聯通科技 added
+// 2026-12-11. The list is variable — its size is always derived
+// from WATCHLIST.length, never written out as a fixed count. When
+// it changes, everything derived from it follows. The sim accounts
+// keep trading the original 21 (16 holdings + 5 picks); the mantra
+// ledger's free-pick pool is derived as the watchlist minus the 16
+// core holdings, at most 10 held at once.
 // Used by the top-bar global search (watchlist hits route to 專注),
 // the watchlist page, the focus picker and the strategy pages'
 // symbol scopes. `cat` is the watchlist page's category label for
@@ -99,11 +106,12 @@ export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = [
   { code: "2408", name: "南亞科", cat: "個股・半導體" },
   { code: "00713", name: "元大台灣高息低波", cat: "高股息 ETF" },
   { code: "00929", name: "復華台灣科技優息", cat: "高股息 ETF" },
+  { code: "7805", name: "威聯通科技", cat: "個股・數位雲端" },
 ];
 
 // US watchlist stocks (added 2026-12-08 at the user's direction):
 // 13 US-listed names shown as a quote-only block on the 觀察名單
-// page, below the 32 Taiwan stocks. Quotes come from the server's
+// page, below the Taiwan stocks. Quotes come from the server's
 // getUsWatchlist action (Yahoo Finance daily bars — the same source
 // as the international indices — priced in USD). Display only:
 // these are deliberately NOT in WATCHLIST above, so they stay out

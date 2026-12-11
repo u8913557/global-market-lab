@@ -1,7 +1,7 @@
 // Actions for 我的台股 Live — one page, two independent tracks:
 //
-//   A. Dashboard data: refreshQuote caches TWSE MIS quotes for the 32
-//      watchlist stocks (21 tradable + 11 watch-only, added 2026-12-03)
+//   A. Dashboard data: refreshQuote caches TWSE MIS quotes for the watchlist
+//      stocks (21 tradable + watch-only, added 2026-12-03; 7805 added 2026-12-11)
 //      + the TAIEX index (t00); refreshMarketData
 //      caches a whole-market snapshot (TWSE OpenAPI STOCK_DAY_ALL +
 //      MI_INDEX sector indices, TPEx OpenAPI daily quotes) used by
@@ -152,12 +152,13 @@ const STOCK_SYMBOLS = ALL_STOCKS.map((s) => s.symbol) as [
 ];
 
 // Watch-only stocks added 2026-12-03 at the user's direction: the
-// 11 below joined the OBSERVATION scope first. The watchlist is 32
-// stocks (WATCHLIST_STOCKS): quotes, the watchlist page, focus mode,
+// 11 below joined the OBSERVATION scope first (7805 威聯通科技
+// joined them 2026-12-11). The watchlist (WATCHLIST_STOCKS, its
+// size always derived from its length): quotes, the watchlist page, focus mode,
 // the factor screener, seasonality and the strategy backtests span
-// all 32. The sim accounts' TRADABLE universe stays exactly the 21
+// all of it. The sim accounts' TRADABLE universe stays exactly the 21
 // in ALL_STOCKS — runSimCheckpoint's DMAC pool and recordSimTrade
-// (TRADABLE_SYMBOLS) never see the watch-only 11, and
+// (TRADABLE_SYMBOLS) never see the watch-only names, and
 // recordOpeningHoldings still validates against STOCK_SYMBOLS.
 // Exception (user decision 2026-12-10): the MANTRA ledger
 // (recordPortfolioTrade) now trades the whole watchlist — the
@@ -175,6 +176,11 @@ const WATCH_ONLY_STOCKS = [
   { symbol: "2408", name: "南亞科" },
   { symbol: "00713", name: "元大台灣高息低波" },
   { symbol: "00929", name: "復華台灣科技優息" },
+  // Added 2026-12-11: 7805 威聯通科技 (QNAP), TPEx-listed
+  // （上櫃， 數位雲端） on 2025-12-22 — under a year of history,
+  // so every history-hungry surface shows what exists and
+  // reports 資料不足 for the rest; nothing is backfilled.
+  { symbol: "7805", name: "威聯通科技" },
 ] as const;
 
 const WATCHLIST_STOCKS = [...ALL_STOCKS, ...WATCH_ONLY_STOCKS] as const;
@@ -205,8 +211,12 @@ const NAME_BY_SYMBOL = new Map<string, string>(
 const STARTING_CASH = 1_000_000;
 const DEFAULT_BUY_SHARES = 1_000;
 
-// The three bond ETFs are TPEx-listed: MIS serves them on otc_.
-const OTC_SYMBOLS = new Set(["00687B", "00679B", "00937B"]);
+// TPEx-listed watchlist names: the three bond ETFs plus 7805
+// 威聯通科技 (added 2026-12-11). MIS serves them on otc_, Yahoo
+// under .TWO, and the whole-market daily tables carry them in
+// the TPEx (otc) map — every market-routed lookup keys off this
+// set, so it must list every TPEx name on the watchlist.
+const OTC_SYMBOLS = new Set(["00687B", "00679B", "00937B", "7805"]);
 
 // The MIS API also serves the TPEx index as otc_o00 — used for the
 // live 櫃買指數 tile (no more fixed snapshot constant).
@@ -3650,7 +3660,7 @@ type UsYearBar = {
 // Single bar-store for Yahoo 1-year daily bars (architecture fix
 // #3, 2026-12-10). Before this, the same 1y series was fetched
 // 3–4 times for the 13 US tickers (watch quotes, signal lights,
-// weekly expectations, boards bundle) and 2–3 times for the 32
+// weekly expectations, boards bundle) and 2–3 times for the
 // Taiwan tickers, each fetcher carrying its own copy of the parse
 // loop and its own (or no) cache. Now every 1y consumer reads
 // through fetchYearBars: one cache + in-flight layer keyed by the
@@ -5094,7 +5104,7 @@ async function computeUsFactorScreener(
 // Taiwan signal lights （燈號引擎 Phase 3, added 2026-12-10) — the
 // SAME market-agnostic computeSignalLight engine and the SAME
 // read-only SIGNAL_LIGHT_THRESHOLDS as the US lights, applied to
-// the 32-stock Taiwan watchlist (WATCHLIST_STOCKS) only — the
+// the Taiwan watchlist (WATCHLIST_STOCKS) only — the
 // selection pool is the watchlist, nothing outside it. Bars are
 // Yahoo Finance daily OHLCV for the .TW / .TWO tickers (the same
 // source and suffix rule as yahooDailyCloses: TWSE names resolve
@@ -5115,7 +5125,7 @@ async function computeUsFactorScreener(
 
 const TW_SIGNAL_MARKET = "TW";
 
-/** The 32-stock selection pool: exactly the watchlist. */
+/** The selection pool: exactly the watchlist. */
 const TW_SIGNAL_STOCKS: Array<{ symbol: string; name: string }> =
   WATCHLIST_STOCKS.map((s) => ({ symbol: s.symbol, name: s.name }));
 
@@ -5266,7 +5276,7 @@ async function buildTwSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
 
 // ---------------------------------------------------------------------------
 // 型態與背離掃描 (pattern / divergence / volume scan, added
-// 2026-12-11) — scanPatterns (engine.ts) over the SAME 32-stock
+// 2026-12-11) — scanPatterns (engine.ts) over the SAME
 // Taiwan watchlist pool and the SAME Yahoo 1-year daily bars as the
 // Taiwan signal lights (fetchTwYearBars + completedTwBars: only
 // completed Taiwan sessions, the 14-day staleness guard sized for
@@ -5314,7 +5324,7 @@ const patternScopeOut = z.object({
 const patternScanResponse = z.object({
   ok: z.boolean(),
   message: z.string(),
-  // The freshest basis date across the 32 stocks (YYYY-MM-DD).
+  // The freshest basis date across the watchlist stocks (YYYY-MM-DD).
   asOf: z.string().nullable(),
   signals: z.array(patternSignalOut),
   scopes: z.array(patternScopeOut),
@@ -8067,8 +8077,8 @@ const weeklyExpectationResponse = z.object({
 // trial — no locks, no grading; a window with fewer than 4 weekly
 // changes (or a series too short to cover the window) returns null
 // and the page shows 資料不足. Listed stocks use the TWSE STOCK_DAY
-// monthly reports (~7 months); the three OTC bond ETFs use the
-// shared 66-session full-market history, so their 120-session window
+// monthly reports (~7 months); the OTC names (the three bond ETFs
+// plus 7805 威聯通科技) use the shared 66-session full-market history, so their 120-session window
 // is honestly unavailable (null) until a longer OTC series exists.
 
 const stockWeeklyWindowOut = z.object({
@@ -12285,7 +12295,7 @@ const portfolioTradeRequest = z.object({
 });
 
 // ---------------------------------------------------------------------------
-// 專注模式 (focus mode) — one of the 32 watchlist stocks tracked in
+// 專注模式 (focus mode) — one of the watchlist stocks tracked in
 // depth: daily bars / K-line, the same five technical indicators the
 // method-3 model votes with, institutional net buy/sell, margin
 // balance, the per-stock model probability, that stock's MOPS
@@ -13805,11 +13815,11 @@ async function computeSectorRotation(ctx: Ctx): Promise<SectorRotation> {
 
 // ---------------------------------------------------------------------------
 // Layer 3: Factor Pipeline + stock screener （因子選股） — a unified
-// factor-analysis flow over the 32-stock watchlist only (16 real
-// holdings + 5 picks + 11 watch-only stocks added 2026-12-03), in
+// factor-analysis flow over the watchlist only (16 real
+// holdings + 5 picks + watch-only names added 2026-12-03; 7805 added 2026-12-11), in
 // the spirit of zipline-reloaded's Pipeline Engine: every stock is
 // turned into the same factor vector, each factor family is
-// cross-sectionally standardized (percentile rank across the 32)
+// cross-sectionally standardized (percentile rank across the watchlist)
 // and the composite is
 // a weighted mean over the families that are actually available for
 // that stock (weights renormalized; the page lists which families
@@ -14100,7 +14110,7 @@ const factorSentimentSchema = z.object({
   ),
 });
 
-/** MOPS announcement sentiment for the 32 watchlist stocks — the
+/** MOPS announcement sentiment for the watchlist stocks — the
  *  daily report's pipeline (t187ap04_L feed + one ctx.inference
  *  scoring pass, -100..+100) widened from the research universe to all 21.
  *  "Recent" = the feed's announcements dated within 45 days before
@@ -16610,7 +16620,7 @@ async function loadStrategyBars(
 }
 
 // --- Seasonality analysis ---------------------------------------------------
-// Monthly seasonality for the TAIEX and the 32 watchlist stocks: per-
+// Monthly seasonality for the TAIEX and the watchlist stocks: per-
 // calendar-month return statistics over complete years, plus an
 // exhaustive search for the "hold only in these months" combination
 // with the highest compounded return at each round-trip count
@@ -16863,7 +16873,7 @@ async function computeSeasonality(
     combos: [],
   });
   if (!isIndex && !NAME_BY_SYMBOL.has(symbol)) {
-    return fail(`標的「${symbol}」不在 32 檔觀察名單內。`);
+    return fail(`標的「${symbol}」不在 ${WATCHLIST_STOCKS.length} 檔觀察名單內。`);
   }
   const fetched = isIndex
     ? {
@@ -21632,7 +21642,7 @@ export const Actions = {
 
   getTwSignalLights: defineAction({
     description:
-      "Returns the 燈號 (signal light) for each of the 32 Taiwan watchlist stocks — the Phase 3 selection pool is exactly the watchlist, nothing outside it — computed live by the same market-agnostic computeSignalLight engine and the same read-only SIGNAL_LIGHT_THRESHOLDS as the US lights, from Yahoo Finance 1-year daily OHLCV bars (.TW for TWSE names, .TWO for TPEx names such as the bond ETFs): checks run in the same order — 抄底觀察 bottom_watch (an observation flag, never a buy signal), 避開 avoid, 買進 buy, otherwise 觀望 watch. Only completed Taiwan sessions are used (today's bar counts only after the 13:30 Asia/Taipei close); fewer than 60 completed bars, a failed fetch, or a stale feed (newest completed bar over 14 calendar days behind the Taipei date — the bound is sized for the Lunar New Year closure) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis date (the Taiwan trading day), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes; a freshly computed session's light is also written to signal_lights with market TW (kept apart from the US rows) if no row exists yet. No sim account reads these lights in this phase.",
+      "Returns the 燈號 (signal light) for each of the Taiwan watchlist stocks — the Phase 3 selection pool is exactly the watchlist, nothing outside it — computed live by the same market-agnostic computeSignalLight engine and the same read-only SIGNAL_LIGHT_THRESHOLDS as the US lights, from Yahoo Finance 1-year daily OHLCV bars (.TW for TWSE names, .TWO for TPEx names such as the bond ETFs): checks run in the same order — 抄底觀察 bottom_watch (an observation flag, never a buy signal), 避開 avoid, 買進 buy, otherwise 觀望 watch. Only completed Taiwan sessions are used (today's bar counts only after the 13:30 Asia/Taipei close); fewer than 60 completed bars, a failed fetch, or a stale feed (newest completed bar over 14 calendar days behind the Taipei date — the bound is sized for the Lunar New Year closure) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis date (the Taiwan trading day), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes; a freshly computed session's light is also written to signal_lights with market TW (kept apart from the US rows) if no row exists yet. No sim account reads these lights in this phase.",
     request: z.object({}),
     response: signalLightsResponse,
     async handler(ctx): Promise<SignalLightsOut> {
@@ -21651,7 +21661,7 @@ export const Actions = {
 
   updateTwSignalLights: defineAction({
     description:
-      "Daily post-close writer for the Taiwan 燈號 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the daily quote refresh): fetches Yahoo Finance 1-year daily bars for the 32 watchlist stocks (.TW / .TWO), computes each stock's signal light from completed Taiwan sessions only (the intraday bar is dropped before the 13:30 close; stale or missing feeds are skipped, never stored), and inserts one signal_lights row per stock with market TW for its latest completed session when that (date, market, symbol) row does not exist yet — a session's light, once stored, is never rewritten, and TW rows never mix with the US rows. Returns how many rows were written and the basis date (the Taiwan trading day).",
+      "Daily post-close writer for the Taiwan 燈號 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the daily quote refresh): fetches Yahoo Finance 1-year daily bars for the watchlist stocks (.TW / .TWO), computes each stock's signal light from completed Taiwan sessions only (the intraday bar is dropped before the 13:30 close; stale or missing feeds are skipped, never stored), and inserts one signal_lights row per stock with market TW for its latest completed session when that (date, market, symbol) row does not exist yet — a session's light, once stored, is never rewritten, and TW rows never mix with the US rows. Returns how many rows were written and the basis date (the Taiwan trading day).",
     request: z.object({}),
     response: z.object({
       ok: z.boolean(),
@@ -21716,7 +21726,7 @@ export const Actions = {
 
   getPatternScan: defineAction({
     description:
-      "Returns the 型態與背離掃描 for the 32 Taiwan watchlist stocks: scanPatterns (engine.ts) over Yahoo Finance 1-year daily bars (.TW / .TWO, the same source and completed-session guard as the Taiwan signal lights — today's bar counts only after the 13:30 close; a stale or missing feed yields no signals for that stock, never marks on old data). Three fact families: (1) K線型態 — bullish/bearish engulfing, doji, hammer / hanging man (same shape, named by the prior 10 sessions' drift), double bottom, head & shoulders top/bottom (counted only once price closes through the neckline), and unfilled gaps, occurring in the last 10 sessions (structural completions in the last 20); (2) divergences — price vs RSI(14) and price vs MACD DIF(12,26,9), bottom divergence = lower price swing low with a higher indicator swing low, top mirrored, the two swing points 10–20 sessions apart with the second recent; (3) 量價異常 — volume >= 2x the prior 20-session mean （爆量）, close up on below-mean volume （價漲量縮）, close down on above-mean volume （價跌量增）, in the last 5 sessions. Per kind only the most recent occurrence per stock is returned, each with its occurrence date and a one-line factual note carrying the qualifying numbers — facts only, no buy/sell advice. Two-point kinds (divergences, double bottoms) also carry anchorDate, the first swing point's date, so the focus page's K線圖 can mark both swing points. Stocks whose feed is effectively close-only (no real intraday range — the OTC bond ETFs) are scanned only for what closes can prove (close-pivot double bottom / head & shoulders, divergences, volume) and are flagged in scopes with ohlc=false; nothing is reconstructed for them. Results are cached 10 minutes; hits are also stored in pattern_signals for the basis date when missing.",
+      "Returns the 型態與背離掃描 for the Taiwan watchlist stocks: scanPatterns (engine.ts) over Yahoo Finance 1-year daily bars (.TW / .TWO, the same source and completed-session guard as the Taiwan signal lights — today's bar counts only after the 13:30 close; a stale or missing feed yields no signals for that stock, never marks on old data). Three fact families: (1) K線型態 — bullish/bearish engulfing, doji, hammer / hanging man (same shape, named by the prior 10 sessions' drift), double bottom, head & shoulders top/bottom (counted only once price closes through the neckline), and unfilled gaps, occurring in the last 10 sessions (structural completions in the last 20); (2) divergences — price vs RSI(14) and price vs MACD DIF(12,26,9), bottom divergence = lower price swing low with a higher indicator swing low, top mirrored, the two swing points 10–20 sessions apart with the second recent; (3) 量價異常 — volume >= 2x the prior 20-session mean （爆量）, close up on below-mean volume （價漲量縮）, close down on above-mean volume （價跌量增）, in the last 5 sessions. Per kind only the most recent occurrence per stock is returned, each with its occurrence date and a one-line factual note carrying the qualifying numbers — facts only, no buy/sell advice. Two-point kinds (divergences, double bottoms) also carry anchorDate, the first swing point's date, so the focus page's K線圖 can mark both swing points. Stocks whose feed is effectively close-only (no real intraday range — the OTC bond ETFs) are scanned only for what closes can prove (close-pivot double bottom / head & shoulders, divergences, volume) and are flagged in scopes with ohlc=false; nothing is reconstructed for them. Results are cached 10 minutes; hits are also stored in pattern_signals for the basis date when missing.",
     request: z.object({}),
     response: patternScanResponse,
     async handler(ctx): Promise<PatternScanOut> {
@@ -21736,7 +21746,7 @@ export const Actions = {
 
   updatePatternScan: defineAction({
     description:
-      "Daily post-close writer for the 型態與背離掃描 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the Taiwan signal-light update): recomputes scanPatterns for the 32 watchlist stocks from Yahoo Finance 1-year daily bars (completed Taiwan sessions only; stale or missing feeds are skipped, never stored) and inserts one pattern_signals row per detected hit keyed by (basis_date, symbol, kind, signal_date) when that row does not exist yet — a stored scan result for a basis date is never rewritten. Returns the basis date, how many hits the fresh scan found, how many rows were newly written, and how many rows the history table holds for that basis date in total.",
+      "Daily post-close writer for the 型態與背離掃描 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the Taiwan signal-light update): recomputes scanPatterns for the watchlist stocks from Yahoo Finance 1-year daily bars (completed Taiwan sessions only; stale or missing feeds are skipped, never stored) and inserts one pattern_signals row per detected hit keyed by (basis_date, symbol, kind, signal_date) when that row does not exist yet — a stored scan result for a basis date is never rewritten. Returns the basis date, how many hits the fresh scan found, how many rows were newly written, and how many rows the history table holds for that basis date in total.",
     request: z.object({}),
     response: z.object({
       ok: z.boolean(),
@@ -21879,7 +21889,7 @@ export const Actions = {
 
   runTwSignalLightReplay: defineAction({
     description:
-      "Phase 3 validation of the Taiwan signal-light rules: the identical replay as runSignalLightReplay (same computeSignalLight v1, same read-only SIGNAL_LIGHT_THRESHOLDS, same research-report §3.4 scoring — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch never scored — and the same 60/40 walk-forward with the pre-declared %b-cap / RSI-cap variant grid selected in-sample and compared untouched out-of-sample), run over Yahoo Finance 1-year daily bars (.TW / .TWO) for the 32 Taiwan watchlist stocks, prefix-recomputed day by day with no look-ahead. The gate verdict applies the same four user-confirmed criteria as Phase 1b (each scored light type >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each reported with its actual numbers and its own pass/fail, and the banner reads 通過：可進選股帳戶 or 未通過：不進選股帳戶 naming the failed criteria. No selection sim account is created by this action either way, and the shipped thresholds are never modified. Stocks whose feed is missing or stale report 資料不足 and are excluded from every aggregate. Read-only; cached 10 minutes like the US replay.",
+      "Phase 3 validation of the Taiwan signal-light rules: the identical replay as runSignalLightReplay (same computeSignalLight v1, same read-only SIGNAL_LIGHT_THRESHOLDS, same research-report §3.4 scoring — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch never scored — and the same 60/40 walk-forward with the pre-declared %b-cap / RSI-cap variant grid selected in-sample and compared untouched out-of-sample), run over Yahoo Finance 1-year daily bars (.TW / .TWO) for the Taiwan watchlist stocks, prefix-recomputed day by day with no look-ahead. The gate verdict applies the same four user-confirmed criteria as Phase 1b (each scored light type >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each reported with its actual numbers and its own pass/fail, and the banner reads 通過：可進選股帳戶 or 未通過：不進選股帳戶 naming the failed criteria. No selection sim account is created by this action either way, and the shipped thresholds are never modified. Stocks whose feed is missing or stale report 資料不足 and are excluded from every aggregate. Read-only; cached 10 minutes like the US replay.",
     request: z.object({}),
     response: signalReplayResponse,
     async handler(): Promise<SignalReplayOut> {
@@ -21978,7 +21988,7 @@ export const Actions = {
 
   getSeasonality: defineAction({
     description:
-      "Computes the 季節性 (seasonality) analysis for the TAIEX (symbol t00) or one of the 32 watchlist stocks over complete calendar years (yearsBack 0 = all available, otherwise the most recent N complete years): per-calendar-month return statistics (mean / median / win rate / best / worst / compounded, from month-end closes), the year × month return matrix, the buy-and-hold total and annualized return over the same window, and — when at least 3 complete years exist — an exhaustive subset search returning, for each round-trip count (1 / 2 / 3 blocks of consecutive held months per year, blocks wrapping the year boundary), the month combination with the highest compounded return (months outside the combination earn 0%, zero fees), with its years-beating-buy-and-hold share and worst year. TAIEX month-end closes come from the durable TWSE MI_5MINS_HIST index_history cache (1999→, price index), with Yahoo Finance ^TWII monthly bars filling months the cache misses; stock month closes come from Yahoo Finance monthly adjclose bars cached in memory for 12 hours; every Yahoo monthly series first passes a scale-seam repair (a >±40% month whose implied factor snaps to a whole number 2–10 within 5% and whose new level persists is a split-adjustment seam, not a market move: earlier months are rescaled by that factor and the repair is disclosed in sourceNote — this fixes 0050's fabricated 2014-01 −75.47%, a seam where Yahoo applied the 2025 1:4 split only from 2014-01 on); the current incomplete month is excluded. Historical statistics only — in-sample best combinations carry overfitting risk, which the page states. Read-only: writes nothing except the index_history cache fill the strategy engine already performs.",
+      "Computes the 季節性 (seasonality) analysis for the TAIEX (symbol t00) or one of the watchlist stocks over complete calendar years (yearsBack 0 = all available, otherwise the most recent N complete years): per-calendar-month return statistics (mean / median / win rate / best / worst / compounded, from month-end closes), the year × month return matrix, the buy-and-hold total and annualized return over the same window, and — when at least 3 complete years exist — an exhaustive subset search returning, for each round-trip count (1 / 2 / 3 blocks of consecutive held months per year, blocks wrapping the year boundary), the month combination with the highest compounded return (months outside the combination earn 0%, zero fees), with its years-beating-buy-and-hold share and worst year. TAIEX month-end closes come from the durable TWSE MI_5MINS_HIST index_history cache (1999→, price index), with Yahoo Finance ^TWII monthly bars filling months the cache misses; stock month closes come from Yahoo Finance monthly adjclose bars cached in memory for 12 hours; every Yahoo monthly series first passes a scale-seam repair (a >±40% month whose implied factor snaps to a whole number 2–10 within 5% and whose new level persists is a split-adjustment seam, not a market move: earlier months are rescaled by that factor and the repair is disclosed in sourceNote — this fixes 0050's fabricated 2014-01 −75.47%, a seam where Yahoo applied the 2025 1:4 split only from 2014-01 on); the current incomplete month is excluded. Historical statistics only — in-sample best combinations carry overfitting risk, which the page states. Read-only: writes nothing except the index_history cache fill the strategy engine already performs.",
     request: z.object({
       symbol: z.string().min(1).max(10),
       yearsBack: z.number().int().min(0).max(40).optional(),
@@ -22012,7 +22022,7 @@ export const Actions = {
 
   getFactorScreener: defineAction({
     description:
-      "Runs the Layer-3 factor Pipeline over the 32-stock watchlist and returns the stock screener: per stock, the raw factors computed live from the dashboard's existing sources — momentum (20/60/120-session returns from TWSE STOCK_DAY bars; 120-day is null when the ~7-month history is too short), volatility (Wilder ATR-14, listed only since TPEx publishes no per-stock OHLC; annualized 20-session historical volatility), liquidity (20-session average volume in lots and average traded value), technicals (RSI-14 and MACD 12/26/9 from computeIndicatorSeries — the same indicator-factory implementation as the focus page, so the values agree — plus close vs MA20/MA60), risk (beta vs the TAIEX over date-aligned returns, and maximum drawdown from the engine's own drawdown analysis), dividend (trailing-12-month yield and payout stability from calendar_events ex-dividend records with amounts only; null when no such record exists), value (PE / PB / dividend yield from TWSE BWIBBU_ALL, which covers individual stocks only, so ETFs return null), and news sentiment (the daily report's MOPS-announcement AI scoring pipeline widened to all 32 stocks; null — never 0 — when a stock has no announcement in the last 45 days or the AI did not respond). Quality (ROE/ROA) and growth (EPS/revenue growth) have no financial-statement source and are always null （待接資料）. Each of the seven scored families （價值／品質／成長／動能／股息／新聞情緒／風險） is cross-sectionally percentile-ranked across the 32 stocks per component and averaged; the composite is the weighted mean over the families available for that stock with the caller-supplied weights (defaults 20/15/15/20/10/10/10 — an architecture demonstration, not backtest-validated), renormalized over the participating families, which are listed per row as familiesUsed. Raw factors are cached server-side for 30 minutes keyed by the latest session; scores and composites are recomputed per call. Read-only research: writes nothing, no trading advice.",
+      "Runs the Layer-3 factor Pipeline over the watchlist and returns the stock screener: per stock, the raw factors computed live from the dashboard's existing sources — momentum (20/60/120-session returns from TWSE STOCK_DAY bars; 120-day is null when the ~7-month history is too short), volatility (Wilder ATR-14, listed only since TPEx publishes no per-stock OHLC; annualized 20-session historical volatility), liquidity (20-session average volume in lots and average traded value), technicals (RSI-14 and MACD 12/26/9 from computeIndicatorSeries — the same indicator-factory implementation as the focus page, so the values agree — plus close vs MA20/MA60), risk (beta vs the TAIEX over date-aligned returns, and maximum drawdown from the engine's own drawdown analysis), dividend (trailing-12-month yield and payout stability from calendar_events ex-dividend records with amounts only; null when no such record exists), value (PE / PB / dividend yield from TWSE BWIBBU_ALL, which covers individual stocks only, so ETFs return null), and news sentiment (the daily report's MOPS-announcement AI scoring pipeline widened to all watchlist stocks; null — never 0 — when a stock has no announcement in the last 45 days or the AI did not respond). Quality (ROE/ROA) and growth (EPS/revenue growth) have no financial-statement source and are always null （待接資料）. Each of the seven scored families （價值／品質／成長／動能／股息／新聞情緒／風險） is cross-sectionally percentile-ranked across the watchlist stocks per component and averaged; the composite is the weighted mean over the families available for that stock with the caller-supplied weights (defaults 20/15/15/20/10/10/10 — an architecture demonstration, not backtest-validated), renormalized over the participating families, which are listed per row as familiesUsed. Raw factors are cached server-side for 30 minutes keyed by the latest session; scores and composites are recomputed per call. Read-only research: writes nothing, no trading advice.",
     request: z.object({
       weights: factorWeightsIn.optional(),
     }),
@@ -24059,7 +24069,7 @@ export const Actions = {
 
   getFocus: defineAction({
     description:
-      "Returns the 專注 (focus mode) page's saved state: the currently focused stock (one of the 32 watchlist symbols; defaults to 0050 before anything is saved) and its user-set target price, if any.",
+      "Returns the 專注 (focus mode) page's saved state: the currently focused stock (one of the watchlist symbols; defaults to 0050 before anything is saved) and its user-set target price, if any.",
     request: z.object({}),
     response: focusStateResponse,
     async handler(ctx): Promise<z.infer<typeof focusStateResponse>> {
@@ -24088,14 +24098,14 @@ export const Actions = {
 
   setFocusSymbol: defineAction({
     description:
-      "Saves which of the 32 watchlist stocks the 專注 (focus mode) page is focused on, so the choice persists across opens. Rejects symbols outside the 32-stock watchlist.",
+      "Saves which of the watchlist stocks the 專注 (focus mode) page is focused on, so the choice persists across opens. Rejects symbols outside the watchlist.",
     request: z.object({ symbol: z.string().min(1).max(10) }),
     response: focusStateResponse,
     async handler(ctx, args): Promise<z.infer<typeof focusStateResponse>> {
       if (!NAME_BY_SYMBOL.has(args.symbol)) {
         return {
           ok: false,
-          message: "只能從 32 檔觀察名單中選擇專注標的。",
+          message: "只能從觀察名單中選擇專注標的。",
           symbol: args.symbol,
           targetPrice: null,
         };
@@ -24144,7 +24154,7 @@ export const Actions = {
       if (!NAME_BY_SYMBOL.has(args.symbol)) {
         return {
           ok: false,
-          message: "只能為 32 檔觀察名單中的股票設定目標價。",
+          message: "只能為觀察名單中的股票設定目標價。",
           symbol: args.symbol,
           targetPrice: null,
         };
@@ -24189,14 +24199,14 @@ export const Actions = {
 
   getFocusDetail: defineAction({
     description:
-      "Returns the 專注 (focus mode) deep view for one of the 32 watchlist stocks, all live: the latest MIS quote; daily bars (listed: TWSE STOCK_DAY OHLC + volume for ~14 months; the three OTC bond ETFs: closes from TPEx daily quotes, since TPEx has no working per-stock OHLC endpoint — flagged via ohlc=false), each bar carrying MA5/10/20/60 and the per-bar KD / RSI / MACD series for the chart's sub-panels; the latest KD / RSI / MACD / MA5 / MA20 / MA60 / Bollinger values with the same five indicator votes the method-3 model uses; institutional (foreign + trust) net buy/sell in lots for the last 8 sessions with buy/sell streaks (TWSE T86 / TPEx 3insti); the latest margin balance and its day change; the per-stock model's next-day up-probability (same disclosed model as the 排行 boards); the stock's recent MOPS major announcements; its calendar events (e.g. ex-dividend dates); the nearest support / resistance levels from 120-session swing clustering (scanSrVol over the stock's own completed bars, live quote as distance reference when present); and the user's saved target price for it. Read-only with respect to the simulation ledger, prediction locks, daily records and mantra stats.",
+      "Returns the 專注 (focus mode) deep view for one of the watchlist stocks, all live: the latest MIS quote; daily bars (listed: TWSE STOCK_DAY OHLC + volume for ~14 months; the three OTC bond ETFs: closes from TPEx daily quotes, since TPEx has no working per-stock OHLC endpoint — flagged via ohlc=false), each bar carrying MA5/10/20/60 and the per-bar KD / RSI / MACD series for the chart's sub-panels; the latest KD / RSI / MACD / MA5 / MA20 / MA60 / Bollinger values with the same five indicator votes the method-3 model uses; institutional (foreign + trust) net buy/sell in lots for the last 8 sessions with buy/sell streaks (TWSE T86 / TPEx 3insti); the latest margin balance and its day change; the per-stock model's next-day up-probability (same disclosed model as the 排行 boards); the stock's recent MOPS major announcements; its calendar events (e.g. ex-dividend dates); the nearest support / resistance levels from 120-session swing clustering (scanSrVol over the stock's own completed bars, live quote as distance reference when present); and the user's saved target price for it. Read-only with respect to the simulation ledger, prediction locks, daily records and mantra stats.",
     request: z.object({ symbol: z.string().min(1).max(10) }),
     response: focusDetailResponse,
     async handler(ctx, args): Promise<FocusDetail> {
       if (!NAME_BY_SYMBOL.has(args.symbol)) {
         return {
           ok: false,
-          message: "專注標的必須是 32 檔觀察名單之一。",
+          message: "專注標的必須是觀察名單之一。",
           symbol: args.symbol,
           name: args.symbol,
           market: "listed",
@@ -24460,7 +24470,7 @@ export const Actions = {
 
   runStrategyBacktest: defineAction({
     description:
-      "Runs one strategy-library template （雙均線交叉 / RSI 超買超賣 / MACD 趨勢 / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）, with the stop-loss/take-profit exit overlay attachable to any signal strategy) over one symbol — the TAIEX index (symbol t00, full history from 1999) or one of the 32 watchlist stocks; the two portfolio strategies run over a basket instead (rotation default 0050/0056/00878/00919/006208, rebalance default 0050 60% / 00679B 40%) — through the vectorbt-style core engine (server/src/engine.ts): indicator-factory columns, crossed_above/crossed_below signal columns, portfolio simulation (long-only all-in/all-out from signals, whole 1,000-share lots for stocks, fractional units for the index, signals computed on the close and executed at the next session's open, fee rate default 0; DCA and dividend reinvestment buy fractional odd lots on their schedules; stops execute intraday at the stop/take price), and portfolio.stats()-equivalent performance metrics against the buy-and-hold benchmark on the same symbol, period and starting cash (for portfolios: the same basket bought and held). Dividend reinvestment uses only the calendar's own ex-dividend records and reports their coverage honestly. Returns the window's price series, indicator overlays, trades, both equity curves and both stat blocks. Layer 4: the run's executions are also recorded into the strategy order book and its end positions replace the strategy's rows in strategy_positions (paper records only; the response figures are computed exactly as before, and it never touches the mantra ledger, prediction locks, daily records or schedules). Paper simulation only — no trading advice. Also returns the FinRL-style multi-objective reward breakdown for the run (annualized return − drawdown/volatility/turnover penalties − real-mode cost ratio + dividend cash-flow bonus, with adjustable weights; an evaluation score only — no existing figure changes).",
+      "Runs one strategy-library template （雙均線交叉 / RSI 超買超賣 / MACD 趨勢 / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）, with the stop-loss/take-profit exit overlay attachable to any signal strategy) over one symbol — the TAIEX index (symbol t00, full history from 1999) or one of the watchlist stocks; the two portfolio strategies run over a basket instead (rotation default 0050/0056/00878/00919/006208, rebalance default 0050 60% / 00679B 40%) — through the vectorbt-style core engine (server/src/engine.ts): indicator-factory columns, crossed_above/crossed_below signal columns, portfolio simulation (long-only all-in/all-out from signals, whole 1,000-share lots for stocks, fractional units for the index, signals computed on the close and executed at the next session's open, fee rate default 0; DCA and dividend reinvestment buy fractional odd lots on their schedules; stops execute intraday at the stop/take price), and portfolio.stats()-equivalent performance metrics against the buy-and-hold benchmark on the same symbol, period and starting cash (for portfolios: the same basket bought and held). Dividend reinvestment uses only the calendar's own ex-dividend records and reports their coverage honestly. Returns the window's price series, indicator overlays, trades, both equity curves and both stat blocks. Layer 4: the run's executions are also recorded into the strategy order book and its end positions replace the strategy's rows in strategy_positions (paper records only; the response figures are computed exactly as before, and it never touches the mantra ledger, prediction locks, daily records or schedules). Paper simulation only — no trading advice. Also returns the FinRL-style multi-objective reward breakdown for the run (annualized return − drawdown/volatility/turnover penalties − real-mode cost ratio + dividend cash-flow bonus, with adjustable weights; an evaluation score only — no existing figure changes).",
     request: z.object({
       symbol: z.string().min(1).max(10),
       strategy: strategyEnum,
@@ -24548,7 +24558,7 @@ export const Actions = {
         for (const s of basketSymbols) {
           if (!NAME_BY_SYMBOL.has(s)) {
             return fail(
-              `組合標的「${s}」不在 32 檔觀察名單內，請重新勾選成分標的。`,
+              `組合標的「${s}」不在 ${WATCHLIST_STOCKS.length} 檔觀察名單內，請重新勾選成分標的。`,
             );
           }
         }
@@ -24755,7 +24765,7 @@ export const Actions = {
       }
 
       if (args.symbol !== "t00" && !NAME_BY_SYMBOL.has(args.symbol)) {
-        return fail("不支援的標的代號，請選擇加權指數或 32 檔觀察名單。");
+        return fail("不支援的標的代號，請選擇加權指數或觀察名單。");
       }
 
       let loaded: StrategyBarsResult;
@@ -25120,7 +25130,7 @@ export const Actions = {
 
   runGridSearch: defineAction({
     description:
-      "Runs a parameter grid search with multi-symbol broadcasting over the full strategy library （雙均線交叉 / RSI / MACD / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）; the stop-loss/take-profit overlay's two parameters join the grid when the overlay is enabled): one strategy template is run over the cross product of the given symbols (TAIEX t00 and/or any of the 32 watchlist stocks) and the given parameter grid — each parameter is either fixed at one value or swept over min/max/step. For the two portfolio strategies the symbols are the basket and each combination runs once over the whole basket. Every combination goes through the same core engine as runStrategyBacktest (indicator factory, signal columns, portfolio simulation, portfolio stats) on the same data pipelines and caches. A single run is capped at 1,000 combinations; above the cap it refuses with a message asking to narrow the grid. Rows come back sorted by the chosen metric （總報酬率 default, Sharpe, 獲利因子， 最大回撤 where the smallest drawdown ranks first, or the FinRL-style reward score), each with its full stat block and its reward score. With exactly one symbol and exactly two swept parameters it also returns a heatmap matrix of the sort metric. Layer 4: only the best-ranked combination is re-run once and recorded into the strategy order book / positions; all other combinations stay unrecorded. Paper research only, no trading advice.",
+      "Runs a parameter grid search with multi-symbol broadcasting over the full strategy library （雙均線交叉 / RSI / MACD / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）; the stop-loss/take-profit overlay's two parameters join the grid when the overlay is enabled): one strategy template is run over the cross product of the given symbols (TAIEX t00 and/or any of the watchlist stocks) and the given parameter grid — each parameter is either fixed at one value or swept over min/max/step. For the two portfolio strategies the symbols are the basket and each combination runs once over the whole basket. Every combination goes through the same core engine as runStrategyBacktest (indicator factory, signal columns, portfolio simulation, portfolio stats) on the same data pipelines and caches. A single run is capped at 1,000 combinations; above the cap it refuses with a message asking to narrow the grid. Rows come back sorted by the chosen metric （總報酬率 default, Sharpe, 獲利因子， 最大回撤 where the smallest drawdown ranks first, or the FinRL-style reward score), each with its full stat block and its reward score. With exactly one symbol and exactly two swept parameters it also returns a heatmap matrix of the sort metric. Layer 4: only the best-ranked combination is re-run once and recorded into the strategy order book / positions; all other combinations stay unrecorded. Paper research only, no trading advice.",
     request: z.object({
       symbols: z.array(z.string().min(1).max(10)).min(1).max(22),
       strategy: strategyEnum,
@@ -25159,7 +25169,7 @@ export const Actions = {
       for (const s of symbols) {
         if (s !== "t00" && !NAME_BY_SYMBOL.has(s)) {
           return fail(
-            `不支援的標的代號「${s}」，請選擇加權指數或 32 檔觀察名單。`,
+            `不支援的標的代號「${s}」，請選擇加權指數或 ${WATCHLIST_STOCKS.length} 檔觀察名單。`,
           );
         }
       }
@@ -25727,7 +25737,7 @@ export const Actions = {
 
   runWalkForward: defineAction({
     description:
-      "Runs a walk-forward validation for one strategy-library template over ONE symbol (TAIEX t00 or one of the 32 watchlist stocks) — or, for the two portfolio strategies （ETF 輪動 / 再平衡）, over the configured basket: the requested range is cut into consecutive windows of trainDays training sessions + testDays test sessions, rolling forward by stepDays. In each window the best parameter combination is picked on the TRAIN slice only (same parameter-grid format, 1,000-combination cap and sort metrics as runGridSearch; the stop overlay's parameters join the grid when enabled), then that combination is run untouched on the following TEST slice. At most 60 windows per run; above the cap it refuses with a message. Returns every window (dates, winning parameters, test-slice total return / Sharpe / max drawdown / closed trades), the out-of-sample summary (stitched test-period total return, mean per-window return, the mean FinRL-style reward score across test windows, profitable-window share, and parameter stability — the most frequent winning combination and its count) and the stitched out-of-sample equity curve. Same engine and data pipelines as runStrategyBacktest. Layer 4: only the most-stable (most frequent winning) parameter combination is re-run over the full range and recorded into the strategy order book / positions; per-window orders stay unrecorded. Paper research, no trading advice.",
+      "Runs a walk-forward validation for one strategy-library template over ONE symbol (TAIEX t00 or one of the watchlist stocks) — or, for the two portfolio strategies （ETF 輪動 / 再平衡）, over the configured basket: the requested range is cut into consecutive windows of trainDays training sessions + testDays test sessions, rolling forward by stepDays. In each window the best parameter combination is picked on the TRAIN slice only (same parameter-grid format, 1,000-combination cap and sort metrics as runGridSearch; the stop overlay's parameters join the grid when enabled), then that combination is run untouched on the following TEST slice. At most 60 windows per run; above the cap it refuses with a message. Returns every window (dates, winning parameters, test-slice total return / Sharpe / max drawdown / closed trades), the out-of-sample summary (stitched test-period total return, mean per-window return, the mean FinRL-style reward score across test windows, profitable-window share, and parameter stability — the most frequent winning combination and its count) and the stitched out-of-sample equity curve. Same engine and data pipelines as runStrategyBacktest. Layer 4: only the most-stable (most frequent winning) parameter combination is re-run over the full range and recorded into the strategy order book / positions; per-window orders stay unrecorded. Paper research, no trading advice.",
     request: z.object({
       symbol: z.string().min(1).max(10),
       strategy: strategyEnum,
@@ -25784,7 +25794,7 @@ export const Actions = {
       const config = configFromArgs(args);
       const isMulti = MULTI_STRATEGIES.has(strategy);
       if (!isMulti && args.symbol !== "t00" && !NAME_BY_SYMBOL.has(args.symbol)) {
-        return fail("不支援的標的代號，請選擇加權指數或 32 檔觀察名單。");
+        return fail("不支援的標的代號，請選擇加權指數或觀察名單。");
       }
       if (args.from > args.to) {
         return fail("起始日期不可晚於結束日期。");
@@ -25813,7 +25823,7 @@ export const Actions = {
         for (const s of basketSymbols) {
           if (!NAME_BY_SYMBOL.has(s)) {
             return fail(
-              `組合標的「${s}」不在 32 檔觀察名單內，請重新勾選成分標的。`,
+              `組合標的「${s}」不在 ${WATCHLIST_STOCKS.length} 檔觀察名單內，請重新勾選成分標的。`,
               combos.length,
             );
           }
@@ -26510,7 +26520,7 @@ export const Actions = {
         );
       }
       if (args.symbol !== "t00" && !NAME_BY_SYMBOL.has(args.symbol)) {
-        return fail("不支援的標的代號，請選擇加權指數或 32 檔觀察名單。");
+        return fail("不支援的標的代號，請選擇加權指數或觀察名單。");
       }
       if (args.from > args.to) {
         return fail("起始日期不可晚於結束日期。");
@@ -26764,7 +26774,7 @@ export const Actions = {
 
   runStrategyComparison: defineAction({
     description:
-      "Runs the phase-4 strategy comparison: every strategy-library template (or a chosen subset) over one symbol (TAIEX t00 or one of the 32 watchlist stocks) and one period, each with its default parameters — signal strategies with the stop-loss/take-profit overlay at its defaults （停損 8% / 停利 15%), DCA monthly NT$10,000, ETF rotation over the default five-ETF basket, rebalancing at 0050 60% / 00679B 40% monthly, dividend reinvestment only when the symbol has calendar dividend records (its row reports inapplicability otherwise). Returns one row per strategy with total return, Sharpe, max drawdown, win rate, trade count, the same-period buy-and-hold benchmark return and the FinRL-style reward score, all computed live through the same core engine. Layer 4: each strategy that actually ran also records all of its orders into the strategy order book and replaces its strategy_positions rows with the run's end holdings. Paper research — no trading advice.",
+      "Runs the phase-4 strategy comparison: every strategy-library template (or a chosen subset) over one symbol (TAIEX t00 or one of the watchlist stocks) and one period, each with its default parameters — signal strategies with the stop-loss/take-profit overlay at its defaults （停損 8% / 停利 15%), DCA monthly NT$10,000, ETF rotation over the default five-ETF basket, rebalancing at 0050 60% / 00679B 40% monthly, dividend reinvestment only when the symbol has calendar dividend records (its row reports inapplicability otherwise). Returns one row per strategy with total return, Sharpe, max drawdown, win rate, trade count, the same-period buy-and-hold benchmark return and the FinRL-style reward score, all computed live through the same core engine. Layer 4: each strategy that actually ran also records all of its orders into the strategy order book and replaces its strategy_positions rows with the run's end holdings. Paper research — no trading advice.",
     request: z.object({
       symbol: z.string().min(1).max(10),
       strategies: z.array(strategyEnum).min(1).max(11).optional(),
@@ -26798,7 +26808,7 @@ export const Actions = {
         rows: [],
       });
       if (args.symbol !== "t00" && !NAME_BY_SYMBOL.has(args.symbol)) {
-        return fail("不支援的標的代號，請選擇加權指數或 32 檔觀察名單。");
+        return fail("不支援的標的代號，請選擇加權指數或觀察名單。");
       }
       if (args.from > args.to) {
         return fail("起始日期不可晚於結束日期。");
