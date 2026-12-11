@@ -1233,7 +1233,7 @@ table.hold.wl-table tr.wl-detail td { background: var(--soft); padding: 14px 16p
   .tbl-scroll table.mini th.hide-m, .tbl-scroll table.mini td.hide-m {
     display: table-cell;
   }
-
+}
 
 /* ---------- 日報收斂（2026-12-11）：錨點導覽／收合切換／依據列 ---------- */
 .report-anchor { scroll-margin-top: 132px; }
