@@ -10911,6 +10911,20 @@ const marginRowOut = z.object({
   deltaLots: z.number(),
   todayLots: z.number(),
 });
+// 今日法人買超金額排行 row: one session's foreign + trust net
+// buying converted to NT$ 億 at that session's close (net shares ×
+// close ÷ 1e8). foreignYi / trustYi are signed (a party can be a
+// net seller while the combined total still ranks positive).
+const instBuyRowOut = z.object({
+  code: z.string(),
+  name: z.string(),
+  market: z.enum(["listed", "otc"]),
+  close: z.number(),
+  changePct: z.number(),
+  foreignYi: z.number(),
+  trustYi: z.number(),
+  totalYi: z.number(),
+});
 const instBoardsResponse = z.object({
   ok: z.boolean(),
   message: z.string(),
@@ -10919,6 +10933,11 @@ const instBoardsResponse = z.object({
   netBuy: z.array(instRowOut),
   netSell: z.array(instRowOut),
   marginUp: z.array(marginRowOut),
+  // The latest session actually present in the T86 / TPEx 3insti
+  // reports (T86 is published after the close, so intraday this is
+  // the previous session — the page labels the ranking with it).
+  instDate: z.string(),
+  topBuy: z.array(instBuyRowOut),
 });
 
 type MarginRow = z.infer<typeof marginRowOut>;
@@ -10976,6 +10995,8 @@ let instCache: {
     daysUsed: number;
     all: InstStreakRow[];
     marginUp: MarginRow[];
+    listedDays: InstDay[];
+    otcDays: InstDay[];
   };
 } | null = null;
 
@@ -11004,9 +11025,73 @@ async function computeInstData(latestIso: string) {
     daysUsed: Math.max(listedDays.length, otcDays.length),
     all,
     marginUp,
+    // Raw day maps, kept so the 今日法人買超金額排行 can reuse the
+    // same fetched days instead of re-fetching them.
+    listedDays,
+    otcDays,
   };
   instCache = { key: latestIso, at: Date.now(), data };
   return data;
+}
+
+// 今日法人買超金額排行： the latest session present in the T86
+// (listed) / TPEx 3insti (OTC) reports, ranked by foreign + trust
+// combined net buying in NT$ 億 (net shares × that session's close
+// from the full-market history, the same conversion the 板塊
+// money-flow distribution uses). T86 is published after the close,
+// so before publication the latest available session is the
+// previous trading day — its date is returned as instDate and the
+// page labels the ranking with it.
+async function computeTopBuyAmount(
+  listedDays: InstDay[],
+  otcDays: InstDay[],
+): Promise<{ instDate: string; topBuy: z.infer<typeof instBuyRowOut>[] }> {
+  // Closes / change % for the ranking come from that same session's
+  // daily close tables (one fetch per market — NOT the 66-session
+  // history, which would make this board as slow as the model
+  // boards). Each market uses its own report's latest date, which
+  // can differ by a day around publication time.
+  const listedDate = listedDays[0]?.date ?? "";
+  const otcDate = otcDays[0]?.date ?? "";
+  const [listedDay, otcStocks] = await Promise.all([
+    listedDate
+      ? fetchListedDay(listedDate).catch(() => null)
+      : Promise.resolve(null),
+    otcDate ? fetchOtcDay(otcDate).catch(() => null) : Promise.resolve(null),
+  ]);
+  const rows: z.infer<typeof instBuyRowOut>[] = [];
+  const collect = (
+    days: InstDay[],
+    market: "listed" | "otc",
+    closes: Map<string, HistStock> | null,
+  ) => {
+    const day = days[0];
+    if (!day || !closes) return;
+    for (const [code, info] of day.nets) {
+      if (info.net <= 0) continue;
+      const st = closes.get(code);
+      if (!st) continue;
+      const yi = (shares: number) =>
+        Math.round(((shares * st.close) / 1e8) * 100) / 100;
+      rows.push({
+        code,
+        name: info.name || st.name,
+        market,
+        close: st.close,
+        changePct: st.changePct,
+        foreignYi: yi(info.foreign),
+        trustYi: yi(info.trust),
+        totalYi: yi(info.net),
+      });
+    }
+  };
+  collect(listedDays, "listed", listedDay?.stocks ?? null);
+  collect(otcDays, "otc", otcStocks);
+  rows.sort((a, b) => b.totalYi - a.totalYi);
+  return {
+    instDate: listedDate || otcDate,
+    topBuy: rows.slice(0, 10),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -20611,7 +20696,7 @@ export const Actions = {
 
   getInstBoards: defineAction({
     description:
-      "Returns the factual institutional and margin boards for the 排行 page: 連買／連賣 — per-stock consecutive sessions of net buying/selling by foreign investors (incl. dealer) plus investment trusts, from TWSE T86 (listed) and the TPEx institutional report (OTC) over the last 8 sessions, ranked by streak length then total net lots; and 融資大增 — the latest session's margin-balance increase in lots per stock (TWSE MI_MARGN + TPEx margin balance table). All figures are exchange-published facts, no prediction.",
+      "Returns the factual institutional and margin boards for the 排行 page: 連買／連賣 — per-stock consecutive sessions of net buying/selling by foreign investors (incl. dealer) plus investment trusts, from TWSE T86 (listed) and the TPEx institutional report (OTC) over the last 8 sessions, ranked by streak length then total net lots; 融資大增 — the latest session's margin-balance increase in lots per stock (TWSE MI_MARGN + TPEx margin balance table); and 今日法人買超金額排行 (topBuy) — the latest session present in the T86 / TPEx reports ranked by foreign + trust combined net buying converted to NT$ 億 at that session's close (top 10 across listed + OTC), with the foreign and trust legs split out and the stock's same-day change %; instDate is that session's date (T86 is published after the close, so before publication it is the previous trading day). All figures are exchange-published facts, no prediction.",
     request: z.object({}),
     response: instBoardsResponse,
     async handler(ctx): Promise<z.infer<typeof instBoardsResponse>> {
@@ -20625,6 +20710,8 @@ export const Actions = {
           netBuy: [],
           netSell: [],
           marginUp: [],
+          instDate: "",
+          topBuy: [],
         };
       }
       try {
@@ -20641,6 +20728,13 @@ export const Actions = {
           totalNetLots: Math.round(total / 1000),
           latestNetLots: Math.round(r.latestNet / 1000),
         });
+        // The amount ranking is an add-on: if its extra inputs
+        // (history closes) fail, the streak / margin boards still
+        // return with an empty topBuy rather than failing whole.
+        const topBuyResult = await computeTopBuyAmount(
+          data.listedDays,
+          data.otcDays,
+        ).catch(() => ({ instDate: "", topBuy: [] }));
         return {
           ok: true,
           message: "法人與融資排行已計算",
@@ -20659,6 +20753,8 @@ export const Actions = {
             .slice(0, 30)
             .map((r) => toOut(r, r.streakSell, r.sellTotal)),
           marginUp: data.marginUp.slice(0, 12),
+          instDate: topBuyResult.instDate,
+          topBuy: topBuyResult.topBuy,
         };
       } catch (err) {
         return {
@@ -20669,6 +20765,8 @@ export const Actions = {
           netBuy: [],
           netSell: [],
           marginUp: [],
+          instDate: "",
+          topBuy: [],
         };
       }
     },

@@ -51,7 +51,9 @@ export function BoardGuide({
           <b>連空榜</b>：連續下跌且機率最低的提醒榜，給持有者留意風險用，不是放空建議。
         </li>
         <li>
-          <b>排行</b>：純事實榜（漲跌幅、成交量、成交金額、法人連買連賣、融資、一年新高新低），不做任何預測。
+          <b>排行</b>：純事實榜（漲跌幅、成交量、成交金額、法人連買連賣、法人買超金額、融資、一年新高新低），不做任何預測。法人買超金額榜以證交所
+          T86（上市）與櫃買中心三大法人買賣明細（上櫃）最新已公布交易日的外資＋投信買賣超股數 ×
+          當日收盤價換算億元，合併排前 10 名；T86 為盤後公布，榜上會標明資料日期。
         </li>
       </ul>
       <h3 style={{ marginTop: 16 }}>個股模型（連漲／連空／明日偏漲 ETF 共用）</h3>
@@ -544,13 +546,21 @@ const FACT_TABS = [
   { key: "value", label: "成交金額" },
   { key: "netbuy", label: "連買" },
   { key: "netsell", label: "連賣" },
+  { key: "buyamt", label: "法人買超金額" },
   { key: "margin", label: "融資大增" },
   { key: "high52", label: "創一年新高" },
   { key: "low52", label: "創一年新低" },
 ] as const;
 
 type InstRowData = ApiResponse<typeof api, "getInstBoards">["netBuy"][number];
+type InstBuyRowData = ApiResponse<typeof api, "getInstBoards">["topBuy"][number];
 type MarginRowData = ApiResponse<typeof api, "getInstBoards">["marginUp"][number];
+
+/** Signed NT$ 億 with two decimals, for the 法人買超金額 board. */
+function fmtYi(v: number): string {
+  const s = Math.abs(v).toFixed(2);
+  return v > 0 ? `+${s}` : v < 0 ? `−${s}` : s;
+}
 type YearRowData = ApiResponse<typeof api, "getYearBoards">["highs"][number];
 
 function UsFactRow({
@@ -720,7 +730,8 @@ function FactsContent({
   const [mkt, setMkt] = useState<"listed" | "otc" | "us">("listed");
   const market = ledger?.market ?? null;
   const side = market && mkt !== "us" ? market[mkt] : null;
-  const isInstTab = tab === "netbuy" || tab === "netsell" || tab === "margin";
+  const isInstTab =
+    tab === "netbuy" || tab === "netsell" || tab === "buyamt" || tab === "margin";
   const isYearTab = tab === "high52" || tab === "low52";
   // The US market has no 連買/連賣/融資 boards (no institutional or
   // margin source): those tabs are hidden in US mode, and a tab left
@@ -731,7 +742,11 @@ function FactsContent({
   const visibleTabs =
     mkt === "us"
       ? FACT_TABS.filter(
-          (t) => t.key !== "netbuy" && t.key !== "netsell" && t.key !== "margin",
+          (t) =>
+            t.key !== "netbuy" &&
+            t.key !== "netsell" &&
+            t.key !== "buyamt" &&
+            t.key !== "margin",
         )
       : FACT_TABS;
   const inst = useQuery({
@@ -764,6 +779,9 @@ function FactsContent({
   const marginRows: MarginRowData[] = inst.data?.ok
     ? inst.data.marginUp.filter((r) => r.market === mkt)
     : [];
+  // 今日法人買超金額排行 is a whole-market (listed + OTC combined)
+  // ranking — it does not follow the listed/OTC market switch.
+  const buyAmtRows: InstBuyRowData[] = inst.data?.ok ? inst.data.topBuy : [];
   const yearRows: YearRowData[] = year.data?.ok
     ? tab === "high52"
       ? year.data.highs
@@ -819,6 +837,82 @@ function FactsContent({
             <p style={{ fontSize: 14 }}>
               {inst.data?.message ?? "資料暫時無法取得，請稍後重新整理。"}
             </p>
+          ) : tab === "buyamt" ? (
+            <>
+              <p className="sub">
+                今日法人買超金額排行・資料日期：{inst.data.instDate || "—"}
+                （盤後公布，未公布時為最近一個已公布交易日）・顯示前{" "}
+                {buyAmtRows.length} 名（上限 10）・口徑與來源見下方「榜單與篩選說明」
+              </p>
+              {buyAmtRows.length === 0 ? (
+                <p style={{ fontSize: 14 }}>
+                  此交易日沒有外資＋投信合計買超金額為正的個股，或法人資料尚未公布。
+                </p>
+              ) : (
+                <>
+                {buyAmtRows.map((r, i) => (
+                  <XRow
+                    key={`${r.market}-${r.code}`}
+                    head={
+                      <>
+                        <span className="rank-no hot">{i + 1}</span>
+                        <span>
+                          <span className="stk-name">{r.name}</span>{" "}
+                          <span className="stk-code">
+                            {r.code}・{r.market === "listed" ? "上市" : "上櫃"}
+                          </span>
+                        </span>
+                        <span className="stk-right">
+                          <span className="p num up">{fmtYi(r.totalYi)} 億</span>
+                          <br />
+                          <span className={`c num ${chgCls(r.changePct)}`}>
+                            {arrow(r.changePct)}
+                            {fmtPct(r.changePct)}
+                          </span>
+                        </span>
+                        <FavStar code={r.code} favs={favs} toggle={toggleFav} />
+                      </>
+                    }
+                  >
+                    <table className="mini">
+                      <tbody>
+                        <tr>
+                          <th>外資買超</th>
+                          <td className={`r num ${chgCls(r.foreignYi)}`}>
+                            {fmtYi(r.foreignYi)} 億
+                          </td>
+                          <th>投信買超</th>
+                          <td className={`r num ${chgCls(r.trustYi)}`}>
+                            {fmtYi(r.trustYi)} 億
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>合計買超</th>
+                          <td className="r num">
+                            <b>{fmtYi(r.totalYi)} 億</b>
+                          </td>
+                          <th>今日漲跌幅</th>
+                          <td className={`r num ${chgCls(r.changePct)}`}>
+                            {fmtPct(r.changePct)}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th>收盤價</th>
+                          <td className="r num">{fmtPrice(r.close)}</td>
+                          <th>資料日期</th>
+                          <td className="r num">{inst.data.instDate}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </XRow>
+                ))}
+                <p className="sub" style={{ marginTop: 8 }}>
+                  金額為買賣超股數 × 當日收盤價的換算值（交易所日報公布的是股數）；
+                  外資或投信單方為負數代表該方當日賣超，合計仍為買超才入榜。
+                </p>
+                </>
+              )}
+            </>
           ) : tab === "margin" ? (
             <>
               <p className="sub">
