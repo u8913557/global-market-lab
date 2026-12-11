@@ -290,6 +290,27 @@ export function FocusPage({
         </section>
       )}
 
+      {detail.isError && (
+        <section className="card">
+          <h3>專注資料載入失敗</h3>
+          <p style={{ fontSize: 14 }}>
+            資料下載時發生錯誤，暫時無法顯示結果
+            {detail.error instanceof Error && detail.error.message
+              ? `（${detail.error.message}）`
+              : ""}
+            ，請重新載入。
+          </p>
+          <button
+            type="button"
+            className="refresh-btn"
+            disabled={detail.isFetching}
+            onClick={() => detail.refetch()}
+          >
+            {detail.isFetching ? "重新載入中…" : "重新載入"}
+          </button>
+        </section>
+      )}
+
       {d && d.ok && (
         <>
           {/* ======= Header: quote + holding + target ======= */}

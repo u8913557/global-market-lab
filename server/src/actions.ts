@@ -11917,9 +11917,25 @@ async function loadFocusDetail(
     ? "otc"
     : "listed";
   const db = ctx.db<typeof schema>();
-  const quotes = await latestQuoteBySymbol(ctx);
-  const quote = quotes.get(symbol) ?? null;
-  const marketSnap = await loadMarket(ctx);
+  // The opening quote / market reads must never take the whole page
+  // down: if either throws (e.g. the quote store is briefly
+  // unavailable under heavy load), degrade to no live quote and let
+  // the rest of the assembly run — with no bars and no quote the
+  // result is the ok=false "暫時無法取得" payload, which the page
+  // renders as a message card instead of a blank result area.
+  let quote: z.infer<typeof quoteOut> | null = null;
+  try {
+    const quotes = await latestQuoteBySymbol(ctx);
+    quote = quotes.get(symbol) ?? null;
+  } catch {
+    quote = null;
+  }
+  let marketSnap: MarketPayload | null = null;
+  try {
+    marketSnap = await loadMarket(ctx);
+  } catch {
+    marketSnap = null;
+  }
   const latestIso =
     marketSnap?.tradeDate || quote?.tradeDate || taipeiNowParts().today;
 
@@ -22953,7 +22969,33 @@ export const Actions = {
           supportResistance: null,
         };
       }
-      return loadFocusDetail(ctx, args.symbol);
+      try {
+        return await loadFocusDetail(ctx, args.symbol);
+      } catch {
+        // Last-resort guard: any unexpected failure in the assembly
+        // still returns the ok=false payload (the page shows the
+        // "暫時無法取得" card with a reload button) instead of an
+        // action error the focus page cannot render.
+        return {
+          ok: false,
+          message: "專注資料暫時無法取得，請稍後重新整理。",
+          symbol: args.symbol,
+          name: NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol,
+          market: OTC_SYMBOLS.has(args.symbol) ? "otc" : "listed",
+          isRealHolding: CORE_SAMPLE_SYMBOLS.has(args.symbol),
+          quote: null,
+          bars: [],
+          ohlc: false,
+          historyNote: "",
+          indicators: null,
+          inst: null,
+          margin: null,
+          model: null,
+          news: [],
+          events: [],
+          targetPrice: null,
+        };
+      }
     },
   }),
 
