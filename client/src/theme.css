@@ -814,3 +814,25 @@ table.hold.mkt td:first-child { min-width: 150px; }
   box-sizing: border-box;
 }
 .mf-computed { font-size: 13.5px; font-weight: 600; margin: 10px 0 8px; }
+
+
+/* 型態與背離 scan section (2026-12-11): grouped fact list; each
+   item is a full-width button to the stock's focus-page chart. */
+.pattern-group { margin-top: 14px; }
+.pattern-group-title { font-size: 14.5px; font-weight: 800; color: var(--text); margin: 0 0 6px; display: flex; align-items: baseline; gap: 8px; }
+.pattern-count { font-size: 12px; font-weight: 600; color: var(--dim); }
+.pattern-list { display: grid; gap: 8px; }
+.pattern-item { display: block; width: 100%; text-align: left; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 9px 12px; cursor: pointer; font: inherit; color: inherit; }
+.pattern-item:hover, .pattern-item:focus-visible { border-color: var(--accent); }
+.pattern-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pattern-code { font-weight: 700; font-size: 14px; }
+.pattern-date { margin-left: auto; font-size: 12.5px; color: var(--dim); }
+.pattern-note { display: block; margin-top: 4px; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+.pattern-defs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 20px; margin: 0; }
+.pattern-def { display: flex; gap: 8px; font-size: 12.5px; line-height: 1.55; }
+.pattern-def dt { flex: none; font-weight: 700; color: var(--text); }
+.pattern-def dd { margin: 0; color: var(--dim); }
+@media (max-width: 560px) {
+  .pattern-defs { grid-template-columns: 1fr; }
+  .pattern-def { flex-direction: column; gap: 0; }
+}

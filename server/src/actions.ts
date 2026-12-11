@@ -62,6 +62,7 @@ bbandsSeries,
 buildStrategySignals,
 computeDrawdowns,
 computeSignalLight,
+scanPatterns,
 computeStats,
 countTradingDays,
 isTradingDay,
@@ -89,6 +90,8 @@ type DrawdownEvent,
 type MultiSimResult,
 type PerfStats,
 type PortfolioLeg,
+type PatternHit,
+type PatternScanResult,
 type RealModeOptions,
 type SignalLightKind,
 type SignalLightResult,
@@ -5145,6 +5148,186 @@ async function buildTwSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
     stocks,
   };
   if (value.ok) twSignalLightsCache = { at: Date.now(), value };
+  return value;
+}
+
+// ---------------------------------------------------------------------------
+// 型態與背離掃描 (pattern / divergence / volume scan, added
+// 2026-12-11) — scanPatterns (engine.ts) over the SAME 32-stock
+// Taiwan watchlist pool and the SAME Yahoo 1-year daily bars as the
+// Taiwan signal lights (fetchTwYearBars + completedTwBars: only
+// completed Taiwan sessions, the 14-day staleness guard sized for
+// the Lunar New Year closure). Three fact families per stock —
+// K線型態， price-vs-RSI / price-vs-MACD divergences, and volume-
+// price anomalies — each hit dated to its occurrence session with
+// a one-line factual note. No direction calls, no advice.
+// Series that are effectively close-only (the OTC bond ETFs: no
+// real intraday range in the feed) are scanned only for what
+// closes can prove — the engine reports hasOhlc / hasVolume per
+// stock and the page discloses which stocks were close-only.
+// Results are cached 10 minutes like the lights; hits are stored
+// in pattern_signals keyed by (basis_date, symbol, kind,
+// signal_date) — the daily writer is updatePatternScan on the
+// 14:05 Asia/Taipei run, and the read path stores best-effort for
+// a basis date it computed first, exactly like the lights.
+// ---------------------------------------------------------------------------
+
+const patternSignalOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  category: z.enum(["pattern", "divergence", "volume"]),
+  kind: z.string(),
+  // Occurrence session date, YYYY-MM-DD.
+  date: z.string(),
+  note: z.string(),
+});
+
+const patternScopeOut = z.object({
+  symbol: z.string(),
+  name: z.string(),
+  // The stock's own basis session (its latest completed bar).
+  basisDate: z.string().nullable(),
+  // False = effectively close-only feed: only close-provable
+  // families were scanned for this stock.
+  ohlc: z.boolean(),
+  volume: z.boolean(),
+});
+
+const patternScanResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  // The freshest basis date across the 32 stocks (YYYY-MM-DD).
+  asOf: z.string().nullable(),
+  signals: z.array(patternSignalOut),
+  scopes: z.array(patternScopeOut),
+});
+
+type PatternScanOut = z.infer<typeof patternScanResponse>;
+
+type PatternStockScan = {
+  symbol: string;
+  name: string;
+  stale: boolean;
+  basisDate: string | null;
+  result: PatternScanResult | null;
+};
+
+async function computePatternScan(): Promise<PatternStockScan[]> {
+  return Promise.all(
+    TW_SIGNAL_STOCKS.map(async (s) => {
+      let bars: UsYearBar[] = [];
+      try {
+        bars = await fetchTwYearBars(s.symbol);
+      } catch {
+        bars = [];
+      }
+      const { bars: usable, stale } = completedTwBars(bars);
+      if (stale || usable.length === 0) {
+        return {
+          symbol: s.symbol,
+          name: s.name,
+          stale: true,
+          basisDate: usable[usable.length - 1]?.date ?? null,
+          result: null,
+        };
+      }
+      return {
+        symbol: s.symbol,
+        name: s.name,
+        stale: false,
+        basisDate: usable[usable.length - 1]?.date ?? null,
+        result: scanPatterns(barsFromRows(usable)),
+      };
+    }),
+  );
+}
+
+/** Persist one scan hit when its (basis_date, symbol, kind,
+ *  signal_date) row does not exist yet; returns true when a row
+ *  was inserted. Never overwrites — a stored scan result for a
+ *  basis date stands. */
+async function storePatternSignalIfMissing(
+  ctx: Ctx,
+  basisDate: string,
+  symbol: string,
+  hit: PatternHit,
+): Promise<boolean> {
+  const db = ctx.db<typeof schema>();
+  const inserted = await db
+    .insert(schema.patternSignals)
+    .values({
+      basisDate,
+      symbol,
+      category: hit.category,
+      kind: hit.kind,
+      signalDate: hit.date,
+      note: hit.note,
+      detail: JSON.stringify(hit.detail),
+    })
+    .onConflictDoNothing()
+    .returning({ id: schema.patternSignals.id });
+  return inserted.length > 0;
+}
+
+let patternScanCache: { at: number; value: PatternScanOut } | null = null;
+
+async function buildPatternScan(ctx: Ctx): Promise<PatternScanOut> {
+  if (
+    patternScanCache &&
+    Date.now() - patternScanCache.at < INTL_CACHE_MS
+  ) {
+    return patternScanCache.value;
+  }
+  const computed = await computePatternScan();
+  const signals: PatternScanOut["signals"] = [];
+  const scopes: PatternScanOut["scopes"] = [];
+  let asOf: string | null = null;
+  for (const entry of computed) {
+    scopes.push({
+      symbol: entry.symbol,
+      name: entry.name,
+      basisDate: entry.stale ? null : entry.basisDate,
+      ohlc: entry.result?.hasOhlc ?? false,
+      volume: entry.result?.hasVolume ?? false,
+    });
+    if (entry.stale || !entry.result || !entry.basisDate) continue;
+    if (asOf == null || entry.basisDate > asOf) asOf = entry.basisDate;
+    for (const hit of entry.result.hits) {
+      signals.push({
+        symbol: entry.symbol,
+        name: entry.name,
+        category: hit.category,
+        kind: hit.kind,
+        date: hit.date,
+        note: hit.note,
+      });
+      try {
+        await storePatternSignalIfMissing(
+          ctx,
+          entry.basisDate,
+          entry.symbol,
+          hit,
+        );
+      } catch {
+        // History is best-effort on the read path; the 14:05 cron
+        // action is the durable writer and reports its own failures.
+      }
+    }
+  }
+  signals.sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      a.symbol.localeCompare(b.symbol) ||
+      a.kind.localeCompare(b.kind),
+  );
+  const value: PatternScanOut = {
+    ok: computed.some((e) => !e.stale),
+    message: "型態與背離掃描完成",
+    asOf,
+    signals,
+    scopes,
+  };
+  if (value.ok) patternScanCache = { at: Date.now(), value };
   return value;
 }
 
@@ -19720,6 +19903,87 @@ export const Actions = {
             ? `台股燈號已更新：基準日 ${asOf ?? ""}，${computedCount} 檔有燈號，本次新寫入 ${written} 列，歷史表該日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
             : "台股燈號未寫入：資料不足或來源暫時無回應。",
         asOf,
+        written,
+        storedRows,
+      };
+    },
+  }),
+
+  getPatternScan: defineAction({
+    description:
+      "Returns the 型態與背離掃描 for the 32 Taiwan watchlist stocks: scanPatterns (engine.ts) over Yahoo Finance 1-year daily bars (.TW / .TWO, the same source and completed-session guard as the Taiwan signal lights — today's bar counts only after the 13:30 close; a stale or missing feed yields no signals for that stock, never marks on old data). Three fact families: (1) K線型態 — bullish/bearish engulfing, doji, hammer / hanging man (same shape, named by the prior 10 sessions' drift), double bottom, head & shoulders top/bottom (counted only once price closes through the neckline), and unfilled gaps, occurring in the last 10 sessions (structural completions in the last 20); (2) divergences — price vs RSI(14) and price vs MACD DIF(12,26,9), bottom divergence = lower price swing low with a higher indicator swing low, top mirrored, the two swing points 10–20 sessions apart with the second recent; (3) 量價異常 — volume >= 2x the prior 20-session mean （爆量）, close up on below-mean volume （價漲量縮）, close down on above-mean volume （價跌量增）, in the last 5 sessions. Per kind only the most recent occurrence per stock is returned, each with its occurrence date and a one-line factual note carrying the qualifying numbers — facts only, no buy/sell advice. Stocks whose feed is effectively close-only (no real intraday range — the OTC bond ETFs) are scanned only for what closes can prove (close-pivot double bottom / head & shoulders, divergences, volume) and are flagged in scopes with ohlc=false; nothing is reconstructed for them. Results are cached 10 minutes; hits are also stored in pattern_signals for the basis date when missing.",
+    request: z.object({}),
+    response: patternScanResponse,
+    async handler(ctx): Promise<PatternScanOut> {
+      try {
+        return await buildPatternScan(ctx);
+      } catch {
+        return {
+          ok: false,
+          message: "型態與背離掃描暫時無法取得。",
+          asOf: null,
+          signals: [],
+          scopes: [],
+        };
+      }
+    },
+  }),
+
+  updatePatternScan: defineAction({
+    description:
+      "Daily post-close writer for the 型態與背離掃描 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the Taiwan signal-light update): recomputes scanPatterns for the 32 watchlist stocks from Yahoo Finance 1-year daily bars (completed Taiwan sessions only; stale or missing feeds are skipped, never stored) and inserts one pattern_signals row per detected hit keyed by (basis_date, symbol, kind, signal_date) when that row does not exist yet — a stored scan result for a basis date is never rewritten. Returns the basis date, how many hits the fresh scan found, how many rows were newly written, and how many rows the history table holds for that basis date in total.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      asOf: z.string().nullable(),
+      found: z.number(),
+      written: z.number(),
+      storedRows: z.number(),
+    }),
+    async handler(ctx) {
+      const computed = await computePatternScan();
+      let written = 0;
+      let found = 0;
+      let scanned = 0;
+      let asOf: string | null = null;
+      for (const entry of computed) {
+        if (entry.stale || !entry.result || !entry.basisDate) continue;
+        scanned += 1;
+        if (asOf == null || entry.basisDate > asOf) asOf = entry.basisDate;
+        for (const hit of entry.result.hits) {
+          found += 1;
+          if (
+            await storePatternSignalIfMissing(
+              ctx,
+              entry.basisDate,
+              entry.symbol,
+              hit,
+            )
+          ) {
+            written += 1;
+          }
+        }
+      }
+      let storedRows = 0;
+      if (asOf) {
+        const db = ctx.db<typeof schema>();
+        const rows = await db
+          .select({ id: schema.patternSignals.id })
+          .from(schema.patternSignals)
+          .where(eq(schema.patternSignals.basisDate, asOf));
+        storedRows = rows.length;
+      }
+      patternScanCache = null;
+      if (written > 0) ctx.invalidateQueries();
+      return {
+        ok: scanned > 0,
+        message:
+          scanned > 0
+            ? `型態與背離掃描已更新：基準日 ${asOf ?? ""}，${scanned} 檔完成掃描，共標出 ${found} 項，本次新寫入 ${written} 列，歷史表該基準日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
+            : "型態與背離掃描未寫入：資料不足或來源暫時無回應。",
+        asOf,
+        found,
         written,
         storedRows,
       };

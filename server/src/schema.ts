@@ -1049,3 +1049,42 @@ export const signalLights = sqliteTable("signal_lights", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// pattern_signals: the 型態與背離掃描 history (added 2026-12-11) —
+// one row per detected fact from scanPatterns in engine.ts over
+// the 32 Taiwan watchlist stocks' completed daily bars: K線型態
+// (category "pattern"), price-vs-RSI / price-vs-MACD divergences
+// ("divergence") and volume-price anomalies ("volume"). basis_date
+// is the scan's basis session (the latest completed Taiwan session
+// the stock's bars ended at); signal_date is the session the event
+// itself is dated to (a pattern can complete a few sessions before
+// the basis date — the scan's recency windows bound how far back).
+// note is the one-line factual description shown on the page;
+// detail is the JSON of the numbers behind it. Rows are written by
+// updatePatternScan (the daily 14:05 Asia/Taipei cron) and by
+// getPatternScan when it computes a basis date that has no stored
+// rows yet; the (basis_date, symbol, kind, signal_date) unique
+// index keeps one row per event per scan — a scan result, once
+// stored for a basis date, is never rewritten. Facts only: no
+// direction call or advice is stored here.
+export const patternSignals = sqliteTable("pattern_signals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Scan basis session date, YYYY-MM-DD (Asia/Taipei).
+  basisDate: text("basis_date").notNull(),
+  symbol: text("symbol").notNull(),
+  category: text("category", {
+    enum: ["pattern", "divergence", "volume"],
+  }).notNull(),
+  // PatternKind from engine.ts (e.g. "bullish_engulfing",
+  // "rsi_bullish_divergence", "volume_surge").
+  kind: text("kind").notNull(),
+  // Session the detected event is dated to, YYYY-MM-DD.
+  signalDate: text("signal_date").notNull(),
+  // One-line factual description with the qualifying numbers.
+  note: text("note").notNull().default(""),
+  // JSON: the numbers behind the note.
+  detail: text("detail").notNull().default("{}"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

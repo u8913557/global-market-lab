@@ -20,6 +20,7 @@ import {
 import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
 
+import { PatternScanSection } from "./pattern-scan";
 import { DividendRecordsCard } from "./dividends";
 import {
 REAL_HOLDINGS_1,
@@ -2050,6 +2051,13 @@ export function WatchlistPage({
             </p>
           ) : null}
         </section>
+
+        {/* 型態與背離 (added 2026-12-11): the daily pattern /
+            divergence / volume scan over the same 32 Taiwan
+            stocks (getPatternScan); an item click goes to the
+            focus page like every other row on this page, where
+            the stock's K線圖 is the cross-reference. */}
+        <PatternScanSection onGoFocus={onGoFocus} />
 
         {/* US watchlist (added 2026-12-08): 13 US-listed names,
             quote display only — Yahoo Finance daily bars in USD,

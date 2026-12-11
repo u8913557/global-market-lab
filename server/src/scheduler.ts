@@ -44,4 +44,9 @@ export function startScheduler(invoke: Invoke) {
   // light from completed Taiwan sessions and stores one
   // signal_lights row per stock per day (market TW).
   schedule("5 14 * * *", [["updateTwSignalLights", {}]]);
+  // Daily 型態與背離掃描 history writer: same 14:05 Asia/Taipei
+  // post-close slot as the Taiwan signal lights — recomputes
+  // scanPatterns for the 32 watchlist stocks and stores one
+  // pattern_signals row per detected hit.
+  schedule("5 14 * * *", [["updatePatternScan", {}]]);
 }
