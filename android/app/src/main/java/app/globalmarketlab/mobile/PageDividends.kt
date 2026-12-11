@@ -33,7 +33,7 @@ import org.json.JSONObject
  * 股息頁（Compose 重寫，對照 MainActivity.dividends()／
  * dividendSummaryCard()／addDividend() 與 DividendSummary.kt）。
  *
- * 舊版內容完整重現：股息合計（已入帳／待入帳／各帳戶小計）、年度彙總、
+ * 舊版內容完整重現：股息合計（已入帳實收／已入帳分配金額合計／待入帳）、年度彙總、
  * 依股票彙總、股息紀錄明細、新增股息對話框、刪除股息（二次確認）、
  * 「返回持股」導覽。
  *
@@ -187,18 +187,13 @@ private fun DividendSummaryCard(activity: MainActivity, rows: List<JSONObject>) 
                 MetricCard("待入帳", activity.fmt(totals.pendingNet), "${totals.pendingCount} 筆")
             },
         )
-        if (totals.byAccount.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                totals.byAccount.forEach { subtotal ->
-                    Text(
-                        "${subtotal.account} · 實收 ${activity.fmt(subtotal.paidNet)}（${subtotal.paidCount} 筆）",
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        }
+        Spacer(Modifier.height(8.dp))
+        MetricCard(
+            "已入帳分配金額合計",
+            activity.fmt(totals.paidGross),
+            "全部帳戶合併",
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

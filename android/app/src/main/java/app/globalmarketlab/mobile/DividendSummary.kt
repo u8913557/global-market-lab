@@ -1,10 +1,12 @@
 // 股息合計統計與年度／依股票彙總 — 純計算模組，不含任何 Android View。
 //
 // 對照 Space 版 dividends.tsx（DividendRecordsCard）的合計行為：
-//   - 發放日 payDate <= 今天（台北日期）為「已入帳」，計入已入帳實收合計；
-//     payDate > 今天為「待入帳」，不計入已入帳合計，另列待入帳合計。
-//   - 各帳戶小計只算已入帳紀錄；帳戶欄位空白者歸為「未指定帳戶」（與
-//     MainActivity.dividends() 顯示空白帳戶時用的文字一致）。
+//   - 發放日 payDate <= 今天（台北日期）為「已入帳」，計入已入帳實收合計與
+//     已入帳分配金額合計；payDate > 今天為「待入帳」，不計入已入帳合計，
+//     另列待入帳合計。
+//   - 已入帳分配金額合計是已入帳筆數的 grossAmount（分配金額，毛額）加總，
+//     全部帳戶合併，不再分帳戶小計（Space 2026-12-11 改動：移除
+//     「各帳戶已入帳小計」整行及背後的按帳戶分組計算）。
 //   - 只用 MarketStore.dividends() 讀回的本地股息紀錄表計算，不新增任何
 //     外部資料來源，也不從持股或行事曆預估股息。
 //   - 無法解析的 payDate（空白或格式錯誤）一律視為待入帳：不進已入帳
@@ -21,20 +23,13 @@ import java.text.NumberFormat
 import java.time.LocalDate
 import java.util.Locale
 
-/** 已入帳合計與各帳戶小計（只算已入帳紀錄）。 */
-data class AccountDividendSubtotal(
-    val account: String,
-    val paidNet: Double,
-    val paidCount: Int,
-)
-
-/** 股息合計統計：已入帳實收合計、入帳筆數、待入帳合計、各帳戶小計。 */
+/** 股息合計統計：已入帳實收合計、已入帳分配金額合計（毛額）、入帳筆數、待入帳合計。 */
 data class DividendTotals(
     val paidNet: Double,
+    val paidGross: Double,
     val paidCount: Int,
     val pendingNet: Double,
     val pendingCount: Int,
-    val byAccount: List<AccountDividendSubtotal>,
 ) {
     val totalCount: Int get() = paidCount + pendingCount
 }
@@ -58,8 +53,6 @@ data class SymbolDividendSummary(
 
 object DividendSummary {
 
-    private const val UNSPECIFIED_ACCOUNT = "未指定帳戶"
-
     /** 與 MainActivity 的 fmt 相同格式：台灣千分位，最多兩位小數。 */
     fun formatMoney(value: Double): String =
         NumberFormat.getNumberInstance(Locale.TAIWAN).apply {
@@ -76,41 +69,33 @@ object DividendSummary {
 
     private fun netOf(row: JSONObject): Double = row.optDouble("netAmount", 0.0)
 
+    private fun grossOf(row: JSONObject): Double = row.optDouble("grossAmount", 0.0)
+
     /**
      * 股息合計統計。rows 為 MarketStore.dividends() 的回傳值。
-     * 各帳戶小計依帳戶名稱排序，「未指定帳戶」排在最後。
+     * 已入帳分配金額合計是已入帳筆數的 grossAmount 加總（全部帳戶合併）。
      */
     fun summarize(
         rows: List<JSONObject>,
         today: LocalDate = taipeiToday(),
     ): DividendTotals {
         var paidNet = 0.0
+        var paidGross = 0.0
         var paidCount = 0
         var pendingNet = 0.0
         var pendingCount = 0
-        val byAccount = linkedMapOf<String, AccountDividendSubtotal>()
         for (row in rows) {
             val net = netOf(row)
             if (isPaid(row, today)) {
                 paidNet += net
+                paidGross += grossOf(row)
                 paidCount += 1
-                val account = row.optString("account").ifBlank { UNSPECIFIED_ACCOUNT }
-                val prev = byAccount[account]
-                byAccount[account] = if (prev == null) {
-                    AccountDividendSubtotal(account, net, 1)
-                } else {
-                    prev.copy(paidNet = prev.paidNet + net, paidCount = prev.paidCount + 1)
-                }
             } else {
                 pendingNet += net
                 pendingCount += 1
             }
         }
-        val ordered = byAccount.values.sortedWith(
-            compareBy<AccountDividendSubtotal> { it.account == UNSPECIFIED_ACCOUNT }
-                .thenBy { it.account },
-        )
-        return DividendTotals(paidNet, paidCount, pendingNet, pendingCount, ordered)
+        return DividendTotals(paidNet, paidGross, paidCount, pendingNet, pendingCount)
     }
 
     /**

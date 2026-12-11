@@ -150,12 +150,13 @@ fun HoldingsPage(activity: MainActivity) {
                     MetricCard("待入帳", activity.fmt(dividendTotals.pendingNet), "${dividendTotals.pendingCount} 筆")
                 },
             )
-            dividendTotals.byAccount.forEach { subtotal ->
-                Text(
-                    "${subtotal.account} · 實收 ${activity.fmt(subtotal.paidNet)}（${subtotal.paidCount} 筆）",
-                    fontSize = 14.sp,
-                )
-            }
+            Spacer(Modifier.height(8.dp))
+            MetricCard(
+                "已入帳分配金額合計",
+                activity.fmt(dividendTotals.paidGross),
+                "全部帳戶合併",
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         Spacer(Modifier.height(10.dp))
 
