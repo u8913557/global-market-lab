@@ -127,15 +127,18 @@ function adjustPosition(
 // come from the server-side synced snapshot (current shares per
 // account); shares on a past date are reconstructed by unwinding
 // the manual trades recorded after that date (a later buy means
-// fewer shares held then, a later sell means more). The
-// broker-screenshot base counts only from the date that position
-// record starts （帳號一 from 2026-11-18, 帳號二 from 2026-12-01,
-// the same dates Space uses). A date enters a series only when
-// EVERY symbol held that day has a recorded quote: missing days
-// are omitted, never interpolated or carried forward. The combined
-// series needs both accounts present on the same date. Today's
-// point is the day's latest snapshot so far and moves with the
-// live quotes.
+// fewer shares held then, a later sell means more). Dates before a
+// symbol's snapshot window are filled server-side with Yahoo
+// historical daily closes, and the recorded positions are priced
+// over that whole span, so the curve reaches back to the earliest
+// date the historical closes cover (about a year); the pre-snapshot
+// segment is a backcast of the recorded positions at historical
+// closes, not a recorded daily value. A date enters a series only
+// when EVERY symbol held that day has a recorded price: missing
+// days are omitted, never interpolated or carried forward. The
+// combined series needs both accounts present on the same date.
+// Today's point is the day's latest snapshot so far and moves with
+// the live quotes.
 // ---------------------------------------------------------------------------
 
 type ValuePoint = { date: string; total: number };
@@ -172,16 +175,20 @@ function HoldingsValueChart({
   const series = useMemo(() => {
     // Shares held in one account on one date: the current synced
     // position unwound by the account's manual trades after that
-    // date. A symbol with no current shares still counts when a
-    // later sell proves shares were held then, so the symbol set
-    // covers current positions plus every traded symbol.
+    // date. The position is priced over the whole price span —
+    // including the Yahoo historical-close backfill before the
+    // position record's own start date （帳號一 from 2026-11-18,
+    // 帳號二 from 2026-12-01, the same dates Space uses) — so the
+    // pre-record segment is a backcast of the recorded positions
+    // at historical closes, not a recorded daily value. A symbol
+    // with no current shares still counts when a later sell proves
+    // shares were held then, so the symbol set covers current
+    // positions plus every traded symbol.
     const sharesOn = (
       account: string,
-      baseFrom: string,
       date: string,
     ): Map<string, number> => {
       const map = new Map<string, number>();
-      if (date < baseFrom) return map;
       const syms = new Set<string>([
         ...positions
           .filter((p) => p.account === account)
@@ -222,15 +229,9 @@ function HoldingsValueChart({
     const a2: ValuePoint[] = [];
     const combined: ValuePoint[] = [];
     for (const d of histQ.data?.days ?? []) {
-      const a1Total = totalOn(
-        sharesOn("帳號一", "2026-11-18", d.date),
-        d.closes,
-      );
+      const a1Total = totalOn(sharesOn("帳號一", d.date), d.closes);
       if (a1Total != null) a1.push({ date: d.date, total: a1Total });
-      const a2Total = totalOn(
-        sharesOn("帳號二", "2026-12-01", d.date),
-        d.closes,
-      );
+      const a2Total = totalOn(sharesOn("帳號二", d.date), d.closes);
       if (a2Total != null) a2.push({ date: d.date, total: a2Total });
       if (a1Total != null && a2Total != null)
         combined.push({ date: d.date, total: a1Total + a2Total });
@@ -450,7 +451,7 @@ function HoldingsValueChart({
       <h2>
         總市值走勢{" "}
         <span className="mode-badge real">持有・券商部位</span>
-        <InfoTip text="以系統保存的每日報價快照計算：每個交易日取當日最後一筆快照價格，乘上當日股數——券商截圖部位（帳號一自 2026-11-18、帳號二自 2026-12-01 的部位紀錄起算）以該日以前的手動買賣紀錄還原。某日只要有一檔持股缺當日報價，該日就不列入，不補值、不推估；今日的點是當日最新一筆快照，盤中會隨行情變動。合併合計只計兩帳戶同日都有紀錄的日子，所以起點會比帳號一單獨看晚幾天。" />
+        <InfoTip text="以系統保存的每日報價快照計算：每個交易日取當日最後一筆快照價格，乘上當日股數——券商截圖部位（帳號一自 2026-11-18、帳號二自 2026-12-01 的部位紀錄起算）以該日以前的手動買賣紀錄還原。快照開始之前的日期改用 Yahoo 歷史收盤價，股數以同一份部位紀錄回推計算，所以曲線能往前延伸到歷史收盤價涵蓋的最早日期（約一年）；那段是回推值，不是當日實際紀錄的市值。某日只要有一檔持股缺當日價格，該日就不列入，不補值、不推估；今日的點是當日最新一筆快照，盤中會隨行情變動。合併合計只計兩帳戶同日都有價格的日子。" />
       </h2>
       <div
         className="seg segwrap compact"

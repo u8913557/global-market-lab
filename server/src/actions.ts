@@ -25564,7 +25564,7 @@ export const Actions = {
 
   getHoldingsValueHistory: defineAction({
     description:
-      "Returns the daily closing-price history behind the 持股 page's 總市值走勢 chart: for each trade date present in the stored TWSE MIS quote snapshots, the LAST snapshot price of that date for every requested symbol (the day's final recorded quote — the closest stored record to that day's close; for the current date it is the latest quote so far). Read-only over quote_snapshots: a symbol with no snapshot on a date is simply absent from that date's closes, and nothing is interpolated, carried forward or backfilled, so the client totals a day's market value only when every held symbol has a real recorded price that day.",
+      "Returns the daily closing-price history behind the 持股 page's 總市值走勢 chart: for each trade date present in the stored TWSE MIS quote snapshots, the LAST snapshot price of that date for every requested symbol (the day's final recorded quote — the closest stored record to that day's close; for the current date it is the latest quote so far). Dates BEFORE a symbol's first snapshot date are filled with that symbol's Yahoo Finance historical daily closes (the shared 1-year bar-store), so the series reaches back as far as the historical closes go; snapshot-window dates are never filled — a symbol with no snapshot on an in-window date stays absent from that date's closes, and nothing is interpolated or carried forward, so the client totals a day's market value only when every held symbol has a real recorded price that day.",
     request: z.object({
       symbols: z.array(z.string().regex(/^[0-9A-Z]{4,6}$/)).min(1).max(40),
     }),
@@ -25602,6 +25602,7 @@ export const Actions = {
       // Rows arrive in insertion order, so the last write per
       // (date, symbol) is that date's final recorded quote.
       const byDate = new Map<string, Map<string, number>>();
+      const firstSnapshotDate = new Map<string, string>();
       for (const r of rows) {
         if (r.latest == null) continue;
         let day = byDate.get(r.tradeDate);
@@ -25610,7 +25611,86 @@ export const Actions = {
           byDate.set(r.tradeDate, day);
         }
         day.set(r.symbol, r.latest);
+        const first = firstSnapshotDate.get(r.symbol);
+        if (first == null || r.tradeDate < first)
+          firstSnapshotDate.set(r.symbol, r.tradeDate);
       }
+      // Backfill BEFORE each symbol's snapshot window with its
+      // Yahoo historical daily closes (shared 1-year bar-store),
+      // so the chart can start at the earliest date the historical
+      // closes reach. Only dates strictly before that symbol's
+      // first snapshot date are filled: gaps INSIDE the snapshot
+      // window stay missing (no interpolation, no carry-forward),
+      // and a symbol whose fetch fails simply keeps its snapshot
+      // window only.
+      await ensureCorporateActions(ctx);
+      await Promise.all(
+        args.symbols.map(async (symbol) => {
+          let bars: UsYearBar[] = [];
+          try {
+            bars = await fetchTwYearBars(symbol);
+          } catch {
+            bars = [];
+          }
+          if (bars.length === 0) return;
+          // Yahoo's raw closes are NOT split-adjusted (00662 still
+          // trades on its pre-split scale before the 2026-11 split)
+          // while the recorded positions are post-split share
+          // counts, so pre-split closes are restated by the split
+          // ratio from corporate_actions — split-only, because the
+          // snapshot segment likewise uses raw traded prices (no
+          // cash-dividend subtraction). Yahoo's series switches
+          // scale a few sessions BEFORE the recorded effective
+          // date, so the restatement boundary is the seam in the
+          // fetched series itself: the last session before the
+          // effective date whose close sits ~ratio× the next
+          // session's (a real Taiwan session can never move 3×, so
+          // the seam test cannot misfire). No seam found → fall
+          // back to the recorded effective date.
+          const splits = (await getCorporateActions(ctx, symbol))
+            .filter(
+              (a) =>
+                a.kind === "split" &&
+                a.ratio != null &&
+                a.ratio > 0 &&
+                a.actionDate <= (bars[bars.length - 1]?.date ?? ""),
+            )
+            .sort((a, b) => b.actionDate.localeCompare(a.actionDate));
+          const closes = bars.map((b) => b.close);
+          for (const s of splits) {
+            const ratio = s.ratio ?? 1;
+            let seam = -1;
+            for (let i = 0; i + 1 < bars.length; i++) {
+              const cur = bars[i];
+              const nxt = bars[i + 1];
+              if (!cur || !nxt || cur.date >= s.actionDate) continue;
+              const jump = (closes[i] ?? 0) / (closes[i + 1] ?? 1);
+              if (jump > ratio * 0.6 && jump < ratio * 1.5) seam = i;
+            }
+            for (let i = 0; i < bars.length; i++) {
+              const bar = bars[i];
+              if (!bar) continue;
+              const beforeBoundary =
+                seam >= 0 ? i <= seam : bar.date < s.actionDate;
+              if (beforeBoundary) closes[i] = (closes[i] ?? 0) / ratio;
+            }
+          }
+          const cutoff = firstSnapshotDate.get(symbol);
+          for (let i = 0; i < bars.length; i++) {
+            const bar = bars[i];
+            const close = closes[i];
+            if (!bar || close == null) continue;
+            if (cutoff != null && bar.date >= cutoff) continue;
+            if (!(close > 0)) continue;
+            let day = byDate.get(bar.date);
+            if (!day) {
+              day = new Map<string, number>();
+              byDate.set(bar.date, day);
+            }
+            if (!day.has(symbol)) day.set(symbol, close);
+          }
+        }),
+      );
       const days = [...byDate.entries()]
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([date, closes]) => ({
