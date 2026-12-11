@@ -15,173 +15,10 @@ fmtSigned,
 useStockQuotes,
 } from "./shared";
 import { FIELDS } from "./fields.generated";
+import { TechChart, type TechBar } from "./tech-chart";
 
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
-type FocusDetail = ApiResponse<typeof api, "getFocusDetail">;
-type Bar = FocusDetail["bars"][number];
-
-const UP = "#c62828";
-const DOWN = "#1e7d32";
-const GRID = "var(--line-soft)";
-const DIM = "var(--dim)";
-
-/** Candlestick (or close-line for OTC) chart drawn from the real bars. */
-function KlineChart({ bars, ohlc }: { bars: Bar[]; ohlc: boolean }) {
-  const W = 720;
-  const PRICE_H = 218;
-  const VOL_H = 46;
-  const H = PRICE_H + VOL_H + 22;
-  const PAD = 6;
-  const n = bars.length;
-  const { min, max, maxVol } = useMemo(() => {
-    let lo = Infinity;
-    let hi = -Infinity;
-    let mv = 0;
-    for (const b of bars) {
-      const l = ohlc && b.low != null ? b.low : b.close;
-      const h = ohlc && b.high != null ? b.high : b.close;
-      if (l < lo) lo = l;
-      if (h > hi) hi = h;
-      if (b.ma20 != null) {
-        if (b.ma20 < lo) lo = b.ma20;
-        if (b.ma20 > hi) hi = b.ma20;
-      }
-      if (b.volumeLots != null && b.volumeLots > mv) mv = b.volumeLots;
-    }
-    if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-      lo = 0;
-      hi = 1;
-    }
-    if (hi <= lo) hi = lo + 1;
-    const pad = (hi - lo) * 0.06;
-    return { min: lo - pad, max: hi + pad, maxVol: mv };
-  }, [bars, ohlc]);
-
-  if (n === 0) return null;
-  const step = (W - PAD * 2) / n;
-  const x = (i: number) => PAD + step * (i + 0.5);
-  const y = (v: number) =>
-    8 + (1 - (v - min) / (max - min)) * (PRICE_H - 16);
-  const bodyW = Math.max(1, Math.min(9, step * 0.62));
-  const line = (pick: (b: Bar) => number | null) => {
-    let d = "";
-    let started = false;
-    bars.forEach((b, i) => {
-      const v = pick(b);
-      if (v == null) {
-        started = false;
-        return;
-      }
-      d += `${started ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)} `;
-      started = true;
-    });
-    return d.trim();
-  };
-  const first = bars[0];
-  const last = bars[n - 1];
-  const gridVals = [max - (max - min) * 0.04, (min + max) / 2, min + (max - min) * 0.04];
-
-  return (
-    <div className="kline-wrap">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        role="img"
-        aria-label={`股價走勢圖：${first?.date ?? ""} 至 ${last?.date ?? ""}，最新收盤 ${last ? fmtPrice(last.close) : "—"}`}
-      >
-        {gridVals.map((v, i) => (
-          <g key={i}>
-            <line
-              x1={PAD}
-              x2={W - PAD}
-              y1={y(v)}
-              y2={y(v)}
-              stroke={GRID}
-              strokeWidth="1"
-              strokeDasharray="3 4"
-            />
-            <text x={W - PAD} y={y(v) - 3} fontSize="10" fill={DIM} textAnchor="end">
-              {fmtPrice(v)}
-            </text>
-          </g>
-        ))}
-        {ohlc
-          ? bars.map((b, i) => {
-              const upDay =
-                b.changePct != null
-                  ? b.changePct >= 0
-                  : b.close >= (b.open ?? b.close);
-              const color = upDay ? UP : DOWN;
-              const o = b.open ?? b.close;
-              const h = b.high ?? b.close;
-              const l = b.low ?? b.close;
-              const top = y(Math.max(o, b.close));
-              const bottom = y(Math.min(o, b.close));
-              return (
-                <g key={b.date}>
-                  <line
-                    x1={x(i)}
-                    x2={x(i)}
-                    y1={y(h)}
-                    y2={y(l)}
-                    stroke={color}
-                    strokeWidth="1"
-                  />
-                  <rect
-                    x={x(i) - bodyW / 2}
-                    y={top}
-                    width={bodyW}
-                    height={Math.max(1, bottom - top)}
-                    fill={color}
-                  />
-                </g>
-              );
-            })
-          : null}
-        {!ohlc && (
-          <path d={line((b) => b.close)} fill="none" stroke="var(--accent)" strokeWidth="1.6" />
-        )}
-        <path d={line((b) => b.ma5)} fill="none" stroke="#e8b13c" strokeWidth="1.1" />
-        <path d={line((b) => b.ma20)} fill="none" stroke="#1565c0" strokeWidth="1.1" />
-        {maxVol > 0 &&
-          bars.map((b, i) =>
-            b.volumeLots != null ? (
-              <rect
-                key={`v-${b.date}`}
-                x={x(i) - bodyW / 2}
-                y={PRICE_H + 6 + (1 - b.volumeLots / maxVol) * (VOL_H - 8)}
-                width={bodyW}
-                height={Math.max(1, (b.volumeLots / maxVol) * (VOL_H - 8))}
-                fill={
-                  (b.changePct ?? 0) >= 0 ? "rgba(198,40,40,0.55)" : "rgba(30,125,50,0.55)"
-                }
-              />
-            ) : null,
-          )}
-        <text x={PAD} y={H - 6} fontSize="10" fill={DIM}>
-          {first?.date ?? ""}
-        </text>
-        <text x={W - PAD} y={H - 6} fontSize="10" fill={DIM} textAnchor="end">
-          {last?.date ?? ""}
-        </text>
-      </svg>
-      <div className="legend" style={{ marginTop: 2 }}>
-        <span>
-          <span style={{ color: "#e8b13c" }}>——</span> MA5
-        </span>
-        <span>
-          <span style={{ color: "#1565c0" }}>——</span> MA20
-        </span>
-        {maxVol > 0 && <span>下方為成交量（張）</span>}
-        <span>
-          區間高 {fmtPrice(Math.max(...bars.map((b) => (ohlc && b.high != null ? b.high : b.close))))}／低{" "}
-          {fmtPrice(Math.min(...bars.map((b) => (ohlc && b.low != null ? b.low : b.close))))}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 export function FocusPage({
   ledger,
   onGoGuide,
@@ -252,13 +89,29 @@ export function FocusPage({
     },
   });
 
-  const [range, setRange] = useState<"1M" | "3M" | "6M" | "ALL">("3M");
-  const rangeCount =
-    range === "1M" ? 22 : range === "3M" ? 66 : range === "6M" ? 132 : Infinity;
-  const shownBars = useMemo(() => {
-    const bars = d?.bars ?? [];
-    return rangeCount === Infinity ? bars : bars.slice(-rangeCount);
-  }, [d, rangeCount]);
+  const techBars = useMemo<TechBar[]>(
+    () =>
+      (d?.bars ?? []).map((b) => ({
+        date: b.date,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        changePct: b.changePct,
+        volume: b.volumeLots,
+        ma5: b.ma5,
+        ma10: b.ma10,
+        ma20: b.ma20,
+        ma60: b.ma60,
+        k: b.k,
+        d: b.d,
+        rsi: b.rsi,
+        dif: b.dif,
+        dea: b.dea,
+        hist: b.hist,
+      })),
+    [d],
+  );
 
   const q = quotesBySymbol.get(symbol) ?? d?.quote ?? null;
   const price = q?.latest ?? null;
@@ -578,28 +431,17 @@ export function FocusPage({
           {/* ======= Chart ======= */}
           <section className="card" aria-label="股價走勢">
             <h3>{d.ohlc ? "K 線圖" : "收盤走勢"}</h3>
-            <p className="sub">{d.historyNote}・今日盤中以即時行情接續</p>
-            <div className="seg" role="group" aria-label="走勢區間">
-              {(
-                [
-                  ["1M", "近 1 月"],
-                  ["3M", "近 3 月"],
-                  ["6M", "近 6 月"],
-                  ["ALL", "全部"],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={range === k ? "on" : ""}
-                  onClick={() => setRange(k)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {shownBars.length > 0 ? (
-              <KlineChart bars={shownBars} ohlc={d.ohlc} />
+            <p className="sub">
+              {d.historyNote}・今日盤中以即時行情接續・均線 MA5／10／20／60、成交量與
+              KD／MACD／RSI 副圖可切換（KD 以收盤區間近似，與下方技術指標同一套計算）
+            </p>
+            {techBars.length > 0 ? (
+              <TechChart
+                bars={techBars}
+                ohlc={d.ohlc}
+                volumeLabel="成交量（張）"
+                defaultRange="3M"
+              />
             ) : (
               <p style={{ fontSize: 14 }}>走勢資料尚未取得。</p>
             )}

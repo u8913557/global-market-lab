@@ -11050,7 +11050,18 @@ const focusBarOut = z.object({
   changePct: z.number().nullable(),
   volumeLots: z.number().nullable(),
   ma5: z.number().nullable(),
+  ma10: z.number().nullable(),
   ma20: z.number().nullable(),
+  ma60: z.number().nullable(),
+  // Per-bar technical-indicator series for the chart's KD / MACD /
+  // RSI sub-panels (same computeIndicatorSeries factory as the
+  // method-3 votes; null until the series has enough warmup bars).
+  k: z.number().nullable(),
+  d: z.number().nullable(),
+  rsi: z.number().nullable(),
+  dif: z.number().nullable(),
+  dea: z.number().nullable(),
+  hist: z.number().nullable(),
 });
 
 const focusDetailResponse = z.object({
@@ -11268,7 +11279,7 @@ type FocusBar = {
 };
 
 // Listed per-stock daily bars from TWSE STOCK_DAY monthly reports
-// (~7 months back). Cached per (symbol, latest month) for 30 min.
+// (~14 months back). Cached per (symbol, latest month) for 30 min.
 const focusBarsCache = new Map<
   string,
   { at: number; bars: FocusBar[] }
@@ -11285,7 +11296,7 @@ async function fetchListedFocusBars(
   const months: string[] = [];
   {
     const d = new Date(`${latestIso}T00:00:00`);
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 14; i++) {
       months.push(
         `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}`,
       );
@@ -11422,7 +11433,7 @@ async function loadFocusDetail(
       bars = [];
     }
     base.historyNote =
-      "上市個股逐日 OHLC 與成交量：證交所 STOCK_DAY 月報（近 7 個月）";
+      "上市個股逐日 OHLC 與成交量：證交所 STOCK_DAY 月報（近 14 個月）";
   }
   if (bars.length === 0 && sessions.length > 0) {
     // OTC (or listed fallback): closes from the full-market daily
@@ -11482,13 +11493,31 @@ async function loadFocusDetail(
   // MA overlays + indicators from the bar closes.
   const closes = bars.map((b) => b.close);
   const ma5Arr = smaArray(closes, 5);
+  const ma10Arr = smaArray(closes, 10);
   const ma20Arr = smaArray(closes, 20);
   const ma60Arr = smaArray(closes, 60);
-  base.bars = bars.map((b, i) => ({
-    ...b,
-    ma5: ma5Arr[i] != null ? round2(ma5Arr[i] as number) : null,
-    ma20: ma20Arr[i] != null ? round2(ma20Arr[i] as number) : null,
-  }));
+  const { sets: barSets } =
+    bars.length > 0
+      ? computeIndicatorSeries(closes)
+      : { sets: [] as Array<IndicatorSet | null> };
+  const r3n = (v: number | null | undefined) =>
+    v != null && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : null;
+  base.bars = bars.map((b, i) => {
+    const s = barSets[i] ?? null;
+    return {
+      ...b,
+      ma5: ma5Arr[i] != null ? round2(ma5Arr[i] as number) : null,
+      ma10: ma10Arr[i] != null ? round2(ma10Arr[i] as number) : null,
+      ma20: ma20Arr[i] != null ? round2(ma20Arr[i] as number) : null,
+      ma60: ma60Arr[i] != null ? round2(ma60Arr[i] as number) : null,
+      k: s ? round2(s.k) : null,
+      d: s ? round2(s.d) : null,
+      rsi: s ? round2(s.rsi) : null,
+      dif: s ? r3n(s.dif) : null,
+      dea: s ? r3n(s.dea) : null,
+      hist: s ? r3n(s.hist) : null,
+    };
+  });
 
   if (bars.length > 0) {
     const { sets } = computeIndicatorSeries(closes);
@@ -11627,6 +11656,156 @@ async function loadFocusDetail(
     ? "專注資料已更新"
     : "專注資料暫時無法取得，請稍後重新整理。";
   return base;
+}
+
+// ---------------------------------------------------------------------------
+// Index chart （大盤走勢） — TAIEX daily bars for the Today page's
+// broker-style chart: ~16 months of sessions with OHLC (TWSE
+// MI_5MINS_HIST via the durable index_history cache), closes and
+// listed-market trade value in NT$ 億 (TWSE FMTQIK — the volume
+// panel plots 成交金額）, MA5/10/20/60 overlays and per-bar KD /
+// RSI / MACD series from the same computeIndicatorSeries factory
+// as method 3 and the focus page (KD's RSV is the close-range
+// approximation — FMTQIK carries closes only — disclosed on the
+// page). Today's in-progress session is appended from the live MIS
+// t00 quote, like the focus page. Read-only; nothing is stored
+// beyond the index_history cache fill fetchIndexOhlcWindow already
+// performs.
+// ---------------------------------------------------------------------------
+
+const indexChartBarOut = z.object({
+  date: z.string(),
+  open: z.number(),
+  high: z.number(),
+  low: z.number(),
+  close: z.number(),
+  changePct: z.number().nullable(),
+  // Listed-market total trade value that day, NT$ 億 (FMTQIK 成交金額）.
+  volumeYi: z.number().nullable(),
+  ma5: z.number().nullable(),
+  ma10: z.number().nullable(),
+  ma20: z.number().nullable(),
+  ma60: z.number().nullable(),
+  k: z.number().nullable(),
+  d: z.number().nullable(),
+  rsi: z.number().nullable(),
+  dif: z.number().nullable(),
+  dea: z.number().nullable(),
+  hist: z.number().nullable(),
+});
+
+const indexChartResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  asOf: z.string().nullable(),
+  bars: z.array(indexChartBarOut),
+});
+
+type IndexChartOut = z.infer<typeof indexChartResponse>;
+
+async function loadIndexChart(ctx: Ctx): Promise<IndexChartOut> {
+  const history = await fetchIndexHistory(16).catch(
+    () => [] as IndexDay[],
+  );
+  if (history.length === 0) {
+    return {
+      ok: false,
+      message: "大盤走勢資料暫時無法取得（證交所 FMTQIK 無回應）。",
+      asOf: null,
+      bars: [],
+    };
+  }
+  const firstDay = history[0];
+  const lastDay = history[history.length - 1];
+  if (!firstDay || !lastDay) {
+    return { ok: false, message: "大盤走勢資料不足。", asOf: null, bars: [] };
+  }
+  const ohlcDays = await fetchIndexOhlcWindow(
+    ctx,
+    firstDay.date,
+    lastDay.date,
+  ).catch(() => [] as IndexOhlcDay[]);
+  const ohlcByDate = new Map(ohlcDays.map((d) => [d.date, d]));
+
+  type RawBar = {
+    date: string;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    changePct: number | null;
+    volumeYi: number | null;
+  };
+  const raw: RawBar[] = history.map((d) => {
+    const o = ohlcByDate.get(d.date);
+    return {
+      date: d.date,
+      open: o?.open ?? d.close,
+      high: o?.high ?? d.close,
+      low: o?.low ?? d.close,
+      close: d.close,
+      changePct: d.changePct,
+      volumeYi: d.valueYi,
+    };
+  });
+
+  // Append today's live bar from the MIS t00 quote when it is newer
+  // than the last completed FMTQIK session (same rule as focus).
+  try {
+    const quotes = await latestQuoteBySymbol(ctx);
+    const q = quotes.get("t00");
+    const lastRaw = raw[raw.length - 1];
+    if (
+      q &&
+      q.latest != null &&
+      q.tradeDate &&
+      lastRaw &&
+      lastRaw.date < q.tradeDate
+    ) {
+      raw.push({
+        date: q.tradeDate,
+        open: q.open ?? q.latest,
+        high: q.high ?? q.latest,
+        low: q.low ?? q.latest,
+        close: q.latest,
+        changePct: q.changePct,
+        volumeYi: null,
+      });
+    }
+  } catch {
+    // The completed-session series stands on its own.
+  }
+
+  const closes = raw.map((b) => b.close);
+  const ma5Arr = smaArray(closes, 5);
+  const ma10Arr = smaArray(closes, 10);
+  const ma20Arr = smaArray(closes, 20);
+  const ma60Arr = smaArray(closes, 60);
+  const { sets } = computeIndicatorSeries(closes);
+  const r2n = (v: number | null | undefined) =>
+    v != null && Number.isFinite(v) ? round2(v) : null;
+  const bars = raw.map((b, i) => {
+    const s = sets[i] ?? null;
+    return {
+      ...b,
+      ma5: r2n(ma5Arr[i]),
+      ma10: r2n(ma10Arr[i]),
+      ma20: r2n(ma20Arr[i]),
+      ma60: r2n(ma60Arr[i]),
+      k: s ? round2(s.k) : null,
+      d: s ? round2(s.d) : null,
+      rsi: s ? round2(s.rsi) : null,
+      dif: s ? round2(s.dif) : null,
+      dea: s ? round2(s.dea) : null,
+      hist: s ? round2(s.hist) : null,
+    };
+  });
+  return {
+    ok: bars.length > 0,
+    message: bars.length > 0 ? "大盤走勢已更新" : "大盤走勢資料不足。",
+    asOf: bars[bars.length - 1]?.date ?? null,
+    bars,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -21971,7 +22150,7 @@ export const Actions = {
 
   getFocusDetail: defineAction({
     description:
-      "Returns the 專注 (focus mode) deep view for one of the 32 watchlist stocks, all live: the latest MIS quote; daily bars (listed: TWSE STOCK_DAY OHLC + volume for ~7 months; the three OTC bond ETFs: closes from TPEx daily quotes, since TPEx has no working per-stock OHLC endpoint — flagged via ohlc=false); the latest KD / RSI / MACD / MA5 / MA20 / MA60 / Bollinger values with the same five indicator votes the method-3 model uses; institutional (foreign + trust) net buy/sell in lots for the last 8 sessions with buy/sell streaks (TWSE T86 / TPEx 3insti); the latest margin balance and its day change; the per-stock model's next-day up-probability (same disclosed model as the 排行 boards); the stock's recent MOPS major announcements; its calendar events (e.g. ex-dividend dates); and the user's saved target price for it. Read-only with respect to the simulation ledger, prediction locks, daily records and mantra stats.",
+      "Returns the 專注 (focus mode) deep view for one of the 32 watchlist stocks, all live: the latest MIS quote; daily bars (listed: TWSE STOCK_DAY OHLC + volume for ~14 months; the three OTC bond ETFs: closes from TPEx daily quotes, since TPEx has no working per-stock OHLC endpoint — flagged via ohlc=false), each bar carrying MA5/10/20/60 and the per-bar KD / RSI / MACD series for the chart's sub-panels; the latest KD / RSI / MACD / MA5 / MA20 / MA60 / Bollinger values with the same five indicator votes the method-3 model uses; institutional (foreign + trust) net buy/sell in lots for the last 8 sessions with buy/sell streaks (TWSE T86 / TPEx 3insti); the latest margin balance and its day change; the per-stock model's next-day up-probability (same disclosed model as the 排行 boards); the stock's recent MOPS major announcements; its calendar events (e.g. ex-dividend dates); and the user's saved target price for it. Read-only with respect to the simulation ledger, prediction locks, daily records and mantra stats.",
     request: z.object({ symbol: z.string().min(1).max(10) }),
     response: focusDetailResponse,
     async handler(ctx, args): Promise<FocusDetail> {
@@ -21997,6 +22176,16 @@ export const Actions = {
         };
       }
       return loadFocusDetail(ctx, args.symbol);
+    },
+  }),
+
+  getIndexChart: defineAction({
+    description:
+      "Returns the TAIEX daily bars for the Today page's broker-style 大盤走勢 chart: ~16 months of sessions with OHLC (TWSE MI_5MINS_HIST via the durable index_history cache), closes and listed-market trade value in NT$ 億 (TWSE FMTQIK — the volume panel plots 成交金額）, MA5/10/20/60 overlays and per-bar KD / RSI / MACD series from the same computeIndicatorSeries factory as method 3 and the focus page (KD's RSV uses the close-range approximation, disclosed on the page), plus today's in-progress session appended from the live MIS t00 quote when newer than the last completed session. The client slices 1M / 3M / 6M / 1Y ranges from the full series so the moving averages and indicators keep their warmup. Read-only apart from the index_history cache fill; unavailable sources return ok=false with no bars, never invented numbers.",
+    request: z.object({}),
+    response: indexChartResponse,
+    async handler(ctx): Promise<IndexChartOut> {
+      return loadIndexChart(ctx);
     },
   }),
 

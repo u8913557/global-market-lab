@@ -34,6 +34,7 @@ ScoresPage,
 type BoardTabKey,
 } from "./pages";
 import { LatestReportLink, ReportPage } from "./report";
+import { TechChart, type TechBar } from "./tech-chart";
 // Heavy pages are lazy-loaded so the first paint only pays for the
 // Today page; each chunk loads on first navigation to that page.
 const FocusPage = lazy(() =>
@@ -244,6 +245,38 @@ function TodayPage({
     enabled: predMethod !== "gp",
     placeholderData: keepPreviousData,
   });
+
+  // 大盤走勢 (broker-style TAIEX chart): full ~16-month bar series
+  // from getIndexChart; the chart slices 1M/3M/6M/1Y client-side.
+  const indexChart = useQuery({
+    queryKey: ["index-chart"],
+    queryFn: () => api.getIndexChart({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+  });
+  const indexTechBars = useMemo<TechBar[]>(
+    () =>
+      (indexChart.data?.bars ?? []).map((b) => ({
+        date: b.date,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        changePct: b.changePct,
+        volume: b.volumeYi,
+        ma5: b.ma5,
+        ma10: b.ma10,
+        ma20: b.ma20,
+        ma60: b.ma60,
+        k: b.k,
+        d: b.d,
+        rsi: b.rsi,
+        dif: b.dif,
+        dea: b.dea,
+        hist: b.hist,
+      })),
+    [indexChart.data],
+  );
 
   const sectorsSorted = (market?.sectors ?? [])
     .filter((s) => s.changePct != null)
@@ -648,6 +681,30 @@ function TodayPage({
           </>}
         </div>
       </section>
+
+      {/* ======= 大盤走勢： broker-style TAIEX chart ======= */}
+      {!publicDemo && (
+        <section className="card" aria-label="大盤走勢">
+          <h2>
+            大盤走勢
+            <InfoTip text="加權指數日 K 線：開高低收取自證交所 MI_5MINS_HIST（index_history 快取），收盤與成交金額取自 FMTQIK；今日盤中以即時行情接續一根。均線 MA5／10／20／60 與 KD／RSI／MACD 由完整序列計算（與成績頁方法3、專注頁同一套指標工廠），切換 1M／3M／6M／1Y 只切顯示區間、不重算。KD 的 RSV 以近 9 日收盤區間近似（FMTQIK 只有收盤價），如實標示。量能柱為上市成交金額（億元），不是成交股數。" />
+          </h2>
+          {indexChart.data?.ok && indexTechBars.length > 0 ? (
+            <TechChart
+              bars={indexTechBars}
+              ohlc
+              volumeLabel="成交金額（億元）"
+              defaultRange="6M"
+            />
+          ) : indexChart.isPending ? (
+            <p style={{ fontSize: 14 }}>大盤走勢載入中…（彙整加權指數逐日 OHLC 與成交金額）</p>
+          ) : (
+            <p style={{ fontSize: 14 }}>
+              大盤走勢資料暫時無法取得，請稍後點「更新行情」再試。
+            </p>
+          )}
+        </section>
+      )}
 
       {publicDemo ? <PublicSectors compact onShowAll={onGoSectors} /> : <>
       <div
