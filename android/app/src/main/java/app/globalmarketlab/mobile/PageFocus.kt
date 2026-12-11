@@ -18,7 +18,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -29,7 +32,7 @@ import java.util.Locale
  * 內容：目前聚焦的股票（activity.focused，為空時顯示搜尋提示）、
  * 加入／移除觀察名單、我的持股（同代號部位）、方法六下週預測、
  * K 線技術圖（Yahoo 年線 OHLC，見下方；MA5／10／20／60＋KD／MACD／RSI）、
- * 技術指標卡（KD／RSI／MACD／MA／布林帶＋五指標投票）。
+ * 技術指標卡（KD／RSI／MACD／MA／布林帶＋五指標投票＋方法8 布林交叉狀態）。
  *
  * 指標與預測的計算直接用 FocusEnhance.prepare(store, code)
  * （純資料函式，不複製它的 View 寫法）；走勢圖用共用的 TechChart
@@ -267,6 +270,28 @@ fun FocusPage(activity: MainActivity) {
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(0.dp, 8.dp, 0.dp, 0.dp),
+                    )
+                    // 方法8・布林帶均值回歸（a57，對照 Space focus.tsx 的 bbCross 行：
+                    // 下穿下軌・超賣偏漲／上穿上軌・超買偏跌／未穿越軌道・無訊號，
+                    // 與成績頁方法8、模擬交易布林帶帳戶同規則；下穿偏漲用紅色、
+                    // 上穿偏跌用綠色，與 Space 的 up／down 顏色一致）。
+                    Text(
+                        buildAnnotatedString {
+                            append("方法8・布林帶均值回歸（20 日、2σ）：")
+                            when (ind.bbCross) {
+                                "down" -> withStyle(
+                                    SpanStyle(color = UpRed, fontWeight = FontWeight.Bold),
+                                ) { append("下穿下軌・超賣偏漲") }
+                                "up" -> withStyle(
+                                    SpanStyle(color = DownGreen, fontWeight = FontWeight.Bold),
+                                ) { append("上穿上軌・超買偏跌") }
+                                else -> append("未穿越軌道・無訊號")
+                            }
+                            append("（%B ${fmt2(ind.pctB)}；與成績頁方法8、模擬交易布林帶帳戶同規則）")
+                        },
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(0.dp, 4.dp, 0.dp, 0.dp),
                     )
                 }
             }
