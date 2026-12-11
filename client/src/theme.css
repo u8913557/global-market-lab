@@ -667,6 +667,43 @@ table.hold td .lead-note { display: block; font-size: 12px; color: var(--dim); m
   }
 }
 
+/* ---------- 模擬交易收斂（2026-12-11）：參數連結／比較表手機卡片化／交易第二行 ---------- */
+/* One-line params stand-in at each account card's foot. */
+.params-link {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+  margin: 18px 0 0; padding-top: 12px; border-top: 1px solid var(--line-soft);
+  font-size: 13px; color: var(--dim);
+}
+.params-link-btn {
+  background: none; border: none; cursor: pointer; font: inherit;
+  color: var(--accent); font-weight: 700; padding: 4px 0; min-height: 32px;
+  margin-left: auto;
+}
+/* The single params panel now sits inside its own card. */
+#sim-params .params-panel { margin-top: 6px; border-top: none; padding-top: 0; }
+table.mini tr.sim-trade-sub td {
+  font-size: 12.5px; color: var(--dim); line-height: 1.6;
+  background: var(--soft); padding-top: 5px; padding-bottom: 7px;
+  white-space: normal;
+}
+/* 模擬交易比較表：手機改一帳一卡，欄名以 data-label 呈現。 */
+@media (max-width: 700px) {
+  table.mini.compare-table, table.mini.compare-table tbody,
+  table.mini.compare-table tr, table.mini.compare-table td { display: block; }
+  table.mini.compare-table thead { display: none; }
+  table.mini.compare-table tr {
+    border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+    padding: 10px 12px; margin-bottom: 10px; background: var(--soft);
+  }
+  table.mini.compare-table td { border-bottom: none; padding: 3px 0; }
+  table.mini.compare-table td.compare-name { font-size: 14.5px; padding-bottom: 6px; }
+  table.mini.compare-table td[data-label]::before {
+    content: attr(data-label); display: block;
+    font-size: 11.5px; color: var(--dim); letter-spacing: 0.05em; margin-bottom: 1px;
+  }
+  table.mini.compare-table td.r { text-align: left; }
+}
+
 /* ---------- Grid search （網格搜尋） ---------- */
 .grid-param-row {
   display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: flex-end;

@@ -1,67 +1,84 @@
-// 模擬交易 page (2026-12-01 three-layer restructure, opening design
-// revised the same day at the user's direction; parameter panels
-// and the mantra restart added 2026-12-09).
+// 模擬交易 page — strategy-comparison paper accounts ranked by
+// return since each account's own opening, plus the mantra account
+// （方法 2・口訣策略） on the same starting line. All accounts share
+// the three daily checkpoints (09:05 / 12:10 / 13:20); the seven
+// template accounts share the backtest real-mode costs, the mantra
+// account is zero-fee. Backtest results never land here; these
+// accounts never feed the backtest or the prediction tallies.
 //
-// 策略比較： the paper accounts ranked by return since each
-// account's own opening. The original four (gp_model / DMAC / DCA /
-// buy-and-hold) opened 2026-12-02 with NT$1,000,000 cash and zero
-// shares; the two method accounts (weekly = 方法 6・週期望值，
-// hht = 方法 7・HHT, added 2026-12-08) opened with the same
-// NT$1,000,000 cash on the day they were seeded and trade only
-// 0050, because both methods predict the TAIEX itself. A
-// strategy-library template account (bbands = 布林通道策略（方法8・布林帶均值回歸），
-// added the same day) opened the same way and also trades only
-// 0050, as the TAIEX proxy. All seven share the same three daily
-// checkpoints (09:05 / 12:10 / 13:20) and the same real-mode costs
-// as the backtest engine — only the strategy differs, so the
-// comparison reflects the strategies themselves. Each of the seven
-// carries a parameter panel in its detail section (updateSim-
-// AccountParams; changes steer future checkpoints only and are
-// logged per account).
+// 2026-12-11 收斂（排版與文字六步）: the page-head long text folds
+// into one 細則 collapse and expired sentences are gone; the seven
+// per-account parameter panels converge into one 參數區 that follows
+// the 顯示帳本 selection (each account card keeps a one-line link,
+// mirroring 成績頁）; duplicated numbers are shown once (compare
+// table owns total / return / max drawdown, detail grids own the
+// breakdown); equity curves get axes and one shared scale across
+// accounts; account labels unify as「方法 N・名稱」for method
+// accounts; anchor chips, phone card table, trade cost/signal on a
+// second row, and last/next checkpoint beside the run button.
 //
-// The mantra account （口訣策略）: era 1 opened 2026-11-26 with a
-// sample-holdings shape (16 core x 1 lot granted + NT$1,000,000
-// cash, zero fees) and was displayed separately, never ranked.
-// On 2026-12-10 it restarted as era 2 with NT$1,000,000 cash and
-// zero shares and joins the comparison ranking on the same starting
-// line; era 1 is archived (its summary, final positions, trades
-// and curve render from portfolio.archive) and never deleted or
-// recomputed. Later restarts are purely manual, from the restart
-// button below — no date gate.
-//
-// Backtest results never land here; these accounts never feed the
-// backtest or the prediction tallies on 成績.
-//
-// Layout (2026-12-02, user suggestion): all accounts are
-// expanded by default — each with its equity curve, holdings and
-// trades — and a dropdown at the top of the page filters the detail
-// sections down to a single account. The comparison summary table
-// is unchanged and always shown.
+// The mantra account restarted 2026-12-10 as era 1 with NT$1,000,000
+// cash and zero shares and joins the comparison ranking on the same
+// starting line; the old era's archive renders once, inside the
+// 口訣帳本明細 below. Later restarts are purely manual, from the
+// restart button below — no date gate.
 import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
-HoldingsTable,
-chgCls,
-fmtInt,
-fmtPct,
-fmtPrice,
-fmtSigned,
+  HoldingsTable,
+  chgCls,
+  fmtInt,
+  fmtPct,
+  fmtPrice,
+  fmtSigned,
 } from "./shared";
+import { AnchorChips } from "./strategy-shared";
 import { MantraLedgerDetail } from "./pages-scores";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type SimData = ApiResponse<typeof api, "getSimAccounts">;
 type SimAccount = SimData["accounts"][number];
+type SimTrade = SimAccount["trades"][number];
+
+/** Display labels, unified as「方法 N・名稱」for method accounts
+ *  (the stored labels predate the unification, so this maps at the
+ *  display layer only — no server or stored data changes). */
+const SIM_LABEL: Record<string, string> = {
+  gp_model: "方法 1・大盤預測模型",
+  ma_cross: "雙均線交叉（DMAC）",
+  dca: "定期定額（DCA）",
+  buyhold: "買進持有（對照基準）",
+  weekly: "方法 6・週期望值",
+  hht: "方法 7・HHT 週期",
+  bbands: "方法 8・布林通道（布林帶均值回歸）",
+  mantra: "方法 2・口訣策略",
+};
+
+/** Shared y-domain across every account curve on the page, so the
+ *  curves are visually comparable; always includes the NT$1,000,000
+ *  opening line. */
+function sharedDomain(accounts: SimAccount[]): { min: number; max: number } {
+  let min = 1_000_000;
+  let max = 1_000_000;
+  for (const a of accounts) {
+    for (const c of a.curve) {
+      if (c.total < min) min = c.total;
+      if (c.total > max) max = c.total;
+    }
+  }
+  const pad = Math.max((max - min) * 0.08, 5_000);
+  return { min: min - pad, max: max + pad };
+}
 
 function EquityCurve({
   label,
   curve,
-  maxDrawdownPct,
+  domain,
 }: {
   label: string;
   curve: SimAccount["curve"];
-  maxDrawdownPct: number | null;
+  domain?: { min: number; max: number };
 }) {
   if (curve.length < 2) {
     return (
@@ -70,43 +87,142 @@ function EquityCurve({
       </p>
     );
   }
-  const w = 320;
-  const h = 84;
-  const pad = 6;
   const totals = curve.map((c) => c.total);
-  const min = Math.min(...totals);
-  const max = Math.max(...totals);
+  const own = {
+    min: Math.min(1_000_000, ...totals),
+    max: Math.max(1_000_000, ...totals),
+  };
+  const padOwn = Math.max((own.max - own.min) * 0.08, 5_000);
+  const min = domain?.min ?? own.min - padOwn;
+  const max = domain?.max ?? own.max + padOwn;
   const span = max - min || 1;
+  const w = 340;
+  const h = 112;
+  const left = 76;
+  const right = 8;
+  const top = 8;
+  const bottom = 20;
+  const x = (i: number) =>
+    left + (i / (curve.length - 1)) * (w - left - right);
+  const y = (v: number) => top + (1 - (v - min) / span) * (h - top - bottom);
   const pts = curve
-    .map((c, i) => {
-      const x = pad + (i / (curve.length - 1)) * (w - pad * 2);
-      const y = h - pad - ((c.total - min) / span) * (h - pad * 2);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
+    .map((c, i) => `${x(i).toFixed(1)},${y(c.total).toFixed(1)}`)
     .join(" ");
   const first = curve[0];
   const last = curve[curve.length - 1];
+  const baseY = y(1_000_000);
   return (
-    <div>
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        style={{ width: "100%", height: "auto", display: "block" }}
-        role="img"
-        aria-label={`${label}總值曲線：${first?.date ?? ""} ${fmtInt(first?.total ?? 0)} 至 ${last?.date ?? ""} ${fmtInt(last?.total ?? 0)}`}
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      style={{ width: "100%", height: "auto", display: "block" }}
+      role="img"
+      aria-label={`${label}總值曲線：${first?.date ?? ""} ${fmtInt(first?.total ?? 0)} 至 ${last?.date ?? ""} ${fmtInt(last?.total ?? 0)}`}
+    >
+      {[max, min].map((v) => (
+        <g key={v}>
+          <line
+            x1={left}
+            x2={w - right}
+            y1={y(v)}
+            y2={y(v)}
+            stroke="var(--border)"
+            strokeWidth="1"
+          />
+          <text
+            x={left - 6}
+            y={y(v) + 3}
+            textAnchor="end"
+            fontSize="9.5"
+            fill="var(--dim)"
+          >
+            {fmtInt(v)}
+          </text>
+        </g>
+      ))}
+      {baseY >= top && baseY <= h - bottom && (
+        <g>
+          <line
+            x1={left}
+            x2={w - right}
+            y1={baseY}
+            y2={baseY}
+            stroke="var(--dim)"
+            strokeWidth="1"
+            strokeDasharray="4 3"
+          />
+          <text
+            x={left - 6}
+            y={baseY + 3}
+            textAnchor="end"
+            fontSize="9.5"
+            fill="var(--dim)"
+          >
+            開局 1,000,000
+          </text>
+        </g>
+      )}
+      <polyline
+        points={pts}
+        fill="none"
+        stroke="var(--accent)"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <text x={left} y={h - 6} fontSize="9.5" fill="var(--dim)">
+        {first?.date}
+      </text>
+      <text
+        x={w - right}
+        y={h - 6}
+        textAnchor="end"
+        fontSize="9.5"
+        fill="var(--dim)"
       >
-        <polyline
-          points={pts}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-      </svg>
-      <p className="sub" style={{ margin: "4px 0 0" }}>
-        {first?.date} 總值 {fmtInt(first?.total ?? 0)} → {last?.date} 總值{" "}
-        {fmtInt(last?.total ?? 0)}・區間高 {fmtInt(max)}・低 {fmtInt(min)}・最大回撤{" "}
-        {maxDrawdownPct != null ? fmtPct(maxDrawdownPct) : "—"}
-      </p>
+        {last?.date}
+      </text>
+    </svg>
+  );
+}
+
+/** Trade list: main row carries date / checkpoint / symbol / side /
+ *  shares / price; cost and signal basis sit on a second row so
+ *  phones never lose them to a hidden column. */
+function SimTradesTable({ trades }: { trades: SimTrade[] }) {
+  return (
+    <div className="tbl-scroll">
+      <table className="mini">
+        <thead>
+          <tr>
+            <th>日期</th>
+            <th>時點</th>
+            <th>代號</th>
+            <th>方向</th>
+            <th className="r">股數</th>
+            <th className="r">價格</th>
+          </tr>
+        </thead>
+        <tbody>
+          {trades.map((t) => (
+            <Fragment key={t.id}>
+              <tr>
+                <td>{t.date}</td>
+                <td>{t.checkpoint}</td>
+                <td className="num">{t.symbol}</td>
+                <td>{t.side === "buy" ? "買進" : "賣出"}</td>
+                <td className="r num">{fmtInt(t.shares)}</td>
+                <td className="r num">{fmtPrice(t.price)}</td>
+              </tr>
+              <tr className="sim-trade-sub">
+                <td colSpan={6}>
+                  手續費＋稅 {fmtInt(t.commission + t.tax)}
+                  {t.signal ? `・訊號：${t.signal}` : ""}
+                  {t.note ? `・${t.note}` : ""}
+                </td>
+              </tr>
+            </Fragment>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -183,7 +299,7 @@ function SimParamsPanel({ account }: { account: SimAccount }) {
 
   return (
     <div className="params-panel">
-      <h3>帳戶參數</h3>
+      <h3>{account.label}・帳戶參數</h3>
       <p className="sub">{account.paramNote}</p>
       {account.paramDefs.length > 0 && (
         <>
@@ -238,7 +354,9 @@ function SimParamsPanel({ account }: { account: SimAccount }) {
             )}
           </div>
           <p className="sub" style={{ marginTop: 6 }}>
-            存檔後自下一個交易檢查點起生效；過去已執行的交易、快照與歷史紀錄不重算。
+            {account.key === "buyhold"
+              ? "存檔後於下次重新開局時生效，目前這一代不受影響；過去已執行的交易與歷史紀錄不重算。"
+              : "存檔後自下一個交易檢查點起生效；過去已執行的交易、快照與歷史紀錄不重算。"}
           </p>
         </>
       )}
@@ -322,7 +440,15 @@ function SimArchives({ accountKey }: {
   );
 }
 
-function TemplateAccountDetail({ account }: { account: SimAccount }) {
+function TemplateAccountDetail({
+  account,
+  domain,
+  onGoParams,
+}: {
+  account: SimAccount;
+  domain: { min: number; max: number };
+  onGoParams: (key: string) => void;
+}) {
   const queryClient = useQueryClient();
   const [restartNotice, setRestartNotice] = useState("");
   const accountKey = account.key as Parameters<typeof api.restartSimAccount>[0]["accountKey"];
@@ -345,25 +471,18 @@ function TemplateAccountDetail({ account }: { account: SimAccount }) {
     (s, p) => s + p.unrealizedPnl,
     0,
   );
-  return (
-    <section className="card" aria-label={`${account.label}帳本明細`}>
-      <h2 style={{ fontSize: 19 }}>
-        {account.label}・完整帳本{" "}
-        <span className="mode-badge sim">模擬交易・紙上帳本</span>
-      </h2>
+  const empty = account.positions.length === 0 && trades.length === 0;
+  const generation = account.generation ?? 1;
+  const paramSummary = account.paramDefs
+    .map(
+      (d) =>
+        `${d.label} ${(account.params[d.key] ?? d.def).toFixed(d.decimals)}`,
+    )
+    .join("・");
+  const body = (
+    <>
       <p className="sub">{account.ruleNote}</p>
-      {account.generation != null && (
-        <button className="refresh-btn" type="button" disabled={restart.isPending}
-          onClick={() => {
-            if (window.confirm(`要重新開局「${account.label}」嗎？舊帳和交易會封存，新帳以現金 NT$1,000,000、零持股開始。`)) {
-              restart.mutate(account.generation!);
-            }
-          }}>
-          {restart.isPending ? "封存舊帳中…" : "重新開局"}
-        </button>
-      )}
-      {restartNotice && <p className="sub" role="status">{restartNotice}</p>}
-      {(account.generation ?? 1) > 1 && <SimArchives accountKey={accountKey} />}
+      <EquityCurve label={account.label} curve={account.curve} domain={domain} />
       <div className="sim-grid">
         <div className="pf-box">
           <div className="lab">帳本總值</div>
@@ -393,33 +512,64 @@ function TemplateAccountDetail({ account }: { account: SimAccount }) {
         </div>
       </div>
       <p className="kv" style={{ margin: "4px 0" }}>
-        開局（{account.startDate}）：現金 NT$
-        {fmtInt(account.startingCash)}、持股 0。目前較開局{" "}
-        <b className={chgCls(account.totalAssets - account.openingTotal)}>
-          {fmtSigned(account.totalAssets - account.openingTotal)}（
-          {fmtPct(account.returnSinceStartPct)}）
-        </b>
-        ，交易 {trades.length} 筆。
+        第 {generation} 代開局（{account.startDate}）：現金 NT$
+        {fmtInt(account.startingCash)}、持股 0。
       </p>
 
-      <SimParamsPanel account={account} />
+      <p className="params-link">
+        <span>帳戶參數{paramSummary ? `：${paramSummary}` : ""}</span>
+        <button
+          type="button"
+          className="params-link-btn"
+          onClick={() => onGoParams(account.key)}
+        >
+          前往參數區 →
+        </button>
+      </p>
+
+      <div style={{ marginTop: 10 }}>
+        <div className="params-btnrow">
+          <button
+            type="button"
+            className="refresh-btn"
+            disabled={restart.isPending}
+            onClick={() => {
+              if (window.confirm(`要重新開局「${account.label}」嗎？舊帳和交易會封存，新帳以現金 NT$1,000,000、零持股開始。`)) {
+                restart.mutate(generation);
+              }
+            }}
+          >
+            {restart.isPending ? "封存舊帳中…" : `重新開局（封存第 ${generation} 代）`}
+          </button>
+          <span className="sub" style={{ margin: 0 }}>
+            只影響「{account.label}」這一本帳，其他帳戶不受影響。
+          </span>
+        </div>
+        {restartNotice && (
+          <p className="sub" style={{ marginTop: 6 }} role="status">
+            {restartNotice}
+          </p>
+        )}
+      </div>
 
       <h4 className="sim-h">持股</h4>
       {account.positions.length > 0 ? (
-        <HoldingsTable
-          mode="sim"
-          priceLabel="最新價"
-          rows={account.positions.map((p) => ({
-            code: p.symbol,
-            name: p.name,
-            shares: p.shares,
-            avgCost: p.avgCost,
-            price: p.latestPrice,
-            mv: p.marketValue,
-            pnl: p.unrealizedPnl,
-            pnlPct: p.unrealizedPct,
-          }))}
-        />
+        <div className="tbl-scroll">
+          <HoldingsTable
+            mode="sim"
+            priceLabel="最新價"
+            rows={account.positions.map((p) => ({
+              code: p.symbol,
+              name: p.name,
+              shares: p.shares,
+              avgCost: p.avgCost,
+              price: p.latestPrice,
+              mv: p.marketValue,
+              pnl: p.unrealizedPnl,
+              pnlPct: p.unrealizedPct,
+            }))}
+          />
+        </div>
       ) : (
         <p className="kv" style={{ margin: "4px 0" }}>
           目前無持股（全現金）。
@@ -428,46 +578,77 @@ function TemplateAccountDetail({ account }: { account: SimAccount }) {
 
       <h4 className="sim-h">交易紀錄</h4>
       {trades.length > 0 ? (
-        <table className="mini">
-          <thead>
-            <tr>
-              <th>日期</th>
-              <th>時點</th>
-              <th>代號</th>
-              <th>方向</th>
-              <th className="r">股數</th>
-              <th className="r">價格</th>
-              <th className="r hide-m">手續費＋稅</th>
-              <th className="hide-m">訊號依據</th>
-            </tr>
-          </thead>
-          <tbody>
-            {trades.map((t) => (
-              <tr key={t.id}>
-                <td>{t.date}</td>
-                <td>{t.checkpoint}</td>
-                <td className="num">{t.symbol}</td>
-                <td>{t.side === "buy" ? "買進" : "賣出"}</td>
-                <td className="r num">{fmtInt(t.shares)}</td>
-                <td className="r num">{fmtPrice(t.price)}</td>
-                <td className="r num hide-m">
-                  {fmtInt(t.commission + t.tax)}
-                </td>
-                <td className="hide-m">
-                  {t.signal}
-                  {t.note && <div className="sub">{t.note}</div>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <SimTradesTable trades={trades} />
       ) : (
         <p className="kv" style={{ margin: "4px 0" }}>
           尚無交易。訊號未觸發就不交易。
         </p>
       )}
+
+      {generation > 1 && <SimArchives accountKey={accountKey} />}
+    </>
+  );
+  return (
+    <section
+      className="card report-anchor"
+      id={`sim-acc-${account.key}`}
+      aria-label={`${account.label}帳本明細`}
+    >
+      <h2 style={{ fontSize: 19 }}>
+        {account.label}・完整帳本{" "}
+        <span className="mode-badge sim">模擬交易・紙上帳本</span>
+      </h2>
+      {empty ? (
+        <details className="bt-fold">
+          <summary>
+            尚無持股與交易
+            <span className="bt-fold-note">展開看規則、曲線與重新開局</span>
+          </summary>
+          <div className="bt-fold-body">{body}</div>
+        </details>
+      ) : (
+        body
+      )}
     </section>
   );
+}
+
+const CHECKPOINTS = ["09:05", "12:10", "13:20"];
+
+/** Next weekday checkpoint in Asia/Taipei (holidays: the run itself
+ *  no-ops outside a live session, so the label says 交易日）. */
+function nextCheckpointLabel(now: Date): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    weekday: "short",
+  }).formatToParts(now);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  const today = `${get("year")}-${get("month")}-${get("day")}`;
+  const hm = `${get("hour")}:${get("minute")}`;
+  const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(
+    get("weekday"),
+  );
+  const label = (iso: string, d: number, time: string) =>
+    `${iso.slice(5).replace("-", "/")}（週${"日一二三四五六"[d]}）${time}`;
+  if (dow >= 1 && dow <= 5) {
+    const next = CHECKPOINTS.find((c) => c > hm);
+    if (next) return label(today, dow, next);
+  }
+  let add = 1;
+  let d = (dow + 1) % 7;
+  while (d === 0 || d === 6) {
+    add += 1;
+    d = (d + 1) % 7;
+  }
+  const base = new Date(`${today}T00:00:00Z`);
+  base.setUTCDate(base.getUTCDate() + add);
+  return label(base.toISOString().slice(0, 10), d, CHECKPOINTS[0] ?? "09:05");
 }
 
 export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
@@ -508,7 +689,10 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       void queryClient.invalidateQueries({ queryKey: ["ledger"] });
     },
   });
-  const accounts = sim.data?.accounts ?? [];
+  const accounts = (sim.data?.accounts ?? []).map((a) => ({
+    ...a,
+    label: SIM_LABEL[a.key] ?? a.label,
+  }));
   const compare = accounts.filter((a) => a.inComparison);
   const ranked = [...compare].sort(
     (a, b) =>
@@ -516,19 +700,46 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       (a.returnSinceStartPct ?? -Infinity),
   );
   const mantra = accounts.find((a) => a.key === "mantra") ?? null;
-  const mantraInComparison = mantra?.inComparison ?? false;
+  const mantraLabel = mantra?.label ?? "方法 2・口訣策略";
   const archive = ledger?.portfolio.archive ?? null;
   const showAccount = (key: string): boolean =>
     view === "all" || view === key;
+  const domain = sharedDomain(compare);
+  const lastSnapshot =
+    compare
+      .flatMap((a) => a.curve.map((c) => c.date))
+      .sort()
+      .at(-1) ?? null;
+  const paramsAccount =
+    view === "all" ? null : (accounts.find((a) => a.key === view) ?? null);
+  const goParams = (key: string) => {
+    setView(key);
+    requestAnimationFrame(() =>
+      document
+        .getElementById("sim-params")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" }),
+    );
+  };
+  const visibleAccounts = compare.filter(
+    (a) => a.key !== "mantra" && showAccount(a.key),
+  );
 
   return (
     <div className="wrap">
       <section className="card" aria-label="模擬交易說明">
         <h2>模擬交易・事後實盤演練</h2>
         <p className="sub">
-          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。<b>策略比較</b>用同一套起跑規則（現金 NT$1,000,000 開局・持股 0、同三個檢查點），只比策略本身；七本策略帳的關鍵參數可在各自帳本明細的參數面板調整，存檔後只影響之後的檢查點。口訣策略確認重新開局後，以現金 NT$1,000,000、零持股加入策略比較，舊帳本封存保留。這裡的數字與「回測」頁的回測結果、「成績」頁的命中率分開計算、永不混算。
+          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。{accounts.length || 8}
+          本帳同一起跑點（現金 NT$1,000,000 開局・持股 0、同三個檢查點），只比策略本身；與回測結果、成績頁命中率分開計算、永不混算。
         </p>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div
+          style={{
+            display: "flex",
+            gap: 8,
+            flexWrap: "wrap",
+            alignItems: "center",
+          }}
+        >
           {sim.data && !sim.data.seeded && (
             <button
               type="button"
@@ -547,6 +758,10 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
           >
             {runMut.isPending ? "執行中…" : "執行目前時點檢查"}
           </button>
+          <span className="sub" style={{ margin: 0 }}>
+            {lastSnapshot ? `上次快照 ${lastSnapshot}・` : ""}下一個檢查點{" "}
+            {nextCheckpointLabel(new Date())}（交易日 09:05／12:10／13:20）
+          </span>
         </div>
         {notice && (
           <p className="sub" style={{ marginTop: 8 }} role="status">
@@ -571,38 +786,79 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
             </select>
           </label>
         </div>
+        <details className="bt-fold">
+          <summary>
+            細則
+            <span className="bt-fold-note">
+              起跑與檢查點・成本・交易標的・重新開局・排名判讀
+            </span>
+          </summary>
+          <div className="bt-fold-body">
+            <p className="sub">
+              <b>起跑與檢查點</b>：各帳以現金 NT$1,000,000、持股 0
+              開局（開局日見各帳本明細，重新開局後以新一代為準），同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。
+            </p>
+            <p className="sub">
+              <b>成本</b>：七本範本帳照回測真實模式（手續費 0.1425%×6
+              折、最低 NT$20；賣出稅股票 0.3%／ETF
+              0.1%）；口訣策略費用為 0（其規則本就如此）。
+            </p>
+            <p className="sub">
+              <b>交易標的</b>：雙均線交叉（DMAC）用 21
+              檔標的池，口訣策略交易觀察名單，其餘帳戶交易
+              0050；方法 6／7 預測對象是加權指數、方法 8
+              以 0050 為指數代理，故都只交易 0050。
+            </p>
+            <p className="sub">
+              <b>參數與重新開局</b>：七本範本帳的關鍵參數在下方參數區調整（跟著「顯示帳本」選擇），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
+              NT$1,000,000 重新開局，其他帳戶完全不受影響。
+            </p>
+            <p className="sub" style={{ marginBottom: 0 }}>
+              <b>排名判讀</b>：報酬率為各帳自其開局日起算，開局較晚的帳累積期間較短，排名僅供對照。最大回撤與總值曲線依每日快照計算，快照自開局日起累積；總值以即時行情重算，與快照曲線可能略有差異。各帳曲線共用同一縱軸尺度，虛線為開局
+              NT$1,000,000。
+            </p>
+          </div>
+        </details>
       </section>
 
-      <section className="card" aria-label="策略比較總表">
+      <AnchorChips
+        label="模擬交易章節"
+        items={[
+          { id: "sim-compare", label: "策略比較" },
+          { id: "sim-params", label: "參數區" },
+          ...visibleAccounts.map((a) => ({
+            id: `sim-acc-${a.key}`,
+            label: a.label,
+          })),
+          ...(showAccount("mantra")
+            ? [{ id: "sim-mantra", label: mantraLabel }]
+            : []),
+        ]}
+      />
+
+      <section
+        className="card report-anchor"
+        id="sim-compare"
+        aria-label="策略比較總表"
+      >
         <h2>策略比較</h2>
         <p className="sub">
-          {mantraInComparison ? "八" : "七"}本帳<b>同一起跑點</b>：現金 NT$1,000,000
-          開局・持股 0（gp_model／DMAC／DCA／買進持有於
-          2026-12-02 開局；週期望值／HHT／布林通道策略（方法8・布林帶均值回歸）於加入時開局；各帳開局日期見帳本明細）、同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。七本策略帳的成本照回測真實模式（手續費
-          0.1425%×6 折、最低 NT$20；賣出稅股票 0.3%／ETF
-          0.1%）；口訣策略費用為 0（其規則本就如此）。DMAC
-          用 21 檔標的池，口訣策略交易觀察名單，其餘帳戶交易
-          0050；週期望值（方法 6）與 HHT（方法 7）預測的對象是加權指數、布林通道策略（方法8・布林帶均值回歸）以
-          0050 為指數代理，故都只交易
-          0050。
-          {!mantraInComparison &&
-            "口訣策略目前獨立展示，確認重新開局後加入比較，舊帳本轉為封存紀錄。"}
-          下表依各帳自開局報酬率排名，點任一列看該帳本明細。
+          依各帳自開局報酬率排名，點任一列看該帳本明細。規則細節見頁首「細則」。
         </p>
         {sim.isLoading ? (
           <p className="sub">帳本載入中…</p>
         ) : compare.length === 0 ? (
           <p className="sub">策略比較帳本尚未建立。</p>
         ) : (
-          <table className="mini">
+          <table className="mini compare-table">
             <thead>
               <tr>
                 <th>名次</th>
                 <th>策略帳本</th>
                 <th className="r">總值</th>
                 <th className="r">報酬率</th>
-                <th className="r hide-m">最大回撤</th>
-                <th className="r hide-m">交易</th>
+                <th className="r">最大回撤</th>
+                <th className="r">交易</th>
               </tr>
             </thead>
             <tbody>
@@ -618,141 +874,129 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
                         : undefined,
                   }}
                 >
-                  <td className="num">{i + 1}</td>
-                  <td>
+                  <td className="num" data-label="名次">
+                    {i + 1}
+                  </td>
+                  <td className="compare-name">
                     <b>{a.label}</b>
                   </td>
-                  <td className="r num">{fmtInt(a.totalAssets)}</td>
-                  <td className={`r num ${chgCls(a.returnSinceStartPct)}`}>
+                  <td className="r num" data-label="總值">
+                    {fmtInt(a.totalAssets)}
+                  </td>
+                  <td
+                    className={`r num ${chgCls(a.returnSinceStartPct)}`}
+                    data-label="報酬率"
+                  >
                     {fmtPct(a.returnSinceStartPct)}
                   </td>
-                  <td className="r num hide-m">
+                  <td className="r num" data-label="最大回撤">
                     {a.maxDrawdownPct != null
                       ? fmtPct(a.maxDrawdownPct)
                       : "—"}
                   </td>
-                  <td className="r num hide-m">{a.tradeCount}</td>
+                  <td className="r num" data-label="交易">
+                    {a.tradeCount}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-        <p className="sub" style={{ marginTop: 8 }}>
-          報酬率為各帳自其開局日起算（原四帳同為 2026-12-02
-          起點；週期望值、HHT、布林通道策略（方法8・布林帶均值回歸）與口訣策略開局較晚，累積期間較短，排名僅供對照）。最大回撤與總值曲線依每日快照計算，快照自開局日起累積；總值以即時行情重算，與快照曲線可能略有差異。
-        </p>
       </section>
 
-      {compare
-        .filter((a) => a.key !== "mantra" && showAccount(a.key))
-        .map((a) => (
-          <Fragment key={a.key}>
-            <section className="card" aria-label={`${a.label}總值曲線`}>
-              <h2 style={{ fontSize: 19 }}>{a.label}・總值曲線</h2>
-              <EquityCurve
-                label={a.label}
-                curve={a.curve}
-                maxDrawdownPct={a.maxDrawdownPct}
-              />
-            </section>
-            <TemplateAccountDetail account={a} />
-          </Fragment>
-        ))}
+      <section
+        className="card report-anchor"
+        id="sim-params"
+        aria-label="帳戶參數區"
+      >
+        <h2>參數區</h2>
+        <p className="sub">
+          跟著上方「顯示帳本」選擇顯示；參數只影響之後的檢查點，既有交易與快照不重算。
+        </p>
+        {paramsAccount == null ? (
+          <p style={{ fontSize: 14 }}>
+            目前選「全部帳本」。在上方選一本帳（或點帳本明細的「前往參數區」），這裡就顯示該帳的參數。
+          </p>
+        ) : paramsAccount.key === "mantra" ? (
+          <p style={{ fontSize: 14 }}>
+            {mantraLabel}沒有參數面板——它的規則就是口訣本身，見下方帳本明細。
+          </p>
+        ) : (
+          <SimParamsPanel key={paramsAccount.key} account={paramsAccount} />
+        )}
+      </section>
+
+      {visibleAccounts.map((a) => (
+        <TemplateAccountDetail
+          key={a.key}
+          account={a}
+          domain={domain}
+          onGoParams={goParams}
+        />
+      ))}
 
       {showAccount("mantra") && (
         <>
-      <section className="card" aria-label="口訣策略說明">
-        <h2>口訣策略</h2>
-        {mantraInComparison ? (
-          <p className="sub" style={{ marginBottom: 0 }}>
-            這本帳已於 <b>{mantra?.startDate}</b> 以現金 NT$1,000,000、零持股<b>重新開局</b>，列入上方策略比較排名。交易規則維持原樣：整張買賣、不買零股、當日買進當日不可賣、費用
-            0、任選最多 10 檔（自選池為觀察名單，16 檔核心以外）、換股須全賣；16
-            檔核心改為<b>建立部位後</b>每檔至少保留 1 張（賣出只賣超出 1 張的部分）。
-            {mantra && (
-              <>
-                目前總值 NT${fmtInt(mantra.totalAssets)}，自重新開局{" "}
-                <b className={chgCls(mantra.returnSinceStartPct)}>
-                  {fmtPct(mantra.returnSinceStartPct)}
-                </b>
-                。
-              </>
-            )}
-            舊帳本（2026-11-26 開局）已封存，完整紀錄見下方帳本明細的封存紀錄與封存曲線。
-          </p>
-        ) : (
-          <p className="sub" style={{ marginBottom: 0 }}>
-            這本帳的題目不同：<b>「照口訣操作我的持有會怎樣」</b>。它照持有的形狀開局（2026-11-26：16
-            檔各 1 張＋現金 NT$1,000,000
-            {mantra && mantra.openingTotal > 0 && `、開局總值 NT$${fmtInt(mantra.openingTotal)}`}）、費用為 0、核心各至少保留 1
-            張，開局與規則都和策略比較區不同，所以<b>獨立展示、不參與策略比較排名</b>。
-            {mantra && (
-              <>
-                目前總值 NT${fmtInt(mantra.totalAssets)}，自開局{" "}
-                <b className={chgCls(mantra.returnSinceStartPct)}>
-                  {fmtPct(mantra.returnSinceStartPct)}
-                </b>
-                {mantra.commonReturnPct != null && (
-                  <>
-                    ；以 2026-12-01 收盤為共同基準則為{" "}
-                    {fmtPct(mantra.commonReturnPct)}（僅供對照，不列入排名）
-                  </>
-                )}
-                。
-              </>
-            )}
-            <b>
-              確認重新開局後，新帳以現金 NT$1,000,000、零持股加入策略比較。舊帳與歷史交易會一併封存。
-            </b>
-          </p>
-        )}
-        {mantra?.generation != null && (
-          <button
-            className="refresh-btn"
-            type="button"
-            disabled={restartMut.isPending}
-            onClick={() => {
-              if (window.confirm("要重新開局嗎？舊口訣帳戶與歷史交易將封存，新帳以現金 NT$1,000,000、零持股開始。")) {
-                restartMut.mutate(mantra.generation!);
-              }
-            }}
+          <section
+            className="card report-anchor"
+            id="sim-mantra"
+            aria-label={`${mantraLabel}說明`}
           >
-            {restartMut.isPending ? "封存舊帳中…" : "重新開局"}
-          </button>
-        )}
-        {(mantra?.generation ?? 1) > 1 && <SimArchives accountKey="mantra" />}
-      </section>
-
-      {mantra && (
-        <section className="card" aria-label="口訣策略總值曲線">
-          <h2 style={{ fontSize: 19 }}>口訣策略・總值曲線</h2>
-          <EquityCurve
-            label="口訣策略"
-            curve={mantra.curve}
-            maxDrawdownPct={mantra.maxDrawdownPct}
+            <h2>{mantraLabel}</h2>
+            <p className="sub">
+              {mantra ? (
+                <>
+                  自 <b>{mantra.startDate}</b> 以現金 NT$1,000,000、零持股開局（第{" "}
+                  {mantra.generation ?? 1} 代），與其他帳同一起跑點，列入上方策略比較排名。
+                </>
+              ) : (
+                "與其他帳同一起跑點，列入上方策略比較排名。"
+              )}
+              交易規則：整張買賣、不買零股、當日買進當日不可賣、費用
+              0、任選最多 10 檔（自選池為觀察名單，16
+              檔核心以外）、換股須全賣；16
+              檔核心建立部位後每檔至少保留 1 張。
+            </p>
+            {mantra && (
+              <EquityCurve
+                label={mantraLabel}
+                curve={mantra.curve}
+                domain={domain}
+              />
+            )}
+            {mantra?.generation != null && (
+              <div style={{ marginTop: 10 }}>
+                <div className="params-btnrow">
+                  <button
+                    className="refresh-btn"
+                    type="button"
+                    disabled={restartMut.isPending}
+                    onClick={() => {
+                      if (window.confirm("要重新開局嗎？舊口訣帳戶與歷史交易將封存，新帳以現金 NT$1,000,000、零持股開始。")) {
+                        restartMut.mutate(mantra.generation!);
+                      }
+                    }}
+                  >
+                    {restartMut.isPending ? "封存舊帳中…" : `重新開局（封存第 ${mantra.generation} 代）`}
+                  </button>
+                  <span className="sub" style={{ margin: 0 }}>
+                    只影響「{mantraLabel}」這一本帳，其他帳戶不受影響。
+                  </span>
+                </div>
+              </div>
+            )}
+          </section>
+          <MantraLedgerDetail
+            ledger={ledger}
+            archiveCurve={
+              archive ? (
+                <EquityCurve
+                  label="封存・舊口訣帳戶"
+                  curve={archive.curve}
+                />
+              ) : undefined
+            }
           />
-        </section>
-      )}
-      <MantraLedgerDetail ledger={ledger} />
-      {archive && (
-        <section className="card" aria-label="封存紀錄總值曲線">
-          <h2 style={{ fontSize: 19 }}>
-            封存紀錄・舊口訣帳戶總值曲線（{archive.startDate} – {archive.endDate}）
-          </h2>
-          <EquityCurve
-            label="封存・舊口訣帳戶"
-            curve={archive.curve}
-            maxDrawdownPct={archive.maxDrawdownPct}
-          />
-          <p className="sub" style={{ margin: "6px 0 0" }}>
-            舊帳本封存結算：開局總值 NT${fmtInt(archive.openingTotal)} → 封存總值
-            NT${fmtInt(archive.finalTotalAssets)}（
-            <b className={chgCls(archive.returnPct)}>
-              {fmtPct(archive.returnPct)}
-            </b>
-            ）；最終持股與全部交易紀錄見上方帳本明細的「封存紀錄」。
-          </p>
-        </section>
-      )}
         </>
       )}
     </div>
