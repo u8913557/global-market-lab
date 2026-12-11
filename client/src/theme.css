@@ -1148,3 +1148,26 @@ table.hold.wl-table tr.wl-detail td { background: var(--soft); padding: 14px 16p
   .tbl-scroll table.mini th.hide-m, .tbl-scroll table.mini td.hide-m {
     display: table-cell;
   }
+
+
+/* ---------- 日報收斂（2026-12-11）：錨點導覽／收合切換／依據列 ---------- */
+.report-anchor { scroll-margin-top: 132px; }
+@media (max-width: 560px) {
+  /* The anchor chips wrap to two rows on phones. */
+  .report-anchor { scroll-margin-top: 164px; }
+}
+.report-anchors { margin-bottom: 10px; }
+.report-toggle {
+  background: none; border: none; cursor: pointer; font: inherit;
+  color: var(--accent); font-weight: 700; font-size: 13.5px;
+  padding: 6px 0 0; min-height: 36px; text-align: left;
+}
+table.hold tr.basis-row td {
+  font-size: 12.5px; color: var(--dim); line-height: 1.65;
+  background: var(--soft); padding-top: 6px; padding-bottom: 8px;
+}
+.basis-lab {
+  font-weight: 700; color: var(--accent); margin-right: 8px;
+  letter-spacing: 0.06em;
+}
+

@@ -15148,7 +15148,11 @@ const dailyReportOut = z.object({
     .object({
       tradeDate: z.string(),
       strong: z.array(reportSectorOut),
+      // Optional: reports stored before 2026-12-11 only saved the
+      // strong / turningDown lists; the page labels those payloads.
+      turningUp: z.array(reportSectorOut).optional(),
       turningDown: z.array(reportSectorOut),
+      weak: z.array(reportSectorOut).optional(),
       counts: z.object({
         strong: z.number(),
         turningUp: z.number(),
@@ -15504,30 +15508,25 @@ async function buildDailyReport(
   }
 
   // ---- Sector highlights ------------------------------------------
+  const sectorList = (category: string) =>
+    (rotation?.sectors ?? [])
+      .filter((s) => s.category === category)
+      .slice(0, 5)
+      .map((s) => ({
+        name: s.name,
+        chg1d: s.chg1d,
+        rs20: s.rs20,
+        leaderName: s.leader?.name ?? null,
+        leaderPct: s.leader?.changePct ?? null,
+      }));
   const sectors: DailyReport["sectors"] =
     rotation && rotation.ok
       ? {
           tradeDate: rotation.tradeDate,
-          strong: rotation.sectors
-            .filter((s) => s.category === "strong")
-            .slice(0, 5)
-            .map((s) => ({
-              name: s.name,
-              chg1d: s.chg1d,
-              rs20: s.rs20,
-              leaderName: s.leader?.name ?? null,
-              leaderPct: s.leader?.changePct ?? null,
-            })),
-          turningDown: rotation.sectors
-            .filter((s) => s.category === "turningDown")
-            .slice(0, 5)
-            .map((s) => ({
-              name: s.name,
-              chg1d: s.chg1d,
-              rs20: s.rs20,
-              leaderName: s.leader?.name ?? null,
-              leaderPct: s.leader?.changePct ?? null,
-            })),
+          strong: sectorList("strong"),
+          turningUp: sectorList("turningUp"),
+          turningDown: sectorList("turningDown"),
+          weak: sectorList("weak"),
           counts: rotation.counts,
         }
       : null;

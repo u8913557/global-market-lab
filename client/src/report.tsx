@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { ScenarioBlocks } from "./scenario";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
@@ -25,19 +24,31 @@ function fmtTaipeiTime(iso: string): string {
   });
 }
 
+const WEEKDAY = ["日", "一", "二", "三", "四", "五", "六"] as const;
+
+function weekdayText(date: string): string {
+  const d = new Date(`${date}T00:00:00`);
+  const w = WEEKDAY[d.getDay()];
+  return w ? `週${w}` : "";
+}
+
 /** Topic labels for the AI market summary, matched in the order the
  *  generation prompt asks the AI to cover them. Stored summaries are
  *  often one dense paragraph covering all seven topics, so the body
  *  is re-split into sentences at render time and consecutive
  *  sentences on the same topic are grouped under that topic's
  *  heading; a sentence naming no topic continues the previous one. */
+// Order matters: a sentence is filed under the first topic it
+// names, so specific framings （開盤前觀察、昨日驗收） outrank the
+// markets/methods they mention, and bare 情緒 does not pull the
+// futures paragraph into 持股新聞情緒.
 const SUMMARY_TOPICS: { label: string; pattern: RegExp }[] = [
-  { label: "國際市場", pattern: /美股|那斯達克|標普|道瓊|費半|日經|KOSPI|日韓|隔夜/ },
-  { label: "預測與情境紀錄", pattern: /方法\s*[1-8一二三四五六七八]|預測|共識|分歧/ },
+  { label: "開盤前觀察", pattern: /觀察重點|開盤前|今日重點/ },
   { label: "昨日驗收", pattern: /昨日|驗收|命中/ },
+  { label: "持股新聞情緒", pattern: /持股新聞|新聞情緒|重大訊息|公告/ },
   { label: "板塊輪動", pattern: /板塊|類股|族群|輪動/ },
-  { label: "持股新聞情緒", pattern: /新聞|情緒|公告|重大訊息/ },
-  { label: "開盤前觀察", pattern: /觀察重點|開盤前|留意|關注|今日重點/ },
+  { label: "各方法預測", pattern: /五種|八種|方法[一二三四五六七八]|預測|共識|分歧/ },
+  { label: "國際市場", pattern: /美股|那斯達克|標普|道瓊|費半|日經|KOSPI|日韓|隔夜/ },
   { label: "盤勢與期貨", pattern: /收盤|夜盤|台指期|台積電期貨|加權指數|成交值|期貨/ },
 ];
 
@@ -73,6 +84,86 @@ function summaryBlocks(summary: string): SummaryBlock[] {
     }
   }
   return blocks;
+}
+
+function scenarioSections(text: string): SummaryBlock[] {
+  const headingPattern = /(^|[。！？；;]\s*|\r?\n[ \t]*)((?:盤前|開盤(?:檢查)?|盤間|盤中|尾盤|收盤)(?:[ \t]*[（(]\d{1,2}:\d{2}[）)])?)[：:][ \t]*/g;
+  const headings = Array.from(text.matchAll(headingPattern), (match) => ({
+    start: (match.index ?? 0) + (match[1]?.length ?? 0),
+    bodyStart: (match.index ?? 0) + match[0].length,
+    label: match[2] ?? null,
+  }));
+  const first = headings[0];
+  if (!first) return [{ label: null, text }];
+
+  const intro = text.slice(0, first.start).trim();
+  const sections: SummaryBlock[] = intro ? [{ label: null, text: intro }] : [];
+  for (const [index, heading] of headings.entries()) {
+    const body = text.slice(heading.bodyStart, headings[index + 1]?.start).trim();
+    sections.push({ label: heading.label, text: body });
+  }
+  return sections;
+}
+
+/** Mantra matched/verdict text restates the same sentences several
+ *  times (e.g. the era-1 zero-position cash line three times, the
+ *  verdict repeating its own figures). Drop exact duplicate
+ *  sentences — and duplicate ；-clauses inside a sentence — keeping
+ *  the first occurrence, across matched then verdict. Display only;
+ *  the stored record is untouched. */
+function dedupeMantra(
+  matched: string,
+  verdict: string,
+): { sections: SummaryBlock[]; verdict: string } {
+  const seen = new Set<string>();
+  // Boilerplate fragments restated with slight wording drift each
+  // section （零持股／無可賣部位／現金不變）: keep the first mention,
+  // drop the fragment from later sentences.
+  const boilerplate = [
+    /era 1 零持股/,
+    /無可賣部位/,
+    /現金 NT\$1,000,000 不變/,
+    /總值 NT\$1,000,000/,
+  ];
+  const seenBoiler = new Set<number>();
+  const stripBoiler = (sentence: string): string => {
+    const parts = sentence.split(/(?<=，)/);
+    const kept = parts.filter((part) => {
+      const idx = boilerplate.findIndex((re) => re.test(part));
+      if (idx < 0) return true;
+      if (seenBoiler.has(idx)) return false;
+      seenBoiler.add(idx);
+      return true;
+    });
+    return kept.join("").replace(/，([。；]?)$/, "$1");
+  };
+  const clean = (text: string): string => {
+    const kept: string[] = [];
+    for (const sentence of splitSentences(text)) {
+      const clauses = sentence
+        .split(/(?<=；)/)
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0);
+      const fresh = clauses.filter((c) => {
+        const key = c.replace(/[。！？；\s]/g, "");
+        if (key.length < 6) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (fresh.length > 0) {
+        const stripped = stripBoiler(fresh.join(""));
+        if (stripped.replace(/[。！？；\s]/g, "").length > 0) {
+          kept.push(stripped);
+        }
+      }
+    }
+    return kept.join("");
+  };
+  const sections = scenarioSections(matched)
+    .map((s) => ({ label: s.label, text: clean(s.text) }))
+    .filter((s) => s.text.length > 0);
+  return { sections, verdict: clean(verdict) };
 }
 
 /** Overall lock state of the report's predictions, from the
@@ -120,25 +211,56 @@ export function LatestReportLink({
   );
 }
 
-/** One-line direction summary of one international-index group from
- *  the report's stored snapshot. The full index card (levels,
- *  correlation, signal contribution) lives only on the 今日 page;
- *  the report keeps just the direction + data date so the same
- *  numbers are not printed twice. */
-function intlGroupLine(rows: IntlRow[]): string {
-  const dates = [...new Set(rows.map((r) => r.date))];
-  const dateText = dates.length === 1 ? dates[0] : "日期不一";
+/** Direction summary of one international-index group from the
+ *  report's stored snapshot. Per-index numbers are listed under it
+ *  (name + change + data date); the full live card stays on 今日. */
+function intlGroupDir(rows: IntlRow[]): string {
   const up = rows.filter((r) => r.changePct > 0).length;
   const down = rows.filter((r) => r.changePct < 0).length;
-  const dir =
-    down === 0 && up > 0
-      ? "全面上漲"
-      : up === 0 && down > 0
-        ? "全面下跌"
-        : up === 0 && down === 0
-          ? "全面持平"
-          : `漲跌互見（漲 ${up} 檔、跌 ${down} 檔）`;
-  return `${dateText}・${dir}`;
+  return down === 0 && up > 0
+    ? "全面上漲"
+    : up === 0 && down > 0
+      ? "全面下跌"
+      : up === 0 && down === 0
+        ? "全面持平"
+        : `漲跌互見（漲 ${up} 檔、跌 ${down} 檔）`;
+}
+
+type SectorRow = NonNullable<Report["sectors"]>["strong"][number];
+
+function SectorGroup({
+  title,
+  rows,
+  count,
+  leaderWord,
+}: {
+  title: string;
+  rows: SectorRow[];
+  count: number;
+  leaderWord: string;
+}) {
+  return (
+    <>
+      <h4 className="sim-h">
+        {title}
+        {count > rows.length ? `（前 ${rows.length} 名・共 ${count} 個）` : ""}
+      </h4>
+      {rows.length === 0 ? (
+        <p style={{ fontSize: 14 }}>本日沒有{title.replace(/板塊$/, "")}板塊。</p>
+      ) : (
+        <div className="rot-chips">
+          {rows.map((s) => (
+            <span key={s.name} className="rot-chip">
+              {s.name} <b className={chgCls(s.chg1d)}>{fmtPct(s.chg1d)}</b>
+              {s.leaderName
+                ? `・${leaderWord} ${s.leaderName}${s.leaderPct != null ? ` ${fmtPct(s.leaderPct)}` : ""}`
+                : ""}
+            </span>
+          ))}
+        </div>
+      )}
+    </>
+  );
 }
 
 function ReportBody({
@@ -152,10 +274,65 @@ function ReportBody({
 }) {
   const m = report.market;
   const ai = report.aiStatus;
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const blocks = report.summary ? summaryBlocks(report.summary) : [];
+  // The summary restates every section below, so by default only its
+  // conclusion shows （開盤前觀察， else the last block); the full
+  // text stays one tap away.
+  const conclusionIdx = (() => {
+    const i = blocks.findIndex((b) => b.label === "開盤前觀察");
+    return i >= 0 ? i : blocks.length - 1;
+  })();
+  const conclusion = blocks[conclusionIdx] ?? null;
+  const mantra = report.mantra
+    ? dedupeMantra(report.mantra.matched, report.mantra.verdict)
+    : null;
+  const sectors = report.sectors;
+  const hasAllSectorLists =
+    sectors != null && sectors.turningUp != null && sectors.weak != null;
+
+  const anchors: [string, string][] = [
+    ["report-summary", "總結"],
+    ["report-market", "市場"],
+    ...(m.intl && m.intl.length > 0
+      ? ([["report-intl", "國際"]] as [string, string][])
+      : []),
+    ["report-predictions", "預測"],
+    ["report-yesterday", "驗收"],
+    ["report-sectors", "板塊"],
+    ["report-news", "新聞"],
+    ["report-mantra", "口訣"],
+    ...(failures.length > 0
+      ? ([["report-failures", "失敗紀錄"]] as [string, string][])
+      : []),
+  ];
+
   return (
     <>
-      {/* ======= Headline + AI summary ======= */}
-      <section className="card report-summary-card" aria-label="AI 市場總結">
+      <nav className="subnav report-anchors" aria-label="日報章節">
+        {anchors.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className="anchor-chip"
+            onClick={() =>
+              document
+                .getElementById(id)
+                ?.scrollIntoView({ behavior: "smooth", block: "start" })
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {/* ======= Headline + AI summary (conclusion first, full text
+          collapsed — it restates the sections below) ======= */}
+      <section
+        className="card report-summary-card report-anchor"
+        id="report-summary"
+        aria-label="AI 市場總結"
+      >
         <h2>{report.headline || `${report.date} 市場日報`}</h2>
         <div className="report-meta" aria-label="日報狀態">
           <div className="report-meta-row">
@@ -180,6 +357,9 @@ function ReportBody({
           <div className="report-meta-row">
             <span className="report-meta-lab">預測鎖定</span>
             <span className="tag">{overallLockStatus(report)}</span>
+            <span className="report-meta-note">
+              本日報收錄 {report.predictions.length} 種方法
+            </span>
           </div>
         </div>
         {ai.preserved && (
@@ -199,14 +379,35 @@ function ReportBody({
             {ai.lastFailureError}
           </p>
         )}
-        {report.summary ? (
+        {blocks.length > 0 ? (
           <div className="report-summary-body">
-            {summaryBlocks(report.summary).map((b, i) => (
-              <div key={i} className="summary-block">
-                {b.label && <div className="summary-topic">{b.label}</div>}
-                <p>{b.text}</p>
+            {!summaryOpen && conclusion && (
+              <div className="summary-block">
+                <div className="summary-topic">
+                  結論{conclusion.label ? `・${conclusion.label}` : ""}
+                </div>
+                <p>{conclusion.text}</p>
               </div>
-            ))}
+            )}
+            {summaryOpen &&
+              blocks.map((b, i) => (
+                <div key={i} className="summary-block">
+                  {b.label && <div className="summary-topic">{b.label}</div>}
+                  <p>{b.text}</p>
+                </div>
+              ))}
+            {blocks.length > 1 && (
+              <button
+                type="button"
+                className="report-toggle"
+                aria-expanded={summaryOpen}
+                onClick={() => setSummaryOpen((o) => !o)}
+              >
+                {summaryOpen
+                  ? "收合 AI 總結 ▴"
+                  : `展開完整 AI 總結（共 ${blocks.length} 段）▾`}
+              </button>
+            )}
           </div>
         ) : (
           <div className="report-summary-body">
@@ -223,7 +424,7 @@ function ReportBody({
           change / trade value tiles duplicated the 今日 page's live
           numbers, so they were removed; the stored snapshot keeps
           them server-side (the AI prompt still reads them). ======= */}
-      <section className="card" aria-label="市場總覽">
+      <section className="card report-anchor" id="report-market" aria-label="市場總覽">
         <h3>市場總覽</h3>
         <p className="sub">
           台指期夜盤與台積電期貨為期交所最新一期每日行情；加權指數收盤、漲跌與成交值以今日頁為準
@@ -284,30 +485,43 @@ function ReportBody({
         )}
       </section>
 
-      {/* ======= International indices — one-line summary only.
-          The full card (all indices with levels, correlation and
-          signal contribution) is identical to the 今日 page's live
-          card, so the report keeps just each group's direction and
-          data date from its stored snapshot, plus a pointer. ======= */}
+      {/* ======= International indices — direction + per-index
+          numbers with their data dates from the stored snapshot.
+          Group titles name the data date instead of assuming
+          隔夜／早盤， which mislabelled older sessions. ======= */}
       {m.intl && m.intl.length > 0 && (
-        <section className="card" aria-label="國際指數摘要">
+        <section className="card report-anchor" id="report-intl" aria-label="國際指數摘要">
           <h3>國際指數</h3>
           {(
             [
-              ["us", "美股隔夜"],
-              ["asia", "日韓早盤"],
+              ["us", "美股"],
+              ["asia", "日韓指數"],
             ] as const
           ).map(([key, title]) => {
             const rows = (m.intl ?? []).filter((r) => r.group === key);
             if (rows.length === 0) return null;
+            const dates = [...new Set(rows.map((r) => r.date))];
             return (
-              <p key={key} className="kv" style={{ margin: "2px 0" }}>
-                <b>{title}</b>
-                <span style={{ color: "var(--dim)" }}>
-                  {" "}
-                  {intlGroupLine(rows)}
-                </span>
-              </p>
+              <div key={key} style={{ margin: "2px 0 10px" }}>
+                <p className="kv" style={{ margin: "2px 0" }}>
+                  <b>{title}</b>
+                  <span style={{ color: "var(--dim)" }}>
+                    {" "}
+                    資料日 {dates.join("、")}・{intlGroupDir(rows)}
+                  </span>
+                </p>
+                <div className="rot-chips">
+                  {rows.map((r) => (
+                    <span key={r.name} className="rot-chip">
+                      {r.name}{" "}
+                      <b className={chgCls(r.changePct)}>
+                        {fmtPct(r.changePct)}
+                      </b>
+                      {dates.length > 1 ? `・${r.date.slice(5).replace("-", "/")}` : ""}
+                    </span>
+                  ))}
+                </div>
+              </div>
             );
           })}
           {onGoToday && (
@@ -318,7 +532,7 @@ function ReportBody({
         </section>
       )}
 
-      {/* ======= Five methods + yesterday verification — the shared
+      {/* ======= Methods + yesterday verification — the shared
           read-only prediction snapshot component ======= */}
       <PredictionSnapshot
         targetDate={report.date}
@@ -339,43 +553,48 @@ function ReportBody({
         yesterdayDate={report.yesterday[0]?.targetDate}
       />
 
-      {/* ======= Sector highlights ======= */}
-      <section className="card" aria-label="板塊輪動亮點">
+      {/* ======= Sector highlights — all four categories when the
+          stored payload has them; older payloads only saved
+          強勢／轉弱 lists, so say so instead of implying the
+          轉強／弱勢 counts have lists below. ======= */}
+      <section className="card report-anchor" id="report-sectors" aria-label="板塊輪動亮點">
         <h3>板塊輪動亮點</h3>
-        {report.sectors ? (
+        {sectors ? (
           <>
             <p className="sub">
-              {report.sectors.tradeDate} 收盤・強勢 {report.sectors.counts.strong}、轉強{" "}
-              {report.sectors.counts.turningUp}、轉弱 {report.sectors.counts.turningDown}、弱勢{" "}
-              {report.sectors.counts.weak}（分類規則同板塊頁）
+              {sectors.tradeDate} 收盤・強勢 {sectors.counts.strong}、轉強{" "}
+              {sectors.counts.turningUp}、轉弱 {sectors.counts.turningDown}、弱勢{" "}
+              {sectors.counts.weak}（分類規則同板塊頁）
+              {!hasAllSectorLists &&
+                "；此份日報只保存強勢與轉弱名單，轉強與弱勢僅有計數"}
             </p>
-            <h4 className="sim-h">強勢類股</h4>
-            {report.sectors.strong.length === 0 ? (
-              <p style={{ fontSize: 14 }}>本日沒有強勢類股。</p>
-            ) : (
-              <div className="rot-chips">
-                {report.sectors.strong.map((s) => (
-                  <span key={s.name} className="rot-chip">
-                    {s.name}{" "}
-                    <b className={chgCls(s.chg1d)}>{fmtPct(s.chg1d)}</b>
-                    {s.leaderName ? `・領漲 ${s.leaderName}` : ""}
-                  </span>
-                ))}
-              </div>
+            <SectorGroup
+              title="強勢板塊"
+              rows={sectors.strong}
+              count={sectors.counts.strong}
+              leaderWord="領漲"
+            />
+            {hasAllSectorLists && sectors.turningUp && (
+              <SectorGroup
+                title="轉強板塊"
+                rows={sectors.turningUp}
+                count={sectors.counts.turningUp}
+                leaderWord="領漲"
+              />
             )}
-            <h4 className="sim-h">轉弱類股</h4>
-            {report.sectors.turningDown.length === 0 ? (
-              <p style={{ fontSize: 14 }}>本日沒有轉弱類股。</p>
-            ) : (
-              <div className="rot-chips">
-                {report.sectors.turningDown.map((s) => (
-                  <span key={s.name} className="rot-chip">
-                    {s.name}{" "}
-                    <b className={chgCls(s.chg1d)}>{fmtPct(s.chg1d)}</b>
-                    {s.leaderName ? `・領漲 ${s.leaderName}` : ""}
-                  </span>
-                ))}
-              </div>
+            <SectorGroup
+              title="轉弱板塊"
+              rows={sectors.turningDown}
+              count={sectors.counts.turningDown}
+              leaderWord="抗跌"
+            />
+            {hasAllSectorLists && sectors.weak && (
+              <SectorGroup
+                title="弱勢板塊"
+                rows={sectors.weak}
+                count={sectors.counts.weak}
+                leaderWord="抗跌"
+              />
             )}
           </>
         ) : (
@@ -384,10 +603,11 @@ function ReportBody({
       </section>
 
       {/* ======= News sentiment ======= */}
-      <section className="card" aria-label="持股新聞情緒">
+      <section className="card report-anchor" id="report-news" aria-label="持股新聞情緒">
         <h3>持股新聞情緒分析</h3>
         <p className="sub">
-          公開資訊觀測站重大訊息・研究清單公告，由 AI 於產生日報時逐條評分（−100 最負面至 +100 最正面）
+          公開資訊觀測站重大訊息・持股相關公告，由 AI
+          於產生日報時逐條評分（−100 最負面至 +100 最正面）
         </p>
         <div className="stat-grid">
           <div className="stat">
@@ -408,12 +628,22 @@ function ReportBody({
                 ? `${report.news.avgScore > 0 ? "+" : report.news.avgScore < 0 ? "−" : ""}${Math.abs(report.news.avgScore)}`
                 : "—"}
             </div>
-            <div className="l">平均情緒分數</div>
+            <div className="l">
+              平均情緒分數
+              {report.news.avgScore === 0 &&
+              report.news.positive === 0 &&
+              report.news.negative === 0 &&
+              report.news.neutral > 0
+                ? "（僅中性公告）"
+                : report.news.avgScore == null
+                  ? "（無已評分公告）"
+                  : ""}
+            </div>
           </div>
         </div>
         {report.news.items.length === 0 ? (
           <p style={{ fontSize: 14 }}>
-            最近一期重大訊息清單中，尚無 研究清單的公告。
+            最近一期重大訊息清單中，尚無持股相關公告。
           </p>
         ) : (
           <p style={{ fontSize: 14, margin: "4px 0 0" }}>
@@ -433,26 +663,33 @@ function ReportBody({
         )}
       </section>
 
-      {/* ======= Mantra summary ======= */}
-      <section className="card" aria-label="口訣觀察摘要">
+      {/* ======= Mantra summary (duplicate sentences shown once) ======= */}
+      <section className="card report-anchor" id="report-mantra" aria-label="口訣觀察摘要">
         <h3>口訣觀察摘要</h3>
-        {report.mantra ? (
+        {report.mantra && mantra ? (
           <>
             <p className="sub">
               最新每日紀錄・{report.mantra.date} 收盤{" "}
               {report.mantra.close != null ? fmtPrice(report.mantra.close) : "—"}（
               {fmtPct(report.mantra.changePct)}）
             </p>
-            {report.mantra.matched && (
+            {mantra.sections.length > 0 && (
               <div className="report-scenario">
                 <h4>情境判斷</h4>
-                <ScenarioBlocks text={report.mantra.matched} />
+                <div className="report-scenario-blocks">
+                  {mantra.sections.map(({ label, text }, index) => (
+                    <div className={label ? "report-scenario-row" : "report-scenario-intro"} key={index}>
+                      {label && <h5>{label}</h5>}
+                      {text && <p>{text}</p>}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
-            {report.mantra.verdict && (
+            {mantra.verdict && (
               <div className="report-scenario-verdict">
                 <h4>收盤驗收</h4>
-                <p>{report.mantra.verdict}</p>
+                <p>{mantra.verdict}</p>
               </div>
             )}
           </>
@@ -463,7 +700,7 @@ function ReportBody({
 
       {/* ======= AI inference failure log ======= */}
       {failures.length > 0 && (
-        <section className="card" aria-label="AI 推論失敗紀錄">
+        <section className="card report-anchor" id="report-failures" aria-label="AI 推論失敗紀錄">
           <h3>AI 推論失敗紀錄</h3>
           <p className="sub">
             本日報日期每次 AI 推論失敗的時間與錯誤原因（最新在前）；失敗不會覆寫已成功的總結
@@ -518,12 +755,14 @@ export function ReportPage({
     <div className="wrap">
       <p className="dateline">
         <span>
-          <b>{report ? `${report.date} 日報` : "AI 日報"}</b>
+          <b>
+            {report
+              ? `${report.date}（${weekdayText(report.date)}）日報`
+              : "AI 日報"}
+          </b>{" "}
           每天早上 07:30 定案鎖定後自動產生
         </span>
-        <span>
-          本報凍結於產生當下（約 07:45），之後的即時行情以今日頁為準；內容含期貨、五種預測、板塊輪動、持股新聞情緒與口訣觀察
-        </span>
+        <span>本報凍結於產生當下（約 07:45），之後的即時行情以今日頁為準</span>
       </p>
 
       <div
@@ -566,7 +805,7 @@ export function ReportPage({
           aria-label="歷史日報"
           style={{ marginBottom: 14 }}
         >
-          {list.map((r) => (
+          {list.map((r, i) => (
             <button
               key={r.date}
               type="button"
@@ -575,7 +814,8 @@ export function ReportPage({
               onClick={() => setSelectedDate(r.date)}
               title={r.headline || r.date}
             >
-              {r.date.slice(5).replace("-", "/")}
+              {r.date.slice(5).replace("-", "/")}（{weekdayText(r.date)}）
+              {i === 0 ? "・最新" : ""}
             </button>
           ))}
         </div>
@@ -590,13 +830,13 @@ export function ReportPage({
         <section className="card" aria-label="尚無日報">
           <h2>AI 日報</h2>
           <p style={{ fontSize: 14 }}>
-            尚無日報。日報會在每個交易日早上 07:30 定案鎖定後（約 07:45）自動產生；
-            也可以按上方「重新產生今日日報」立即產生一份，內容即時彙整當下最新的行情、
-            五種預測鎖定、板塊輪動與持股新聞情緒。
+            尚無日報。日報會在每個交易日早上 07:30 定案鎖定後（約
+            07:45）自動產生；也可以按上方「重新產生今日日報」立即產生一份，內容即時彙整當下最新的行情、各方法預測鎖定、板塊輪動與持股新聞情緒。
           </p>
         </section>
       ) : (
         <ReportBody
+          key={report.date}
           report={report}
           failures={data?.failures ?? []}
           onGoToday={onGoToday}
