@@ -274,7 +274,7 @@ function HoldingsValueChart({
     const padL = 6;
     const padR = 6;
     const padT = 14;
-    const padB = 40;
+    const padB = 56;
     const totals = points.map((p) => p.total);
     const min = Math.min(...totals);
     const max = Math.max(...totals);
@@ -289,6 +289,17 @@ function HoldingsValueChart({
     const area = `${padL},${(h - padB).toFixed(1)} ${line} ${(w - padR).toFixed(1)},${(h - padB).toFixed(1)}`;
     const first = points[0];
     const last = points[points.length - 1];
+    // Month starts on the x axis: the first point of each month in
+    // the series gets a month label (12月、1月…) below the date row,
+    // and a faint vertical divider separates months after the first.
+    const monthStarts = points
+      .map((p, i) => ({ p, i }))
+      .filter(
+        ({ p, i }) =>
+          i === 0 || p.date.slice(0, 7) !== points[i - 1]?.date.slice(0, 7),
+      );
+    const monthLabel = (date: string) =>
+      `${Number(date.slice(5, 7))}月`;
     const change = (last?.total ?? 0) - (first?.total ?? 0);
     const changePct =
       first != null && first.total > 0 ? (change / first.total) * 100 : null;
@@ -317,6 +328,20 @@ function HoldingsValueChart({
             stroke="var(--border)"
             strokeDasharray="3 4"
           />
+          {monthStarts
+            .filter(({ i }) => i > 0)
+            .map(({ p, i }) => (
+              <line
+                key={`month-div-${p.date}`}
+                x1={x(i)}
+                y1={padT}
+                x2={x(i)}
+                y2={h - padB}
+                stroke="var(--border)"
+                strokeDasharray="2 4"
+                opacity={0.7}
+              />
+            ))}
           <text x={padL} y={y(max) - 4} fontSize={11} fill="var(--dim)">
             高 {fmtWan(max)}
           </text>
@@ -349,18 +374,37 @@ function HoldingsValueChart({
           >
             {fmtInt(last?.total ?? 0)}
           </text>
-          <text x={padL} y={h - 6} fontSize={11} fill="var(--dim)">
+          <text x={padL} y={h - 22} fontSize={11} fill="var(--dim)">
             {first?.date}
           </text>
           <text
             x={w - padR}
-            y={h - 6}
+            y={h - 22}
             fontSize={11}
             fill="var(--dim)"
             textAnchor="end"
           >
             {last?.date}
           </text>
+          {monthStarts.map(({ p, i }) => (
+            <text
+              key={`month-${p.date}`}
+              x={x(i)}
+              y={h - 6}
+              fontSize={11}
+              fontWeight={600}
+              fill="var(--dim)"
+              textAnchor={
+                i === 0
+                  ? "start"
+                  : i === points.length - 1
+                    ? "end"
+                    : "middle"
+              }
+            >
+              {monthLabel(p.date)}
+            </text>
+          ))}
         </svg>
         <div
           className="sub"
