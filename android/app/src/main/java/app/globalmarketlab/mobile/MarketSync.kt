@@ -246,11 +246,13 @@ object MarketSync {
 
     /**
      * 上市成交值序列（證交所 FMTQIK，與 refresh 原有抓取同一端點與欄位）：
-     * 當月與上月；putTurnover 逐日 upsert，跨月累積寫入 market_turnover。
-     * 資金流向卡片取最近 20 日均值，故需兩個月。
+     * 預設當月與上月（[monthsBack] = 2）；putTurnover 逐日 upsert，
+     * 跨月累積寫入 market_turnover。資金流向卡片取最近 20 日均值，
+     * 故需兩個月。大盤 K 線的量能柱要畫滿 6M／1Y 時由呼叫端傳較大的
+     * [monthsBack]（例如 17 個月）一次補齊舊月份，背景同步仍只跑 2 個月。
      */
-    internal fun fetchTurnoverSeries(today: LocalDate): List<Pair<LocalDate, Double>> {
-        val months = listOf(YearMonth.from(today), YearMonth.from(today).minusMonths(1))
+    internal fun fetchTurnoverSeries(today: LocalDate, monthsBack: Int = 2): List<Pair<LocalDate, Double>> {
+        val months = (0 until monthsBack).map { YearMonth.from(today).minusMonths(it.toLong()) }
         val values = months.flatMap { month ->
             val param = month.atDay(1).toString().replace("-", "")
             val rows = JSONObject(readPublicJson(

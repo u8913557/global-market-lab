@@ -3,15 +3,21 @@ package app.globalmarketlab.mobile
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,11 +28,12 @@ import java.util.Locale
  *
  * 內容：目前聚焦的股票（activity.focused，為空時顯示搜尋提示）、
  * 加入／移除觀察名單、我的持股（同代號部位）、方法六下週預測、
- * 近 60 日收盤走勢折線（收盤線＋MA5／MA20）、技術指標卡
- * （KD／RSI／MACD／MA／布林帶＋五指標投票）。
+ * K 線技術圖（Yahoo 年線 OHLC，見下方；MA5／10／20／60＋KD／MACD／RSI）、
+ * 技術指標卡（KD／RSI／MACD／MA／布林帶＋五指標投票）。
  *
  * 指標與預測的計算直接用 FocusEnhance.prepare(store, code)
- * （純資料函式，不複製它的 View 寫法）；走勢圖用共用的 TrendChart。
+ * （純資料函式，不複製它的 View 寫法）；走勢圖用共用的 TechChart
+ * （a56；Yahoo 年線 OHLC，退回本機收盤價日線時畫收盤線）。
  * 目標價欄位不在此頁（在持股／觀察名單）。
  */
 @Composable
@@ -143,31 +150,65 @@ fun FocusPage(activity: MainActivity) {
                     EmptyHint("日線僅 ${enhance.bars.size} 筆，至少需要 130 個交易日才能算下週預測。")
                 }
             }
-            val bars60 = enhance.bars.takeLast(60)
-            if (bars60.size >= 2) {
-                AppCard("近 60 日走勢") {
-                    val closes = bars60.map { it.close }
-                    TrendChart(
-                        series = listOf(
-                            ChartSeries("收盤", closes, AccentGold),
-                            ChartSeries("MA5", alignedMovingAverage(closes, 5), Ma5Orange),
-                            ChartSeries("MA20", alignedMovingAverage(closes, 20), Ma20Blue),
-                        ),
-                        heightDp = 190,
-                        xStartLabel = bars60.first().date.toString(),
-                        xEndLabel = bars60.last().date.toString(),
-                    )
-                    val first = bars60.first()
-                    val last = bars60.last()
+            // K 線技術圖（a56，對照 Space focus.tsx 的 TechChart，預設 3M）：
+            // Yahoo 年線 OHLC 優先（約 250 個交易日，.TW 不中再試 .TWO，
+            // 與燈號共用 bar-store）；未取得時退回本機 stock_bars 收盤價
+            // 日線（上市股近 14 個月）、畫收盤線，不補造。
+            // 櫃買三檔債券 ETF 在 Space 也只有 66 日收盤序列（無公開逐日
+            // OHLC 來源）；Android 走 Yahoo .TWO，抓得到就有約一年 K 線、
+            // 抓不到同樣退回收盤線，見卡片內的說明。
+            var yahooBars by remember(symbol.code) { mutableStateOf<List<Bar>?>(null) }
+            LaunchedEffect(symbol.code) {
+                val us = StockHistory.US_WATCH.any { it.first == symbol.code }
+                activity.runTask(
+                    "正在下載 ${symbol.code} K 線日線…",
+                    { bars -> yahooBars = bars.takeIf { it.size >= 2 } },
+                    {
+                        SignalLights.fetchYearBars(
+                            symbol.code,
+                            if (us) SignalLights.MARKET_US else SignalLights.MARKET_TW,
+                        )
+                    },
+                )
+            }
+            val yahoo = yahooBars
+            if (yahoo != null) {
+                AppCard("K 線圖") {
                     Text(
-                        "${first.date} 至 ${last.date}・區間高 ${fmt2(closes.maxOrNull() ?: last.close)}／低 ${fmt2(closes.minOrNull() ?: last.close)}・最新收盤 ${fmt2(last.close)}",
+                        "K 線來自 Yahoo 年線（約 250 個交易日）・今日盤中以即時行情接續・" +
+                            "均線 MA5／10／20／60、成交量與 KD／MACD／RSI 副圖可切換" +
+                            "（KD 以收盤區間近似，與下方技術指標同一套計算）",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    TechChart(
+                        bars = buildTechBars(
+                            yahoo,
+                            yahoo.mapNotNull { b ->
+                                b.volume?.let { v -> b.date to v / 1000.0 }
+                            }.toMap(),
+                        ),
+                        ohlc = true,
+                        volumeLabel = "成交量（張）",
+                        defaultRange = "3M",
+                    )
+                }
+            } else if (enhance.bars.size >= 2) {
+                AppCard("收盤走勢") {
                     Text(
-                        "橘線 MA5・藍線 MA20・僅收盤價日線，無開高低與成交量",
-                        fontSize = 12.sp,
+                        "K 線日線未取得（Yahoo 年線抓不到或背景工作中），改以本機收盤價日線" +
+                            "（上市股近 14 個月）畫收盤線・均線 MA5／10／20／60 與 KD／MACD／RSI " +
+                            "副圖可切換（KD 以收盤區間近似，與下方技術指標同一套計算）",
+                        fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TechChart(
+                        bars = buildTechBars(enhance.bars),
+                        ohlc = false,
+                        volumeLabel = "成交量（張）",
+                        defaultRange = "3M",
                     )
                 }
             }
@@ -250,23 +291,6 @@ private fun downloadFocusBars(activity: MainActivity, code: String): String {
         activity.downloadStockBars(listOf(code))
     }
 }
-
-/**
- * 均線序列（舊版 FocusEnhance.movingAverage 的算法，a48 已隨 View 版
- * 一併刪除、此處為唯一實作），但補齊到與收盤序列等長：前 period−1 點
- * 以第一個均線值平補，讓 TrendChart 的 x 位置對齊
- * （舊版 CloseLineView 的 MA 點從第 period 個交易日才開始畫）。
- */
-private fun alignedMovingAverage(values: List<Double>, period: Int): List<Double> {
-    if (values.size < period) return emptyList()
-    val ma = (period - 1 until values.size).map { i ->
-        values.subList(i - period + 1, i + 1).average()
-    }
-    return List(period - 1) { ma.first() } + ma
-}
-
-private val Ma5Orange = Color(0xFFE8B13C)
-private val Ma20Blue = Color(0xFF1565C0)
 
 private fun fmt1(v: Double) = String.format(Locale.TAIWAN, "%.1f", v)
 private fun fmt2(v: Double) = String.format(Locale.TAIWAN, "%.2f", v)

@@ -9,7 +9,8 @@ import kotlin.math.sqrt
  *  設計：純資料函式，不碰 MainActivity 的 private helper。a48 刪掉舊版
  *  View 組裝（weeklyView／historyView／CloseLineView／indicatorsView
  *  與 [Colors]）：走勢圖改由共用的 Compose [TrendChart] 繪製，卡片由
- *  PageFocus 以 Compose 直接排版。資料全部來自本機日線
+ *  PageFocus 以 Compose 直接排版。a56 起專注頁走勢改用 [TechChart]
+ *  （K 線技術圖），TrendChart 只剩持股頁總市值走勢卡使用。資料全部來自本機日線
  *  （[MarketStore.stockBars]，只有收盤價，無開高低與成交量），所以走勢只畫收盤線，
  *  KD 以收盤區間近似（與 Space 版 focus.tsx 相同做法）。
  *

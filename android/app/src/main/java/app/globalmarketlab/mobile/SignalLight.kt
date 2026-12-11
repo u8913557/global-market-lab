@@ -757,6 +757,7 @@ object SignalLights {
         val highs = quote.optJSONArray("high")
         val lows = quote.optJSONArray("low")
         val closes = quote.optJSONArray("close")
+        val volumes = quote.optJSONArray("volume")
         val byDate = linkedMapOf<LocalDate, Bar>()
         for (index in 0 until stamps.length()) {
             val ts = stamps.optLong(index, 0L)
@@ -766,7 +767,8 @@ object SignalLights {
             val close = closes?.optDouble(index, Double.NaN) ?: Double.NaN
             if (ts <= 0 || !open.isFinite() || !high.isFinite() || !low.isFinite() || !close.isFinite()) continue
             val date = Instant.ofEpochSecond(ts).atZone(zone).toLocalDate()
-            byDate[date] = Bar(date, open, close, high, low)
+            val volume = volumes?.optDouble(index, Double.NaN)?.takeIf { it.isFinite() && it > 0 }
+            byDate[date] = Bar(date, open, close, high, low, volume)
         }
         return byDate.values.sortedBy { it.date }
     }

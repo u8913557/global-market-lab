@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.DayOfWeek
+import java.time.YearMonth
 import java.time.temporal.TemporalAdjusters
 
 /**
@@ -39,6 +40,8 @@ fun TodayPage(activity: MainActivity) {
             .padding(16.dp, 8.dp, 16.dp, 8.dp),
     ) {
         TodayOverview(activity)
+        Spacer(Modifier.height(10.dp))
+        IndexTechChartCard(activity)
         Spacer(Modifier.height(10.dp))
         TodayForecast(activity)
         Spacer(Modifier.height(10.dp))
@@ -152,6 +155,66 @@ private fun TodayOverview(activity: MainActivity) {
                 )
             },
         )
+    }
+}
+
+/**
+ * 大盤走勢（a56，對照 Space 今日頁 getIndexChart＋TechChart，預設 6M）。
+ * 加權指數日 K 線：index_bars 的 OHLC（MI_5MINS_HIST）＋market_turnover
+ * 的上市成交金額（億元）。均線與 KD／RSI／MACD 由完整序列算好，
+ * 切換範圍只切顯示區間、不重算。今日盤中以即時行情接續一根
+ * （量能尚未結算故無量能柱）。
+ * 資料缺口：背景同步只保留最近約 4–5 個月的指數日線與最近 2 個月的
+ * 成交值；量能柱與 1Y 區間要先點卡片內的下載按鈕一次補齊 16 個月，
+ * 之後每日背景同步會接續累積，不用重複下載。
+ */
+@Composable
+private fun IndexTechChartCard(activity: MainActivity) {
+    val store = activity.store
+    val bars = store.bars()
+    val turnover = store.turnoverSeries().associate { it.first to it.second / 100_000_000 }
+    val now = taipeiNow()
+    val live = LiveQuotes.sameDaySnapshot(activity.liveQuotes["t00"], now)
+    val allBars = if (live != null && (bars.lastOrNull()?.date?.isBefore(live.at.toLocalDate()) == true)) {
+        bars + Bar(live.at.toLocalDate(), live.open ?: live.last, live.last, live.high, live.low)
+    } else {
+        bars
+    }
+    AppCard("大盤走勢") {
+        Text(
+            "加權指數日 K 線：開高低收來自證交所 MI_5MINS_HIST，收盤與成交金額取自 " +
+                "FMTQIK；今日盤中以即時行情接續一根。均線 MA5／10／20／60 與 KD／RSI／MACD " +
+                "由完整序列計算（與成績頁方法3、專注頁同一套指標），切換 1M／3M／6M／1Y 只切顯示 " +
+                "區間、不重算。KD 的 RSV 以近 9 日收盤區間近似，如實標示。量能柱為上市成交金額 " +
+                "（億元），不是成交股數。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        if (allBars.size < 60) {
+            EmptyHint("大盤日線不足（目前 ${allBars.size} 根，均線與指標至少需要 60 根）。")
+            Spacer(Modifier.height(8.dp))
+            PrimaryButton(
+                "下載大盤日線（近 16 個月）",
+                onClick = {
+                    if (!activity.busy) activity.runTask("正在下載大盤日線…") {
+                        val month = YearMonth.from(taipeiToday())
+                        MarketSync.loadIndex(store, month.minusMonths(16), month, requireExtremes = true)
+                        val series = MarketSync.fetchTurnoverSeries(taipeiToday(), 17)
+                        if (series.isNotEmpty()) store.putTurnover(series)
+                        "已下載大盤日線（近 16 個月）與上市成交值。"
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            TechChart(
+                bars = buildTechBars(allBars, turnover),
+                ohlc = true,
+                volumeLabel = "成交金額（億元）",
+                defaultRange = "6M",
+            )
+        }
     }
 }
 
