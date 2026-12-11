@@ -493,7 +493,11 @@ export function usLightTagClass(light: string): string {
   return "tag";
 }
 
-/** Compact read-only signal-light tag with its basis date （美東）. */
+/** Compact read-only signal-light tag with its basis date （美東） —
+ *  the 附加欄 form used by the 排行 and 板塊 pages; the expandable
+ *  per-condition breakdown lives on the 觀察名單 page. The pill and
+ *  the basis date sit on one line, matching the 觀察名單 page's
+ *  SignalLightCell layout (user request 2026-12-11). */
 export function UsLightTag({
   light,
   date,
@@ -505,16 +509,18 @@ export function UsLightTag({
     <span
       style={{
         display: "inline-flex",
-        flexDirection: "column",
-        gap: 2,
-        alignItems: "flex-end",
+        flexDirection: "row",
+        gap: 6,
+        alignItems: "center",
       }}
     >
       <span className={usLightTagClass(light)}>
         {US_LIGHT_LABEL[light as UsLight] ?? light}
       </span>
       {date ? (
-        <span style={{ fontSize: 11.5, color: "var(--dim)" }}>
+        <span
+          style={{ fontSize: 10, color: "var(--dim)", whiteSpace: "nowrap" }}
+        >
           基準日 {date.slice(5).replace("-", "/")}（美東）
         </span>
       ) : null}
@@ -541,13 +547,18 @@ export type StockWeeklyForecast = {
 export function WeeklyForecastCell({
   entry,
   loading,
+  small,
 }: {
   entry?: StockWeeklyForecast | null;
   loading?: boolean;
+  /** Quieter 11px type for the two window lines — used by the
+   *  排行 and 板塊 pages; every other page keeps the default size. */
+  small?: boolean;
 }) {
+  const lineSize = small ? 11 : 12.5;
   if (!entry) {
     return (
-      <span style={{ fontSize: 12.5, color: "var(--dim)" }}>
+      <span style={{ fontSize: lineSize, color: "var(--dim)" }}>
         {loading ? "計算中…" : "—"}
       </span>
     );
@@ -560,7 +571,7 @@ export function WeeklyForecastCell({
           return (
             <span
               key={w.windowDays}
-              style={{ fontSize: 12.5, color: "var(--dim)", whiteSpace: "nowrap" }}
+              style={{ fontSize: lineSize, color: "var(--dim)", whiteSpace: "nowrap" }}
             >
               {short}・資料不足
             </span>
@@ -572,7 +583,7 @@ export function WeeklyForecastCell({
         return (
           <span
             key={w.windowDays}
-            style={{ fontSize: 12.5, whiteSpace: "nowrap" }}
+            style={{ fontSize: lineSize, whiteSpace: "nowrap" }}
           >
             <span style={{ color: "var(--dim)" }}>{short}・</span>
             <span className={cls} style={{ fontWeight: 700 }}>

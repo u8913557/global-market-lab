@@ -418,6 +418,8 @@ table.mini td.r, table.mini th.r { text-align: right; }
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 10px; }
 .seg button { border: none; background: var(--surface-2); color: var(--dim); padding: 7px 18px; font-size: 13.5px; cursor: pointer; min-height: 38px; font-family: inherit; }
 .seg button.on { background: var(--navy); color: #fff; font-weight: 700; }
+.seg button:disabled { opacity: .45; cursor: not-allowed; }
+.seg-lab { font-size: 12px; color: var(--dim); white-space: nowrap; padding-top: 10px; }
 .seg.segwrap { flex-wrap: wrap; max-width: 100%; }
 .seg.compact button { padding: 3px 10px; font-size: 13px; min-height: 30px; }
 

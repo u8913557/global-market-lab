@@ -1,6 +1,6 @@
 // 排行 page module (boards / facts / quotes / ETF browser + the
 // shared BoardGuide). Split out of pages.tsx; pages.tsx re-exports.
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
@@ -28,18 +28,69 @@ const FactorScreenerContent = lazy(() =>
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type FavProps = { favs: Set<string>; toggleFav: (code: string) => void };
 
+/** A switch row with a small visible group label, so the two switch
+ *  layers on this page （市場 vs 榜單／排序／類別） are distinguishable
+ *  at a glance instead of looking identical. */
+export function LabeledSeg({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+      <span className="seg-lab" aria-hidden="true">
+        {label}
+      </span>
+      <div>{children}</div>
+    </div>
+  );
+}
+
 export function BoardGuide({
   onGoShortScreen,
 }: {
   onGoShortScreen: () => void;
 }) {
+  // Collapsed by default: the full definitions live here exactly
+  // once, and each board above keeps only a one-line pointer. The
+  // 專注 page's 「看模型說明」 link dispatches "open-board-guide"
+  // (App.tsx) so following it lands on the expanded guide.
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const onOpen = () => setOpen(true);
+    window.addEventListener("open-board-guide", onOpen);
+    return () => window.removeEventListener("open-board-guide", onOpen);
+  }, []);
   return (
     <section className="card" id="board-guide" aria-label="榜單與篩選說明">
-      <h2>榜單與篩選說明</h2>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        <h2 style={{ margin: 0 }}>榜單與篩選說明</h2>
+        <button
+          type="button"
+          className="refresh-btn"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "收合說明 ▴" : "展開說明 ▾"}
+        </button>
+      </div>
       <p className="sub">
-        本站所有榜單與篩選的定義集中在這一節，各榜不再各自重複說明。
-        名單由公開資料即時計算（證交所／櫃買中心每日行情、法人買賣超、ETF
-        基本資料）；這裡只整理事實與公開的篩選方法，不是推薦，也不保證會漲；
+        各榜與篩選的定義集中在這一節；名單由公開資料即時計算，只整理事實與公開方法，不是推薦。
+      </p>
+      {open && (
+        <>
+      <p className="sub">
+        名單來源為公開資料（證交所／櫃買中心每日行情、法人買賣超、ETF
+        基本資料）；這裡只整理事實與公開的篩選方法，不保證會漲；
         投資前請衡量自己的資金與風險。
       </p>
       <h3>三個榜怎麼看</h3>
@@ -51,7 +102,7 @@ export function BoardGuide({
           <b>連空榜</b>：連續下跌且機率最低的提醒榜，給持有者留意風險用，不是放空建議。
         </li>
         <li>
-          <b>排行</b>：純事實榜（漲跌幅、成交量、成交金額、法人連買連賣、法人買超金額、融資、一年新高新低），不做任何預測。法人買超金額榜以證交所
+          <b>事實榜</b>：純事實排行（漲跌幅、成交量、成交金額、法人連買連賣、法人買超金額、融資、一年新高新低），不做任何預測。法人買超金額榜以證交所
           T86（上市）與櫃買中心三大法人買賣明細（上櫃）最新已公布交易日的外資＋投信買賣超股數 ×
           當日收盤價換算億元，合併排前 10 名；T86 為盤後公布，榜上會標明資料日期。
         </li>
@@ -65,10 +116,10 @@ export function BoardGuide({
       </p>
       <h3 style={{ marginTop: 16 }}>美股版（連漲／連空／排行／因子選股）</h3>
       <p style={{ fontSize: 14 }}>
-        連漲榜／連空榜與排行頁的市場切換都有「美股」：範圍是觀察名單的 13 檔美股，
+        連漲榜／連空榜與事實榜的市場切換都有「美股」：範圍是觀察名單的 13 檔美股，
         資料為 Yahoo Finance 日線（美元）。連漲／連空用同一套個股模型（近 40
         日上漲比例＋5 日動能＋月線乖離，門檻 55／45），驗證基準改用 S&P
-        500（^GSPC）。排行（事實榜）美股版只做漲幅／跌幅／成交量／成交金額（＝成交量
+        500（^GSPC）。事實榜美股版只做漲幅／跌幅／成交量／成交金額（＝成交量
         × 收盤價，美元）／一年新高／新低；連買／連賣與融資沒有美股法人與融資資料來源，不做。
         每行附訊號燈（與觀察名單同一套燈號引擎）與方法6・下週預測（週期望值）為附加欄。
         因子選股美股版是縮減版：只做動能／波動／技術面三個家族（Yahoo
@@ -78,7 +129,8 @@ export function BoardGuide({
       <p style={{ fontSize: 14 }}>
         篩選想法：先看流動性（近 20 日平均成交金額，金額大代表買賣容易）、再看規模與期間漲跌、最大跌幅
         （回檔時跌多深）。規模為估算值：發行單位數（證交所 ETF 基本資料）× 最新收盤價；
-        ETF 殖利率方面，證交所殖利率彙總僅含個股、不含 ETF，官方無 ETF 殖利率彙總來源，故不列該欄。
+        ETF 殖利率方面，證交所殖利率彙總僅含個股、不含 ETF，官方無 ETF 殖利率彙總來源，故不列該欄；
+        折溢價需逐檔淨值，官方同樣無彙總來源，也不在 ETF 瀏覽器列出，不以他欄冒充。
         篩選結果在上方 ETF 分頁的「長期篩選」。
       </p>
       <h3 style={{ marginTop: 16 }}>短期篩選（個股・四項條件）</h3>
@@ -89,11 +141,13 @@ export function BoardGuide({
         <li>股價 ≥ 10 元</li>
       </ul>
       <p style={{ fontSize: 14 }}>
-        條件本身只是觀察起點，勝率仍在驗證中，不要當成買進保證。
+        資料來源：證交所 T86／櫃買法人日報與每日行情。條件本身只是觀察起點，勝率仍在驗證中，不要當成買進保證。
       </p>
       <p style={{ marginTop: 6 }}>
         <PageLink label="看短期篩選結果 → ETF 分頁" onClick={onGoShortScreen} />
       </p>
+        </>
+      )}
     </section>
   );
 }
@@ -164,9 +218,6 @@ function BoardRow({
           )}
         </tbody>
       </table>
-      <p className="sub" style={{ marginTop: 6 }}>
-        模型方法見本頁下方「榜單與篩選說明」；機率是模型估計，不是保證。
-      </p>
     </XRow>
   );
 }
@@ -238,14 +289,11 @@ function UsBoardRow({
             </td>
             <th>下週預測（方法6）</th>
             <td className="r">
-              <WeeklyForecastCell entry={r.weekly} />
+              <WeeklyForecastCell entry={r.weekly} small />
             </td>
           </tr>
         </tbody>
       </table>
-      <p className="sub" style={{ marginTop: 6 }}>
-        模型方法見本頁下方「榜單與篩選說明」；機率是模型估計，不是保證。燈號逐條條件見觀察名單頁。
-      </p>
     </XRow>
   );
 }
@@ -267,22 +315,24 @@ function UsStrengthContent({ mode }: { mode: "up" | "down" }) {
           ? "美股 13 檔中連續上漲 ≥ 2 天者，依同一套模型估計的次日上漲機率排序；機率高不代表一定上漲"
           : "美股 13 檔中連續下跌 ≥ 2 天者，依模型次日上漲機率由低到高排序，提醒持有者留意，非放空建議"}
       </p>
-      <div className="seg" role="group" aria-label="榜單分頁">
-        <button
-          type="button"
-          className={tab === "signal" ? "on" : ""}
-          onClick={() => setTab("signal")}
-        >
-          {mode === "up" ? "連漲模型榜" : "連空模型榜"}
-        </button>
-        <button
-          type="button"
-          className={tab === "progress" ? "on" : ""}
-          onClick={() => setTab("progress")}
-        >
-          驗證進度
-        </button>
-      </div>
+      <LabeledSeg label="檢視">
+        <div className="seg" role="group" aria-label="榜單分頁">
+          <button
+            type="button"
+            className={tab === "signal" ? "on" : ""}
+            onClick={() => setTab("signal")}
+          >
+            {mode === "up" ? "連漲模型榜" : "連空模型榜"}
+          </button>
+          <button
+            type="button"
+            className={tab === "progress" ? "on" : ""}
+            onClick={() => setTab("progress")}
+          >
+            驗證進度
+          </button>
+        </div>
+      </LabeledSeg>
       {tab === "progress" ? (
         query.isPending ? (
           <p style={{ fontSize: 14 }}>驗證資料計算中…</p>
@@ -348,7 +398,7 @@ function UsStrengthContent({ mode }: { mode: "up" | "down" }) {
         <>
           <p className="sub">
             資料日期：{boards.tradeDate}（美東）・以近 {boards.sessionsUsed}{" "}
-            個交易日日線計算（Yahoo Finance 日線，美元）
+            個交易日日線計算（Yahoo Finance 日線，美元）・共 {rows.length} 檔入榜
           </p>
           {rows.length === 0 ? (
             <p style={{ fontSize: 14 }}>
@@ -356,15 +406,20 @@ function UsStrengthContent({ mode }: { mode: "up" | "down" }) {
               天且資料足夠的個股。
             </p>
           ) : (
-            rows.map((r, i) => (
-              <UsBoardRow
-                key={r.symbol}
-                r={r}
-                rank={i + 1}
-                mode={mode}
-                benchmarkPct={boards.benchmarkChangePct}
-              />
-            ))
+            <>
+              {rows.map((r, i) => (
+                <UsBoardRow
+                  key={r.symbol}
+                  r={r}
+                  rank={i + 1}
+                  mode={mode}
+                  benchmarkPct={boards.benchmarkChangePct}
+                />
+              ))}
+              <p className="sub" style={{ marginTop: 8 }}>
+                模型方法見本頁下方「榜單與篩選說明」；機率是模型估計，不是保證。燈號逐條條件見觀察名單頁。
+              </p>
+            </>
           )}
         </>
       )}
@@ -394,24 +449,26 @@ function StrengthBoardContent({
   const indexPct = ledger?.indexQuote?.changePct ?? null;
   const [bmkt, setBmkt] = useState<"tw" | "us">("tw");
   const marketSeg = (
-    <div className="seg" role="group" aria-label="市場切換">
-      <button
-        type="button"
-        className={bmkt === "tw" ? "on" : ""}
-        aria-pressed={bmkt === "tw"}
-        onClick={() => setBmkt("tw")}
-      >
-        台股
-      </button>
-      <button
-        type="button"
-        className={bmkt === "us" ? "on" : ""}
-        aria-pressed={bmkt === "us"}
-        onClick={() => setBmkt("us")}
-      >
-        美股
-      </button>
-    </div>
+    <LabeledSeg label="市場">
+      <div className="seg" role="group" aria-label="市場切換">
+        <button
+          type="button"
+          className={bmkt === "tw" ? "on" : ""}
+          aria-pressed={bmkt === "tw"}
+          onClick={() => setBmkt("tw")}
+        >
+          台股
+        </button>
+        <button
+          type="button"
+          className={bmkt === "us" ? "on" : ""}
+          aria-pressed={bmkt === "us"}
+          onClick={() => setBmkt("us")}
+        >
+          美股
+        </button>
+      </div>
+    </LabeledSeg>
   );
   if (bmkt === "us") {
     return (
@@ -430,22 +487,24 @@ function StrengthBoardContent({
           ? "連續上漲 ≥ 2 天的個股，依本站模型估計的次日上漲機率排序；機率高不代表一定上漲"
           : "連續下跌 ≥ 2 天的個股，依模型次日上漲機率由低到高排序，提醒持有者留意，非放空建議"}
       </p>
-        <div className="seg" role="group" aria-label="榜單分頁">
-          <button
-            type="button"
-            className={tab === "signal" ? "on" : ""}
-            onClick={() => setTab("signal")}
-          >
-            {mode === "up" ? "連漲模型榜" : "連空模型榜"}
-          </button>
-          <button
-            type="button"
-            className={tab === "progress" ? "on" : ""}
-            onClick={() => setTab("progress")}
-          >
-            驗證進度
-          </button>
-        </div>
+        <LabeledSeg label="檢視">
+          <div className="seg" role="group" aria-label="榜單分頁">
+            <button
+              type="button"
+              className={tab === "signal" ? "on" : ""}
+              onClick={() => setTab("signal")}
+            >
+              {mode === "up" ? "連漲模型榜" : "連空模型榜"}
+            </button>
+            <button
+              type="button"
+              className={tab === "progress" ? "on" : ""}
+              onClick={() => setTab("progress")}
+            >
+              驗證進度
+            </button>
+          </div>
+        </LabeledSeg>
         {tab === "progress" ? (
           query.isPending ? (
             <p style={{ fontSize: 14 }}>驗證資料計算中…</p>
@@ -511,7 +570,8 @@ function StrengthBoardContent({
           <>
             <p className="sub">
               資料日期：{boards.tradeDate}・以近 {boards.sessionsUsed}{" "}
-              個交易日全市場逐檔收盤計算（證交所 MI_INDEX／櫃買中心每日收盤行情）
+              個交易日全市場逐檔收盤計算（證交所 MI_INDEX／櫃買中心每日收盤行情）・共{" "}
+              {rows.length} 檔入榜
             </p>
             {rows.length === 0 ? (
               <p style={{ fontSize: 14 }}>
@@ -519,17 +579,22 @@ function StrengthBoardContent({
                 天且資料足夠的個股。
               </p>
             ) : (
-              rows.map((r, i) => (
-                <BoardRow
-                  key={`${r.market}-${r.code}`}
-                  r={r}
-                  rank={i + 1}
-                  mode={mode}
-                  indexPct={indexPct}
-                  favs={favs}
-                  toggleFav={toggleFav}
-                />
-              ))
+              <>
+                {rows.map((r, i) => (
+                  <BoardRow
+                    key={`${r.market}-${r.code}`}
+                    r={r}
+                    rank={i + 1}
+                    mode={mode}
+                    indexPct={indexPct}
+                    favs={favs}
+                    toggleFav={toggleFav}
+                  />
+                ))}
+                <p className="sub" style={{ marginTop: 8 }}>
+                  模型方法見本頁下方「榜單與篩選說明」；機率是模型估計，不是保證。
+                </p>
+              </>
             )}
           </>
         )}
@@ -611,22 +676,6 @@ function UsFactRow({
       <table className="mini">
         <tbody>
           <tr>
-            <th>收盤（美元）</th>
-            <td className="r num">{fmtPrice(r.close)}</td>
-            <th>漲跌幅</th>
-            <td className={`r num ${chgCls(r.changePct)}`}>
-              {fmtPct(r.changePct)}
-            </td>
-          </tr>
-          <tr>
-            <th>成交量</th>
-            <td className="r num">
-              {r.volume != null ? `${fmtInt(r.volume)} 股` : "—"}
-            </td>
-            <th>成交金額</th>
-            <td className="r num">{fmtUsdValue(r.valueUsd)}</td>
-          </tr>
-          <tr>
             <th>一年最高／最低</th>
             <td className="r num" colSpan={3}>
               {r.yearHigh != null ? fmtPrice(r.yearHigh) : "—"}／
@@ -650,16 +699,11 @@ function UsFactRow({
             </td>
             <th>下週預測（方法6）</th>
             <td className="r">
-              <WeeklyForecastCell entry={r.weekly} />
+              <WeeklyForecastCell entry={r.weekly} small />
             </td>
           </tr>
         </tbody>
       </table>
-      <p className="sub" style={{ marginTop: 6 }}>
-        資料日期：{r.date}（美東）・Yahoo Finance 日線；成交金額＝成交量 ×
-        收盤價（美元）；一年高低逐檔比對近一年 {r.sessions}{" "}
-        個交易日。燈號逐條條件見觀察名單頁。
-      </p>
     </XRow>
   );
 }
@@ -702,9 +746,9 @@ function UsFactsContent({ tab }: { tab: string }) {
     <>
       <p className="sub">
         資料日期：{data.tradeDate}（美東）・美股 13 檔（Yahoo Finance
-        日線，美元）
+        日線，美元）・共 {rows.length} 檔
         {isYearTab
-          ? `・逐檔比對近一年（約 ${facts[0]?.sessions ?? 0} 個交易日）每日最高／最低價，收盤不低於此前一年最高價／不高於此前一年最低價者入榜`
+          ? `・逐檔比對近一年（約 ${facts[0]?.sessions ?? 0} 個交易日）每日最高／最低價`
           : ""}
         ・連買／連賣與融資沒有美股法人與融資資料，不提供
       </p>
@@ -715,9 +759,14 @@ function UsFactsContent({ tab }: { tab: string }) {
           的個股（這是比對結果，不是資料缺漏）。
         </p>
       ) : (
-        rows.map((r, i) => (
-          <UsFactRow key={r.symbol} r={r} rank={i + 1} tab={tab} />
-        ))
+        <>
+          {rows.map((r, i) => (
+            <UsFactRow key={r.symbol} r={r} rank={i + 1} tab={tab} />
+          ))}
+          <p className="sub" style={{ marginTop: 8 }}>
+            成交金額＝成交量 × 收盤價（美元）；燈號逐條條件見觀察名單頁。
+          </p>
+        </>
       )}
     </>
   );
@@ -796,42 +845,55 @@ function FactsContent({
 
   return (
     <>
-      <p className="sub">純事實榜，不做預測・點個股可展開明細</p>
-        <div className="seg" role="group" aria-label="市場切換">
-          <button
-            type="button"
-            className={mkt === "listed" ? "on" : ""}
-            onClick={() => setMkt("listed")}
-          >
-            上市
-          </button>
-          <button
-            type="button"
-            className={mkt === "otc" ? "on" : ""}
-            onClick={() => setMkt("otc")}
-          >
-            上櫃
-          </button>
-          <button
-            type="button"
-            className={mkt === "us" ? "on" : ""}
-            onClick={() => setMkt("us")}
-          >
-            美股
-          </button>
-        </div>{" "}
-        <div className="seg segwrap" role="group" aria-label="排行分頁">
-          {visibleTabs.map((t) => (
+      <p className="sub">純事實排行，不做預測・點個股可展開明細</p>
+        <LabeledSeg label="市場">
+          <div className="seg" role="group" aria-label="市場切換">
             <button
-              key={t.key}
               type="button"
-              className={tab === t.key ? "on" : ""}
-              onClick={() => setTab(t.key)}
+              className={mkt === "listed" ? "on" : ""}
+              disabled={tab === "buyamt"}
+              title={tab === "buyamt" ? "法人買超金額榜為上市＋上櫃合併排名，不分市場" : undefined}
+              onClick={() => setMkt("listed")}
             >
-              {t.label}
+              上市
             </button>
-          ))}
-        </div>
+            <button
+              type="button"
+              className={mkt === "otc" ? "on" : ""}
+              disabled={tab === "buyamt"}
+              title={tab === "buyamt" ? "法人買超金額榜為上市＋上櫃合併排名，不分市場" : undefined}
+              onClick={() => setMkt("otc")}
+            >
+              上櫃
+            </button>
+            <button
+              type="button"
+              className={mkt === "us" ? "on" : ""}
+              onClick={() => setMkt("us")}
+            >
+              美股
+            </button>
+          </div>
+        </LabeledSeg>
+        <LabeledSeg label="榜單">
+          <div className="seg segwrap" role="group" aria-label="排行分頁">
+            {visibleTabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className={tab === t.key ? "on" : ""}
+                onClick={() => setTab(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </LabeledSeg>
+        {tab === "buyamt" && mkt !== "us" && (
+          <p className="sub" style={{ marginTop: 0 }}>
+            法人買超金額榜為上市＋上櫃合併排名，市場切換不適用於本榜。
+          </p>
+        )}
         {mkt === "us" ? (
           <UsFactsContent tab={tab} />
         ) : isInstTab ? (
@@ -925,11 +987,13 @@ function FactsContent({
                 資料日期：{inst.data.tradeDate}・{mkt === "listed" ? "上市" : "櫃買"}
                 融資餘額單日增加最多（張）・來源：
                 {mkt === "listed" ? "證交所 MI_MARGN 信用交易統計" : "櫃買中心融資融券餘額表"}
+                ・顯示 {Math.min(12, marginRows.length)} 檔（上限 12）
               </p>
               {marginRows.length === 0 ? (
                 <p style={{ fontSize: 14 }}>本日此市場沒有融資餘額增加的個股。</p>
               ) : (
-                marginRows.slice(0, 12).map((r, i) => (
+                <>
+                {marginRows.slice(0, 12).map((r, i) => (
                   <XRow
                     key={r.code}
                     head={
@@ -953,12 +1017,15 @@ function FactsContent({
                     }
                   >
                     <p className="sub" style={{ margin: 0 }}>
-                      融資餘額較前一交易日增加 {fmtInt(r.deltaLots)} 張，最新餘額{" "}
-                      {fmtInt(r.todayLots)} 張（{inst.data.tradeDate}
-                      ・交易所信用交易統計）。融資增加代表散戶槓桿部位上升，是事實統計，不是買賣訊號。
+                      前一交易日餘額 {fmtInt(r.todayLots - r.deltaLots)} 張 →{" "}
+                      {inst.data.tradeDate} 最新餘額 {fmtInt(r.todayLots)} 張。
                     </p>
                   </XRow>
-                ))
+                ))}
+                <p className="sub" style={{ marginTop: 8 }}>
+                  融資增加代表散戶槓桿部位上升，是事實統計，不是買賣訊號。
+                </p>
+                </>
               )}
             </>
           ) : (
@@ -966,7 +1033,8 @@ function FactsContent({
               <p className="sub">
                 資料：近 {inst.data.daysUsed} 個交易日・
                 {mkt === "listed" ? "證交所 T86 三大法人買賣超日報" : "櫃買中心三大法人買賣明細"}
-                ・口徑＝外資（含自營商）＋投信買賣超股數
+                ・口徑＝外資（含自營商）＋投信買賣超股數・顯示{" "}
+                {Math.min(15, instRows.length)} 檔（上限 15）
               </p>
               {instRows.length === 0 ? (
                 <p style={{ fontSize: 14 }}>
@@ -1033,7 +1101,11 @@ function FactsContent({
           mkt === "otc" ? (
             <p style={{ fontSize: 14 }}>
               一年新高／新低需要逐檔一年歷史行情；櫃買中心未提供可用的逐檔歷史來源，
-              本榜先覆蓋上市候選股，切換到「上市」查看。
+              本榜先覆蓋上市候選股。{" "}
+              <PageLink
+                label="切換到上市查看 →"
+                onClick={() => setMkt("listed")}
+              />
             </p>
           ) : year.isPending ? (
             <p style={{ fontSize: 14 }}>
@@ -1050,7 +1122,8 @@ function FactsContent({
                 成交金額／漲幅／跌幅前段共 {year.data.coverage}{" "}
                 檔候選股（非全市場逐檔掃描），逐檔比對近一年（約 250
                 個交易日）每日最高／最低價；
-                上市未滿一年的個股以上市以來高低比對（明細附比對天數）
+                上市未滿一年的個股以上市以來高低比對（明細附比對天數）・入榜{" "}
+                {yearRows.length} 檔
               </p>
               {yearRows.length === 0 ? (
                 <p style={{ fontSize: 14 }}>
@@ -1088,11 +1161,10 @@ function FactsContent({
                     }
                   >
                     <p className="sub" style={{ margin: 0 }}>
-                      最新收盤 {fmtPrice(r.close)}，
                       {tab === "high52"
-                        ? `不低於此前一年最高價 ${fmtPrice(r.yearHigh ?? 0)}`
-                        : `不高於此前一年最低價 ${fmtPrice(r.yearLow ?? 0)}`}
-                      （比對 {r.sessions} 個交易日・證交所個股日成交資訊）。
+                        ? "收盤不低於此前一年最高價"
+                        : "收盤不高於此前一年最低價"}
+                      ・比對 {r.sessions} 個交易日（證交所個股日成交資訊）。
                     </p>
                   </XRow>
                 ))
@@ -1105,7 +1177,8 @@ function FactsContent({
           <>
             <p className="sub">
               資料日期：{market?.tradeDate}・{mkt === "listed" ? "上市" : "櫃買"}共{" "}
-              {side.count} 檔有成交（證交所／櫃買中心公開收盤資料）
+              {side.count} 檔有成交（證交所／櫃買中心公開收盤資料）・顯示前{" "}
+              {rows.length} 檔
             </p>
             {rows.map((m, i) => (
               <MoverRow
@@ -1124,7 +1197,7 @@ function FactsContent({
 }
 
 // ---------------------------------------------------------------------------
-// 排行（合併頁：連漲榜／連空榜／排行／行情／ETF 五個分頁 + 共用說明）—
+// 排行（合併頁：連漲榜／連空榜／事實榜／因子選股／行情／ETF 六個分頁 + 共用說明）—
 // 行情 (the old 行情 page) and the ETF browser are tabs here now, and
 // the shared 榜單與篩選說明 closes the page.
 // ---------------------------------------------------------------------------
@@ -1132,7 +1205,7 @@ function FactsContent({
 const BOARD_TABS = [
   { key: "up", label: "連漲榜" },
   { key: "down", label: "連空榜" },
-  { key: "facts", label: "排行" },
+  { key: "facts", label: "事實榜" },
   { key: "factors", label: "因子選股" },
   { key: "quotes", label: "行情" },
   { key: "etf", label: "ETF" },
@@ -1143,7 +1216,7 @@ export type BoardTabKey = (typeof BOARD_TABS)[number]["key"];
 const BOARD_TITLES: Record<BoardTabKey, string> = {
   up: "連漲榜",
   down: "連空榜",
-  facts: "排行",
+  facts: "事實榜",
   factors: "因子選股",
   quotes: "行情",
   etf: "ETF 瀏覽器",
@@ -1173,19 +1246,21 @@ export function BoardsPage({
     <div className="wrap">
       <section className="card">
         <h2>{BOARD_TITLES[tab]}</h2>
-        <div className="seg segwrap" role="group" aria-label="榜單切換">
-          {BOARD_TABS.map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              className={tab === t.key ? "on" : ""}
-              aria-pressed={tab === t.key}
-              onClick={() => onTabChange(t.key)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        <LabeledSeg label="分頁">
+          <div className="seg segwrap" role="group" aria-label="榜單切換">
+            {BOARD_TABS.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className={tab === t.key ? "on" : ""}
+                aria-pressed={tab === t.key}
+                onClick={() => onTabChange(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </LabeledSeg>
         {tab === "facts" ? (
           <FactsContent ledger={ledger} favs={favs} toggleFav={toggleFav} />
         ) : tab === "factors" ? (
@@ -1234,7 +1309,7 @@ export function BoardsPage({
 type TableRow = ApiResponse<typeof api, "getMarketTable">["rows"][number];
 
 /** Unified search behavior across the four search entries (top-bar
- *  global search, 行情 code filter, ETF code filter, 專注 32-stock
+ *  global search, 行情 code filter, ETF code filter, 專注 watchlist
  *  selector): an exact watchlist-code match always offers the same
  *  jump — open that stock on the 專注 page — instead of each entry
  *  behaving differently. */
@@ -1287,7 +1362,7 @@ function QuotesContent({
     () => (query.data?.rows ?? []).filter((r) => favs.has(r.code)),
     [query.data, favs],
   );
-  const rows = useMemo(() => {
+  const { rows, filteredCount } = useMemo(() => {
     const all = query.data?.rows ?? [];
     const kw = q.trim().toLowerCase();
     const filtered = kw
@@ -1296,10 +1371,13 @@ function QuotesContent({
             r.code.toLowerCase().includes(kw) || r.name.toLowerCase().includes(kw),
         )
       : all;
-    return filtered
-      .slice()
-      .sort((a, b) => b[sortKey] - a[sortKey])
-      .slice(0, 200);
+    return {
+      rows: filtered
+        .slice()
+        .sort((a, b) => b[sortKey] - a[sortKey])
+        .slice(0, 200),
+      filteredCount: filtered.length,
+    };
   }, [query.data, q, sortKey]);
 
   return (
@@ -1348,41 +1426,45 @@ function QuotesContent({
             </p>
           </div>
         )}
-        <div className="seg" role="group" aria-label="市場切換">
-          <button
-            type="button"
-            className={mkt === "listed" ? "on" : ""}
-            onClick={() => setMkt("listed")}
-          >
-            上市
-          </button>
-          <button
-            type="button"
-            className={mkt === "otc" ? "on" : ""}
-            onClick={() => setMkt("otc")}
-          >
-            上櫃
-          </button>
-        </div>{" "}
-        <div className="seg" role="group" aria-label="排序方式">
-          {(
-            [
-              ["value", "成交金額"],
-              ["volume", "成交量"],
-              ["changePct", "漲跌幅"],
-              ["close", "價格"],
-            ] as const
-          ).map(([k, label]) => (
+        <LabeledSeg label="市場">
+          <div className="seg" role="group" aria-label="市場切換">
             <button
-              key={k}
               type="button"
-              className={sortKey === k ? "on" : ""}
-              onClick={() => setSortKey(k)}
+              className={mkt === "listed" ? "on" : ""}
+              onClick={() => setMkt("listed")}
             >
-              {label}
+              上市
             </button>
-          ))}
-        </div>
+            <button
+              type="button"
+              className={mkt === "otc" ? "on" : ""}
+              onClick={() => setMkt("otc")}
+            >
+              上櫃
+            </button>
+          </div>
+        </LabeledSeg>
+        <LabeledSeg label="排序">
+          <div className="seg" role="group" aria-label="排序方式">
+            {(
+              [
+                ["value", "成交金額"],
+                ["volume", "成交量"],
+                ["changePct", "漲跌幅"],
+                ["close", "價格"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                className={sortKey === k ? "on" : ""}
+                onClick={() => setSortKey(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </LabeledSeg>
         <div style={{ margin: "4px 0 10px" }}>
           <input
             type="search"
@@ -1421,15 +1503,17 @@ function QuotesContent({
         ) : (
           <>
             <p className="search-note">
-              共 {query.data?.rows.length ?? 0} 檔有成交，依
-              {sortKey === "value"
-                ? "成交金額"
-                : sortKey === "volume"
-                  ? "成交量"
-                  : sortKey === "changePct"
-                    ? "漲跌幅"
-                    : "價格"}
-              排序顯示前 {rows.length} 檔
+              {q.trim()
+                ? `符合「${q.trim()}」共 ${filteredCount} 檔・顯示 ${rows.length} 檔`
+                : `共 ${query.data?.rows.length ?? 0} 檔有成交，依${
+                    sortKey === "value"
+                      ? "成交金額"
+                      : sortKey === "volume"
+                        ? "成交量"
+                        : sortKey === "changePct"
+                          ? "漲跌幅"
+                          : "價格"
+                  }排序・顯示前 ${rows.length} 檔（上限 200）`}
             </p>
             <div className="mkt-scroll">
             <table className="hold mkt">
@@ -1711,9 +1795,7 @@ function LongScreenContent({
         短期篩選結果（個股）
       </h3>
       <p className="sub">
-        四項公開條件：外資或投信連續買超 ≥ 3 天、股價站上月線（20
-        日均線）與季線（60 日均線）、近 20 日平均成交金額 ≥ 5,000
-        萬元、股價 ≥ 10 元・條件邏輯見下方「榜單與篩選說明」
+        符合四項公開條件的個股・條件內容與資料來源見下方「榜單與篩選說明」
       </p>
       {beginner.isPending ? (
         <p style={{ fontSize: 14 }}>篩選名單計算中…</p>
@@ -1725,8 +1807,7 @@ function LongScreenContent({
       ) : (
         <>
           <p className="search-note">
-            {data.tradeDate} 符合四項條件共 {data.shortPicks.length}{" "}
-            檔・條件本身只是觀察起點，勝率仍在驗證中，不要當成買進保證
+            {data.tradeDate} 符合四項條件共 {data.shortPicks.length} 檔
           </p>
           {data.shortPicks.map((r) => (
             <XRow
@@ -1767,10 +1848,6 @@ function LongScreenContent({
                   </tr>
                 </tbody>
               </table>
-              <p className="sub" style={{ marginTop: 6 }}>
-                收盤價同時站上月線與季線、外資＋投信連續買超 {r.streak}{" "}
-                天（證交所 T86／櫃買法人日報、每日行情計算）。
-              </p>
             </XRow>
           ))}
         </>
@@ -1870,29 +1947,31 @@ function EtfBrowser({
           ・發行單位數來源：證交所 ETF 基本資料
           {etfData.data?.tradeDate ? `（${etfData.data.tradeDate}）` : ""}
         </p>
-        <div className="seg" role="group" aria-label="ETF 分頁">
-          <button
-            type="button"
-            className={tab === "all" ? "on" : ""}
-            onClick={() => setTab("all")}
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            className={tab === "bullish" ? "on" : ""}
-            onClick={() => setTab("bullish")}
-          >
-            明日偏漲
-          </button>
-          <button
-            type="button"
-            className={tab === "long" ? "on" : ""}
-            onClick={() => setTab("long")}
-          >
-            長期篩選
-          </button>
-        </div>
+        <LabeledSeg label="分頁">
+          <div className="seg" role="group" aria-label="ETF 分頁">
+            <button
+              type="button"
+              className={tab === "all" ? "on" : ""}
+              onClick={() => setTab("all")}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              className={tab === "bullish" ? "on" : ""}
+              onClick={() => setTab("bullish")}
+            >
+              明日偏漲
+            </button>
+            <button
+              type="button"
+              className={tab === "long" ? "on" : ""}
+              onClick={() => setTab("long")}
+            >
+              長期篩選
+            </button>
+          </div>
+        </LabeledSeg>
         {tab === "bullish" ? (
           boards.isPending ? (
             <p style={{ fontSize: 14 }}>
@@ -1934,24 +2013,26 @@ function EtfBrowser({
           />
         ) : (
           <>
-            <div
-              className="seg segwrap"
-              role="group"
-              aria-label="ETF 類別篩選"
-              style={{ marginTop: 2 }}
-            >
-              {ETF_CATEGORIES.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  className={cat === c ? "on" : ""}
-                  aria-pressed={cat === c}
-                  onClick={() => setCat(c)}
-                >
-                  {c}
-                </button>
-              ))}
-            </div>
+            <LabeledSeg label="類別">
+              <div
+                className="seg segwrap"
+                role="group"
+                aria-label="ETF 類別篩選"
+                style={{ marginTop: 2 }}
+              >
+                {ETF_CATEGORIES.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={cat === c ? "on" : ""}
+                    aria-pressed={cat === c}
+                    onClick={() => setCat(c)}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+            </LabeledSeg>
             <div style={{ margin: "4px 0 10px" }}>
               <input
                 type="search"
@@ -1975,11 +2056,9 @@ function EtfBrowser({
             ) : (
               <>
                 <p className="search-note">
-                  依成交金額排序顯示 {etfs.length} 檔・類別依基金名稱關鍵字歸類
-                  （交易所行情來源無類別欄位，規則公開於頁面程式邏輯）；
-                  規模為估算值（發行單位數 × 收盤價）。殖利率與折溢價：
-                  證交所殖利率彙總僅含個股、不含 ETF，折溢價需逐檔淨值，
-                  官方彙總來源未接，故不列這兩欄，不以他欄冒充
+                  依成交金額排序顯示 {etfs.length} 檔（上限 100）・類別依基金名稱關鍵字歸類
+                  （交易所行情來源無類別欄位）・規模為估算值（發行單位數 × 收盤價）；
+                  殖利率與折溢價不列的原因見下方「榜單與篩選說明」
                 </p>
                 <table className="hold">
                   <thead>

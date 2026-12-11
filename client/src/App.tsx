@@ -1684,9 +1684,14 @@ export function App() {
               setBoardTab("up");
               setPage("boards");
               window.setTimeout(() => {
-                document
-                  .getElementById("board-guide")
-                  ?.scrollIntoView({ behavior: "smooth" });
+                // The guide is collapsed by default; expand it first
+                // so this link lands on the actual model write-up.
+                window.dispatchEvent(new Event("open-board-guide"));
+                window.setTimeout(() => {
+                  document
+                    .getElementById("board-guide")
+                    ?.scrollIntoView({ behavior: "smooth" });
+                }, 60);
               }, 350);
             }}
           />
