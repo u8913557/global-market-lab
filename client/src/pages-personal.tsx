@@ -270,11 +270,11 @@ function HoldingsValueChart({
     );
   } else {
     const w = 640;
-    const h = 190;
+    const h = 206;
     const padL = 6;
     const padR = 6;
     const padT = 14;
-    const padB = 24;
+    const padB = 40;
     const totals = points.map((p) => p.total);
     const min = Math.min(...totals);
     const max = Math.max(...totals);
