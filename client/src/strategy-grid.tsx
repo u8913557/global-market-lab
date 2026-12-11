@@ -19,13 +19,13 @@ yearsAgoIso,
 ratio,
 rate,
 chgText,
-RulesToggles,
-RealModeControls,
-type SettlementRule,
-type RewardWeightsState,
-DEFAULT_REWARD_WEIGHTS,
-rewardArgsOf,
-RewardWeightsControls,
+pts,
+AnchorChips,
+DateRangeControls,
+rangeDates,
+sharedArgsOf,
+StaleResultCard,
+type SharedBacktestSettings,
 type AppliedParams,
 type GridRow,
 type SortKey,
@@ -34,7 +34,6 @@ PARAM_SHORT,
 type SpecState,
 GRID_DEFAULT_SPECS,
 ALL_SYMBOLS,
-FIELDS,
 type GridArgs,
 type GridResult,
 } from "./strategy-shared";
@@ -42,6 +41,7 @@ type GridResult,
 function fmtMetric(v: number | null, sortBy: SortKey): string {
   if (v == null) return "—";
   if (sortBy === "totalReturn" || sortBy === "maxDrawdown") return fmtPct(v);
+  if (sortBy === "reward") return pts(v);
   return v.toFixed(2);
 }
 
@@ -138,9 +138,11 @@ function Heatmap({
 export function GridSearch({
   onApply,
   lockedStrategy = null,
+  shared,
 }: {
   onApply: (a: Omit<AppliedParams, "nonce">) => void;
   lockedStrategy?: StrategyKey | null;
+  shared: SharedBacktestSettings;
 }) {
   const [gSymbols, setGSymbols] = useState<string[]>(["t00"]);
   const [gStrategy, setGStrategy] = useState<StrategyKey>("ma_cross");
@@ -153,23 +155,10 @@ export function GridSearch({
   const [gRange, setGRange] = useState<RangeKey>("1y");
   const [gFrom, setGFrom] = useState(yearsAgoIso(1));
   const [gTo, setGTo] = useState(isoOf(new Date()));
-  const [gCash, setGCash] = useState("1000000");
-  const [gFee, setGFee] = useState("0");
   const [gStopEnabled, setGStopEnabled] = useState(false);
-  const [gAllowOddLot, setGAllowOddLot] = useState(false);
-  const [gUseAdjusted, setGUseAdjusted] = useState(true);
-  const [gRealMode, setGRealMode] = useState(false);
-  const [gFeeDisc, setGFeeDisc] = useState("0.6");
-  const [gSlipBps, setGSlipBps] = useState("5");
-  const [gVolPct, setGVolPct] = useState("2.5");
-  const [gSettlementRule, setGSettlementRule] =
-    useState<SettlementRule>("loose");
   const [gDcaFreq, setGDcaFreq] = useState<"monthly" | "weekly">("monthly");
   const [gWeights, setGWeights] = useState<WeightRow[]>(DEFAULT_WEIGHTS);
   const [gRebFreq, setGRebFreq] = useState<"monthly" | "quarterly">("monthly");
-  const [gRewardW, setGRewardW] = useState<RewardWeightsState>(
-    DEFAULT_REWARD_WEIGHTS,
-  );
   const [formError, setFormError] = useState("");
 
   const gridMut = useMutation({
@@ -256,20 +245,7 @@ export function GridSearch({
       );
       return null;
     }
-    const today = isoOf(new Date());
-    const from =
-      gRange === "custom"
-        ? gFrom
-        : gRange === "all"
-          ? "1999-01-05"
-          : gRange === "3y"
-            ? yearsAgoIso(3)
-            : gRange === "5y"
-              ? yearsAgoIso(5)
-              : yearsAgoIso(1);
-    const to = gRange === "custom" ? gTo : today;
-    const cash = Number(gCash);
-    const fee = Number(gFee);
+    const { from, to } = rangeDates(gRange, gFrom, gTo);
     setFormError("");
     return {
       symbols: gSymbols,
@@ -282,28 +258,10 @@ export function GridSearch({
         weightPct: Number(w.pct) || 0,
       })),
       rebalanceFreq: gRebFreq,
-      allowOddLot: gAllowOddLot,
-      useAdjusted: gUseAdjusted,
-      realMode: gRealMode,
-      feeDiscount: (() => {
-        const v = Number(gFeeDisc);
-        return Number.isFinite(v) && v >= 0 && v <= 1 ? v : undefined;
-      })(),
-      slippageBps: (() => {
-        const v = Number(gSlipBps);
-        return Number.isFinite(v) && v >= 0 ? v : undefined;
-      })(),
-      volumeLimitPct: (() => {
-        const v = Number(gVolPct);
-        return Number.isFinite(v) && v > 0 ? v : undefined;
-      })(),
-      settlementRule: gSettlementRule,
-      ...rewardArgsOf(gRewardW),
+      ...sharedArgsOf(shared),
       sortBy: gSortBy,
       from,
       to,
-      initCash: Number.isFinite(cash) && cash > 0 ? cash : undefined,
-      feePct: Number.isFinite(fee) && fee >= 0 ? fee : undefined,
     };
   };
 
@@ -354,14 +312,14 @@ export function GridSearch({
               className="date-chip"
               onClick={() => setGSymbols(ALL_SYMBOLS.map((s) => s.code))}
             >
-              全部 32 檔＋加權指數
+              全部 {ALL_SYMBOLS.length} 檔＋加權指數
             </button>
             <button
               type="button"
               className="date-chip"
               onClick={() => setGSymbols(WATCHLIST.map((s) => s.code))}
             >
-              僅 32 檔觀察名單
+              僅 {WATCHLIST.length} 檔觀察名單
             </button>
             <button
               type="button"
@@ -392,11 +350,11 @@ export function GridSearch({
         </div>
         <div className="strat-grid">
           <label className="strat-field">
-            <span>策略</span>
+            <span>範本</span>
             <StrategySelect
               value={gStrategy}
               onChange={setGStrategy}
-              label="網格搜尋策略"
+              label="網格搜尋範本"
               disabled={lockedStrategy != null}
             />
           </label>
@@ -414,27 +372,6 @@ export function GridSearch({
                 </option>
               ))}
             </select>
-          </label>
-          <label className="strat-field">
-            <span>起始資金（元）</span>
-            <input
-              {...FIELDS.runGridSearch.initCash}
-              className="wide"
-              type="number"
-              value={gCash}
-              onChange={(e) => setGCash(e.target.value)}
-              aria-label="網格搜尋起始資金"
-            />
-          </label>
-          <label className="strat-field">
-            <span>手續費率（%）</span>
-            <input
-              {...FIELDS.runGridSearch.feePct}
-              type="number"
-              value={gFee}
-              onChange={(e) => setGFee(e.target.value)}
-              aria-label="網格搜尋手續費率（%）"
-            />
           </label>
         </div>
         {SIGNAL_STRATEGY_KEYS.has(gStrategy) && (
@@ -458,33 +395,6 @@ export function GridSearch({
             加掛停損停利（啟用後，停損／停利幅度也會列入可掃描參數）
           </label>
         )}
-        <RulesToggles
-          allowOddLot={gAllowOddLot}
-          onOddLot={setGAllowOddLot}
-          useAdjusted={gUseAdjusted}
-          onAdjusted={setGUseAdjusted}
-          prefix="網格搜尋"
-        />
-        <RealModeControls
-          realMode={gRealMode}
-          onRealMode={setGRealMode}
-          feeDiscount={gFeeDisc}
-          onFeeDiscount={setGFeeDisc}
-          slippageBps={gSlipBps}
-          onSlippageBps={setGSlipBps}
-          volumeLimitPct={gVolPct}
-          onVolumeLimitPct={setGVolPct}
-          settlementRule={gSettlementRule}
-          onSettlementRule={setGSettlementRule}
-          prefix="網格搜尋"
-          fields={FIELDS.runGridSearch as unknown as Record<string, object>}
-        />
-        <RewardWeightsControls
-          value={gRewardW}
-          onChange={setGRewardW}
-          prefix="網格搜尋"
-          fields={FIELDS.runGridSearch as unknown as Record<string, object>}
-        />
         {gStrategy === "dca" && (
           <div className="strat-field" style={{ marginBottom: 6 }}>
             <span>買進頻率</span>
@@ -619,56 +529,19 @@ export function GridSearch({
         ) : (
           <p className="sub" style={{ marginTop: 8 }}>
             {STRATEGIES.find((s) => s.key === gStrategy)?.label}
-            沒有參數可掃，每個標的只跑一組（買進持有同時也是其他策略的對照基準）。
+            沒有可調參數可掃，每個標的只跑一組。
           </p>
         )}
         <div className="strat-grid">
-          <div className="strat-field">
-            <span>日期範圍</span>
-            <div className="seg segwrap" role="group" aria-label="網格搜尋日期範圍">
-              {(
-                [
-                  ["1y", "近 1 年"],
-                  ["3y", "近 3 年"],
-                  ["5y", "近 5 年"],
-                  ["all", "完整歷史"],
-                  ["custom", "自訂"],
-                ] as Array<[RangeKey, string]>
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={gRange === key ? "on" : ""}
-                  aria-pressed={gRange === key}
-                  onClick={() => setGRange(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          {gRange === "custom" && (
-            <>
-              <label className="strat-field">
-                <span>起始日期</span>
-                <input
-                  type="date"
-                  value={gFrom}
-                  onChange={(e) => setGFrom(e.target.value)}
-                  aria-label="網格搜尋起始日期"
-                />
-              </label>
-              <label className="strat-field">
-                <span>結束日期</span>
-                <input
-                  type="date"
-                  value={gTo}
-                  onChange={(e) => setGTo(e.target.value)}
-                  aria-label="網格搜尋結束日期"
-                />
-              </label>
-            </>
-          )}
+          <DateRangeControls
+            range={gRange}
+            onRange={setGRange}
+            fromDate={gFrom}
+            onFromDate={setGFrom}
+            toDate={gTo}
+            onToDate={setGTo}
+            label="網格搜尋"
+          />
           <button
             type="button"
             className="refresh-btn"
@@ -701,16 +574,15 @@ export function GridSearch({
       </section>
 
       {resultStale && rawResult && (
-        <section className="card" aria-label="網格搜尋結果已依範本鎖定隱藏">
-          <h3>先前的網格搜尋結果已隱藏</h3>
-          <p style={{ fontSize: 14, marginBottom: 0 }}>
-            上一筆結果是「{rawResult.strategyLabel}
-            」範本跑出來的；目前頁面鎖定的範本是「
-            {STRATEGIES.find((s) => s.key === lockedStrategy)?.label ??
-              lockedStrategy}
-            」，不屬於它的結果已先隱藏。按上方「執行網格搜尋」即可產生這個範本的結果。
-          </p>
-        </section>
+        <StaleResultCard
+          toolLabel="網格搜尋"
+          runLabel="執行網格搜尋"
+          resultLabel={rawResult.strategyLabel}
+          lockedLabel={
+            STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
+            String(lockedStrategy)
+          }
+        />
       )}
 
       {gridMut.isPending && !result && (
@@ -739,7 +611,17 @@ export function GridSearch({
 
       {result?.ok && (
         <>
-          <section className="card" aria-label="網格搜尋摘要">
+          <AnchorChips
+            label="網格搜尋結果章節"
+            items={[
+              { id: "bt-grid-summary", label: "摘要" },
+              ...(result.heatmap
+                ? [{ id: "bt-grid-heatmap", label: "參數熱力圖" }]
+                : []),
+              { id: "bt-grid-ranking", label: "排名表" },
+            ]}
+          />
+          <section className="card report-anchor" id="bt-grid-summary" aria-label="網格搜尋摘要">
             <h3>
               {result.strategyLabel}・依{result.sortLabel}排名
             </h3>
@@ -775,14 +657,14 @@ export function GridSearch({
                         best.params.map((p) => [p.key, String(p.value)]),
                       ),
                       stopEnabled: gStopEnabled,
-                      allowOddLot: gAllowOddLot,
-                      useAdjusted: gUseAdjusted,
-                      realMode: gRealMode,
-                      feeDiscount: gFeeDisc,
-                      slippageBps: gSlipBps,
-                      volumeLimitPct: gVolPct,
-                      settlementRule: gSettlementRule,
-                      reward: gRewardW,
+                      allowOddLot: shared.allowOddLot,
+                      useAdjusted: shared.useAdjusted,
+                      realMode: shared.realMode,
+                      feeDiscount: shared.feeDiscount,
+                      slippageBps: shared.slippageBps,
+                      volumeLimitPct: shared.volumeLimitPct,
+                      settlementRule: shared.settlementRule,
+                      reward: shared.reward,
                       dcaFreq: gDcaFreq,
                       basket: isMulti ? gSymbols : undefined,
                       weights:
@@ -807,7 +689,7 @@ export function GridSearch({
           </section>
 
           {result.heatmap && (
-            <section className="card" aria-label="參數熱力圖">
+            <section className="card report-anchor" id="bt-grid-heatmap" aria-label="參數熱力圖">
               <h3>參數熱力圖（{result.sortLabel}）</h3>
               <p className="sub">
                 縱軸：{result.heatmap.yLabel}・橫軸：{result.heatmap.xLabel}
@@ -816,12 +698,13 @@ export function GridSearch({
             </section>
           )}
 
-          <section className="card" aria-label="網格搜尋排名">
+          <section className="card report-anchor" id="bt-grid-ranking" aria-label="網格搜尋排名">
             <h3>排名表（前 20 名）</h3>
             <p className="sub">
               共 {result.combosRun.toLocaleString("en-US")} 組，依{result.sortLabel}由佳至劣排序；
-              勝率與交易次數只計已平倉交易
+              命中率與交易次數只計已平倉交易
             </p>
+            <div className="tbl-scroll">
             <table className="hold">
               <thead>
                 <tr>
@@ -830,9 +713,9 @@ export function GridSearch({
                   <th>標的</th>
                   <th className="r">總報酬率</th>
                   <th className="r">Sharpe</th>
-                  <th className="r hide-m">勝率</th>
+                  <th className="r hide-m">命中率</th>
                   <th className="r">最大回撤</th>
-                  <th className="r">獎勵分數</th>
+                  <th className="r">獎勵分數（百分點）</th>
                   <th className="r">交易次數</th>
                   {result.rows.some((r) => r.costs) && (
                     <th className="r hide-m">總成本（元）</th>
@@ -863,9 +746,7 @@ export function GridSearch({
                     <td className="r num hide-m">{rate(row.stats.winRatePct)}</td>
                     <td className="r num">{fmtPct(row.stats.maxDrawdownPct)}</td>
                     <td className={`r num ${chgText(row.rewardScore)}`}>
-                      {row.rewardScore != null
-                        ? row.rewardScore.toFixed(2)
-                        : "—"}
+                      {row.rewardScore != null ? pts(row.rewardScore) : "—"}
                     </td>
                     <td className="r num">{row.stats.totalTrades}</td>
                     {result.rows.some((r) => r.costs) && (
@@ -877,9 +758,10 @@ export function GridSearch({
                 ))}
               </tbody>
             </table>
+            </div>
             {result.rows.some((r) => r.costs) && (
               <p className="sub" style={{ marginTop: 8, marginBottom: 0 }}>
-                真實模式：總報酬率為已計成本的淨報酬；總成本＝手續費＋證交稅＋滑價成本，明細在單一回測的成本彙總。
+                真實模式：總報酬率為已計成本的淨報酬，總成本明細在單一回測的成本彙總。
               </p>
             )}
           </section>

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api, type ApiRequest } from "./api";
-import { WATCHLIST } from "./data";
 import { fmtInt, fmtPct } from "./shared";
 import {
 type StrategyKey,
@@ -26,13 +25,12 @@ linePath,
 fmtWan,
 ratio,
 chgText,
-RulesToggles,
-RealModeControls,
-type SettlementRule,
-type RewardWeightsState,
-DEFAULT_REWARD_WEIGHTS,
-rewardArgsOf,
-RewardWeightsControls,
+AnchorChips,
+DateRangeControls,
+rangeDates,
+sharedArgsOf,
+StaleResultCard,
+type SharedBacktestSettings,
 pts,
 type SortKey,
 SORT_OPTIONS,
@@ -113,10 +111,12 @@ type WfArgs = ApiRequest<typeof api, "runWalkForward">;
 
 export function WalkForward({
   lockedStrategy = null,
+  shared,
 }: {
   lockedStrategy?: StrategyKey | null;
+  shared: SharedBacktestSettings;
 }) {
-  const [wSymbol, setWSymbol] = useState("t00");
+  const wSymbol = shared.symbol;
   const [wStrategy, setWStrategy] = useState<StrategyKey>("ma_cross");
   // Page-level 範本 filter locks this tool to the selected template.
   useEffect(() => {
@@ -130,24 +130,11 @@ export function WalkForward({
   const [wTrain, setWTrain] = useState("252");
   const [wTest, setWTest] = useState("63");
   const [wStep, setWStep] = useState("63");
-  const [wCash, setWCash] = useState("1000000");
-  const [wFee, setWFee] = useState("0");
   const [wStopEnabled, setWStopEnabled] = useState(false);
-  const [wAllowOddLot, setWAllowOddLot] = useState(false);
-  const [wUseAdjusted, setWUseAdjusted] = useState(true);
-  const [wRealMode, setWRealMode] = useState(false);
-  const [wFeeDisc, setWFeeDisc] = useState("0.6");
-  const [wSlipBps, setWSlipBps] = useState("5");
-  const [wVolPct, setWVolPct] = useState("2.5");
-  const [wSettlementRule, setWSettlementRule] =
-    useState<SettlementRule>("loose");
   const [wDcaFreq, setWDcaFreq] = useState<"monthly" | "weekly">("monthly");
   const [wBasket, setWBasket] = useState<string[]>(DEFAULT_BASKET);
   const [wWeights, setWWeights] = useState<WeightRow[]>(DEFAULT_WEIGHTS);
   const [wRebFreq, setWRebFreq] = useState<"monthly" | "quarterly">("monthly");
-  const [wRewardW, setWRewardW] = useState<RewardWeightsState>(
-    DEFAULT_REWARD_WEIGHTS,
-  );
   const [formError, setFormError] = useState("");
 
   const wfMut = useMutation({
@@ -252,20 +239,7 @@ export function WalkForward({
       );
       return null;
     }
-    const today = isoOf(new Date());
-    const from =
-      wRange === "custom"
-        ? wFrom
-        : wRange === "all"
-          ? "1999-01-05"
-          : wRange === "3y"
-            ? yearsAgoIso(3)
-            : wRange === "5y"
-              ? yearsAgoIso(5)
-              : yearsAgoIso(1);
-    const to = wRange === "custom" ? wTo : today;
-    const cash = Number(wCash);
-    const fee = Number(wFee);
+    const { from, to } = rangeDates(wRange, wFrom, wTo);
     setFormError("");
     return {
       symbol: isMulti ? "t00" : wSymbol,
@@ -279,31 +253,13 @@ export function WalkForward({
         weightPct: Number(w.pct) || 0,
       })),
       rebalanceFreq: wRebFreq,
-      allowOddLot: wAllowOddLot,
-      useAdjusted: wUseAdjusted,
-      realMode: wRealMode,
-      feeDiscount: (() => {
-        const v = Number(wFeeDisc);
-        return Number.isFinite(v) && v >= 0 && v <= 1 ? v : undefined;
-      })(),
-      slippageBps: (() => {
-        const v = Number(wSlipBps);
-        return Number.isFinite(v) && v >= 0 ? v : undefined;
-      })(),
-      volumeLimitPct: (() => {
-        const v = Number(wVolPct);
-        return Number.isFinite(v) && v > 0 ? v : undefined;
-      })(),
-      settlementRule: wSettlementRule,
-      ...rewardArgsOf(wRewardW),
+      ...sharedArgsOf(shared),
       sortBy: wSortBy,
       trainDays,
       testDays,
       stepDays,
       from,
       to,
-      initCash: Number.isFinite(cash) && cash > 0 ? cash : undefined,
-      feePct: Number.isFinite(fee) && fee >= 0 ? fee : undefined,
     };
   };
 
@@ -325,33 +281,16 @@ export function WalkForward({
         <p className="sub">
           把歷史切成連續窗口：每個窗口先在訓練期用參數網格挑最佳參數（依排序指標），
           再用該組參數跑接下來的測試期——參數只在樣本內選、成績只看樣本外，
-          避免整段歷史一次跑完只有樣本內成績。窗口上限 60 個、每窗口參數組合上限 1,000 組。
+          避免整段歷史一次跑完只有樣本內成績。窗口上限 60 個、每窗口參數組合上限 1,000 組；
+          日期範圍預設近 5 年（訓練＋測試窗口需要較長歷史），其餘工具預設近 1 年。
         </p>
         <div className="strat-grid">
-          {!isMulti && (
-            <label className="strat-field">
-              <span>標的</span>
-              <select
-                className="strat-select"
-                value={wSymbol}
-                onChange={(e) => setWSymbol(e.target.value)}
-                aria-label="Walk-Forward 標的"
-              >
-                <option value="t00">加權指數（TAIEX）</option>
-                {WATCHLIST.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.code} {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <label className="strat-field">
-            <span>策略</span>
+            <span>範本</span>
             <StrategySelect
               value={wStrategy}
               onChange={setWStrategy}
-              label="Walk-Forward 策略"
+              label="Walk-Forward 範本"
               disabled={lockedStrategy != null}
             />
           </label>
@@ -369,27 +308,6 @@ export function WalkForward({
                 </option>
               ))}
             </select>
-          </label>
-          <label className="strat-field">
-            <span>起始資金（元）</span>
-            <input
-              {...FIELDS.runWalkForward.initCash}
-              className="wide"
-              type="number"
-              value={wCash}
-              onChange={(e) => setWCash(e.target.value)}
-              aria-label="Walk-Forward 起始資金"
-            />
-          </label>
-          <label className="strat-field">
-            <span>手續費率（%）</span>
-            <input
-              {...FIELDS.runWalkForward.feePct}
-              type="number"
-              value={wFee}
-              onChange={(e) => setWFee(e.target.value)}
-              aria-label="Walk-Forward 手續費率（%）"
-            />
           </label>
         </div>
         <div className="strat-grid">
@@ -494,33 +412,6 @@ export function WalkForward({
             加掛停損停利（啟用後，停損／停利幅度也會列入每窗口可選的參數）
           </label>
         )}
-        <RulesToggles
-          allowOddLot={wAllowOddLot}
-          onOddLot={setWAllowOddLot}
-          useAdjusted={wUseAdjusted}
-          onAdjusted={setWUseAdjusted}
-          prefix="Walk-Forward"
-        />
-        <RealModeControls
-          realMode={wRealMode}
-          onRealMode={setWRealMode}
-          feeDiscount={wFeeDisc}
-          onFeeDiscount={setWFeeDisc}
-          slippageBps={wSlipBps}
-          onSlippageBps={setWSlipBps}
-          volumeLimitPct={wVolPct}
-          onVolumeLimitPct={setWVolPct}
-          settlementRule={wSettlementRule}
-          onSettlementRule={setWSettlementRule}
-          prefix="Walk-Forward"
-          fields={FIELDS.runWalkForward as unknown as Record<string, object>}
-        />
-        <RewardWeightsControls
-          value={wRewardW}
-          onChange={setWRewardW}
-          prefix="Walk-Forward"
-          fields={FIELDS.runWalkForward as unknown as Record<string, object>}
-        />
         {wStrategy === "dca" && (
           <div className="strat-field" style={{ marginBottom: 6 }}>
             <span>買進頻率</span>
@@ -622,56 +513,19 @@ export function WalkForward({
         ) : (
           <p className="sub" style={{ marginTop: 8 }}>
             {STRATEGIES.find((s) => s.key === wStrategy)?.label}
-            沒有參數可選，每個窗口直接以此策略跑測試期。
+            沒有可調參數可選，每個窗口直接以此策略跑測試期。
           </p>
         )}
         <div className="strat-grid">
-          <div className="strat-field">
-            <span>日期範圍</span>
-            <div className="seg segwrap" role="group" aria-label="Walk-Forward 日期範圍">
-              {(
-                [
-                  ["1y", "近 1 年"],
-                  ["3y", "近 3 年"],
-                  ["5y", "近 5 年"],
-                  ["all", "完整歷史"],
-                  ["custom", "自訂"],
-                ] as Array<[RangeKey, string]>
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={wRange === key ? "on" : ""}
-                  aria-pressed={wRange === key}
-                  onClick={() => setWRange(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          {wRange === "custom" && (
-            <>
-              <label className="strat-field">
-                <span>起始日期</span>
-                <input
-                  type="date"
-                  value={wFrom}
-                  onChange={(e) => setWFrom(e.target.value)}
-                  aria-label="Walk-Forward 起始日期"
-                />
-              </label>
-              <label className="strat-field">
-                <span>結束日期</span>
-                <input
-                  type="date"
-                  value={wTo}
-                  onChange={(e) => setWTo(e.target.value)}
-                  aria-label="Walk-Forward 結束日期"
-                />
-              </label>
-            </>
-          )}
+          <DateRangeControls
+            range={wRange}
+            onRange={setWRange}
+            fromDate={wFrom}
+            onFromDate={setWFrom}
+            toDate={wTo}
+            onToDate={setWTo}
+            label="Walk-Forward"
+          />
           <button
             type="button"
             className="refresh-btn"
@@ -703,16 +557,15 @@ export function WalkForward({
       </section>
 
       {resultStale && rawResult && (
-        <section className="card" aria-label="Walk-Forward 結果已依範本鎖定隱藏">
-          <h3>先前的 Walk-Forward 結果已隱藏</h3>
-          <p style={{ fontSize: 14, marginBottom: 0 }}>
-            上一筆結果是「{rawResult.strategyLabel}
-            」範本跑出來的；目前頁面鎖定的範本是「
-            {STRATEGIES.find((s) => s.key === lockedStrategy)?.label ??
-              lockedStrategy}
-            」，不屬於它的結果已先隱藏。按上方「執行 Walk-Forward」即可產生這個範本的結果。
-          </p>
-        </section>
+        <StaleResultCard
+          toolLabel="Walk-Forward"
+          runLabel="執行 Walk-Forward"
+          resultLabel={rawResult.strategyLabel}
+          lockedLabel={
+            STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
+            String(lockedStrategy)
+          }
+        />
       )}
 
       {wfMut.isPending && !result && (
@@ -732,7 +585,15 @@ export function WalkForward({
 
       {result?.ok && result.summary && (
         <>
-          <section className="card" aria-label="Walk-Forward 樣本外彙總">
+          <AnchorChips
+            label="Walk-Forward 結果章節"
+            items={[
+              { id: "bt-wf-summary", label: "樣本外彙總" },
+              { id: "bt-wf-equity", label: "樣本外權益曲線" },
+              { id: "bt-wf-windows", label: "窗口結果" },
+            ]}
+          />
+          <section className="card report-anchor" id="bt-wf-summary" aria-label="Walk-Forward 樣本外彙總">
             <h3>
               {result.name}
               {result.isIndex || result.symbol === "basket"
@@ -799,7 +660,7 @@ export function WalkForward({
             </div>
           </section>
 
-          <section className="card" aria-label="樣本外權益曲線">
+          <section className="card report-anchor" id="bt-wf-equity" aria-label="樣本外權益曲線">
             <h3>樣本外權益曲線</h3>
             <p className="sub">
               每個窗口的測試期以該窗口訓練期選出的參數獨立起跑，權益依序串接
@@ -807,11 +668,12 @@ export function WalkForward({
             <OosChart dates={result.oosDates} equity={result.oosEquity} />
           </section>
 
-          <section className="card" aria-label="Walk-Forward 窗口結果">
+          <section className="card report-anchor" id="bt-wf-windows" aria-label="Walk-Forward 窗口結果">
             <h3>窗口結果</h3>
             <p className="sub">
               訓練報酬為樣本內成績（選參數用），測試報酬為樣本外成績；交易次數只計測試期已平倉交易
             </p>
+            <div className="tbl-scroll">
             <table className="hold">
               <thead>
                 <tr>
@@ -864,9 +726,10 @@ export function WalkForward({
                 ))}
               </tbody>
             </table>
+            </div>
             {result.windows.some((w) => w.costs) && (
               <p className="sub" style={{ marginTop: 8, marginBottom: 0 }}>
-                真實模式：測試報酬為已計成本的淨報酬；測試成本＝該窗口測試期的手續費＋證交稅＋滑價成本。
+                真實模式：測試報酬為已計成本的淨報酬，測試成本為該窗口的成本合計。
               </p>
             )}
           </section>

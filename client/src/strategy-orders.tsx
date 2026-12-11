@@ -5,6 +5,7 @@ import { WATCHLIST } from "./data";
 import { fmtInt, fmtPct, fmtPrice, InfoTip } from "./shared";
 import {
 STRATEGIES,
+STRATEGY_GROUPS,
 ORDER_STATUS_LABEL,
 ORDER_REASON_LABEL
 } from "./strategy-shared";
@@ -16,19 +17,21 @@ ORDER_REASON_LABEL
 
 /* ---------------- Layer 4: schedule card （定時執行排程） ---------------- */
 
-export function StrategyScheduleCard() {
+export function StrategyScheduleCard({ embedded = false }: { embedded?: boolean }) {
   const q = useQuery({
     queryKey: ["strategySchedule"],
     queryFn: () => api.getStrategySchedule({}),
     staleTime: 5 * 60_000,
   });
   const d = q.data;
-  return (
-    <section className="card" aria-label="定時執行排程">
-      <h2>
-        定時執行排程
-        <InfoTip text="策略引擎內的定期執行排程，下一次執行日期以交易日曆（加權指數歷史交易日）即時推算；目標月份尚無日曆紀錄時以該月第一個週一至週五推估並標示「預估」。" />
-      </h2>
+  const body = (
+    <>
+      {!embedded && (
+        <h2>
+          定時執行排程
+          <InfoTip text="策略引擎內的定期執行排程，下一次執行日期以交易日曆（加權指數歷史交易日）即時推算；目標月份尚無日曆紀錄時以該月第一個週一至週五推估並標示「預估」。" />
+        </h2>
+      )}
       {q.isLoading ? (
         <p className="sub">載入中…</p>
       ) : q.isError || !d ? (
@@ -38,6 +41,7 @@ export function StrategyScheduleCard() {
           <p className="sub">
             今天 {d.today}・最近一個交易日 {d.lastSession ?? "—"}
           </p>
+          <div className="tbl-scroll">
           <table className="mini">
             <thead>
               <tr>
@@ -66,6 +70,7 @@ export function StrategyScheduleCard() {
               ))}
             </tbody>
           </table>
+          </div>
           <p className="sub" style={{ marginTop: 8 }}>
             標示「預估」的日期：該月份尚無交易日曆紀錄，先以第一個週一至週五推估（1
             月 1 日元旦除外），其他國定假日未排除，待日曆更新後自動改為實際交易日。
@@ -75,6 +80,13 @@ export function StrategyScheduleCard() {
           </p>
         </>
       )}
+    </>
+  );
+  return embedded ? (
+    body
+  ) : (
+    <section className="card" aria-label="定時執行排程">
+      {body}
     </section>
   );
 }
@@ -156,19 +168,23 @@ export function OrderBookTab({
       </p>
       <div className="strat-grid" style={{ marginBottom: 10 }}>
         <label className="strat-field">
-          <span>策略</span>
+          <span>範本</span>
           <select
             className="strat-select"
             value={effectiveStrategy}
             disabled={lockedStrategy != null}
             onChange={(e) => setStrategy(e.target.value)}
-            aria-label="依策略篩選訂單"
+            aria-label="依範本篩選訂單"
           >
-            <option value="">全部策略</option>
-            {STRATEGIES.map((s) => (
-              <option key={s.key} value={s.key}>
-                {s.label}
-              </option>
+            <option value="">全部範本</option>
+            {STRATEGY_GROUPS.map((g) => (
+              <optgroup key={g} label={g}>
+                {STRATEGIES.filter((s) => s.group === g).map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {s.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </label>
@@ -232,7 +248,7 @@ export function OrderBookTab({
           尚無訂單紀錄 — 先到「單一回測」「網格搜尋」「Walk-Forward」或「策略比較」執行一次，訂單會自動記錄在這裡。
         </p>
       ) : (
-        <div style={{ overflowX: "auto" }}>
+        <div className="tbl-scroll">
           <table className="hold">
             <thead>
               <tr>
@@ -318,7 +334,7 @@ export function PositionsTab({
   return (
     <div>
       <div className="disclaimer" role="note">
-        以下為策略回測的<b>紙上模擬部位</b>（每個策略最新一次回測的期末持股快照；回測跑完就結束，不延續、不寫入任何帳戶），與今日頁的持有、模擬交易頁的各策略帳本完全分開計算，<b>不可混算</b>。最新價為即時報價快照，市值與未實現損益於開啟頁面時即時計算。
+        以下為策略回測的<b>紙上模擬部位</b>（每個範本最新一次回測的期末持股快照；回測跑完就結束，不延續、不寫入任何帳戶），與今日頁的持有、模擬交易頁的各策略帳本完全分開計算，<b>不可混算</b>。最新價為即時報價快照，市值與未實現損益於開啟頁面時即時計算。
       </div>
       {q.isLoading ? (
         <section className="card">
@@ -329,12 +345,12 @@ export function PositionsTab({
           <p className="sub">部位資料讀取失敗，請稍後再試。</p>
         </section>
       ) : runs.length === 0 ? (
-        <section className="card" aria-label="策略部位">
-          <h2>策略部位</h2>
+        <section className="card" aria-label="範本部位">
+          <h2>範本部位</h2>
           <p className="sub">
             {lockedStrategy
               ? "上方範本選單選定的範本尚無部位紀錄 — 先以該範本執行一次回測，這裡會顯示它最新一次回測的持股部位；選「全部範本」可看其他範本的部位。"
-              : "尚無部位紀錄 — 先執行任一回測工具，這裡會顯示各策略最新一次回測的持股部位。"}
+              : "尚無部位紀錄 — 先執行任一回測工具，這裡會顯示各範本最新一次回測的持股部位。"}
           </p>
         </section>
       ) : (
@@ -364,7 +380,7 @@ export function PositionsTab({
               {rows.length === 0 ? (
                 <p className="sub">目前無持股（最新一次回測期末未持有）。</p>
               ) : (
-                <div style={{ overflowX: "auto" }}>
+                <div className="tbl-scroll">
                   <table className="hold">
                     <thead>
                       <tr>

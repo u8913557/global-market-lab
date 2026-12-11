@@ -44,7 +44,7 @@ export function SeasonalityTab() {
       <section className="card" aria-label="季節性分析設定">
         <h2>
           季節性分析
-          <InfoTip text="以完整年度的月報酬計算：每月統計（平均／中位數／勝率）＋窮舉搜尋「每年只持有某幾個月、其餘時間空手」總報酬最高的月份組合，依每年來回操作次數（連續持有段數，跨年連續只算一段）分組。組合外月份報酬以 0% 計，不含交易成本。" />
+          <InfoTip text="以完整年度的月報酬計算：每月統計（平均／中位數／命中率）＋窮舉搜尋「每年只持有某幾個月、其餘時間空手」總報酬最高的月份組合，依每年來回操作次數（連續持有段數，跨年連續只算一段）分組。組合外月份報酬以 0% 計，不含交易成本。" />
         </h2>
         <div
           style={{
@@ -125,6 +125,7 @@ export function SeasonalityTab() {
           </p>
           {d.message ? <p className="sub">{d.message}</p> : null}
           {d.combos.length > 0 ? (
+            <div className="tbl-scroll">
             <table className="mini">
               <thead>
                 <tr>
@@ -169,6 +170,7 @@ export function SeasonalityTab() {
                 ))}
               </tbody>
             </table>
+            </div>
           ) : null}
         </section>
       ) : null}
@@ -176,13 +178,14 @@ export function SeasonalityTab() {
       {d?.ok ? (
         <section className="card" aria-label="每月報酬統計">
           <h2>每月報酬統計（完整年度）</h2>
+          <div className="tbl-scroll">
           <table className="mini">
             <thead>
               <tr>
                 <th>月份</th>
                 <th className="r">平均</th>
                 <th className="r">中位數</th>
-                <th className="r">上漲勝率</th>
+                <th className="r">上漲命中率</th>
                 <th className="r hide-m">每月都持有累積</th>
                 <th className="r hide-m">最好</th>
                 <th className="r hide-m">最差</th>
@@ -216,6 +219,7 @@ export function SeasonalityTab() {
               ))}
             </tbody>
           </table>
+          </div>
         </section>
       ) : null}
 
@@ -223,6 +227,7 @@ export function SeasonalityTab() {
         <section className="card" aria-label="逐年月報酬">
           <h2>逐年月報酬（%）</h2>
           <div className="heatmap-wrap">
+            <div className="tbl-scroll">
             <table className="heatmap">
               <thead>
                 <tr>
@@ -252,6 +257,7 @@ export function SeasonalityTab() {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </section>
       ) : null}

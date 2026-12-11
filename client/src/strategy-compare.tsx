@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api, type ApiRequest, type ApiResponse } from "./api";
-import { WATCHLIST } from "./data";
 import { fmtInt, fmtPct } from "./shared";
 import {
 type StrategyKey,
 type RangeKey,
 STRATEGIES,
+STRATEGY_GROUPS,
 SIGNAL_STRATEGY_KEYS,
 DEFAULT_BASKET,
 DEFAULT_WEIGHTS,
@@ -16,14 +16,12 @@ rangeNote,
 ratio,
 rate,
 chgText,
-RealModeControls,
-type SettlementRule,
-type RewardWeightsState,
-DEFAULT_REWARD_WEIGHTS,
-rewardArgsOf,
-RewardWeightsControls,
+pts,
+DateRangeControls,
+rangeDates,
+sharedArgsOf,
+type SharedBacktestSettings,
 type AppliedParams,
-FIELDS
 } from "./strategy-shared";
 
 // ---------------------------------------------------------------------------
@@ -72,25 +70,16 @@ function compareMetric(row: CompareRow, key: CompareSortKey): number | null {
 export function StrategyComparison({
   onDrill,
   lockedStrategy = null,
+  shared,
 }: {
   onDrill: (a: Omit<AppliedParams, "nonce">) => void;
   lockedStrategy?: StrategyKey | null;
+  shared: SharedBacktestSettings;
 }) {
-  const [cSymbol, setCSymbol] = useState("0050");
+  const cSymbol = shared.symbol;
   const [cRange, setCRange] = useState<RangeKey>("1y");
   const [cFrom, setCFrom] = useState(yearsAgoIso(1));
   const [cTo, setCTo] = useState(isoOf(new Date()));
-  const [cCash, setCCash] = useState("1000000");
-  const [cFee, setCFee] = useState("0");
-  const [cRealMode, setCRealMode] = useState(false);
-  const [cFeeDisc, setCFeeDisc] = useState("0.6");
-  const [cSlipBps, setCSlipBps] = useState("5");
-  const [cVolPct, setCVolPct] = useState("2.5");
-  const [cSettlementRule, setCSettlementRule] =
-    useState<SettlementRule>("loose");
-  const [cRewardW, setCRewardW] = useState<RewardWeightsState>(
-    DEFAULT_REWARD_WEIGHTS,
-  );
   const [cSelected, setCSelected] = useState<StrategyKey[]>(
     STRATEGIES.map((s) => s.key),
   );
@@ -110,37 +99,25 @@ export function StrategyComparison({
   });
 
   const buildArgs = (): CompareArgs => {
-    const today = isoOf(new Date());
-    const from =
-      cRange === "custom"
-        ? cFrom
-        : cRange === "all"
-          ? "1999-01-05"
-          : cRange === "3y"
-            ? yearsAgoIso(3)
-            : cRange === "5y"
-              ? yearsAgoIso(5)
-              : yearsAgoIso(1);
-    const to = cRange === "custom" ? cTo : today;
-    const cash = Number(cCash);
-    const fee = Number(cFee);
-    const disc = Number(cFeeDisc);
-    const slip = Number(cSlipBps);
-    const vol = Number(cVolPct);
+    const { from, to } = rangeDates(cRange, cFrom, cTo);
+    const sharedArgs = sharedArgsOf(shared);
     return {
       symbol: cSymbol,
       strategies: cSelected,
       from,
       to,
-      initCash: Number.isFinite(cash) && cash > 0 ? cash : undefined,
-      feePct: Number.isFinite(fee) && fee >= 0 ? fee : undefined,
-      realMode: cRealMode,
-      feeDiscount:
-        Number.isFinite(disc) && disc >= 0 && disc <= 1 ? disc : undefined,
-      slippageBps: Number.isFinite(slip) && slip >= 0 ? slip : undefined,
-      volumeLimitPct: Number.isFinite(vol) && vol > 0 ? vol : undefined,
-      settlementRule: cSettlementRule,
-      ...rewardArgsOf(cRewardW),
+      initCash: sharedArgs.initCash,
+      feePct: sharedArgs.feePct,
+      realMode: sharedArgs.realMode,
+      feeDiscount: sharedArgs.feeDiscount,
+      slippageBps: sharedArgs.slippageBps,
+      volumeLimitPct: sharedArgs.volumeLimitPct,
+      settlementRule: sharedArgs.settlementRule,
+      rewardDrawdownWeight: sharedArgs.rewardDrawdownWeight,
+      rewardVolatilityWeight: sharedArgs.rewardVolatilityWeight,
+      rewardCostWeight: sharedArgs.rewardCostWeight,
+      rewardTurnoverWeight: sharedArgs.rewardTurnoverWeight,
+      rewardCashflowWeight: sharedArgs.rewardCashflowWeight,
     };
   };
 
@@ -189,12 +166,12 @@ export function StrategyComparison({
       rebalanceFreq: "monthly",
       allowOddLot: false,
       useAdjusted: true,
-      realMode: cRealMode,
-      feeDiscount: cFeeDisc,
-      slippageBps: cSlipBps,
-      volumeLimitPct: cVolPct,
-      settlementRule: cSettlementRule,
-      reward: cRewardW,
+      realMode: shared.realMode,
+      feeDiscount: shared.feeDiscount,
+      slippageBps: shared.slippageBps,
+      volumeLimitPct: shared.volumeLimitPct,
+      settlementRule: shared.settlementRule,
+      reward: shared.reward,
     });
   };
 
@@ -226,79 +203,40 @@ export function StrategyComparison({
       <section className="card" aria-label="策略比較設定">
         <h2>策略比較</h2>
         <p className="sub">
-          同一標的、同一期間，一次跑完策略庫的全部策略（或勾選的子集），全部使用各策略的預設參數並排比較。
+          同一標的、同一期間，一次跑完全部範本（或勾選的子集），全部使用各範本的預設參數並排比較。
           訊號策略套用預設停損 8%／停利 15%；ETF 輪動用預設組合（0050、0056、00878、00919、006208）、
           再平衡用預設權重（0050 60%／00679B 40%、每月）；股息再投入只在標的有行事曆配息紀錄時計算。
           點任一列可到單一回測看該策略的完整結果（同組設定）。
         </p>
-        <div className="strat-grid">
-          <label className="strat-field">
-            <span>標的</span>
-            <select
-              className="strat-select"
-              value={cSymbol}
-              onChange={(e) => setCSymbol(e.target.value)}
-              aria-label="比較標的"
-            >
-              <option value="t00">加權指數（TAIEX）</option>
-              {WATCHLIST.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.code} {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="strat-field">
-            <span>起始資金（元）</span>
-            <input
-              {...FIELDS.runStrategyComparison.initCash}
-              className="wide"
-              type="number"
-              value={cCash}
-              onChange={(e) => setCCash(e.target.value)}
-              aria-label="比較起始資金"
-            />
-          </label>
-          <label className="strat-field">
-            <span>手續費率（%）</span>
-            <input
-              {...FIELDS.runStrategyComparison.feePct}
-              type="number"
-              value={cFee}
-              onChange={(e) => setCFee(e.target.value)}
-              aria-label="比較手續費率（%）"
-            />
-          </label>
-        </div>
-        <RealModeControls
-          realMode={cRealMode}
-          onRealMode={setCRealMode}
-          feeDiscount={cFeeDisc}
-          onFeeDiscount={setCFeeDisc}
-          slippageBps={cSlipBps}
-          onSlippageBps={setCSlipBps}
-          volumeLimitPct={cVolPct}
-          onVolumeLimitPct={setCVolPct}
-          settlementRule={cSettlementRule}
-          onSettlementRule={setCSettlementRule}
-          prefix="比較"
-          fields={FIELDS.runStrategyComparison as unknown as Record<string, object>}
-        />
-        <RewardWeightsControls
-          value={cRewardW}
-          onChange={setCRewardW}
-          prefix="比較"
-          fields={FIELDS.runStrategyComparison as unknown as Record<string, object>}
-        />
         <div className="strat-field" style={{ marginTop: 6 }}>
           <span>
-            納入比較的策略（已選 {cSelected.length} 種）
+            納入比較的範本（已選 {cSelected.length} 種）
             {lockedStrategy
               ? "・已依上方範本選單鎖定為單一範本，選「全部範本」可解除"
               : ""}
           </span>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {STRATEGIES.map((s) => {
+          {STRATEGY_GROUPS.map((g) => (
+            <div
+              key={g}
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 6,
+                alignItems: "center",
+                marginTop: 6,
+              }}
+            >
+              <span
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: "var(--dim)",
+                  minWidth: 72,
+                }}
+              >
+                {g}
+              </span>
+              {STRATEGIES.filter((s) => s.group === g).map((s) => {
               const on = cSelected.includes(s.key);
               return (
                 <button
@@ -317,57 +255,21 @@ export function StrategyComparison({
                 >
                   {s.label}
                 </button>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          ))}
         </div>
         <div className="strat-grid">
-          <div className="strat-field">
-            <span>日期範圍</span>
-            <div className="seg segwrap" role="group" aria-label="比較日期範圍">
-              {(
-                [
-                  ["1y", "近 1 年"],
-                  ["3y", "近 3 年"],
-                  ["5y", "近 5 年"],
-                  ["all", "完整歷史"],
-                  ["custom", "自訂"],
-                ] as Array<[RangeKey, string]>
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={cRange === key ? "on" : ""}
-                  aria-pressed={cRange === key}
-                  onClick={() => setCRange(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          {cRange === "custom" && (
-            <>
-              <label className="strat-field">
-                <span>起始日期</span>
-                <input
-                  type="date"
-                  value={cFrom}
-                  onChange={(e) => setCFrom(e.target.value)}
-                  aria-label="比較起始日期"
-                />
-              </label>
-              <label className="strat-field">
-                <span>結束日期</span>
-                <input
-                  type="date"
-                  value={cTo}
-                  onChange={(e) => setCTo(e.target.value)}
-                  aria-label="比較結束日期"
-                />
-              </label>
-            </>
-          )}
+          <DateRangeControls
+            range={cRange}
+            onRange={setCRange}
+            fromDate={cFrom}
+            onFromDate={setCFrom}
+            toDate={cTo}
+            onToDate={setCTo}
+            label="比較"
+          />
           <button
             type="button"
             className="refresh-btn"
@@ -417,7 +319,7 @@ export function StrategyComparison({
                 先前這次比較沒有納入目前鎖定的範本，其他範本的列已依鎖定隱藏；重新執行策略比較即可產生它的結果。
               </p>
             )}
-            <div style={{ overflowX: "auto" }}>
+            <div className="tbl-scroll">
               <table className="hold">
                 <thead>
                   <tr>
@@ -425,11 +327,11 @@ export function StrategyComparison({
                     {sortHeader("totalReturn", "總報酬率")}
                     {sortHeader("sharpe", "Sharpe")}
                     {sortHeader("maxDrawdown", "最大回撤")}
-                    {sortHeader("winRate", "勝率")}
+                    {sortHeader("winRate", "命中率")}
                     {sortHeader("trades", "交易次數")}
                     {sortHeader("benchmark", "基準報酬")}
                     {sortHeader("excess", "超額報酬")}
-                    {sortHeader("reward", "獎勵分數")}
+                    {sortHeader("reward", "獎勵分數（百分點）")}
                     {sortedRows.some((r) => r.costs) && (
                       <th className="r">總成本（元）</th>
                     )}
@@ -477,7 +379,7 @@ export function StrategyComparison({
                         </td>
                         <td className={`r num ${chgText(row.rewardScore)}`}>
                           {row.rewardScore != null
-                            ? row.rewardScore.toFixed(2)
+                            ? pts(row.rewardScore)
                             : "—"}
                         </td>
                         {sortedRows.some((r) => r.costs) && (
@@ -494,19 +396,18 @@ export function StrategyComparison({
             <p className="sub" style={{ marginTop: 8, marginBottom: 0 }}>
               基準報酬＝同標的同期間的買進持有（組合策略為同組合買進持有）；
               超額報酬＝策略總報酬率 − 基準報酬。
-              獎勵分數＝年化報酬 − 回撤／波動／換手懲罰 − 交易成本 ＋
-              股息現金流獎勵（權重見設定區），與總報酬的排序可能不同；
+              獎勵分數（百分點）與總報酬的排序可能不同，公式見頁首「獎勵函數」；
               點任一列到單一回測可看該策略的獎勵拆解。
               {sortedRows.some((r) => r.costs) &&
-                "真實模式：總報酬率為已計成本的淨報酬，總成本＝手續費＋證交稅＋滑價成本（基準同樣套用成本模型）。"}
+                "真實模式：總報酬率為已計成本的淨報酬（基準同樣套用成本模型）。"}
               交易次數：訊號策略計已平倉交易、
               定期定額計買進次數、股息再投入計買進（含再投入）次數、ETF 輪動計持有區間數、
-              再平衡計調整筆數。勝率只計已平倉交易，沒有平倉交易的策略顯示 —。
+              再平衡計調整筆數。命中率只計已平倉交易，沒有平倉交易的策略顯示 —。
             </p>
           </section>
 
           <div className="disclaimer">
-            本頁為紙上模擬研究：全部策略以預設參數在歷史資料上計算，
+            本頁為紙上模擬研究：全部範本以預設參數在歷史資料上計算，
             並排比較只描述歷史結果，不代表未來績效，不構成任何買賣建議。
           </div>
         </>

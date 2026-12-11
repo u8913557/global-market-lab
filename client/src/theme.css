@@ -619,6 +619,54 @@ table.hold td .lead-note { display: block; font-size: 12px; color: var(--dim); m
 }
 .strat-field input.wide { width: 168px; }
 
+/* ---------- 回測頁收斂（2026-12-11）：頁首收合／共用設定／錨點／表格捲動 ---------- */
+.report-anchor { scroll-margin-top: 132px; }
+@media (max-width: 560px) {
+  /* The anchor chips wrap to two rows on phones. */
+  .report-anchor { scroll-margin-top: 164px; }
+}
+.report-anchors { margin-bottom: 10px; }
+/* Nine tool tabs in one row: scroll sideways instead of crushing. */
+.seg.seg-scroll {
+  display: flex; max-width: 100%; overflow-x: auto;
+  -webkit-overflow-scrolling: touch; scrollbar-width: none;
+}
+.seg.seg-scroll::-webkit-scrollbar { display: none; }
+.seg.seg-scroll button { flex: none; white-space: nowrap; }
+/* Page-head explainer folds + shared-settings folds: one tappable
+   summary line each, body only when opened. */
+.bt-fold { border-top: 1px solid var(--line-soft); padding: 4px 0; }
+.bt-fold:first-of-type { border-top: none; }
+.bt-fold > summary {
+  cursor: pointer; font-size: 14.5px; font-weight: 700; color: var(--text);
+  padding: 8px 2px; list-style-position: outside; min-height: 36px;
+}
+.bt-fold > summary:hover, .bt-fold > summary:focus-visible { color: var(--accent); }
+.bt-fold .bt-fold-note { font-size: 12.5px; font-weight: 400; color: var(--dim); margin-left: 8px; }
+.bt-fold-body { padding: 2px 2px 12px; }
+/* Result anchor chips (same look as the subnav chips, not sticky). */
+.bt-anchors { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.bt-anchors .anchor-chip {
+  border: 1px solid var(--border); background: var(--surface); color: var(--dim);
+  border-radius: 20px; padding: 4px 12px; font-size: 12.5px; cursor: pointer;
+  min-height: 32px; font-family: inherit;
+}
+.bt-anchors .anchor-chip:hover { color: var(--navy-2); border-color: var(--navy-2); }
+@media (prefers-color-scheme: dark) {
+  .bt-anchors .anchor-chip:hover { color: var(--text); border-color: var(--dim); }
+}
+/* Wide result tables scroll inside their card; on phones the columns
+   the layout used to hide (hide-m) stay reachable by scrolling. */
+.tbl-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.tbl-scroll table.hold th, .tbl-scroll table.hold td { white-space: nowrap; }
+.tbl-scroll table.hold td:first-child { white-space: normal; min-width: 110px; }
+@media (max-width: 560px) {
+  .tbl-scroll table.hold th.hide-m, .tbl-scroll table.hold td.hide-m,
+  .tbl-scroll table.mini th.hide-m, .tbl-scroll table.mini td.hide-m {
+    display: table-cell;
+  }
+}
+
 /* ---------- Grid search （網格搜尋） ---------- */
 .grid-param-row {
   display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: flex-end;

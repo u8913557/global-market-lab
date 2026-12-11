@@ -9,8 +9,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ApiRequest, type ApiResponse } from "./api";
 import { WATCHLIST } from "./data";
 import { fmtInt, fmtPct, fmtPrice } from "./shared";
-export { FIELDS } from "./fields.generated";
-
+import { FIELDS } from "./fields.generated";
+export { FIELDS };
 
 export type Backtest = ApiResponse<typeof api, "runStrategyBacktest">;
 export type RunArgs = ApiRequest<typeof api, "runStrategyBacktest">;
@@ -29,73 +29,73 @@ export const STRATEGIES: Array<{
   {
     key: "ma_cross",
     label: "雙均線交叉",
-    desc: "快速 SMA 上穿慢速 SMA 進場、下穿出場",
+    desc: "快速 SMA 上穿慢速 SMA 進場；下穿出場",
     group: "趨勢類",
   },
   {
     key: "macd",
     label: "MACD 趨勢",
-    desc: "MACD 線上穿訊號線進場、下穿出場",
+    desc: "MACD 線上穿訊號線進場；下穿出場",
     group: "趨勢類",
   },
   {
     key: "momentum",
     label: "動能",
-    desc: "N 日報酬率由負轉正進場、由正轉負出場",
+    desc: "N 日報酬率由負轉正進場；由正轉負出場",
     group: "趨勢類",
   },
   {
     key: "gp_model",
-    label: "方法 1・大盤預測模型技術子模型（交易版）",
-    desc: "與成績頁方法 1是同一個模型的交易化版本：把技術子模型逐日回放成買賣規則——上漲機率（近 100 日上漲比例＋5 日動能＋月線乖離）≥ 進場門檻持有、≤ 出場門檻空手，中間維持原狀態。只含可回放的技術面部分；完整模型的籌碼／融資／選擇權／夜盤／國際訊號沒有歷史日序列，不在回測內（與成績頁方法 1回測同一界線）。套用到個股時，是用該股自己的價格序列算同一個模型，不是大盤訊號。模擬交易頁另有 gp_model 策略帳本，用同一個技術子模型訊號即時操作。",
+    label: "方法 1・大盤預測模型（交易版）",
+    desc: "上漲機率 ≥ 進場門檻持有；≤ 出場門檻空手（只含技術子模型，籌碼／夜盤／國際訊號不在回測內）",
     group: "趨勢類",
   },
   {
     key: "rsi",
     label: "RSI 超買超賣",
-    desc: "RSI 下穿進場門檻買進、上穿出場門檻賣出",
+    desc: "RSI 下穿進場門檻進場；上穿出場門檻出場",
     group: "震盪類",
   },
   {
     key: "bbands",
-    label: "布林通道策略（方法8・布林帶均值回歸）",
-    desc: "收盤價下穿下軌進場、上穿上軌出場",
+    label: "方法 8・布林帶均值回歸",
+    desc: "收盤價下穿下軌進場；上穿上軌出場",
     group: "震盪類",
   },
   {
     key: "mean_rev",
     label: "均值回歸",
-    desc: "收盤價低於 N 日均線 X% 進場、回到均線出場",
+    desc: "收盤價低於 N 日均線 X% 進場；回到均線出場",
     group: "震盪類",
   },
   {
     key: "dca",
     label: "定期定額",
-    desc: "每月（或每週）第一個交易日固定金額買進、持有不賣出；以零股整數股數買進（金額除以股價向下取整，餘額留現金）",
+    desc: "每月（或每週）第一個交易日固定金額買進；持有不賣出（零股整數股，餘額留現金）",
     group: "資產配置類",
   },
   {
     key: "rotation",
     label: "ETF 輪動",
-    desc: "每月底評比成分 ETF 過去 N 日報酬率，持有最強的一檔，下個月底再換股",
+    desc: "每月底持有過去 N 日報酬最強的一檔成分 ETF；下個月底再評比換股",
     group: "資產配置類",
   },
   {
     key: "rebalance",
     label: "再平衡",
-    desc: "固定權重組合，每月或每季把各標的調回目標權重",
+    desc: "固定權重組合；每月或每季把各標的調回目標權重",
     group: "資產配置類",
   },
   {
     key: "dividend",
     label: "股息再投入",
-    desc: "買進持有＋配息再投入；配息只用行事曆既有的除息紀錄，覆蓋範圍如實標示",
+    desc: "買進持有；配息再投入（只用行事曆既有除息紀錄，覆蓋範圍如實標示）",
     group: "資產配置類",
   },
   {
     key: "buyhold",
     label: "買進持有",
-    desc: "期初買進持有到期末（同時是所有策略的對照基準）",
+    desc: "期初買進；持有到期末（所有策略的對照基準）",
     group: "基準類",
   },
 ];
@@ -126,36 +126,36 @@ export const PARAM_FIELDS: Record<
   Array<{ key: string; label: string; step?: string }>
 > = {
   ma_cross: [
-    { key: "fastPeriod", label: "快速均線期間（SMA）" },
-    { key: "slowPeriod", label: "慢速均線期間（SMA）" },
+    { key: "fastPeriod", label: "快速均線期間（SMA・日）" },
+    { key: "slowPeriod", label: "慢速均線期間（SMA・日）" },
   ],
   rsi: [
-    { key: "rsiPeriod", label: "RSI 期間" },
+    { key: "rsiPeriod", label: "RSI 期間（日）" },
     { key: "rsiEntry", label: "進場門檻（RSI 下穿）" },
     { key: "rsiExit", label: "出場門檻（RSI 上穿）" },
   ],
   macd: [
-    { key: "macdFast", label: "快線期間（EMA）" },
-    { key: "macdSlow", label: "慢線期間（EMA）" },
-    { key: "macdSignal", label: "訊號線期間" },
+    { key: "macdFast", label: "快線期間（EMA・日）" },
+    { key: "macdSlow", label: "慢線期間（EMA・日）" },
+    { key: "macdSignal", label: "訊號線期間（EMA・日）" },
   ],
   bbands: [
-    { key: "bbPeriod", label: "布林帶期間" },
-    { key: "bbMult", label: "標準差倍數", step: "0.1" },
+    { key: "bbPeriod", label: "布林帶期間（SMA・日）" },
+    { key: "bbMult", label: "標準差倍數（σ）", step: "0.1" },
   ],
   buyhold: [],
   dca: [{ key: "dcaAmount", label: "每次買進金額（元）" }],
   momentum: [{ key: "momentumPeriod", label: "動能回看期間（日）" }],
   mean_rev: [
-    { key: "mrPeriod", label: "均線期間（SMA）" },
+    { key: "mrPeriod", label: "均線期間（SMA・日）" },
     { key: "mrThreshold", label: "進場偏離門檻（%）", step: "0.5" },
   ],
   rotation: [{ key: "rotationPeriod", label: "輪動回看期間（日）" }],
   rebalance: [],
   dividend: [],
   gp_model: [
-    { key: "gpEntry", label: "進場門檻（上漲機率 ≥）" },
-    { key: "gpExit", label: "出場門檻（上漲機率 ≤）" },
+    { key: "gpEntry", label: "進場門檻（上漲機率 ≥ %）" },
+    { key: "gpExit", label: "出場門檻（上漲機率 ≤ %）" },
   ],
 };
 
@@ -751,6 +751,9 @@ export function rate(v: number | null): string {
   return v == null ? "—" : `${v.toFixed(1)}%`;
 }
 
+/** Detailed stats vs benchmark. The four headline figures （總報酬率／
+ *  最大回撤／交易次數／命中率， strategy and benchmark alike) live in
+ *  the summary boxes above this table, so they are not repeated here. */
 export function StatsTable({ stats, bench }: { stats: Stats; bench: Stats }) {
   const rows: Array<{
     label: string;
@@ -767,20 +770,7 @@ export function StatsTable({ stats, bench }: { stats: Stats; bench: Stats }) {
     },
     { label: "起始價值", a: `${fmtInt(stats.startValue)} 元`, b: `${fmtInt(bench.startValue)} 元` },
     { label: "結束價值", a: `${fmtInt(stats.endValue)} 元`, b: `${fmtInt(bench.endValue)} 元` },
-    {
-      label: "總報酬率",
-      a: fmtPct(stats.totalReturnPct),
-      b: fmtPct(bench.totalReturnPct),
-      cls: (s) => chgText(s.totalReturnPct),
-    },
-    {
-      label: "最大回撤",
-      a: fmtPct(stats.maxDrawdownPct),
-      b: fmtPct(bench.maxDrawdownPct),
-    },
     { label: "最大回撤持續天數", a: `${stats.maxDrawdownDays} 天`, b: `${bench.maxDrawdownDays} 天` },
-    { label: "總交易次數（已平倉）", a: `${stats.totalTrades}`, b: `${bench.totalTrades}` },
-    { label: "勝率（已平倉）", a: rate(stats.winRatePct), b: rate(bench.winRatePct) },
     { label: "最佳交易", a: fmtPct(stats.bestTradePct), b: fmtPct(bench.bestTradePct) },
     { label: "最差交易", a: fmtPct(stats.worstTradePct), b: fmtPct(bench.worstTradePct) },
     { label: "平均獲利交易", a: fmtPct(stats.avgWinPct), b: fmtPct(bench.avgWinPct) },
@@ -797,24 +787,26 @@ export function StatsTable({ stats, bench }: { stats: Stats; bench: Stats }) {
     { label: "Omega Ratio", a: ratio(stats.omega), b: ratio(bench.omega) },
   ];
   return (
-    <table className="hold">
-      <thead>
-        <tr>
-          <th>績效指標</th>
-          <th className="r">策略</th>
-          <th className="r">買進持有（基準）</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr key={r.label}>
-            <td>{r.label}</td>
-            <td className={`r num ${r.cls ? r.cls(stats) : ""}`}>{r.a}</td>
-            <td className={`r num ${r.cls ? r.cls(bench) : ""}`}>{r.b}</td>
+    <div className="tbl-scroll">
+      <table className="hold">
+        <thead>
+          <tr>
+            <th>績效指標</th>
+            <th className="r">策略</th>
+            <th className="r">買進持有（基準）</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.label}>
+              <td>{r.label}</td>
+              <td className={`r num ${r.cls ? r.cls(stats) : ""}`}>{r.a}</td>
+              <td className={`r num ${r.cls ? r.cls(bench) : ""}`}>{r.b}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -967,7 +959,7 @@ export function RealModeControls({
           aria-label={`${prefix}真實模式`}
           style={{ width: 18, height: 18 }}
         />
-        真實模式（第二層：手續費／證交稅／滑價／部分成交／交割規則；預設關閉，關閉時數字與先前完全相同）
+        真實模式（手續費／證交稅／滑價／部分成交／交割規則；預設關閉）
       </label>
       {realMode && (
         <>
@@ -1021,16 +1013,9 @@ export function RealModeControls({
             </label>
           </div>
           <p className="sub" style={{ margin: "6px 0 0" }}>
-            開啟時上方「手續費率」欄位由手續費模型取代：手續費＝成交金額 ×
-            0.1425% × 折扣（每筆最低 20 元）；證交稅只在賣出收（股票 0.3%、ETF
-            0.1%）；執行價＝次一交易日開盤價 ± 滑價（固定基點＋成交量佔比影響，
-            佔比越高滑價越大）；單筆超過成交量佔比上限只成交上限內股數，其餘當日收盤後取消。
-            加權指數沒有成交量資料，只計固定基點滑價，不做部分成交。
-          </p>
-          <p className="sub" style={{ margin: "6px 0 0" }}>
-            {settlementRule === "loose"
-              ? "交割規則・寬鬆（預設）：賣出款項可立即用於買進，貼近多數券商實務——買進同樣是 T+2 交割，賣出款項來得及入帳；只有帳上現金真的不足時，買進才會依可用現金縮小或不成交。"
-              : "交割規則・嚴格 T+2：賣出款項需 2 個交易日後交割才可用於買進，期間買進只能用已交割現金，現金不足時買進依已交割現金縮小或不成交（訂單原因會標示「已交割現金不足（T+2）」）。"}
+            開啟後「手續費率」欄位由成本模型取代，報酬改為已計成本的淨報酬；
+            交割{settlementRule === "loose" ? "寬鬆：賣出款項可立即用於買進" : "嚴格 T+2：賣出款項 2 個交易日後才可用"}。
+            費率與規則細節見頁首「交易規則」。
           </p>
         </>
       )}
@@ -1050,12 +1035,12 @@ export function CostSummaryBoxes({
       <div className="pf-box">
         <div className="lab">總手續費</div>
         <div className="val num">{fmtInt(costs.totalCommission)} 元</div>
-        <div className="note">0.1425% × 折扣，每筆最低 20 元</div>
+        <div className="note">買進與賣出皆收</div>
       </div>
       <div className="pf-box">
         <div className="lab">總證交稅</div>
         <div className="val num">{fmtInt(costs.totalTax)} 元</div>
-        <div className="note">賣出時收：股票 0.3%、ETF 0.1%</div>
+        <div className="note">只在賣出時收</div>
       </div>
       <div className="pf-box">
         <div className="lab">總滑價成本</div>
@@ -1079,7 +1064,7 @@ export function CostSummaryBoxes({
         <div className={`val num ${chgText(costs.netProfit)}`}>
           {fmtInt(costs.netProfit)} 元
         </div>
-        <div className="note">淨報酬率 {fmtPct(costs.netReturnPct)}（與上方策略總報酬率一致）</div>
+        <div className="note">淨報酬率 {fmtPct(costs.netReturnPct)}</div>
       </div>
       <div className="pf-box">
         <div className="lab">成本占毛報酬比例</div>
@@ -1207,8 +1192,7 @@ export function RewardWeightsControls({
         ))}
       </div>
       <p className="sub" style={{ margin: "6px 0 0" }}>
-        預設權重（回撤 1.0、波動 0.5、交易成本 1.0、換手率 0.5、現金流
-        1.0）只是起點，未經回測驗證；調整後重跑即以新權重重新計分。
+        預設權重未經回測驗證；調整後重跑即以新權重計分。公式見頁首「獎勵函數」。
       </p>
     </div>
   );
@@ -1276,6 +1260,7 @@ export function RewardBreakdown({ reward }: { reward: Reward }) {
           <div className="note">期末價值對起始資金、依交易日數年化</div>
         </div>
       </div>
+      <div className="tbl-scroll">
       <table className="hold" style={{ marginTop: 10 }}>
         <thead>
           <tr>
@@ -1305,16 +1290,17 @@ export function RewardBreakdown({ reward }: { reward: Reward }) {
           </tr>
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
 
 /** The reward-function explainer card at the top of the strategy
  *  page: formula, weights, data basis and honest limits. */
-export function RewardExplainerCard() {
-  return (
-    <section className="card" aria-label="獎勵函數說明">
-      <h2>獎勵函數（FinRL 風格・多目標評分）</h2>
+export function RewardExplainerCard({ embedded = false }: { embedded?: boolean }) {
+  const body = (
+    <>
+      {!embedded && <h2>獎勵函數（FinRL 風格・多目標評分）</h2>}
       <p className="sub">
         參考 FinRL 的獎勵設計，把報酬、風險、交易成本與現金流合成一個分數，
         作為排序與比較的額外標準。這是評估層的評分，不是訓練出來的模型：
@@ -1329,7 +1315,7 @@ export function RewardExplainerCard() {
       <ul className="plain" style={{ marginBottom: 0 }}>
         <li>
           預設權重：回撤 1.0、波動 0.5、交易成本 1.0、換手率 0.5、現金流
-          1.0——只是起點，未經回測驗證；可在各工具的設定區調整後重跑。
+          1.0——只是起點，未經回測驗證；可在上方共用設定調整後重跑。
         </li>
         <li>
           交易成本占比：真實模式下的實際成本（手續費＋證交稅＋滑價）÷
@@ -1349,6 +1335,13 @@ export function RewardExplainerCard() {
           點列進單一回測看拆解）。
         </li>
       </ul>
+    </>
+  );
+  return embedded ? (
+    body
+  ) : (
+    <section className="card" aria-label="獎勵函數說明">
+      {body}
     </section>
   );
 }
@@ -1369,7 +1362,7 @@ export function OrdersTable({
   }
   const showSymbol = orders.some((o) => o.symbol);
   return (
-    <div style={{ overflowX: "auto" }}>
+    <div className="tbl-scroll">
       <table className="hold">
         <thead>
           <tr>
@@ -1472,7 +1465,7 @@ export function TickTable({
   );
 }
 
-export function TradingRulesCard() {
+export function TradingRulesCard({ embedded = false }: { embedded?: boolean }) {
   const [symbol, setSymbol] = useState("00662");
   const rulesQ = useQuery({
     queryKey: ["trading-rules", symbol],
@@ -1480,9 +1473,9 @@ export function TradingRulesCard() {
     staleTime: 5 * 60 * 1000,
   });
   const r = rulesQ.data;
-  return (
-    <section className="card" aria-label="交易規則">
-      <h2>交易規則</h2>
+  const body = (
+    <>
+      {!embedded && <h2>交易規則</h2>}
       <p className="sub">
         回測引擎依台股市場規則模擬（參考事件驅動回測系統的市場規則分層）：
         交易日曆、漲跌停、升降單位、整股／零股、除權息與分割還原。
@@ -1597,6 +1590,7 @@ export function TradingRulesCard() {
               價格不需還原。
             </p>
           ) : (
+            <div className="tbl-scroll">
             <table className="hold" style={{ marginTop: 6 }}>
               <thead>
                 <tr>
@@ -1617,6 +1611,7 @@ export function TradingRulesCard() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
           <p className="sub" style={{ marginBottom: 0 }}>
             還原方式：分割按比例回調除息／分割日之前的價格，除息按每股金額回調；
@@ -1626,6 +1621,13 @@ export function TradingRulesCard() {
           </p>
         </>
       )}
+    </>
+  );
+  return embedded ? (
+    body
+  ) : (
+    <section className="card" aria-label="交易規則">
+      {body}
     </section>
   );
 }
@@ -1741,3 +1743,348 @@ export const ALL_SYMBOLS: Array<{ code: string; name: string }> = [
   { code: "t00", name: "加權指數" },
   ...WATCHLIST.map((s) => ({ code: s.code, name: s.name })),
 ];
+
+// ---------------------------------------------------------------------------
+// Page-shell shared settings （共用設定，2026-12-11 回測頁收斂）: the
+// symbol / cash / fee / trading-rules / real-mode / reward-weights
+// controls used to be copied into each of the four tools, so changing
+// one meant re-entering it in the next tab. They now live once in the
+// page shell; each tool keeps only its own controls （策略／參數／
+// 日期範圍／執行）. The grid tab's symbol multi-select and the
+// comparison tab (which does not take the odd-lot / adjusted toggles)
+// hide the fields that do not apply to them.
+// ---------------------------------------------------------------------------
+
+export type SharedBacktestSettings = {
+  symbol: string;
+  initCash: string;
+  feePct: string;
+  allowOddLot: boolean;
+  useAdjusted: boolean;
+  realMode: boolean;
+  feeDiscount: string;
+  slippageBps: string;
+  volumeLimitPct: string;
+  settlementRule: SettlementRule;
+  reward: RewardWeightsState;
+};
+
+export const DEFAULT_SHARED_SETTINGS: SharedBacktestSettings = {
+  symbol: "t00",
+  initCash: "1000000",
+  feePct: "0",
+  allowOddLot: false,
+  useAdjusted: true,
+  realMode: false,
+  feeDiscount: "0.6",
+  slippageBps: "5",
+  volumeLimitPct: "2.5",
+  settlementRule: "loose",
+  reward: DEFAULT_REWARD_WEIGHTS,
+};
+
+/** Numeric request fields derived from the shared settings (invalid
+ *  entries fall back to the server defaults, as before). */
+export function sharedArgsOf(s: SharedBacktestSettings): {
+  initCash?: number;
+  feePct?: number;
+  allowOddLot: boolean;
+  useAdjusted: boolean;
+  realMode: boolean;
+  feeDiscount?: number;
+  slippageBps?: number;
+  volumeLimitPct?: number;
+  settlementRule: SettlementRule;
+  rewardDrawdownWeight?: number;
+  rewardVolatilityWeight?: number;
+  rewardCostWeight?: number;
+  rewardTurnoverWeight?: number;
+  rewardCashflowWeight?: number;
+} {
+  const cash = Number(s.initCash);
+  const fee = Number(s.feePct);
+  const disc = Number(s.feeDiscount);
+  const slip = Number(s.slippageBps);
+  const vol = Number(s.volumeLimitPct);
+  return {
+    initCash: Number.isFinite(cash) && cash > 0 ? cash : undefined,
+    feePct: Number.isFinite(fee) && fee >= 0 ? fee : undefined,
+    allowOddLot: s.allowOddLot,
+    useAdjusted: s.useAdjusted,
+    realMode: s.realMode,
+    feeDiscount:
+      Number.isFinite(disc) && disc >= 0 && disc <= 1 ? disc : undefined,
+    slippageBps: Number.isFinite(slip) && slip >= 0 ? slip : undefined,
+    volumeLimitPct: Number.isFinite(vol) && vol > 0 ? vol : undefined,
+    settlementRule: s.settlementRule,
+    ...rewardArgsOf(s.reward),
+  };
+}
+
+export function SharedSettingsCard({
+  value,
+  onChange,
+  showSymbol,
+  showRules,
+}: {
+  value: SharedBacktestSettings;
+  onChange: (v: SharedBacktestSettings) => void;
+  /** Grid search picks symbols by multi-select in its own card. */
+  showSymbol: boolean;
+  /** Strategy comparison does not take the odd-lot / adjusted toggles. */
+  showRules: boolean;
+}) {
+  const set = (patch: Partial<SharedBacktestSettings>) =>
+    onChange({ ...value, ...patch });
+  const fields = FIELDS.runStrategyBacktest as unknown as Record<
+    string,
+    object
+  >;
+  const w = value.reward;
+  return (
+    <section className="card" aria-label="回測共用設定">
+      <h2>共用設定</h2>
+      <p className="sub">
+        單一回測、網格搜尋、Walk-Forward、策略比較共用，改一次全部套用；
+        策略、參數與日期範圍在下方各工具設定。組合策略（ETF 輪動／再平衡）以成分標的為準。
+      </p>
+      <div className="strat-grid">
+        {showSymbol ? (
+          <label className="strat-field">
+            <span>標的</span>
+            <select
+              className="strat-select"
+              value={value.symbol}
+              onChange={(e) => set({ symbol: e.target.value })}
+              aria-label="共用標的"
+            >
+              <option value="t00">加權指數（TAIEX）</option>
+              {WATCHLIST.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.code} {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <div className="strat-field">
+            <span>標的</span>
+            <span style={{ fontSize: 13.5, color: "var(--text)", padding: "8px 0" }}>
+              網格搜尋在下方多選
+            </span>
+          </div>
+        )}
+        <label className="strat-field">
+          <span>起始資金（元）</span>
+          <input
+            {...FIELDS.runStrategyBacktest.initCash}
+            className="wide"
+            type="number"
+            value={value.initCash}
+            onChange={(e) => set({ initCash: e.target.value })}
+            aria-label="共用起始資金"
+          />
+        </label>
+        <label className="strat-field">
+          <span>手續費率（%）</span>
+          <input
+            {...FIELDS.runStrategyBacktest.feePct}
+            type="number"
+            value={value.feePct}
+            onChange={(e) => set({ feePct: e.target.value })}
+            aria-label="共用手續費率（%）"
+          />
+        </label>
+      </div>
+      {showRules && (
+        <RulesToggles
+          allowOddLot={value.allowOddLot}
+          onOddLot={(v) => set({ allowOddLot: v })}
+          useAdjusted={value.useAdjusted}
+          onAdjusted={(v) => set({ useAdjusted: v })}
+          prefix="共用"
+        />
+      )}
+      <details className="bt-fold">
+        <summary>
+          真實模式：{value.realMode ? "開啟" : "關閉"}
+          {value.realMode &&
+            `・折扣 ${value.feeDiscount}・滑價 ${value.slippageBps} bps・交割${value.settlementRule === "loose" ? "寬鬆" : "嚴格 T+2"}`}
+        </summary>
+        <RealModeControls
+          realMode={value.realMode}
+          onRealMode={(v) => set({ realMode: v })}
+          feeDiscount={value.feeDiscount}
+          onFeeDiscount={(v) => set({ feeDiscount: v })}
+          slippageBps={value.slippageBps}
+          onSlippageBps={(v) => set({ slippageBps: v })}
+          volumeLimitPct={value.volumeLimitPct}
+          onVolumeLimitPct={(v) => set({ volumeLimitPct: v })}
+          settlementRule={value.settlementRule}
+          onSettlementRule={(v) => set({ settlementRule: v })}
+          prefix="共用"
+          fields={fields}
+        />
+      </details>
+      <details className="bt-fold">
+        <summary>
+          獎勵函數權重：回撤 {w.drawdown}・波動 {w.volatility}・成本 {w.cost}
+          ・換手 {w.turnover}・現金流 {w.cashflow}
+        </summary>
+        <RewardWeightsControls
+          value={value.reward}
+          onChange={(v) => set({ reward: v })}
+          prefix="共用"
+          fields={fields}
+        />
+      </details>
+    </section>
+  );
+}
+
+/** Date-range preset buttons + custom dates, one definition for the
+ *  four tools (each keeps its own range state: Walk-Forward defaults
+ *  to 近 5 年 because its train+test windows need the longer history,
+ *  the others to 近 1 年）. */
+export function DateRangeControls({
+  range,
+  onRange,
+  fromDate,
+  onFromDate,
+  toDate,
+  onToDate,
+  label,
+}: {
+  range: RangeKey;
+  onRange: (v: RangeKey) => void;
+  fromDate: string;
+  onFromDate: (v: string) => void;
+  toDate: string;
+  onToDate: (v: string) => void;
+  label: string;
+}) {
+  return (
+    <>
+      <div className="strat-field">
+        <span>日期範圍</span>
+        <div className="seg segwrap" role="group" aria-label={`${label}日期範圍`}>
+          {(
+            [
+              ["1y", "近 1 年"],
+              ["3y", "近 3 年"],
+              ["5y", "近 5 年"],
+              ["all", "完整歷史"],
+              ["custom", "自訂"],
+            ] as Array<[RangeKey, string]>
+          ).map(([key, text]) => (
+            <button
+              key={key}
+              type="button"
+              className={range === key ? "on" : ""}
+              aria-pressed={range === key}
+              onClick={() => onRange(key)}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      </div>
+      {range === "custom" && (
+        <>
+          <label className="strat-field">
+            <span>起始日期</span>
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => onFromDate(e.target.value)}
+              aria-label={`${label}起始日期`}
+            />
+          </label>
+          <label className="strat-field">
+            <span>結束日期</span>
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => onToDate(e.target.value)}
+              aria-label={`${label}結束日期`}
+            />
+          </label>
+        </>
+      )}
+    </>
+  );
+}
+
+/** Resolve a range preset to concrete from/to dates. */
+export function rangeDates(
+  range: RangeKey,
+  fromDate: string,
+  toDate: string,
+): { from: string; to: string } {
+  const from =
+    range === "custom"
+      ? fromDate
+      : range === "all"
+        ? "1999-01-05"
+        : range === "3y"
+          ? yearsAgoIso(3)
+          : range === "5y"
+            ? yearsAgoIso(5)
+            : yearsAgoIso(1);
+  return { from, to: range === "custom" ? toDate : isoOf(new Date()) };
+}
+
+/** Anchor chips over a tool's result sections (same pattern as the
+ *  成績 / 日報 pages): one tap scrolls to the section. */
+export function AnchorChips({
+  items,
+  label,
+}: {
+  items: Array<{ id: string; label: string }>;
+  label: string;
+}) {
+  if (items.length < 2) return null;
+  return (
+    <nav className="bt-anchors" aria-label={label}>
+      {items.map((it) => (
+        <button
+          key={it.id}
+          type="button"
+          className="anchor-chip"
+          onClick={() =>
+            document
+              .getElementById(it.id)
+              ?.scrollIntoView({ behavior: "smooth", block: "start" })
+          }
+        >
+          {it.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+/** The "previous result hidden by the template lock" card, one
+ *  definition for the single / grid / walk-forward tools. */
+export function StaleResultCard({
+  toolLabel,
+  runLabel,
+  resultLabel,
+  lockedLabel,
+}: {
+  toolLabel: string;
+  runLabel: string;
+  resultLabel: string;
+  lockedLabel: string;
+}) {
+  return (
+    <section className="card" aria-label={`${toolLabel}結果已依範本鎖定隱藏`}>
+      <h3>先前的{toolLabel}結果已隱藏</h3>
+      <p style={{ fontSize: 14, marginBottom: 0 }}>
+        上一筆結果是「{resultLabel}」範本跑出來的；目前鎖定的範本是「
+        {lockedLabel}」，不屬於它的結果已先隱藏。按上方「{runLabel}
+        」即可產生這個範本的結果。
+      </p>
+    </section>
+  );
+}

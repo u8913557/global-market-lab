@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "./api";
-import { WATCHLIST } from "./data";
 import { fmtInt, fmtPct, fmtPrice } from "./shared";
 import {
 type RunArgs,
@@ -32,15 +31,16 @@ ratio,
 rate,
 StatsTable,
 chgText,
-RulesToggles,
-RealModeControls,
 type SettlementRule,
 CostSummaryBoxes,
 type RewardWeightsState,
-DEFAULT_REWARD_WEIGHTS,
-rewardArgsOf,
-RewardWeightsControls,
 RewardBreakdown,
+AnchorChips,
+DateRangeControls,
+rangeDates,
+sharedArgsOf,
+StaleResultCard,
+type SharedBacktestSettings,
 OrdersTable,
 type AppliedParams,
 PARAM_SHORT,
@@ -52,11 +52,13 @@ type Backtest,
 export function SingleBacktest({
   applied,
   lockedStrategy = null,
+  shared,
 }: {
   applied: AppliedParams | null;
   lockedStrategy?: StrategyKey | null;
+  shared: SharedBacktestSettings;
 }) {
-  const [symbol, setSymbol] = useState("t00");
+  const symbol = shared.symbol;
   const [strategy, setStrategy] = useState<StrategyKey>("ma_cross");
   // Page-level 範本 filter: when a template is locked at the page
   // level, this tab's strategy follows it and its select is frozen.
@@ -67,25 +69,12 @@ export function SingleBacktest({
   const [range, setRange] = useState<RangeKey>("1y");
   const [fromDate, setFromDate] = useState(yearsAgoIso(1));
   const [toDate, setToDate] = useState(isoOf(new Date()));
-  const [initCash, setInitCash] = useState("1000000");
-  const [feePct, setFeePct] = useState("0");
   const [stopEnabled, setStopEnabled] = useState(false);
   const [dcaFreq, setDcaFreq] = useState<"monthly" | "weekly">("monthly");
   const [basket, setBasket] = useState<string[]>(DEFAULT_BASKET);
   const [weights, setWeights] = useState<WeightRow[]>(DEFAULT_WEIGHTS);
   const [rebalanceFreq, setRebalanceFreq] = useState<"monthly" | "quarterly">(
     "monthly",
-  );
-  const [allowOddLot, setAllowOddLot] = useState(false);
-  const [useAdjusted, setUseAdjusted] = useState(true);
-  const [realMode, setRealMode] = useState(false);
-  const [feeDisc, setFeeDisc] = useState("0.6");
-  const [slipBps, setSlipBps] = useState("5");
-  const [volPct, setVolPct] = useState("2.5");
-  const [settlementRule, setSettlementRule] =
-    useState<SettlementRule>("loose");
-  const [rewardW, setRewardW] = useState<RewardWeightsState>(
-    DEFAULT_REWARD_WEIGHTS,
   );
   const [formError, setFormError] = useState("");
 
@@ -143,34 +132,25 @@ export function SingleBacktest({
     const useBasket = ov?.basket ?? basket;
     const useWeights = ov?.weights ?? weights;
     const useRebFreq = ov?.rebalanceFreq ?? rebalanceFreq;
-    const useOddLot = ov?.allowOddLot ?? allowOddLot;
-    const useAdj = ov?.useAdjusted ?? useAdjusted;
-    const useReal = ov?.realMode ?? realMode;
-    const useSettlement = ov?.settlementRule ?? settlementRule;
-    const useReward = ov?.reward ?? rewardW;
-    const disc = Number(ov?.feeDiscount ?? feeDisc);
-    const slip = Number(ov?.slippageBps ?? slipBps);
-    const vol = Number(ov?.volumeLimitPct ?? volPct);
-    const today = isoOf(new Date());
-    const from =
-      range === "custom"
-        ? fromDate
-        : range === "all"
-          ? "1999-01-05"
-          : range === "3y"
-            ? yearsAgoIso(3)
-            : range === "5y"
-              ? yearsAgoIso(5)
-              : yearsAgoIso(1);
-    const to = range === "custom" ? toDate : today;
+    const mergedShared: SharedBacktestSettings = {
+      ...shared,
+      symbol: useSymbol,
+      allowOddLot: ov?.allowOddLot ?? shared.allowOddLot,
+      useAdjusted: ov?.useAdjusted ?? shared.useAdjusted,
+      realMode: ov?.realMode ?? shared.realMode,
+      feeDiscount: ov?.feeDiscount ?? shared.feeDiscount,
+      slippageBps: ov?.slippageBps ?? shared.slippageBps,
+      volumeLimitPct: ov?.volumeLimitPct ?? shared.volumeLimitPct,
+      settlementRule: ov?.settlementRule ?? shared.settlementRule,
+      reward: ov?.reward ?? shared.reward,
+    };
+    const { from, to } = rangeDates(range, fromDate, toDate);
     const num = (key: string): number | undefined => {
       const raw = (useParams[key] ?? "").trim();
       if (raw === "") return undefined;
       const v = Number(raw);
       return Number.isFinite(v) ? v : undefined;
     };
-    const cash = Number(initCash);
-    const fee = Number(feePct);
     return {
       symbol: useSymbol,
       strategy: useStrategy,
@@ -199,21 +179,9 @@ export function SingleBacktest({
         weightPct: Number(w.pct) || 0,
       })),
       rebalanceFreq: useRebFreq,
-      allowOddLot: useOddLot,
-      useAdjusted: useAdj,
-      realMode: useReal,
-      feeDiscount:
-        Number.isFinite(disc) && disc >= 0 && disc <= 1 ? disc : undefined,
-      slippageBps:
-        Number.isFinite(slip) && slip >= 0 ? slip : undefined,
-      volumeLimitPct:
-        Number.isFinite(vol) && vol > 0 ? vol : undefined,
-      settlementRule: useSettlement,
-      ...rewardArgsOf(useReward),
+      ...sharedArgsOf(mergedShared),
       from,
       to,
-      initCash: Number.isFinite(cash) && cash > 0 ? cash : undefined,
-      feePct: Number.isFinite(fee) && fee >= 0 ? fee : undefined,
     };
   };
 
@@ -258,7 +226,6 @@ export function SingleBacktest({
     if (!applied || applied.nonce === appliedNonce.current) return;
     appliedNonce.current = applied.nonce;
     const merged = { ...DEFAULT_PARAMS, ...applied.params };
-    setSymbol(applied.symbol);
     setStrategy(applied.strategy);
     setParams(merged);
     if (applied.stopEnabled != null) setStopEnabled(applied.stopEnabled);
@@ -266,15 +233,9 @@ export function SingleBacktest({
     if (applied.basket) setBasket(applied.basket);
     if (applied.weights) setWeights(applied.weights);
     if (applied.rebalanceFreq) setRebalanceFreq(applied.rebalanceFreq);
-    if (applied.allowOddLot != null) setAllowOddLot(applied.allowOddLot);
-    if (applied.useAdjusted != null) setUseAdjusted(applied.useAdjusted);
-    if (applied.realMode != null) setRealMode(applied.realMode);
-    if (applied.feeDiscount != null) setFeeDisc(applied.feeDiscount);
-    if (applied.slippageBps != null) setSlipBps(applied.slippageBps);
-    if (applied.volumeLimitPct != null) setVolPct(applied.volumeLimitPct);
-    if (applied.settlementRule != null)
-      setSettlementRule(applied.settlementRule);
-    if (applied.reward) setRewardW(applied.reward);
+    // Shared settings （標的／真實模式／獎勵權重…） are updated by the
+    // shell in the same gesture; the overrides below make this run
+    // use them even before that state lands.
     runBacktest({
       symbol: applied.symbol,
       strategy: applied.strategy,
@@ -314,60 +275,20 @@ export function SingleBacktest({
 
   return (
     <div>
-      <section className="card" aria-label="策略回測設定">
-        <h2>策略回測</h2>
+      <section className="card" aria-label="單一回測設定">
+        <h2>單一回測</h2>
         <p className="sub">
-          向量化回測核心引擎（指標工廠＋訊號產生＋組合模擬＋績效指標）：指標整欄一次算完、進出場為布林訊號欄、
-          組合自訊號一次模擬。訊號以收盤價計算、於下一個交易日開盤價執行（無前視偏差）；只做多、全進全出；
-          股票預設以整張（1 張＝1,000 股）交易、可切換零股，加權指數以分數單位模擬點位。所有數字即時計算，不預置結果。
+          訊號以收盤價計算、於下一個交易日開盤價執行（無前視偏差）；只做多、全進全出。
+          標的、資金與成本設定在上方共用設定；所有數字即時計算，不預置結果。
         </p>
         <div className="strat-grid">
           <label className="strat-field">
-            <span>策略（策略庫）</span>
+            <span>範本</span>
             <StrategySelect
               value={strategy}
               onChange={setStrategy}
-              label="回測策略"
+              label="回測範本"
               disabled={lockedStrategy != null}
-            />
-          </label>
-          {!MULTI_STRATEGY_KEYS.has(strategy) && (
-            <label className="strat-field">
-              <span>標的</span>
-              <select
-                className="strat-select"
-                value={symbol}
-                onChange={(e) => setSymbol(e.target.value)}
-                aria-label="回測標的"
-              >
-                <option value="t00">加權指數（TAIEX）</option>
-                {WATCHLIST.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.code} {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="strat-field">
-            <span>起始資金（元）</span>
-            <input
-              {...FIELDS.runStrategyBacktest.initCash}
-              className="wide"
-              type="number"
-              value={initCash}
-              onChange={(e) => setInitCash(e.target.value)}
-              aria-label="起始資金"
-            />
-          </label>
-          <label className="strat-field">
-            <span>手續費率（%）</span>
-            <input
-              {...FIELDS.runStrategyBacktest.feePct}
-              type="number"
-              value={feePct}
-              onChange={(e) => setFeePct(e.target.value)}
-              aria-label="手續費率（%）"
             />
           </label>
         </div>
@@ -513,80 +434,16 @@ export function SingleBacktest({
             )}
           </div>
         )}
-        <RulesToggles
-          allowOddLot={allowOddLot}
-          onOddLot={setAllowOddLot}
-          useAdjusted={useAdjusted}
-          onAdjusted={setUseAdjusted}
-          prefix="回測"
-        />
-        <RealModeControls
-          realMode={realMode}
-          onRealMode={setRealMode}
-          feeDiscount={feeDisc}
-          onFeeDiscount={setFeeDisc}
-          slippageBps={slipBps}
-          onSlippageBps={setSlipBps}
-          volumeLimitPct={volPct}
-          onVolumeLimitPct={setVolPct}
-          settlementRule={settlementRule}
-          onSettlementRule={setSettlementRule}
-          prefix="回測"
-          fields={FIELDS.runStrategyBacktest as unknown as Record<string, object>}
-        />
-        <RewardWeightsControls
-          value={rewardW}
-          onChange={setRewardW}
-          prefix="回測"
-          fields={FIELDS.runStrategyBacktest as unknown as Record<string, object>}
-        />
         <div className="strat-grid">
-          <div className="strat-field">
-            <span>日期範圍</span>
-            <div className="seg segwrap" role="group" aria-label="日期範圍">
-              {(
-                [
-                  ["1y", "近 1 年"],
-                  ["3y", "近 3 年"],
-                  ["5y", "近 5 年"],
-                  ["all", "完整歷史"],
-                  ["custom", "自訂"],
-                ] as Array<[RangeKey, string]>
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={range === key ? "on" : ""}
-                  aria-pressed={range === key}
-                  onClick={() => setRange(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          {range === "custom" && (
-            <>
-              <label className="strat-field">
-                <span>起始日期</span>
-                <input
-                  type="date"
-                  value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
-                  aria-label="起始日期"
-                />
-              </label>
-              <label className="strat-field">
-                <span>結束日期</span>
-                <input
-                  type="date"
-                  value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
-                  aria-label="結束日期"
-                />
-              </label>
-            </>
-          )}
+          <DateRangeControls
+            range={range}
+            onRange={setRange}
+            fromDate={fromDate}
+            onFromDate={setFromDate}
+            toDate={toDate}
+            onToDate={setToDate}
+            label="回測"
+          />
           <button
             type="button"
             className="refresh-btn"
@@ -618,16 +475,15 @@ export function SingleBacktest({
       </section>
 
       {resultStale && rawResult && (
-        <section className="card" aria-label="回測結果已依範本鎖定隱藏">
-          <h3>先前的回測結果已隱藏</h3>
-          <p style={{ fontSize: 14, marginBottom: 0 }}>
-            上一筆結果是「{rawResult.strategyLabel}
-            」範本跑出來的；目前頁面鎖定的範本是「
-            {STRATEGIES.find((s) => s.key === lockedStrategy)?.label ??
-              lockedStrategy}
-            」，不屬於它的結果已先隱藏。按上方「執行回測」即可產生這個範本的結果。
-          </p>
-        </section>
+        <StaleResultCard
+          toolLabel="回測"
+          runLabel="執行回測"
+          resultLabel={rawResult.strategyLabel}
+          lockedLabel={
+            STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
+            String(lockedStrategy)
+          }
+        />
       )}
 
       {runMut.isPending && !result && (
@@ -651,7 +507,40 @@ export function SingleBacktest({
 
       {ok && result.stats && result.benchmarkStats && (
         <>
-          <section className="card" aria-label="回測摘要">
+          <AnchorChips
+            label="回測結果章節"
+            items={[
+              { id: "bt-summary", label: "摘要" },
+              ...(result.realMode && result.costs
+                ? [{ id: "bt-costs", label: "成本彙總" }]
+                : []),
+              { id: "bt-reward", label: "獎勵分數" },
+              ...(result.realMode
+                ? [{ id: "bt-orders", label: "訂單紀錄" }]
+                : []),
+              { id: "bt-price", label: "走勢與進出場" },
+              { id: "bt-equity", label: "權益曲線" },
+              ...(result.drawdownSummary
+                ? [{ id: "bt-drawdown", label: "回撤分析" }]
+                : []),
+              { id: "bt-stats", label: "績效指標" },
+              { id: "bt-trades", label: "交易清單" },
+              ...(result.portfolioTrades.length > 0
+                ? [
+                    {
+                      id: "bt-portfolio",
+                      label:
+                        result.strategy === "rotation" ? "換股紀錄" : "調整紀錄",
+                    },
+                  ]
+                : []),
+              ...(result.strategy === "dividend"
+                ? [{ id: "bt-dividend", label: "配息紀錄" }]
+                : []),
+              { id: "bt-robust", label: "鄰近參數穩健性" },
+            ]}
+          />
+          <section className="card report-anchor" id="bt-summary" aria-label="回測摘要">
             <h3>
               {result.name}
               {result.isIndex || result.symbol === "basket"
@@ -696,16 +585,21 @@ export function SingleBacktest({
                 <div className={`val num ${chgText(result.benchmarkStats.totalReturnPct)}`}>
                   {fmtPct(result.benchmarkStats.totalReturnPct)}
                 </div>
-                <div className="note">同期同標的、同筆起始資金</div>
+                <div className="note">
+                  同期同標的・期末價值 {fmtInt(result.benchmarkStats.endValue)} 元
+                </div>
               </div>
               <div className="pf-box">
                 <div className="lab">最大回撤</div>
                 <div className="val num">{fmtPct(result.stats.maxDrawdownPct)}</div>
-                <div className="note">最長水下 {result.stats.maxDrawdownDays} 天</div>
+                <div className="note">
+                  最長水下 {result.stats.maxDrawdownDays} 天・基準最大回撤{" "}
+                  {fmtPct(result.benchmarkStats.maxDrawdownPct)}
+                </div>
               </div>
               <div className="pf-box">
                 <div className="lab">
-                  {result.strategy === "dca" ? "買進次數" : "交易次數／勝率"}
+                  {result.strategy === "dca" ? "買進次數" : "交易次數／命中率"}
                 </div>
                 <div className="val num">
                   {result.strategy === "dca"
@@ -719,7 +613,11 @@ export function SingleBacktest({
                 <div className="note">
                   {result.strategy === "dca"
                     ? "定期定額只買不賣，沒有平倉交易"
-                    : "勝率只計已平倉交易"}
+                    : `命中率只計已平倉交易・基準 ${result.benchmarkStats.totalTrades} 次${
+                        result.benchmarkStats.winRatePct != null
+                          ? `／${result.benchmarkStats.winRatePct.toFixed(1)}%`
+                          : ""
+                      }`}
                 </div>
               </div>
             </div>
@@ -758,7 +656,7 @@ export function SingleBacktest({
           </section>
 
           {result.realMode && result.costs && (
-            <section className="card" aria-label="成本彙總（真實模式）">
+            <section className="card report-anchor" id="bt-costs" aria-label="成本彙總（真實模式）">
               <h3>成本彙總（真實模式）</h3>
               <p className="sub">
                 毛報酬＝以開盤參考價計算、未計任何成本的損益；淨報酬＝毛報酬 −
@@ -771,12 +669,10 @@ export function SingleBacktest({
             </section>
           )}
 
-          <section className="card" aria-label="獎勵分數">
+          <section className="card report-anchor" id="bt-reward" aria-label="獎勵分數">
             <h3>獎勵分數（FinRL 風格・多目標評分）</h3>
             <p className="sub">
-              年化報酬 − 回撤／波動／換手懲罰 − 交易成本 ＋ 股息現金流獎勵，
-              全部由本次回測的權益曲線、交易清單、真實模式成本與行事曆除息紀錄即時算出；
-              這是新增的評分，不改變上方任何績效數字。
+              由本次回測即時算出，不改變上方任何績效數字；公式與權重見頁首「獎勵函數」。
               {!result.reward && "本次區間太短，無法年化計算，獎勵分數待更新。"}
             </p>
             {result.reward ? (
@@ -787,7 +683,7 @@ export function SingleBacktest({
           </section>
 
           {result.realMode && (
-            <section className="card" aria-label="訂單紀錄（真實模式）">
+            <section className="card report-anchor" id="bt-orders" aria-label="訂單紀錄（真實模式）">
               <h3>訂單紀錄（真實模式）</h3>
               <p className="sub">
                 逐筆訂單的生命週期：待成交／已成交／部分成交／未成交（原因：漲停、跌停、成交量不足、可用現金不足；「已交割現金不足（T+2）」只在交割規則選嚴格 T+2 時出現）。
@@ -797,7 +693,7 @@ export function SingleBacktest({
             </section>
           )}
 
-          <section className="card" aria-label="價格走勢與進出場">
+          <section className="card report-anchor" id="bt-price" aria-label="價格走勢與進出場">
             <h3>價格走勢・指標・進出場</h3>
             <p className="sub">
               {result.symbol === "basket"
@@ -808,14 +704,14 @@ export function SingleBacktest({
             <OscChart result={result} />
           </section>
 
-          <section className="card" aria-label="權益曲線">
+          <section className="card report-anchor" id="bt-equity" aria-label="權益曲線">
             <h3>權益曲線（對照買進持有）</h3>
             <p className="sub">每日收盤估值，起始資金 {fmtInt(result.stats.startValue)} 元</p>
             <EquityChart result={result} />
           </section>
 
           {result.drawdownSummary && (
-            <section className="card" aria-label="回撤分析">
+            <section className="card report-anchor" id="bt-drawdown" aria-label="回撤分析">
               <h3>回撤分析</h3>
               <p className="sub">
                 最大回撤 {fmtPct(result.drawdownSummary.maxDrawdownPct)}・最長水下期{" "}
@@ -825,6 +721,7 @@ export function SingleBacktest({
               </p>
               <DrawdownChart result={result} />
               {result.drawdownEvents.length > 0 && (
+                <div className="tbl-scroll">
                 <table className="hold" style={{ marginTop: 10 }}>
                   <thead>
                     <tr>
@@ -853,19 +750,21 @@ export function SingleBacktest({
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
             </section>
           )}
 
-          <section className="card" aria-label="績效指標">
+          <section className="card report-anchor" id="bt-stats" aria-label="績效指標">
             <h3>績效指標</h3>
             <p className="sub">
-              Sharpe／Sortino 以 sqrt(252) 年化；基準的單筆交易以期末收盤結算計入其交易統計
+              總報酬率、最大回撤、交易次數與命中率見上方摘要；Sharpe／Sortino 以
+              sqrt(252) 年化，基準的單筆交易以期末收盤結算計入其交易統計
             </p>
             <StatsTable stats={result.stats} bench={result.benchmarkStats} />
           </section>
 
-          <section className="card" aria-label="交易清單">
+          <section className="card report-anchor" id="bt-trades" aria-label="交易清單">
             <h3>交易清單</h3>
             <p className="sub">
               {result.strategy === "dca"
@@ -885,6 +784,7 @@ export function SingleBacktest({
                   : "此區間內沒有產生任何進場訊號，未發生交易。"}
               </p>
             ) : (
+              <div className="tbl-scroll">
               <table className="hold">
                 <thead>
                   <tr>
@@ -942,6 +842,7 @@ export function SingleBacktest({
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
             {result.blockedSignals.length > 0 && !result.realMode && (
               <div style={{ marginTop: 14 }}>
@@ -951,6 +852,7 @@ export function SingleBacktest({
                 <p className="sub" style={{ marginBottom: 8 }}>
                   訊號日收盤達漲停／跌停，依市場規則次一交易日無法成交，不列為交易，僅留紀錄。
                 </p>
+                <div className="tbl-scroll">
                 <table className="hold">
                   <thead>
                     <tr>
@@ -983,18 +885,20 @@ export function SingleBacktest({
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
             )}
           </section>
 
           {result.portfolioTrades.length > 0 && (
-            <section className="card" aria-label="組合調整紀錄">
+            <section className="card report-anchor" id="bt-portfolio" aria-label="組合調整紀錄">
               <h3>{result.strategy === "rotation" ? "換股紀錄" : "調整紀錄"}</h3>
               <p className="sub">
                 {result.strategy === "rotation"
                   ? "每月底評比後，於次一交易日開盤全出全進換股"
                   : "建立部位與每次再平衡的實際買賣（整張交易）"}
               </p>
+              <div className="tbl-scroll">
               <table className="hold">
                 <thead>
                   <tr>
@@ -1026,11 +930,12 @@ export function SingleBacktest({
                   ))}
                 </tbody>
               </table>
+              </div>
             </section>
           )}
 
           {result.strategy === "dividend" && (
-            <section className="card" aria-label="配息再投入紀錄">
+            <section className="card report-anchor" id="bt-dividend" aria-label="配息再投入紀錄">
               <h3>配息再投入紀錄</h3>
               <p className="sub">
                 配息來源：行事曆除息事件（涵蓋範圍見回測摘要的配息覆蓋說明）；
@@ -1041,6 +946,7 @@ export function SingleBacktest({
                   本次回測區間內沒有配息紀錄，本次結果與買進持有相同。
                 </p>
               ) : (
+                <div className="tbl-scroll">
                 <table className="hold">
                   <thead>
                     <tr>
@@ -1079,11 +985,12 @@ export function SingleBacktest({
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
             </section>
           )}
 
-          <section className="card" aria-label="鄰近參數穩健性">
+          <section className="card report-anchor" id="bt-robust" aria-label="鄰近參數穩健性">
             <h3>鄰近參數穩健性</h3>
             <p className="sub">
               以目前這組參數為基準，每個參數取 ±1、±2 步進的鄰近值（步進同網格搜尋的定義），
@@ -1091,9 +998,7 @@ export function SingleBacktest({
             </p>
             {strategy === "buyhold" || strategy === "dividend" ? (
               <p style={{ fontSize: 14 }}>
-                {strategy === "buyhold"
-                  ? "買進持有沒有參數，無法做鄰近參數檢查。"
-                  : "股息再投入沒有可調參數，無法做鄰近參數檢查。"}
+                {stratDef?.label}沒有可調參數，無法做鄰近參數檢查。
               </p>
             ) : MULTI_STRATEGY_KEYS.has(strategy) ? (
               <p style={{ fontSize: 14 }}>
@@ -1123,9 +1028,8 @@ export function SingleBacktest({
           </section>
 
           <div className="disclaimer">
-            本頁為紙上模擬回測：歷史回測結果不代表未來績效，不構成任何買賣建議。手續費預設
-            0（與口訣模擬一致），可在上方欄位自行設定後重跑；或開啟真實模式，改以手續費模型
-            （0.1425% × 折扣、每筆最低 20 元）、證交稅、滑價、部分成交與交割規則（預設寬鬆，可切換嚴格 T+2）計算淨報酬。
+            本頁為紙上模擬回測：歷史結果不代表未來績效，不構成任何買賣建議。
+            手續費預設 0，可在共用設定調整，或開啟真實模式以成本模型計算淨報酬（規則見頁首「交易規則」）。
           </div>
         </>
       )}
@@ -1178,13 +1082,14 @@ function RobustnessResult({ rob }: { rob: RobResult }) {
         </div>
       </div>
       <div className="note-box">{rob.conclusion}</div>
+      <div className="tbl-scroll">
       <table className="hold" style={{ marginTop: 12 }}>
         <thead>
           <tr>
             <th>參數組合</th>
             <th className="r">總報酬率</th>
             <th className="r">Sharpe</th>
-            <th className="r hide-m">勝率</th>
+            <th className="r hide-m">命中率</th>
             <th className="r">最大回撤</th>
             <th className="r hide-m">交易次數</th>
           </tr>
@@ -1214,6 +1119,7 @@ function RobustnessResult({ rob }: { rob: RobResult }) {
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
