@@ -288,6 +288,9 @@ fun HoldingsPage(activity: MainActivity) {
             Spacer(Modifier.height(10.dp))
         }
 
+        HoldingsValueChartCard(activity)
+        Spacer(Modifier.height(10.dp))
+
         if (trades.isNotEmpty()) {
             AppCard(
                 "我的交易紀錄",
@@ -554,3 +557,94 @@ fun HoldingsPage(activity: MainActivity) {
     }
 }
 
+/**
+ * 總市值走勢卡（對照 Space 版 HoldingsValueChart，見 HoldingsValueHistory.kt）。
+ * 放在持股總覽各帳戶卡片之後、交易紀錄之前（與 Space 放在持股表之後、
+ * StockTradesCard 之前的位置相同）。預設合併合計，可切換單看一個帳戶；
+ * 走勢圖單位為萬元（TrendChart 右側刻度），下方文字列出首末日的完整金額。
+ */
+@Composable
+private fun HoldingsValueChartCard(activity: MainActivity) {
+    val store = activity.store
+    val views = listOf("合併合計") + activity.accounts
+    var view by remember { mutableStateOf(0) }
+    val series = HoldingsValueHistory.compute(
+        store,
+        store.holdings(),
+        store.allStockTrades(),
+        activity.accounts,
+    )
+    val points = if (view == 0) series.combined
+    else series.perAccount[views[view]] ?: emptyList()
+    val viewLabel = views.getOrElse(view) { "合併合計" }
+
+    AppCard("總市值走勢") {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            views.forEachIndexed { index, label ->
+                val modifier = Modifier.weight(1f)
+                if (index == view) {
+                    PrimaryButton(label, onClick = { view = index }, modifier = modifier)
+                } else {
+                    OutlineButton(label, onClick = { view = index }, modifier = modifier)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (points.isEmpty()) {
+            EmptyHint(
+                "$viewLabel目前還沒有完整的每日總市值紀錄：某日所有持股都有收盤價才會列入。" +
+                    "請先點上方「下載個股週預測日線」下載持股日線，隨每日行情更新逐日累積。",
+            )
+        } else if (points.size == 1) {
+            val only = points[0]
+            EmptyHint(
+                "$viewLabel目前只有 1 個紀錄日（${only.date}，總市值 ${activity.fmt(only.total)} 元），" +
+                    "累積到 2 個交易日後就會畫出走勢線。",
+            )
+        } else {
+            val first = points.first()
+            val last = points.last()
+            val change = last.total - first.total
+            val changePct = if (first.total > 0) change / first.total * 100 else null
+            Text(
+                "走勢圖單位：萬元",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            TrendChart(
+                series = listOf(
+                    ChartSeries(
+                        viewLabel,
+                        points.map { it.total / 10000.0 },
+                        MaterialTheme.colorScheme.primary,
+                    ),
+                ),
+                xStartLabel = first.date.toString(),
+                xEndLabel = last.date.toString(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "${first.date} 總市值 ${activity.fmt(first.total)} → " +
+                    "${last.date} 總市值 ${activity.fmt(last.total)}・共 ${points.size} 個紀錄日",
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            UpDownText(
+                "區間變化 ${activity.signedWhole(change)}" +
+                    (changePct?.let { "（${activity.pct(it)}）" } ?: ""),
+                change,
+                fontSizeSp = 14,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "每日收盤價 × 當日股數；某日只要有一檔持股缺當日報價，該日就不列入，不補值、不推估。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}

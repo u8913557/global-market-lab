@@ -792,6 +792,20 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             if (cursor.isNull(7)) null else cursor.getDouble(7))
     } }
 
+    /**
+     * 全部手動買賣紀錄（不限筆數，依成交日排序）。總市值走勢
+     * （HoldingsValueHistory）用它從目前持股反推每一個過去交易日的
+     * 持有股數：當日股數＝目前股數－該日之後的買進＋該日之後的賣出。
+     * recentStockTrades() 只取最近 50 筆，筆數一多就會漏算。
+     */
+    internal fun allStockTrades(): List<StockTrade> = readableDatabase.rawQuery(
+        "SELECT account,code,side,day,shares,price,fee_cents FROM stock_trades ORDER BY day,id", null,
+    ).use { cursor -> buildList {
+        while (cursor.moveToNext()) add(StockTrade(cursor.getString(0), cursor.getString(1), "",
+            cursor.getString(2) == "buy", cursor.getLong(4), cursor.getDouble(5),
+            LocalDate.parse(cursor.getString(3)), cursor.getLong(6)))
+    } }
+
     fun dividends(): List<JSONObject> = readableDatabase.rawQuery(
         "SELECT data FROM dividends WHERE pending<>2", null,
     ).use { cursor ->
