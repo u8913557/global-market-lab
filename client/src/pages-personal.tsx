@@ -362,14 +362,41 @@ function HoldingsValueChart({
             {last?.date}
           </text>
         </svg>
-        <p className="sub" style={{ margin: "4px 0 0" }}>
-          {first?.date} 總市值 {fmtInt(first?.total ?? 0)} → {last?.date}{" "}
-          總市值 {fmtInt(last?.total ?? 0)}・區間變化{" "}
-          <span className={chgCls(change)}>
-            {fmtSigned(change)}（{fmtPct(changePct)}）
-          </span>
-          ・共 {points.length} 個紀錄日
-        </p>
+        <div
+          className="sub"
+          style={{
+            margin: "8px 0 0",
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
+            lineHeight: 1.7,
+          }}
+        >
+          <p style={{ margin: 0 }}>
+            {first?.date} → {last?.date}・共 {points.length} 個紀錄日
+          </p>
+          <p
+            style={{
+              margin: 0,
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "4px 14px",
+            }}
+          >
+            <span>
+              {first?.date} 總市值 {fmtInt(first?.total ?? 0)}
+            </span>
+            <span>
+              → {last?.date} 總市值 {fmtInt(last?.total ?? 0)}
+            </span>
+            <span>
+              區間變化{" "}
+              <span className={chgCls(change)}>
+                {fmtSigned(change)}（{fmtPct(changePct)}）
+              </span>
+            </span>
+          </p>
+        </div>
       </div>
     );
   }
