@@ -1007,9 +1007,11 @@ function signalTagClass(light: SignalStock["light"]): string {
 }
 
 /** The 燈號 cell: the light itself (a toggle button) with its basis
- *  date underneath （美東日期 for the US block; the Taiwan trading
- *  day for the TW block, Phase 3). 資料不足 renders as plain text —
- *  there is nothing to expand. */
+ *  date beside it on the same row, side by side and centre-aligned
+ *  （美東日期 for the US block; the Taiwan trading day for the TW
+ *  block, Phase 3; laid out in a row 2026-12-11 per user request —
+ *  the date used to sit underneath the pill). 資料不足 renders as
+ *  plain text — there is nothing to expand. */
 function SignalLightCell({
   entry,
   loading,
@@ -1032,10 +1034,19 @@ function SignalLightCell({
   }
   if (entry.light === "insufficient") {
     return (
-      <span style={{ fontSize: 12.5, color: "var(--dim)" }}>
+      <span
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          fontSize: 12.5,
+          color: "var(--dim)",
+          whiteSpace: "nowrap",
+        }}
+      >
         資料不足
         {entry.date ? (
-          <span style={{ display: "block", fontSize: 11.5 }}>
+          <span style={{ fontSize: 10 }}>
             基準日 {entry.date.slice(5).replace("-", "/")}
           </span>
         ) : null}
@@ -1043,11 +1054,11 @@ function SignalLightCell({
     );
   }
   return (
-    <span style={{ display: "inline-flex", flexDirection: "column", gap: 2, alignItems: "flex-end" }}>
+    <span style={{ display: "inline-flex", flexDirection: "row", gap: 6, alignItems: "center" }}>
       <button
         type="button"
-        className={signalTagClass(entry.light)}
-        style={{ cursor: "pointer", font: "inherit" }}
+        className={`${signalTagClass(entry.light)} wl-light-btn`}
+        style={{ cursor: "pointer", fontFamily: "inherit" }}
         aria-expanded={expanded}
         aria-label={`${entry.symbol} 燈號${SIGNAL_LIGHT_LABEL[entry.light]}，${expanded ? "收合" : "展開"}條件明細`}
         onClick={onToggle}
@@ -1055,7 +1066,7 @@ function SignalLightCell({
         {SIGNAL_LIGHT_LABEL[entry.light]} {expanded ? "▴" : "▾"}
       </button>
       {entry.date ? (
-        <span style={{ fontSize: 11.5, color: "var(--dim)" }}>
+        <span style={{ fontSize: 10, color: "var(--dim)", whiteSpace: "nowrap" }}>
           基準日 {entry.date.slice(5).replace("-", "/")}
           {market === "us" ? "（美東）" : ""}
         </span>
@@ -2503,20 +2514,26 @@ export function WatchlistPage({
         }
       >
         <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
-        <section className="card" aria-label="觀察名單">
+        <section className="card wl-section" aria-label="觀察名單">
+          <div className="wl-head">
           <h2>
             觀察名單{" "}
             <span className="mode-badge real">{WATCHLIST.length} 檔觀察股</span>
-            <InfoTip text="各帳戶的持股與交易分開記錄，行情隨報價更新。口訣模擬帳戶的自選股池子即為觀察名單（16 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。" />
+            <InfoTip text={`${WATCHLIST.length} 檔觀察股：${SNAPSHOT_HOLDINGS.length} 檔持有（帳號一＋帳號二兩帳戶，明細見持股頁）加上 ${WATCHLIST.length - SNAPSHOT_HOLDINGS.length} 檔自選觀察股（${WATCHLIST.filter((w) => !SNAPSHOT_HOLDINGS.some((h) => h.code === w.code)).map((w) => w.name).join("、")}，未持有真實部位）。觀察名單主要用於看行情與研究；口訣模擬帳戶的自選股池子即為觀察名單（${SNAPSHOT_HOLDINGS.length} 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。最新價與漲跌幅為證交所即時行情，隨行情更新；點任一檔前往專注頁深度追蹤，與全站搜尋、專注頁選擇器的跳轉行為相同。下週預測欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，即時試算、不鎖定；樣本不足的窗口顯示「資料不足」。燈號欄與美股同一套燈號引擎 v1：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。右邊一欄是同一批每日掃描（型態與背離、支撐壓力與波動提醒）在該檔的目前結果：型態／背離／波動小標籤，點任一標籤前往專注頁，在該檔 K 線圖上看同樣的標記畫在圖上；最近支撐、壓力價位列在最新價右邊同一行，同樣可點前往專注頁；只標示事實，不提供買賣建議。`} />
           </h2>
-          <p className="sub">
-            研究清單・最新價與漲跌幅隨即時行情更新・點股票前往專注頁・下週預測為方法 6週期望值（各股自己的週漲幅歷史，3個月／6個月窗口，±0.3% 持平帶；即時試算不鎖定）・燈號欄（Phase 3）與美股同一套燈號引擎 v1：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。
-          </p>
           <div
-            className="seg segwrap compact"
+            className="seg segwrap compact wl-sort"
             role="group"
             aria-label="觀察名單排序"
           >
+            <button
+              type="button"
+              className={sort === "default" ? "on" : ""}
+              aria-pressed={sort === "default"}
+              onClick={() => setSort("default")}
+            >
+              預設順序
+            </button>
             <button
               type="button"
               className={sort === "desc" ? "on" : ""}
@@ -2534,7 +2551,17 @@ export function WatchlistPage({
               漲跌幅 低→高
             </button>
           </div>
-          <table className="hold">
+          <span className="sub" style={{ margin: 0 }}>
+            美股觀察跟隨同一排序
+          </span>
+          </div>
+          <p className="sub wl-sub">
+            {SNAPSHOT_HOLDINGS.length} 檔持有＋
+            {WATCHLIST.length - SNAPSHOT_HOLDINGS.length}{" "}
+            檔自選觀察股・最新價與漲跌幅隨即時行情更新・點股票前往專注頁；下週預測、燈號、右欄的算法說明見標題旁 ⓘ。
+          </p>
+          <div className="mkt-scroll">
+          <table className="hold wl-table">
             <thead className="band-real">
               <tr>
                 <th>代號／名稱</th>
@@ -2542,9 +2569,9 @@ export function WatchlistPage({
                 <th className="r">{live ? "最新價" : "收盤價"}</th>
                 <th className="r">漲跌幅</th>
                 <th className="r">狀態</th>
-                <th className="r">下週預測</th>
+                <th className="r">下週預測（週期望值）</th>
                 <th className="r">燈號</th>
-                <th className="r wl-anno-h" aria-label="每日掃描結果" />
+                <th className="r wl-anno-h">標注</th>
               </tr>
             </thead>
             <tbody>
@@ -2564,8 +2591,8 @@ export function WatchlistPage({
                       <span className="num">{r.code}</span>　{r.name}
                     </button>
                   </td>
-                  <td className="hide-m">{r.cat}</td>
-                  <td className="r num">
+                  <td className="hide-m wl-cat">{r.cat}</td>
+                  <td className="r num wl-price">
                     <span className="wl-price-line">
                       <span>{r.price != null ? fmtPrice(r.price) : "—"}</span>
                       <SrLevelsInline
@@ -2580,7 +2607,7 @@ export function WatchlistPage({
                       <span
                         style={{
                           display: "block",
-                          fontSize: 11.5,
+                          fontSize: 10.5,
                           fontWeight: 400,
                         }}
                       >
@@ -2588,7 +2615,7 @@ export function WatchlistPage({
                       </span>
                     ) : null}
                   </td>
-                  <td className={`r num ${chgCls(r.chg)}`}>
+                  <td className={`r num wl-chg ${chgCls(r.chg)}`}>
                     {arrow(r.chg)}
                     {fmtPct(r.chg ?? null)}
                   </td>
@@ -2600,7 +2627,7 @@ export function WatchlistPage({
                     )}
                   </td>
                   <td className="r">
-                    <WeeklyExpectCell windows={weekly.byCode.get(r.code)} />
+                    <WeeklyExpectCell windows={weekly.byCode.get(r.code)} small />
                   </td>
                   <td className="r">
                     <SignalLightCell
@@ -2624,7 +2651,7 @@ export function WatchlistPage({
                   </td>
                 </tr>
                 {expanded && sig && sig.light !== "insufficient" ? (
-                  <tr>
+                  <tr className="wl-detail">
                     <td colSpan={8}>
                       <SignalLightDetail entry={sig} market="tw" />
                     </td>
@@ -2635,6 +2662,7 @@ export function WatchlistPage({
               })}
             </tbody>
           </table>
+          </div>
           {weekly.isError ? (
             <p className="sub" style={{ marginTop: 8 }}>
               下週預測暫時無法取得，稍後會自動再試。
@@ -2662,19 +2690,23 @@ export function WatchlistPage({
             the same source as the international indices. Not part
             of the Taiwan watchlist: no focus click-through, no
             mantra / sim / strategy scope. */}
-        <section className="card" id="us-watchlist" aria-label="美股觀察名單">
+        <section className="card wl-section" id="us-watchlist" aria-label="美股觀察名單">
+          <div className="wl-head">
           <h2>
             美股觀察{" "}
-            <span className="mode-badge real">13 檔・美元計價</span>
-            <InfoTip text="13 檔美股觀察股：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR（2026-12-08 加入），以及百健 Biogen、飛塔 Fortinet（2026-12-09 加入）。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。燈號欄是燈號引擎 v1（與台股共用同一套規則，只用日線 OHLCV 與 MA／RSI／MACD／布林帶／KD 指標）：每天美股收盤後計算一次、當天不變，基準日為美東日期；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。僅供觀察，不進模擬交易、口訣組合與專注頁；台股觀察名單不變（口訣自選池即觀察名單扣除 16 檔核心，其餘模擬交易維持 21 檔）。頁面開啟時每 15 分鐘自動更新。" />
+            <span className="mode-badge real">{US_WATCHLIST.length} 檔・美元計價</span>
+            <InfoTip text={`${US_WATCHLIST.length} 檔美股觀察股：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR（2026-12-08 加入），以及百健 Biogen、飛塔 Fortinet（2026-12-09 加入）。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。下週預測欄與台股同一套方法6・週期望值：各股用自己的 Yahoo 日線收盤組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，即時計算、不鎖定；樣本不足的窗口顯示「資料不足」。燈號欄是燈號引擎 v1（與台股共用同一套規則，只用日線 OHLCV 與 MA／RSI／MACD／布林帶／KD 指標）：每天美股收盤後計算一次、當天不變，基準日為美東日期；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。僅供觀察，不進模擬交易、口訣組合與專注頁；台股觀察名單不變（口訣自選池即觀察名單扣除 ${SNAPSHOT_HOLDINGS.length} 檔核心，其餘模擬交易維持 21 檔）。頁面開啟時每 15 分鐘自動更新。`} />
           </h2>
-          <p className="sub">
-            美股 13 檔・最新價為美元・資料日期與狀態依美東時間標示。下週預測欄與台股同一套方法 6・週期望值：各股用自己的 Yahoo 日線收盤組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，即時計算、不鎖定；樣本不足的窗口顯示「資料不足」。燈號欄每天美股收盤後計算一次，當天不變，基準日為美東日期；抄底觀察是觀察旗標，不是買進訊號。
+          </div>
+          <p className="sub wl-sub">
+            美股 {US_WATCHLIST.length} 檔・最新價為美元・資料日期與狀態依美東時間標示；下週預測、燈號的算法說明見標題旁 ⓘ。台股表右欄（型態／支撐壓力掃描）只涵蓋台股，美股不列。
           </p>
           {usLoading ? (
             <p style={{ fontSize: 14 }}>美股報價載入中…</p>
           ) : (
-            <table className="hold">
+            <>
+            <div className="mkt-scroll">
+            <table className="hold wl-table">
               <thead className="band-real">
                 <tr>
                   <th>代號／名稱</th>
@@ -2682,7 +2714,7 @@ export function WatchlistPage({
                   <th className="r">最新價（US$）</th>
                   <th className="r">漲跌幅</th>
                   <th className="r">狀態</th>
-                  <th className="r">下週預測</th>
+                  <th className="r">下週預測（週期望值）</th>
                   <th className="r">燈號</th>
                 </tr>
               </thead>
@@ -2696,11 +2728,11 @@ export function WatchlistPage({
                     <td>
                       <span className="num">{r.code}</span>　{r.name}
                     </td>
-                    <td className="hide-m">{r.cat}</td>
-                    <td className="r num">
+                    <td className="hide-m wl-cat">{r.cat}</td>
+                    <td className="r num wl-price">
                       {r.price != null ? fmtPrice(r.price) : "—"}
                     </td>
-                    <td className={`r num ${chgCls(r.chg)}`}>
+                    <td className={`r num wl-chg ${chgCls(r.chg)}`}>
                       {arrow(r.chg)}
                       {fmtPct(r.chg ?? null)}
                     </td>
@@ -2714,7 +2746,7 @@ export function WatchlistPage({
                         <span
                           style={{
                             display: "block",
-                            fontSize: 11.5,
+                            fontSize: 10.5,
                             fontWeight: 400,
                           }}
                         >
@@ -2723,7 +2755,7 @@ export function WatchlistPage({
                       ) : null}
                     </td>
                     <td className="r">
-                      <WeeklyExpectCell windows={usWeekly.byCode.get(r.code)} />
+                      <WeeklyExpectCell windows={usWeekly.byCode.get(r.code)} small />
                     </td>
                     <td className="r">
                       <SignalLightCell
@@ -2737,7 +2769,7 @@ export function WatchlistPage({
                     </td>
                   </tr>
                   {expanded && sig && sig.light !== "insufficient" ? (
-                    <tr>
+                    <tr className="wl-detail">
                       <td colSpan={7}>
                         <SignalLightDetail entry={sig} />
                       </td>
@@ -2748,6 +2780,8 @@ export function WatchlistPage({
                 })}
               </tbody>
             </table>
+            </div>
+            </>
           )}
           {usMissing ? (
             <p className="sub" style={{ marginTop: 8 }}>

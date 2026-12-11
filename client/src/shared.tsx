@@ -428,15 +428,21 @@ function weeklyDirLabel(direction: "up" | "down" | "flat"): string {
 
 export function WeeklyExpectCell({
   windows,
+  small,
 }: {
   windows?: WeeklyWindowView[] | null;
+  /** Quieter type for the two window lines — used by the
+   *  觀察名單 page only (user request 2026-12-11); every other
+   *  page keeps the default size. */
+  small?: boolean;
 }) {
+  const lineSize = small ? 11 : 13;
   if (!windows || windows.length === 0) return <>—</>;
   if (windows.every((w) => w.expectedPct == null)) {
-    return <span style={{ fontSize: 12 }}>資料不足</span>;
+    return <span style={{ fontSize: small ? 11 : 12 }}>資料不足</span>;
   }
   return (
-    <span className="num" style={{ fontSize: 13, lineHeight: 1.55 }}>
+    <span className="num" style={{ fontSize: lineSize, lineHeight: 1.55 }}>
       {windows.map((w) => (
         <span
           key={w.windowDays}
