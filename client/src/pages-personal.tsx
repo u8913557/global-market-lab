@@ -138,10 +138,17 @@ function adjustPosition(
 // days are omitted, never interpolated or carried forward. The
 // combined series needs both accounts present on the same date.
 // Today's point is the day's latest snapshot so far and moves with
-// the live quotes.
+// the live quotes. The same card also draws the unrealised P/L
+// trend: each day's P/L = that day's total market value − that
+// day's total cost, where the day's cost is the same day's
+// positions valued at their per-date average costs (synced
+// positions unwound by the manual trades after that date — the
+// holdings overview's unrealised P/L basis). A day whose cost
+// cannot be rebuilt on that same complete-price basis stays out
+// of the P/L series too; nothing is filled in.
 // ---------------------------------------------------------------------------
 
-type ValuePoint = { date: string; total: number };
+type ValuePoint = { date: string; total: number; cost: number | null };
 
 type SyncedPosition = ApiResponse<
   typeof api,
@@ -156,6 +163,7 @@ function HoldingsValueChart({
   positions: SyncedPosition[];
 }) {
   const [view, setView] = useState<"combined" | "a1" | "a2">("combined");
+  const [metric, setMetric] = useState<"value" | "pnl">("value");
   const symbols = useMemo(() => {
     const set = new Set<string>([
       ...positions.map((p) => p.code),
@@ -173,22 +181,35 @@ function HoldingsValueChart({
   });
 
   const series = useMemo(() => {
-    // Shares held in one account on one date: the current synced
-    // position unwound by the account's manual trades after that
-    // date. The position is priced over the whole price span —
-    // including the Yahoo historical-close backfill before the
-    // position record's own start date （帳號一 from 2026-11-18,
-    // 帳號二 from 2026-12-01, the same dates Space uses) — so the
-    // pre-record segment is a backcast of the recorded positions
-    // at historical closes, not a recorded daily value. A symbol
-    // with no current shares still counts when a later sell proves
-    // shares were held then, so the symbol set covers current
-    // positions plus every traded symbol.
-    const sharesOn = (
+    // Positions held in one account on one date, with that day's
+    // cost: start from the current synced position and unwind the
+    // account's manual trades recorded AFTER that date, newest
+    // first. Reversing a buy subtracts its shares and its
+    // price × shares from the cost (exact); reversing a sell adds
+    // its shares back at the running average — sells never change
+    // the average, so the average just after the sell (restored
+    // by first reversing every later trade) is the average the
+    // sell itself used. If the position is flat when a sell must
+    // be reversed, or the symbol has no current synced position,
+    // that day's average is unknowable and the cost stays null.
+    // Each entry also carries the position's cost that day
+    // (shares × the per-date average cost), the same basis the
+    // holdings overview uses for unrealised P/L, so a day's P/L
+    // point is total − cost. The position is priced over the
+    // whole price span — including the Yahoo historical-close
+    // backfill before the position record's own start date
+    // （帳號一 from 2026-11-18, 帳號二 from 2026-12-01, the same
+    // dates Space uses) — so the pre-record segment is a backcast
+    // of the recorded positions at historical closes, not a
+    // recorded daily value. A symbol with no current shares still
+    // counts when a later sell proves shares were held then, so
+    // the symbol set covers current positions plus every traded
+    // symbol.
+    const positionsOn = (
       account: string,
       date: string,
-    ): Map<string, number> => {
-      const map = new Map<string, number>();
+    ): Map<string, { shares: number; cost: number | null }> => {
+      const map = new Map<string, { shares: number; cost: number | null }>();
       const syms = new Set<string>([
         ...positions
           .filter((p) => p.account === account)
@@ -198,48 +219,82 @@ function HoldingsValueChart({
           .map((t) => t.symbol),
       ]);
       for (const sym of syms) {
-        let shares =
-          positions.find((p) => p.account === account && p.code === sym)
-            ?.shares ?? 0;
-        for (const t of trades) {
-          if (t.account !== account || t.symbol !== sym || t.date <= date)
-            continue;
-          shares += t.side === "buy" ? -t.shares : t.shares;
+        const base = positions.find(
+          (p) => p.account === account && p.code === sym,
+        );
+        let shares = base?.shares ?? 0;
+        let cost = shares * (base?.averageCost ?? 0);
+        let costKnown = base != null;
+        const later = trades
+          .filter(
+            (t) =>
+              t.account === account && t.symbol === sym && t.date > date,
+          )
+          .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+        for (const t of later) {
+          if (t.side === "buy") {
+            shares -= t.shares;
+            if (costKnown) cost -= t.shares * t.price;
+          } else {
+            // Sell: restore at the running average just after the
+            // sell (sells never change the average).
+            if (shares > 0 && costKnown) {
+              cost += t.shares * (cost / shares);
+            } else if (shares === 0) {
+              costKnown = false;
+            }
+            shares += t.shares;
+          }
         }
-        if (shares > 0) map.set(sym, shares);
+        if (shares > 0)
+          map.set(sym, { shares, cost: costKnown ? cost : null });
       }
       return map;
     };
-    // Total only when every held symbol has a recorded price that
-    // day — otherwise the day is left out of the series entirely.
-    const totalOn = (
-      shares: Map<string, number>,
+    // A day point only when every held symbol has a recorded price
+    // that day — otherwise the day is left out of the series
+    // entirely (its cost is not carried into the P/L series
+    // either; nothing is interpolated or carried forward). A day
+    // whose cost cannot be rebuilt on that same complete-price
+    // basis stays out of the P/L series too.
+    const dayPoint = (
+      positions: Map<string, { shares: number; cost: number | null }>,
       closes: Record<string, number>,
-    ): number | null => {
-      if (shares.size === 0) return null;
+    ): ValuePoint | null => {
+      if (positions.size === 0) return null;
       let total = 0;
-      for (const [sym, sh] of shares) {
+      let cost: number | null = 0;
+      for (const [sym, pos] of positions) {
         const px = closes[sym];
         if (px == null) return null;
-        total += sh * px;
+        total += pos.shares * px;
+        if (pos.cost == null) cost = null;
+        else if (cost != null) cost += pos.cost;
       }
-      return total;
+      return { date: "", total, cost };
     };
     const a1: ValuePoint[] = [];
     const a2: ValuePoint[] = [];
     const combined: ValuePoint[] = [];
     for (const d of histQ.data?.days ?? []) {
-      const a1Total = totalOn(sharesOn("帳號一", d.date), d.closes);
-      if (a1Total != null) a1.push({ date: d.date, total: a1Total });
-      const a2Total = totalOn(sharesOn("帳號二", d.date), d.closes);
-      if (a2Total != null) a2.push({ date: d.date, total: a2Total });
-      if (a1Total != null && a2Total != null)
-        combined.push({ date: d.date, total: a1Total + a2Total });
+      const a1Point = dayPoint(positionsOn("帳號一", d.date), d.closes);
+      if (a1Point != null) a1.push({ ...a1Point, date: d.date });
+      const a2Point = dayPoint(positionsOn("帳號二", d.date), d.closes);
+      if (a2Point != null) a2.push({ ...a2Point, date: d.date });
+      if (a1Point != null && a2Point != null)
+        combined.push({
+          date: d.date,
+          total: a1Point.total + a2Point.total,
+          cost:
+            a1Point.cost != null && a2Point.cost != null
+              ? a1Point.cost + a2Point.cost
+              : null,
+        });
     }
     return { a1, a2, combined };
   }, [histQ.data, positions, trades]);
 
-  const points =
+  const rawPoints =
     view === "combined"
       ? series.combined
       : view === "a1"
@@ -247,25 +302,41 @@ function HoldingsValueChart({
         : series.a2;
   const viewLabel =
     view === "combined" ? "合併合計" : view === "a1" ? "帳號一" : "帳號二";
+  const isPnl = metric === "pnl";
+  // A day whose cost cannot be rebuilt stays out of the P/L
+  // series (the value series keeps it — its market value is
+  // known, only its cost is not).
+  const points = isPnl
+    ? rawPoints.filter((p) => p.cost != null)
+    : rawPoints;
+  const metricLabel = isPnl ? "未實現損益" : "總市值";
+  const valueOf = (p: ValuePoint) =>
+    isPnl ? p.total - (p.cost ?? 0) : p.total;
+  const fmtVal = (v: number) => (isPnl ? fmtSigned(v) : fmtInt(v));
 
   const fmtWan = (v: number) => `${fmtInt(Math.round(v / 10000))} 萬`;
+  const fmtWanSigned = (v: number) =>
+    `${fmtSigned(Math.round(v / 10000))} 萬`;
 
   let chart: ReactNode = null;
   if (histQ.isPending) {
-    chart = <p className="sub">總市值走勢載入中…</p>;
+    chart = <p className="sub">{metricLabel}走勢載入中…</p>;
   } else if (points.length === 0) {
     chart = (
       <p className="sub" style={{ margin: 0 }}>
-        {viewLabel}目前還沒有完整的每日總市值紀錄：某日所有持股都有報價快照才會列入，目前
-        0 個紀錄日，隨每日行情更新逐日累積。
+        {viewLabel}目前還沒有完整的每日{metricLabel}紀錄：
+        {isPnl
+          ? "某日所有持股都有報價快照、且當日成本能完整重建才會列入"
+          : "某日所有持股都有報價快照才會列入"}
+        ，目前 0 個紀錄日，隨每日行情更新逐日累積。
       </p>
     );
   } else if (points.length === 1) {
     const only = points[0];
     chart = (
       <p className="sub" style={{ margin: 0 }}>
-        {viewLabel}目前只有 1 個紀錄日（{only?.date}，總市值{" "}
-        {fmtInt(only?.total ?? 0)} 元），累積到 2
+        {viewLabel}目前只有 1 個紀錄日（{only?.date}，{metricLabel}{" "}
+        {fmtVal(only != null ? valueOf(only) : 0)} 元），累積到 2
         個交易日後就會畫出走勢線。
       </p>
     );
@@ -276,20 +347,28 @@ function HoldingsValueChart({
     const padR = 6;
     const padT = 14;
     const padB = 56;
-    const totals = points.map((p) => p.total);
-    const min = Math.min(...totals);
-    const max = Math.max(...totals);
+    const values = points.map(valueOf);
+    const rawMin = Math.min(...values);
+    const rawMax = Math.max(...values);
+    // The P/L curve is framed around the zero line: the domain
+    // always includes 0, so above zero reads as profit and below
+    // zero as loss.
+    const min = isPnl ? Math.min(0, rawMin) : rawMin;
+    const max = isPnl ? Math.max(0, rawMax) : rawMax;
     const span = max - min || 1;
     const x = (i: number) =>
       padL + (i / (points.length - 1)) * (w - padL - padR);
     const y = (v: number) =>
       h - padB - ((v - min) / span) * (h - padT - padB);
     const line = points
-      .map((p, i) => `${x(i).toFixed(1)},${y(p.total).toFixed(1)}`)
+      .map((_p, i) => `${x(i).toFixed(1)},${y(values[i] ?? 0).toFixed(1)}`)
       .join(" ");
-    const area = `${padL},${(h - padB).toFixed(1)} ${line} ${(w - padR).toFixed(1)},${(h - padB).toFixed(1)}`;
+    const baseY = isPnl ? y(0) : h - padB;
+    const area = `${padL},${baseY.toFixed(1)} ${line} ${(w - padR).toFixed(1)},${baseY.toFixed(1)}`;
     const first = points[0];
     const last = points[points.length - 1];
+    const firstVal = first != null ? valueOf(first) : 0;
+    const lastVal = last != null ? valueOf(last) : 0;
     // Month starts on the x axis: the first point of each month in
     // the series gets a month label (12月、1月…) below the date row,
     // and a faint vertical divider separates months after the first.
@@ -301,34 +380,96 @@ function HoldingsValueChart({
       );
     const monthLabel = (date: string) =>
       `${Number(date.slice(5, 7))}月`;
-    const change = (last?.total ?? 0) - (first?.total ?? 0);
+    const change = lastVal - firstVal;
     const changePct =
-      first != null && first.total > 0 ? (change / first.total) * 100 : null;
+      !isPnl && first != null && first.total > 0
+        ? (change / first.total) * 100
+        : null;
+    // P/L line segments split at each zero crossing (linearly
+    // interpolated) so the above-zero part draws in the gain
+    // colour and the below-zero part in the loss colour; each
+    // segment's area closes onto the zero line.
+    type PnlSeg = { pts: string; xs: number[]; up: boolean };
+    const pnlSegs: PnlSeg[] = [];
+    if (isPnl) {
+      let cur: { xy: string[]; xs: number[]; up: boolean } | null = null;
+      const flush = () => {
+        if (cur != null && cur.xy.length > 1)
+          pnlSegs.push({ pts: cur.xy.join(" "), xs: cur.xs, up: cur.up });
+      };
+      for (let i = 0; i < points.length; i++) {
+        const v = values[i] ?? 0;
+        const xy = `${x(i).toFixed(1)},${y(v).toFixed(1)}`;
+        if (i === 0) {
+          cur = { xy: [xy], xs: [x(i)], up: v >= 0 };
+          continue;
+        }
+        const pv = values[i - 1] ?? 0;
+        if ((pv >= 0) === (v >= 0)) {
+          cur?.xy.push(xy);
+          cur?.xs.push(x(i));
+        } else {
+          const t = Math.abs(pv) / (Math.abs(pv) + Math.abs(v));
+          const cx = x(i - 1) + t * (x(i) - x(i - 1));
+          const cxy = `${cx.toFixed(1)},${y(0).toFixed(1)}`;
+          cur?.xy.push(cxy);
+          cur?.xs.push(cx);
+          flush();
+          cur = { xy: [cxy, xy], xs: [cx, x(i)], up: v >= 0 };
+        }
+      }
+      flush();
+    }
     chart = (
       <div>
         <svg
           viewBox={`0 0 ${w} ${h}`}
           style={{ width: "100%", height: "auto", display: "block" }}
           role="img"
-          aria-label={`${viewLabel}總市值走勢：${first?.date ?? ""} ${fmtInt(first?.total ?? 0)} 元至 ${last?.date ?? ""} ${fmtInt(last?.total ?? 0)} 元`}
+          aria-label={`${viewLabel}${metricLabel}走勢：${first?.date ?? ""} ${fmtVal(firstVal)} 元至 ${last?.date ?? ""} ${fmtVal(lastVal)} 元`}
         >
-          <polygon points={area} fill="var(--accent)" opacity={0.08} />
-          <line
-            x1={padL}
-            y1={y(max)}
-            x2={w - padR}
-            y2={y(max)}
-            stroke="var(--border)"
-            strokeDasharray="3 4"
-          />
-          <line
-            x1={padL}
-            y1={y(min)}
-            x2={w - padR}
-            y2={y(min)}
-            stroke="var(--border)"
-            strokeDasharray="3 4"
-          />
+          {isPnl ? (
+            pnlSegs.map((s, si) => (
+              <polygon
+                key={`pnl-area-${si}`}
+                points={`${(s.xs[0] ?? padL).toFixed(1)},${y(0).toFixed(1)} ${s.pts} ${(s.xs[s.xs.length - 1] ?? w - padR).toFixed(1)},${y(0).toFixed(1)}`}
+                fill={s.up ? "var(--up)" : "var(--down)"}
+                opacity={0.1}
+              />
+            ))
+          ) : (
+            <polygon points={area} fill="var(--accent)" opacity={0.08} />
+          )}
+          {!(isPnl && max === 0) && (
+            <line
+              x1={padL}
+              y1={y(max)}
+              x2={w - padR}
+              y2={y(max)}
+              stroke="var(--border)"
+              strokeDasharray="3 4"
+            />
+          )}
+          {!(isPnl && min === 0) && (
+            <line
+              x1={padL}
+              y1={y(min)}
+              x2={w - padR}
+              y2={y(min)}
+              stroke="var(--border)"
+              strokeDasharray="3 4"
+            />
+          )}
+          {isPnl && (
+            <line
+              x1={padL}
+              y1={y(0)}
+              x2={w - padR}
+              y2={y(0)}
+              stroke="var(--dim)"
+              strokeWidth="1.2"
+            />
+          )}
           {monthStarts
             .filter(({ i }) => i > 0)
             .map(({ p, i }) => (
@@ -344,36 +485,60 @@ function HoldingsValueChart({
               />
             ))}
           <text x={padL} y={y(max) - 4} fontSize={11} fill="var(--dim)">
-            高 {fmtWan(max)}
+            高 {isPnl ? fmtWanSigned(max) : fmtWan(max)}
           </text>
           <text x={padL} y={y(min) + 13} fontSize={11} fill="var(--dim)">
-            低 {fmtWan(min)}
+            低 {isPnl ? fmtWanSigned(min) : fmtWan(min)}
           </text>
-          <polyline
-            points={line}
-            fill="none"
-            stroke="var(--accent)"
-            strokeWidth="2"
-            strokeLinejoin="round"
-          />
+          {isPnl && min < 0 && max > 0 && (
+            <text x={padL} y={y(0) - 4} fontSize={11} fill="var(--dim)">
+              0
+            </text>
+          )}
+          {isPnl ? (
+            pnlSegs.map((s, si) => (
+              <polyline
+                key={`pnl-line-${si}`}
+                points={s.pts}
+                fill="none"
+                stroke={s.up ? "var(--up)" : "var(--down)"}
+                strokeWidth="2"
+                strokeLinejoin="round"
+              />
+            ))
+          ) : (
+            <polyline
+              points={line}
+              fill="none"
+              stroke="var(--accent)"
+              strokeWidth="2"
+              strokeLinejoin="round"
+            />
+          )}
           {points.map((p, i) => (
             <circle
               key={p.date}
               cx={x(i)}
-              cy={y(p.total)}
+              cy={y(values[i] ?? 0)}
               r={i === points.length - 1 ? 3.5 : 2}
-              fill="var(--accent)"
+              fill={
+                isPnl
+                  ? (values[i] ?? 0) >= 0
+                    ? "var(--up)"
+                    : "var(--down)"
+                  : "var(--accent)"
+              }
             />
           ))}
           <text
             x={w - padR}
-            y={y(last?.total ?? 0) - 7}
+            y={y(lastVal) - 7}
             fontSize={12}
             fontWeight={600}
             fill="var(--text)"
             textAnchor="end"
           >
-            {fmtInt(last?.total ?? 0)}
+            {fmtVal(lastVal)}
           </text>
           <text x={padL} y={h - 22} fontSize={11} fill="var(--dim)">
             {first?.date}
@@ -429,15 +594,16 @@ function HoldingsValueChart({
             }}
           >
             <span>
-              {first?.date} 總市值 {fmtInt(first?.total ?? 0)}
+              {first?.date} {metricLabel} {fmtVal(firstVal)}
             </span>
             <span>
-              → {last?.date} 總市值 {fmtInt(last?.total ?? 0)}
+              → {last?.date} {metricLabel} {fmtVal(lastVal)}
             </span>
             <span>
               區間變化{" "}
               <span className={chgCls(change)}>
-                {fmtSigned(change)}（{fmtPct(changePct)}）
+                {fmtSigned(change)}
+                {!isPnl && <>（{fmtPct(changePct)}）</>}
               </span>
             </span>
           </p>
@@ -451,13 +617,36 @@ function HoldingsValueChart({
       <h2>
         總市值走勢{" "}
         <span className="mode-badge real">持有・券商部位</span>
-        <InfoTip text="以系統保存的每日報價快照計算：每個交易日取當日最後一筆快照價格，乘上當日股數——券商截圖部位（帳號一自 2026-11-18、帳號二自 2026-12-01 的部位紀錄起算）以該日以前的手動買賣紀錄還原。快照開始之前的日期改用 Yahoo 歷史收盤價，股數以同一份部位紀錄回推計算，所以曲線能往前延伸到歷史收盤價涵蓋的最早日期（約一年）；那段是回推值，不是當日實際紀錄的市值。某日只要有一檔持股缺當日價格，該日就不列入，不補值、不推估；今日的點是當日最新一筆快照，盤中會隨行情變動。合併合計只計兩帳戶同日都有價格的日子。" />
+        <InfoTip text="以系統保存的每日報價快照計算：每個交易日取當日最後一筆快照價格，乘上當日股數——券商截圖部位（帳號一自 2026-11-18、帳號二自 2026-12-01 的部位紀錄起算）以該日以前的手動買賣紀錄還原。快照開始之前的日期改用 Yahoo 歷史收盤價，股數以同一份部位紀錄回推計算，所以曲線能往前延伸到歷史收盤價涵蓋的最早日期（約一年）；那段是回推值，不是當日實際紀錄的市值。某日只要有一檔持股缺當日價格，該日就不列入，不補值、不推估；今日的點是當日最新一筆快照，盤中會隨行情變動。合併合計只計兩帳戶同日都有價格的日子。切換到未實現損益時，每個紀錄日的損益＝當日總市值 − 當日總成本，當日成本以當日各檔股數 × 當日平均成本（同樣的部位重建方式）逐檔加總，與持股總覽的未實現損益同一口徑；零線以上為賺、以下為虧，成本無法完整重建的日子同樣不列入、不補值。" />
       </h2>
       <div
         className="seg segwrap compact"
         role="group"
+        aria-label="走勢指標"
+        style={{ margin: "10px 0 0" }}
+      >
+        <button
+          type="button"
+          className={metric === "value" ? "on" : ""}
+          aria-pressed={metric === "value"}
+          onClick={() => setMetric("value")}
+        >
+          總市值
+        </button>
+        <button
+          type="button"
+          className={metric === "pnl" ? "on" : ""}
+          aria-pressed={metric === "pnl"}
+          onClick={() => setMetric("pnl")}
+        >
+          未實現損益
+        </button>
+      </div>
+      <div
+        className="seg segwrap compact"
+        role="group"
         aria-label="總市值走勢範圍"
-        style={{ margin: "10px 0 12px" }}
+        style={{ margin: "8px 0 12px" }}
       >
         <button
           type="button"
