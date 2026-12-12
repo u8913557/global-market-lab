@@ -304,6 +304,110 @@ function parseNum(value: string | undefined | null): number | null {
 }
 
 // ---------------------------------------------------------------------------
+// 台股資料來源分流層 (Taiwan data-source routing layer, added
+// 2026-12-12 — user data-source policy: 台股資料證交所有就優先用
+// 證交所（MIS 即時／盤後官方報表），沒有或抓不到才自動切 Yahoo
+// Finance 備援；每筆資料註明來源與時間戳，抓取失敗自動切備援並
+// 註明。美股不走分流層，仍走 Yahoo。)
+//
+// Every Taiwan fetch path that has a source choice goes through
+// routeTwData instead of hand-rolling its own try/fallback:
+//   - fetchTwYearBars (daily OHLCV: TWSE STOCK_DAY primary for
+//     listed names, Yahoo fallback; TPEx names route straight to
+//     Yahoo with the reason recorded — no public per-stock OHLC
+//     source, and TPEx post-close reports may block cloud hosts)
+//   - loadFocusIntraday （分時圖＋成交明細分鐘版： Yahoo 1-minute is
+//     the routed primary by policy exception — TWSE's public
+//     intraday chart is 5-minute bars only)
+//   - the five-level order book (TWSE MIS primary, no Yahoo
+//     equivalent exists, so no fallback — failure surfaces)
+// Legacy official-only paths with no Yahoo alternative to route
+// to （即時報價 MIS、全市場收盤／板塊 MI_INDEX＋櫃買、法人 T86／
+// 三大法人、融資、除權息 TWT48U、法說／公告 MOPS、專注 K 線
+// STOCK_DAY、因子與 52 週高低 STOCK_DAY、大盤 MI_5MINS／FMTQIK、
+// 週期望值 scanStockDays) were already TWSE/TPEx-first by
+// construction and keep their existing shared fetchers; the
+// seasonality stock monthly adjclose and index-monthly Yahoo
+// gap-fill stay Yahoo by the same policy （還原股價與長歷史日線
+// 證交所無公開來源）, labeled where shown.
+// ---------------------------------------------------------------------------
+
+type TwSource = "twse" | "tpex" | "yahoo";
+
+const TW_SOURCE_LABEL: Record<TwSource, string> = {
+  twse: "證交所",
+  tpex: "櫃買中心",
+  yahoo: "Yahoo Finance",
+};
+
+type RoutedTwData<T> = {
+  value: T;
+  source: TwSource;
+  sourceLabel: string;
+  // When the winning fetch completed (ISO instant).
+  fetchedAt: string;
+  // True when the primary source failed/was unavailable and the
+  // fallback served the data — the UI discloses the switch.
+  fellBack: boolean;
+  // Why the fallback was used (primary error or unavailability
+  // reason); null when the primary served.
+  fallbackReason: string | null;
+};
+
+type TwRouteLeg<T> = {
+  source: TwSource;
+  // Human-readable leg name for the fallback reason, e.g.
+  // "證交所 STOCK_DAY".
+  label: string;
+  run: () => Promise<T>;
+};
+
+/** Route one Taiwan data fetch: try the primary leg; on throw or
+ *  an `accept` rejection, run the fallback leg (when given) and
+ *  report the switch. With no fallback the primary error
+ *  propagates. `unavailableReason` short-circuits straight to the
+ *  fallback when the primary source does not exist for this
+ *  symbol at all （上櫃個股 OHLC), recording the reason instead of
+ *  pretending a fetch was attempted. */
+async function routeTwData<T>(opts: {
+  primary: TwRouteLeg<T>;
+  fallback?: TwRouteLeg<T>;
+  accept?: (value: T) => boolean;
+  unavailableReason?: string;
+}): Promise<RoutedTwData<T>> {
+  const done = (
+    value: T,
+    leg: TwRouteLeg<T>,
+    fellBack: boolean,
+    fallbackReason: string | null,
+  ): RoutedTwData<T> => ({
+    value,
+    source: leg.source,
+    sourceLabel: TW_SOURCE_LABEL[leg.source],
+    fetchedAt: new Date().toISOString(),
+    fellBack,
+    fallbackReason,
+  });
+  let reason: string | null = opts.unavailableReason ?? null;
+  if (reason == null) {
+    try {
+      const value = await opts.primary.run();
+      if (!opts.accept || opts.accept(value)) {
+        return done(value, opts.primary, false, null);
+      }
+      reason = `${opts.primary.label}回傳資料不足`;
+    } catch (err) {
+      reason = `${opts.primary.label}抓取失敗（${err instanceof Error ? err.message : String(err)}）`;
+    }
+  }
+  if (!opts.fallback) {
+    throw new Error(reason ?? `${opts.primary.label}無法取得資料`);
+  }
+  const value = await opts.fallback.run();
+  return done(value, opts.fallback, true, reason);
+}
+
+// ---------------------------------------------------------------------------
 // Output schemas
 // ---------------------------------------------------------------------------
 
@@ -5105,10 +5209,12 @@ async function computeUsFactorScreener(
 // SAME market-agnostic computeSignalLight engine and the SAME
 // read-only SIGNAL_LIGHT_THRESHOLDS as the US lights, applied to
 // the Taiwan watchlist (WATCHLIST_STOCKS) only — the
-// selection pool is the watchlist, nothing outside it. Bars are
-// Yahoo Finance daily OHLCV for the .TW / .TWO tickers (the same
-// source and suffix rule as yahooDailyCloses: TWSE names resolve
-// under .TW, TPEx names — the bond ETFs — under .TWO). Lights rest
+// selection pool is the watchlist, nothing outside it. Bars come
+// from fetchTwYearBars — TWSE STOCK_DAY official daily OHLCV for
+// listed names since the 2026-12-12 TWSE-first policy, Yahoo
+// .TWO only for TPEx names (the bond ETFs + 7805; no public
+// per-stock OHLC source, and TPEx post-close reports may block
+// cloud hosts) or a TWSE outage. Lights rest
 // on COMPLETED Taiwan sessions only: a bar dated today
 // (Asia/Taipei) counts only once the 13:30 close has passed.
 // Freshness guard, same discipline as Phase 1: the newest
@@ -5133,7 +5239,7 @@ const TW_SIGNAL_STOCKS: Array<{ symbol: string; name: string }> =
  *  remembered for the life of the process. Before this cache the
  *  three TPEx bond ETFs paid a wasted .TW probe on every single
  *  fetch; now the probe happens once and every Taiwan Yahoo
- *  consumer (fetchTwYearBars, yahooDailyCloses) shares the verdict. */
+ *  consumer (fetchTwYearBars) shares the verdict. */
 const TW_SUFFIX_CACHE = new Map<string, ".TW" | ".TWO">();
 
 /** Suffix probe order for one Taiwan symbol: the remembered suffix
@@ -5153,22 +5259,71 @@ function twSuffixOrder(symbol: string): Array<".TW" | ".TWO"> {
  *  that returns a series wins and is remembered in
  *  TW_SUFFIX_CACHE. Session dates are Asia/Taipei. Failure
  *  semantics unchanged: both suffixes empty/failed yields []. */
-async function fetchTwYearBars(symbol: string): Promise<UsYearBar[]> {
-  for (const suffix of twSuffixOrder(symbol)) {
-    try {
-      const bars = await fetchYearBars(
-        `${symbol}${suffix}`,
-        "Asia/Taipei",
-      );
-      if (bars.length > 0) {
-        TW_SUFFIX_CACHE.set(symbol, suffix);
+async function fetchTwYearBarsRouted(
+  symbol: string,
+): Promise<RoutedTwData<UsYearBar[]>> {
+  const isOtc = OTC_SYMBOLS.has(symbol);
+  return routeTwData<UsYearBar[]>({
+    primary: {
+      source: "twse",
+      label: "證交所 STOCK_DAY",
+      run: async () => {
+        const focusBars = await fetchListedFocusBars(
+          symbol,
+          taipeiNowParts().today,
+        );
+        const bars: UsYearBar[] = [];
+        for (const b of focusBars) {
+          if (b.open == null || b.high == null || b.low == null) continue;
+          bars.push({
+            date: b.date,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volumeShares ?? null,
+          });
+        }
         return bars;
-      }
-    } catch {
-      // try the next suffix
-    }
+      },
+    },
+    // A year of sessions is ~240 bars; a handful means the
+    // STOCK_DAY months mostly failed — route to Yahoo instead of
+    // feeding indicators a stub series.
+    accept: (bars) => bars.length >= 60,
+    unavailableReason: isOtc
+      ? "上櫃個股無公開逐日 OHLC 來源（櫃買盤後報表亦可能擋雲端主機）"
+      : undefined,
+    fallback: {
+      source: "yahoo",
+      label: "Yahoo Finance 日線",
+      run: async () => {
+        for (const suffix of twSuffixOrder(symbol)) {
+          try {
+            const bars = await fetchYearBars(
+              `${symbol}${suffix}`,
+              "Asia/Taipei",
+            );
+            if (bars.length > 0) {
+              TW_SUFFIX_CACHE.set(symbol, suffix);
+              return bars;
+            }
+          } catch {
+            // try the next suffix
+          }
+        }
+        return [];
+      },
+    },
+  });
+}
+
+async function fetchTwYearBars(symbol: string): Promise<UsYearBar[]> {
+  try {
+    return (await fetchTwYearBarsRouted(symbol)).value;
+  } catch {
+    return [];
   }
-  return [];
 }
 
 /** Trim the intraday bar and judge staleness for one Taiwan
@@ -12527,7 +12682,7 @@ async function loadFocusIntraday(
     symbol,
     name,
     source: "yahoo",
-    sourceLabel: "Yahoo Finance",
+    sourceLabel: TW_SOURCE_LABEL.yahoo,
     fetchedAt: null,
     fellBack: false,
     fallbackReason: null,
@@ -12552,12 +12707,11 @@ async function loadFocusIntraday(
         return `period1=${p1}&period2=${p1 + 86400}`;
       })()
     : "range=1d";
-  // Yahoo 1-minute is the source by policy exception (TWSE's
-  // public intraday is 5-minute bars only — see the section
-  // comment); there is no second 1-minute source to fall back
-  // to, so failure surfaces with the source labeled. (The
-  // 2026-12-12 routing layer routes this through routeTwData;
-  // wired in the next commit.)
+  // Routed through the data-source layer: Yahoo 1-minute is the
+  // primary leg by policy exception (TWSE's public intraday is
+  // 5-minute bars only — see the section comment); there is no
+  // second 1-minute source to fall back to, so failure surfaces
+  // with the source labeled.
   const fetchYahooMinute = async (): Promise<
     Omit<
       FocusIntraday,
@@ -12681,14 +12835,20 @@ async function loadFocusIntraday(
     );
   };
   try {
-    const fetched = await fetchYahooMinute();
+    const routed = await routeTwData({
+      primary: {
+        source: "yahoo",
+        label: "Yahoo Finance 1 分鐘線",
+        run: fetchYahooMinute,
+      },
+    });
     const value: FocusIntraday = {
-      ...fetched,
-      source: "yahoo",
-      sourceLabel: "Yahoo Finance",
-      fetchedAt: new Date().toISOString(),
-      fellBack: false,
-      fallbackReason: null,
+      ...routed.value,
+      source: routed.source,
+      sourceLabel: routed.sourceLabel,
+      fetchedAt: routed.fetchedAt,
+      fellBack: routed.fellBack,
+      fallbackReason: routed.fallbackReason,
     };
     intradayCache.set(cacheKey, { at: Date.now(), value });
     return value;
@@ -21334,64 +21494,25 @@ async function simSell(
   return `${account.label}：賣出 ${args.symbol} ${pos.name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}（${args.signal}）`;
 }
 
-// Yahoo Finance daily closes (signal computation only for the DMAC
-// account — execution prices always come from the TWSE MIS quotes).
-// Cached per symbol for 10 minutes inside a checkpoint run.
-const yahooClosesCache = new Map<
-  string,
-  { at: number; rows: Array<{ date: string; close: number }> }
->();
-
-async function yahooDailyCloses(
+// Daily closes for the DMAC / Bollinger sim signals (execution
+// prices always come from the TWSE MIS quotes). TWSE-first since
+// 2026-12-12: reads through fetchTwYearBars (official STOCK_DAY
+// for listed names, Yahoo only for TPEx names / exchange outage)
+// instead of its own Yahoo 6mo fetch — callers filter to
+// completed sessions (date < today), so the official post-close
+// series is equivalent. A symbol with no series yields no rows:
+// it must never abort the checkpoint run.
+async function twDailyCloses(
   symbol: string,
 ): Promise<Array<{ date: string; close: number }>> {
-  const cached = yahooClosesCache.get(symbol);
-  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.rows;
-  // Yahoo lists TWSE symbols as .TW and TPEx symbols as .TWO (the
-  // three bond ETFs are TPEx-listed); probe in twSuffixOrder —
-  // the suffix verdict is shared with fetchTwYearBars through
-  // TW_SUFFIX_CACHE, so a symbol's suffix is only ever probed
-  // once per process — and a symbol with no series simply yields
-  // no rows: it must never abort the run. The range stays 6mo;
-  // only the suffix probing is shared, not the bar-store.
-  let rows: Array<{ date: string; close: number }> = [];
-  for (const suffix of twSuffixOrder(symbol)) {
-    try {
-      const data = (await fetchJson(
-        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}${suffix}?range=6mo&interval=1d`,
-        15000,
-      )) as {
-        chart?: {
-          result?: Array<{
-            timestamp?: number[];
-            indicators?: { quote?: Array<{ close?: Array<number | null> }> };
-          }>;
-        };
-      };
-      const result = data.chart?.result?.[0];
-      const stamps = result?.timestamp ?? [];
-      const closes = result?.indicators?.quote?.[0]?.close ?? [];
-      const parsed: Array<{ date: string; close: number }> = [];
-      for (let i = 0; i < stamps.length; i++) {
-        const ts = stamps[i];
-        const close = closes[i];
-        if (ts == null || close == null || close <= 0) continue;
-        // Bar dates are Taipei session dates (same convention as
-        // fetchTwYearBars): never derive them in the runtime zone.
-        parsed.push({ date: tzDateIso(ts, "Asia/Taipei"), close });
-      }
-      if (parsed.length > 0) {
-        rows = parsed;
-        TW_SUFFIX_CACHE.set(symbol, suffix);
-        break;
-      }
-    } catch {
-      // try the next suffix
-    }
+  try {
+    const bars = await fetchTwYearBars(symbol);
+    return bars
+      .filter((b) => b.close > 0)
+      .map((b) => ({ date: b.date, close: b.close }));
+  } catch {
+    return [];
   }
-  rows.sort((a, b) => (a.date < b.date ? -1 : 1));
-  yahooClosesCache.set(symbol, { at: Date.now(), rows });
-  return rows;
 }
 
 // US-listed symbols: Yahoo Finance daily closes with no exchange
@@ -24540,7 +24661,7 @@ export const Actions = {
           symbol: args.symbol,
           name: args.symbol,
           source: "yahoo",
-          sourceLabel: "Yahoo Finance",
+          sourceLabel: TW_SOURCE_LABEL.yahoo,
           fetchedAt: null,
           fellBack: false,
           fallbackReason: null,
@@ -29000,7 +29121,7 @@ export const Actions = {
                 noteStale(s.symbol);
                 continue;
               }
-              const rows = (await yahooDailyCloses(s.symbol)).filter(
+              const rows = (await twDailyCloses(s.symbol)).filter(
                 (r) => r.date < today,
               );
               const closes = rows.map((r) => r.close);
@@ -29227,7 +29348,7 @@ export const Actions = {
             // checkpoint's live price as the current bar, the same
             // prev/now pattern as DMAC above. All-in / all-out like
             // the other single-symbol accounts.
-            const rows = (await yahooDailyCloses("0050")).filter(
+            const rows = (await twDailyCloses("0050")).filter(
               (r) => r.date < today,
             );
             const closes = rows.map((r) => r.close);
