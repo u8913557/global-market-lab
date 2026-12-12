@@ -435,6 +435,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * 行事曆頁頂欄「更新資料」（a66，對照 Space 頂欄在行事曆頁的
+     * 更新資料按鈕）：同時刷新行情與行事曆。MarketSync.refresh
+     * 本就包含除權息預告刷新（replaceCalendar），此處只改標籤與
+     * 完成訊息，工作內容與更新行情相同。
+     */
+    internal fun refreshData() {
+        if (page == Page.TODAY) refreshLive()
+        runTask("正在更新行情與行事曆…") {
+            val errors = MarketSync.refresh(applicationContext)
+            if (errors.isEmpty()) "行情與行事曆已更新。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
+        }
+    }
+
     internal fun refreshHoldingQuotes(force: Boolean = false) {
         if (closingQuoteRequest) return
         val now = SystemClock.elapsedRealtime()

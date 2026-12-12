@@ -106,9 +106,9 @@ fun CalendarPage(activity: MainActivity) {
 }
 
 /**
- * 行事曆工具列（a65）：只看持股／搜尋／回到今天／更新行事曆常駐
- * 同一工具列、固定在分類列下方。更新行事曆按鈕在第 8 項
- * （a66）併入頂欄「更新資料」時移除。
+ * 行事曆工具列（a65）：只看持股／搜尋／回到今天常駐同一工具列、
+ * 固定在分類列下方。更新行事曆按鈕在第 8 項（a66）併入頂欄
+ * 「更新資料」，此處已移除。
  */
 @Composable
 private fun CalendarToolbar(activity: MainActivity) {
@@ -154,12 +154,7 @@ private fun CalendarToolbar(activity: MainActivity) {
             OutlineButton(
                 "回到今天",
                 onClick = { activity.appState.scrollToTop() },
-                modifier = Modifier.weight(1f),
-            )
-            OutlineButton(
-                "更新行事曆",
-                onClick = { if (!activity.busy) activity.refresh() },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

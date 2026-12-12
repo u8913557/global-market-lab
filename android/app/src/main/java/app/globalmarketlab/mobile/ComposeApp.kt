@@ -147,7 +147,17 @@ private fun AppHeader(activity: MainActivity, state: AppState) {
                 letterSpacing = 0.13.em,
             )
         }
-        OutlineButton("更新行情", onClick = { if (!busy) activity.refresh() })
+        // 頂欄更新按鈕（a63／a66）：行事曆頁改名「更新資料」，按下去同時
+        // 刷新行情與行事曆（MarketSync.refresh 本就包含除權息預告刷新）；
+        // 其他頁仍是「更新行情」。
+        if (page == Page.CALENDAR) {
+            OutlineButton(
+                "更新資料",
+                onClick = { if (!busy) activity.refreshData() },
+            )
+        } else {
+            OutlineButton("更新行情", onClick = { if (!busy) activity.refresh() })
+        }
         Spacer(Modifier.width(8.dp))
         OutlineButton("搜尋", onClick = { if (!busy) state.showSearch = true })
         Spacer(Modifier.width(8.dp))
