@@ -1,16 +1,27 @@
 // 持股 / 觀察名單 pages — split out of the Today page (2026-12-03)
 // because 今日 had grown too long. The real-holdings overview moved
 // here verbatim (both broker accounts, same totals, same change
-// sorting; rows now also click through to the 專注 page like every
-// other watchlist surface). The watchlist page lists the same 21
-// 觀察股 with live quotes, the same
-// 漲跌幅 sorting, and the same click-through to 專注. Today keeps
+// sorting; rows click through to that stock's 深入區 on the merged
+// 觀察名單 page). The watchlist page lists the same 21
+// 觀察股 (16 real holdings + 5 picks) with live quotes, the same
+// 漲跌幅 sorting, and — since the 2026-12-12 merge with the old
+// 專注 page — the per-stock 深入區 below the summary, shown only
+// after a Taiwan stock is selected. Today keeps
 // only the overview content （大盤、國際指數、大盤預測、近期大事、
 // 公告、板塊強弱、日報摘要）. The 股息入帳紀錄 card sits on the
 // 持股 page below the real-holdings overview (moved off Today
 // 2026-12-03, with the holdings it belongs to).
 
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import {
+Fragment,
+Suspense,
+useEffect,
+useMemo,
+useRef,
+useState,
+type MouseEvent as ReactMouseEvent,
+type ReactNode,
+} from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -20,7 +31,7 @@ import {
 import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
 
-import { KIND_INFO as PATTERN_KIND_INFO, PatternScanSection } from "./pattern-scan";
+import { KIND_INFO as PATTERN_KIND_INFO, PatternDefsDisclosure } from "./pattern-scan";
 import { KIND_LABEL as SR_VOL_KIND_LABEL, SrVolDefsDisclosure } from "./sr-vol-scan";
 import { DividendRecordsCard } from "./dividends";
 import {
@@ -36,7 +47,7 @@ import {
 HoldingsTable,
 INTL_STATUS_LABEL,
 InfoTip,
-WeeklyExpectCell,
+WeeklyForecastCell,
 XRow,
 arrow,
 chgCls,
@@ -47,7 +58,7 @@ fmtSigned,
 isTwMarketOpen,
 useStockQuotes,
 } from "./shared";
-import type { WeeklyWindowView } from "./shared";
+import type { StockWeeklyForecast, WeeklyWindowView } from "./shared";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Quote = Ledger["quotes"][number];
@@ -715,13 +726,13 @@ function PnlContributionCard({
   missingCount,
   trades,
   positions,
-  onGoFocus,
+  onGoDetail,
 }: {
   rows: PnlContribRow[];
   missingCount: number;
   trades: RealTrade[];
   positions: SyncedPosition[];
-  onGoFocus: (code: string) => void;
+  onGoDetail: (code: string) => void;
 }) {
   // Same query key + symbols as HoldingsValueChart, so React
   // Query shares one fetch with the trend card above.
@@ -862,7 +873,7 @@ function PnlContributionCard({
         <InfoTip text="以目前（當日）未實現損益為基準：逐檔未實現損益＝目前市值 − 成本（股數 × 平均成本，手動買賣紀錄已調整，不含手續費，與上方走勢卡的損益序列同一口徑；總覽逐檔損益另含買進手續費）。帳號一與帳號二兩帳戶在此合併計算——同代號在兩帳戶都有持股時，兩邊損益相加（各用各帳戶自己的平均成本），這是本頁唯一把兩帳戶損益加總的地方，總覽區塊仍分開列示。佔總損益比重＝該檔損益 ÷ 全部持股未實現損益合計；總損益為正時，賺錢檔比重為正、賠錢檔為負，單檔比重可能超過 100%（其餘檔在虧損）。橫條以金額絕對值最大的那一檔為滿格比例，中線為零。集中度的「前 3 檔」是損益最大的 3 檔。最大回檔取自上方走勢的合併未實現損益序列：每個紀錄日的損益減去到當日為止的歷史高點，最深的一段即最大回檔；某日任一帳戶缺價、或當日成本無法重建（已全數賣出、均價鏈斷裂）就不列入、不補值。缺即時價的持股沒有目前損益，不列入本表也不計入合計，檔數另行標示。只呈現事實，不提供買賣建議。" />
       </h2>
       <p className="sub">
-        兩帳戶合併・依未實現損益由大到小排序（賺的在前、賠的在後）・點股票前往專注頁
+        兩帳戶合併・依未實現損益由大到小排序（賺的在前、賠的在後）・點股票前往觀察名單深入區
       </p>
       {sorted.length === 0 ? (
         <p className="sub" style={{ margin: 0 }}>
@@ -947,8 +958,8 @@ function PnlContributionCard({
                   <button
                     type="button"
                     className="pnlc-name"
-                    aria-label={`${r.code} ${r.name}・未實現損益 ${fmtSigned(r.pnl)} 元・在專注頁開啟`}
-                    onClick={() => onGoFocus(r.code)}
+                    aria-label={`${r.code} ${r.name}・未實現損益 ${fmtSigned(r.pnl)} 元・在觀察名單深入區開啟`}
+                    onClick={() => onGoDetail(r.code)}
                   >
                     <span className="pnlc-code num">{r.code}</span>
                     {r.name}
@@ -1441,7 +1452,7 @@ export function HoldingsPage({
   refreshing,
   quoteFetchedAt,
   nowMs,
-  onGoFocus,
+  onGoDetail,
 }: {
   ledger: Ledger | undefined;
   /** True while a manual quote refresh is in flight: values stay on
@@ -1451,7 +1462,7 @@ export function HoldingsPage({
   quoteFetchedAt: string | null;
   /** Ticking clock from App, for the 上次更新 relative label. */
   nowMs: number;
-  onGoFocus: (code: string) => void;
+  onGoDetail: (code: string) => void;
 }) {
   const holdingQuotes = useStockQuotes();
   const pricedQuotes = holdingQuotes?.quotes ?? ledger?.quotes;
@@ -1960,7 +1971,7 @@ export function HoldingsPage({
         </div>
         <HoldingsTable
           mode="real"
-          onPick={onGoFocus}
+          onPick={onGoDetail}
           priceLabel={live ? "最新價" : "收盤價"}
           showWeekly
           rows={visibleHoldings.map((h) => ({
@@ -2064,7 +2075,7 @@ export function HoldingsPage({
           </div>
           <HoldingsTable
             mode="real"
-            onPick={onGoFocus}
+            onPick={onGoDetail}
             priceLabel={live ? "最新價" : "收盤價"}
             showWeekly
             weeklyDupCodes={new Set(holdings.map((h) => h.code))}
@@ -2136,7 +2147,7 @@ export function HoldingsPage({
         missingCount={contribMissing}
         trades={realTrades}
         positions={syncedHoldings}
-        onGoFocus={onGoFocus}
+        onGoDetail={onGoDetail}
       />
 
       {/* Manual entry — the user's own quick forms (dividend
@@ -2166,7 +2177,7 @@ type AnnoTagItem = {
   date: string;
 };
 
-/** Fixed display order of the scan groups (user request
+/** Fixed display order of the 標注 groups (user request
  *  2026-12-11): 型態 → 背離 → 量價異常 → 波動提醒 → 支撐壓力. */
 const ANNO_GROUP_ORDER: Array<{
   key: AnnoTagItem["group"];
@@ -2180,31 +2191,34 @@ const ANNO_GROUP_ORDER: Array<{
 ];
 
 /** Nearest 支撐／壓力 prices, shown inline to the right of the
- *  current price on the same line (moved out of the scan column's
+ *  current price on the same line (moved out of the 標注
  *  支撐壓力 group 2026-12-11 per user request — no separate
- *  line, not part of the annotation grouping). Clicking goes to
- *  the 專注 page, where the same levels are drawn on the
- *  K 線圖. Renders nothing when the scan has no levels. */
+ *  line, not part of the annotation grouping). Clicking toggles
+ *  that stock's 深入區 below the summary, where the same levels
+ *  are drawn on the K 線圖. Renders nothing when the scan has no
+ *  levels. */
 function SrLevelsInline({
   support,
   resistance,
   code,
   name,
-  onGoFocus,
+  selected,
+  onGoDetail,
 }: {
   support: number | null;
   resistance: number | null;
   code: string;
   name: string;
-  onGoFocus: (code: string) => void;
+  selected?: boolean;
+  onGoDetail: (code: string) => void;
 }) {
   if (support == null && resistance == null) return null;
   return (
     <button
       type="button"
       className="anno-levels"
-      aria-label={`${code} ${name}・支撐 ${support != null ? fmtPrice(support) : "無"}・壓力 ${resistance != null ? fmtPrice(resistance) : "無"}・在專注頁看 K 線圖`}
-      onClick={() => onGoFocus(code)}
+      aria-label={`${code} ${name}・支撐 ${support != null ? fmtPrice(support) : "無"}・壓力 ${resistance != null ? fmtPrice(resistance) : "無"}・${selected ? "收起深入區" : "在下方深入區看 K 線圖標注"}`}
+      onClick={() => onGoDetail(code)}
     >
       {support != null ? `支撐 ${fmtPrice(support)}` : ""}
       {support != null && resistance != null ? "・" : ""}
@@ -2213,28 +2227,32 @@ function SrLevelsInline({
   );
 }
 
-/** The per-stock scan cell (added 2026-12-11, next to the 燈號
- *  column): this stock's current facts from the two daily scans —
- *  型態／背離／量價異常 tags from getPatternScan, 波動提醒 tags
- *  and 跌破支撐／突破壓力 tags from getSrVolScan. Tags are grouped
+/** The 標注 cell (added 2026-12-11, next to the 燈號 column):
+ *  this stock's current facts from the two daily scans — 型態／
+ *  背離／量價異常 tags from getPatternScan, 波動提醒 tags and
+ *  跌破支撐／突破壓力 tags from getSrVolScan. Tags are grouped
  *  by category in the fixed order above, one labelled line per
- *  group. The nearest 支撐／壓力 prices are NOT here: they sit to
- *  the right of the current price (SrLevelsInline). Every tag is
- *  a button to the 專注 page, where the stock's K 線圖 draws the
- *  same facts as chart annotations. Facts only — no buy/sell
- *  advice, no new judgment. */
+ *  group (grouped 2026-12-11 per user request — not all mixed
+ *  together). The nearest 支撐／壓力 prices are NOT here: they
+ *  sit to the right of the current price (SrLevelsInline).
+ *  Every tag is a button toggling that stock's 深入區 below the
+ *  summary, where the stock's K 線圖 draws the same facts as
+ *  chart annotations. Facts only — no buy/sell advice, no new
+ *  judgment. */
 function AnnoTagsCell({
   items,
   loading,
   code,
   name,
-  onGoFocus,
+  selected,
+  onGoDetail,
 }: {
   items: AnnoTagItem[];
   loading: boolean;
   code: string;
   name: string;
-  onGoFocus: (code: string) => void;
+  selected?: boolean;
+  onGoDetail: (code: string) => void;
 }) {
   if (items.length === 0) {
     return (
@@ -2264,8 +2282,8 @@ function AnnoTagsCell({
                   type="button"
                   className={tagCls(it.group)}
                   style={{ cursor: "pointer", fontFamily: "inherit" }}
-                  aria-label={`${code} ${name}・${label}・${it.label}（${it.date.slice(5).replace("-", "/")}）・在專注頁看 K 線圖`}
-                  onClick={() => onGoFocus(code)}
+                  aria-label={`${code} ${name}・${label}・${it.label}（${it.date.slice(5).replace("-", "/")}）・${selected ? "收起深入區" : "在下方深入區看 K 線圖標注"}`}
+                  onClick={() => onGoDetail(code)}
                 >
                   {it.label}
                 </button>
@@ -2283,7 +2301,11 @@ export function WatchlistPage({
   refreshing,
   quoteFetchedAt,
   nowMs,
-  onGoFocus,
+  selectedCode,
+  detailScrollNonce,
+  onToggleDetail,
+  onCloseDetail,
+  detail,
 }: {
   ledger: Ledger | undefined;
   refreshing: boolean;
@@ -2291,15 +2313,87 @@ export function WatchlistPage({
   quoteFetchedAt: string | null;
   /** Ticking clock from App, for the 上次更新 relative label. */
   nowMs: number;
-  onGoFocus: (code: string) => void;
+  /** The Taiwan stock whose 深入區 is expanded below the summary,
+   *  or null for summary-only. The page always opens null (App
+   *  owns the state and never seeds it from focus_state); only a
+   *  click here or an external jump carrying a stock sets it. */
+  selectedCode: string | null;
+  /** Bumped on every selection so re-selecting the already-open
+   *  stock from elsewhere still scrolls to the 深入區. */
+  detailScrollNonce: number;
+  /** Row / tag / support-resistance click: select, or collapse
+   *  when that stock is already selected. */
+  onToggleDetail: (code: string) => void;
+  onCloseDetail: () => void;
+  /** The 深入區 cards (lazy FocusDetail from App), rendered only
+   *  while a stock is selected — its data loads after selection,
+   *  never on page open. */
+  detail: ReactNode;
 }) {
-  const stockQuotes = useStockQuotes();
-  const pricedQuotes = stockQuotes?.quotes ?? ledger?.quotes;
+  const summaryRef = useRef<HTMLElement>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
+  const scrollBehavior = (): ScrollBehavior =>
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth";
+  // Summary ↔ 深入區 is a very long page on a phone (33 Taiwan
+  // cards + 13 US cards): a smooth scroll over that distance
+  // takes seconds, so long jumps land instantly and only short
+  // ones glide.
+  const scrollToEl = (el: HTMLElement | null) => {
+    if (!el) return;
+    const distance = Math.abs(el.getBoundingClientRect().top);
+    el.scrollIntoView({
+      behavior:
+        distance > window.innerHeight * 2 ? "auto" : scrollBehavior(),
+      block: "start",
+    });
+  };
+  // 回到摘要 scrolls to the Taiwan summary (where the selected
+  // row lives).
+  const backToSummary = () => {
+    scrollToEl(summaryRef.current);
+  };
+  const closeDetail = () => {
+    onCloseDetail();
+    backToSummary();
+  };
+  // Selecting a stock (here or via an external jump) reveals the
+  // 深入區 below the summary and scrolls to it. The second,
+  // delayed scroll re-targets after the summary's async rows
+  // (標注 tags, US quotes) settle and shift the detail's position
+  // on a first visit; on an already-loaded page it is a no-op
+  // re-aim at the same spot.
+  useEffect(() => {
+    if (!selectedCode) return;
+    const scroll = () => scrollToEl(detailRef.current);
+    const raf = window.requestAnimationFrame(scroll);
+    const timer = window.setTimeout(scroll, 350);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+    // scrollToEl is a stable local helper; the selection and
+    // its nonce are the real triggers.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCode, detailScrollNonce]);
+  // Whole-row click toggles the detail; clicks on inner buttons
+  // (name, 支撐壓力, 標注 tags, 燈號 toggle) keep their own
+  // handlers and must not toggle a second time via bubbling.
+  const rowClick =
+    (code: string) =>
+    (e: ReactMouseEvent<HTMLElement>) => {
+      if ((e.target as HTMLElement).closest("button")) return;
+      onToggleDetail(code);
+    };
+  const selectedName =
+    WATCHLIST.find((w) => w.code === selectedCode)?.name ?? "";
+
   const quotesBySymbol = useMemo(() => {
     const map = new Map<string, Quote>();
-    for (const q of pricedQuotes ?? []) map.set(q.symbol, q);
+    for (const q of ledger?.quotes ?? []) map.set(q.symbol, q);
     return map;
-  }, [pricedQuotes]);
+  }, [ledger]);
 
   // US watchlist quotes (display only): Yahoo Finance daily bars via
   // getUsWatchlist, USD. Kept on its own query — never merged into
@@ -2308,6 +2402,8 @@ export function WatchlistPage({
   const usQuery = useQuery({
     queryKey: ["usWatchlist"],
     queryFn: () => api.getUsWatchlist({}),
+    // 美股摘要 group only: fetched when that group is first
+    // opened, then reused from cache (same key as before).
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
@@ -2318,45 +2414,54 @@ export function WatchlistPage({
     return map;
   }, [usQuery.data]);
 
-  const idx = stockQuotes?.indexQuote ?? ledger?.indexQuote ?? null;
-  const live = idx != null;
-  const indexTradeDate = idx?.tradeDate ?? "";
-
-  // One row per watchlist stock: live price /
-  // change from the same MIS quotes the rest of the site uses; a
-  // missing quote shows — with the row kept (never a frozen snapshot
-  // value). isHeld marks the sample research symbols; the rest are 觀察 only, exactly as the 專注 page
-  // labels them.
-  const rows = WATCHLIST.map((w) => {
-    const q = quotesBySymbol.get(w.code);
-    const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === w.code);
-    return {
-      code: w.code,
-      name: w.name,
-      cat: snap?.cat ?? w.cat ?? "個股",
-      price: q?.latest ?? null,
-      chg: q?.changePct ?? null,
-      priceNote:
-        q?.latest != null &&
-        q.tradeDate !== "" &&
-        indexTradeDate !== "" &&
-        q.tradeDate < indexTradeDate
-          ? `${q.tradeDate.slice(5).replace("-", "/")} ${q.tradeTime.slice(0, 5)}・上一筆`
-          : null,
-      isHeld:
-        REAL_HOLDINGS_1[w.code] != null || REAL_HOLDINGS_2[w.code] != null,
-    };
-  });
-
-  // 方法 6・個股週期望值：觀察名單各檔用自己的收盤價歷史
-  // 算下週方向（3個月／6個月窗口，±0.3% 持平帶；即時試算）。
+  // Per-stock weekly forecasts （方法6・週期望值 on each stock's own
+  // closes) for the 下週預測 column. Self-hosted server still
+  // takes the code list (Space switched this action to a no-arg
+  // whole-market scan); the rows render the same entry shape.
   const weeklyCodes = useMemo(() => WATCHLIST.map((w) => w.code), []);
-  const weekly = useStockWeekly(weeklyCodes);
+  const weeklyQ = useQuery({
+    queryKey: ["stockWeeklyExpectations"],
+    queryFn: () => api.getStockWeeklyExpectations({ codes: weeklyCodes }),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    // Refetch while any window is still 資料不足, then stop.
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      const complete =
+        d != null &&
+        d.stocks.length > 0 &&
+        d.stocks.every((s) =>
+          s.windows.every((w) => w.expectedPct != null),
+        );
+      return complete ? false : 30_000;
+    },
+  });
+  const weeklyBySymbol = useMemo(() => {
+    const map = new Map<string, StockWeeklyForecast>();
+    for (const s of weeklyQ.data?.stocks ?? [])
+      map.set(s.code, {
+        symbol: s.code,
+        asOf: weeklyQ.data?.asOf ?? null,
+        windows: s.windows,
+      });
+    return map;
+  }, [weeklyQ.data]);
 
-  // 方法 6・個股週期望值（美股）：13 檔各用自己的 Yahoo Finance
-  // 日線（美元計價）算下週方向，跟台股同一套邏輯。
-  const usWeeklyCodes = useMemo(() => US_WATCHLIST.map((w) => w.code), []);
-  const usWeekly = useStockWeekly(usWeeklyCodes);
+  // Same weekly forecasts for the 11 US names, from their own
+  // Yahoo Finance daily closes (getUsWeeklyExpectations) — the
+  // 美股觀察 table's 下週預測 column.
+  const usWeeklyQ = useQuery({
+    queryKey: ["usWeeklyExpectations"],
+    queryFn: () => api.getUsWeeklyExpectations({}),
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+    refetchInterval: 15 * 60 * 1000,
+  });
+  const usWeeklyBySymbol = useMemo(() => {
+    const map = new Map<string, StockWeeklyForecast>();
+    for (const s of usWeeklyQ.data?.stocks ?? []) map.set(s.symbol, s);
+    return map;
+  }, [usWeeklyQ.data]);
 
   // Signal lights （燈號 Phase 1): the 燈號引擎's light for each US
   // ticker, computed server-side from completed US sessions only.
@@ -2377,7 +2482,7 @@ export function WatchlistPage({
   const [expandedLight, setExpandedLight] = useState<string | null>(null);
 
   // Taiwan signal lights （燈號 Phase 3): the same engine's light
-  // for each of the 32 watchlist stocks, computed server-side from
+  // for each watchlist stock, computed server-side from
   // completed Taiwan sessions only (getTwSignalLights). Its own
   // query and its own expansion state — the TW rows never share
   // entries with the US block above.
@@ -2395,13 +2500,15 @@ export function WatchlistPage({
   }, [twSignalQ.data]);
   const [expandedTwLight, setExpandedTwLight] = useState<string | null>(null);
 
-  // Per-stock scan tags (added 2026-12-11): this stock's current
-  // facts from the two daily scans — identical query keys, so
-  // React Query shares one fetch with the definitions disclosure
-  // at the bottom of this card (and with the 專注 page's chart
-  // annotations, which read the same facts). Neither scan has a
-  // list section of its own anymore in Space; the self-hosted
-  // 型態與背離 list section below this card is kept as-is.
+  // 標注 (added 2026-12-11): per-stock tags from the same two
+  // daily scans — identical query keys, so React Query shares
+  // one fetch with the definitions disclosures at the bottom of
+  // this card (and with the 深入區's chart annotations below,
+  // which read the same facts). Neither scan has a list section
+  // of its own anymore (型態與背離 removed 2026-12-11; 支撐壓力
+  // 與波動提醒's per-item list and per-stock levels table
+  // removed 2026-12-11): this column and the focus chart are
+  // their only surfaces.
   const patternScanQ = useQuery({
     queryKey: ["patternScan"],
     queryFn: () => api.getPatternScan({}),
@@ -2461,6 +2568,37 @@ export function WatchlistPage({
     (patternScanQ.isLoading && patternScanQ.data == null) ||
     (srVolScanQ.isLoading && srVolScanQ.data == null);
 
+  const idx = ledger?.indexQuote ?? null;
+  const live = idx != null;
+  const indexTradeDate = idx?.tradeDate ?? "";
+
+  // One row per watchlist stock: live price /
+  // change from the same MIS quotes the rest of the site uses; a
+  // missing quote shows — with the row kept (never a frozen snapshot
+  // value). isHeld marks the 16 real holdings (either broker
+  // account); the other 16 are 觀察 only, exactly as the 深入區
+  // labels them.
+  const rows = WATCHLIST.map((w) => {
+    const q = quotesBySymbol.get(w.code);
+    const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === w.code);
+    return {
+      code: w.code,
+      name: w.name,
+      cat: snap?.cat ?? w.cat ?? "個股",
+      price: q?.latest ?? null,
+      chg: q?.changePct ?? null,
+      priceNote:
+        q?.latest != null &&
+        q.tradeDate !== "" &&
+        indexTradeDate !== "" &&
+        q.tradeDate < indexTradeDate
+          ? `${q.tradeDate.slice(5).replace("-", "/")} ${q.tradeTime.slice(0, 5)}・上一筆`
+          : null,
+      isHeld:
+        REAL_HOLDINGS_1[w.code] != null || REAL_HOLDINGS_2[w.code] != null,
+    };
+  });
+
   // Same sorting control as the 持股 tables: default watchlist
   // order, or by daily change high→low / low→high.
   const [sort, setSort] = useState<"default" | "desc" | "asc">("default");
@@ -2475,7 +2613,7 @@ export function WatchlistPage({
               : (a.chg ?? Infinity) - (b.chg ?? Infinity),
           );
 
-  // US rows: the 13 names always render (a missing quote shows —
+  // US rows: the 11 names always render (a missing quote shows —
   // with the row kept, same rule as the Taiwan table); the page's
   // 漲跌幅 sort applies to this block too.
   const usRows = US_WATCHLIST.map((w) => {
@@ -2514,12 +2652,17 @@ export function WatchlistPage({
         }
       >
         <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
-        <section className="card wl-section" aria-label="觀察名單">
+        <section
+          className="card wl-section"
+          id="watchlist-summary"
+          ref={summaryRef}
+          aria-label="觀察名單"
+        >
           <div className="wl-head">
           <h2>
             觀察名單{" "}
             <span className="mode-badge real">{WATCHLIST.length} 檔觀察股</span>
-            <InfoTip text={`${WATCHLIST.length} 檔觀察股：${SNAPSHOT_HOLDINGS.length} 檔持有（帳號一＋帳號二兩帳戶，明細見持股頁）加上 ${WATCHLIST.length - SNAPSHOT_HOLDINGS.length} 檔自選觀察股（${WATCHLIST.filter((w) => !SNAPSHOT_HOLDINGS.some((h) => h.code === w.code)).map((w) => w.name).join("、")}，未持有真實部位）。觀察名單主要用於看行情與研究；口訣模擬帳戶的自選股池子即為觀察名單（${SNAPSHOT_HOLDINGS.length} 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。最新價與漲跌幅為證交所即時行情，隨行情更新；點任一檔前往專注頁深度追蹤，與全站搜尋、專注頁選擇器的跳轉行為相同。下週預測欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，即時試算、不鎖定；樣本不足的窗口顯示「資料不足」。燈號欄與美股同一套燈號引擎 v1：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。右邊一欄是同一批每日掃描（型態與背離、支撐壓力與波動提醒）在該檔的目前結果：型態／背離／波動小標籤，點任一標籤前往專注頁，在該檔 K 線圖上看同樣的標記畫在圖上；最近支撐、壓力價位列在最新價右邊同一行，同樣可點前往專注頁；只標示事實，不提供買賣建議。`} />
+            <InfoTip text={`${WATCHLIST.length} 檔觀察股：${SNAPSHOT_HOLDINGS.length} 檔持有（帳號一＋帳號二兩帳戶，明細見持股頁）加上 ${WATCHLIST.length - SNAPSHOT_HOLDINGS.length} 檔自選觀察股（${WATCHLIST.filter((w) => !SNAPSHOT_HOLDINGS.some((h) => h.code === w.code)).map((w) => w.name).join("、")}，未持有真實部位）。觀察名單主要用於看行情與研究；口訣模擬帳戶的自選股池子即為觀察名單（${SNAPSHOT_HOLDINGS.length} 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。最新價與漲跌幅為證交所即時行情，隨行情更新；點任一檔（整列、標籤或支撐壓力價位）在本頁下方展開該檔深入區深度追蹤，再點一次收起；開啟本頁只顯示摘要、不自動展開，全站搜尋、持股與排行頁帶著指定標的跳轉過來則直接展開該檔深入區。下週預測欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，不鎖定；結果存入資料庫快照，最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；樣本不足的窗口顯示「資料不足」。燈號欄與美股同一套燈號引擎 v1（日線來源：上市標的證交所 STOCK_DAY 官方日線，上櫃標的 Yahoo Finance）：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。標注欄是同一批每日掃描（型態與背離、支撐壓力與波動提醒）在該檔的目前結果：型態／背離／波動小標籤，點任一標籤展開下方深入區，在該檔 K 線圖上看同樣的標注畫在圖上；最近支撐、壓力價位列在最新價右邊同一行，同樣可點展開深入區；只標示事實，不提供買賣建議。`} />
           </h2>
           <div
             className="seg segwrap compact wl-sort"
@@ -2558,7 +2701,7 @@ export function WatchlistPage({
           <p className="sub wl-sub">
             {SNAPSHOT_HOLDINGS.length} 檔持有＋
             {WATCHLIST.length - SNAPSHOT_HOLDINGS.length}{" "}
-            檔自選觀察股・最新價與漲跌幅隨即時行情更新・點股票前往專注頁；下週預測、燈號、右欄的算法說明見標題旁 ⓘ。
+            檔自選觀察股・最新價與漲跌幅隨即時行情更新・點台股列在下方展開深入區（再點一次收起），美股只有摘要；下週預測、燈號、標注的算法說明見標題旁 ⓘ。
           </p>
           <div className="mkt-scroll">
           <table className="hold wl-table">
@@ -2568,28 +2711,36 @@ export function WatchlistPage({
                 <th className="hide-m">類別</th>
                 <th className="r">{live ? "最新價" : "收盤價"}</th>
                 <th className="r">漲跌幅</th>
-                <th className="r">狀態</th>
                 <th className="r">下週預測（週期望值）</th>
                 <th className="r">燈號</th>
                 <th className="r wl-anno-h">標注</th>
+                <th className="r">狀態</th>
               </tr>
             </thead>
             <tbody>
               {visible.map((r) => {
                 const sig = twSignalBySymbol.get(r.code);
                 const expanded = expandedTwLight === r.code;
+                const selected = selectedCode === r.code;
                 return (
                 <Fragment key={r.code}>
-                <tr>
+                <tr
+                  className={`wl-clickable${selected ? " wl-selected" : ""}`}
+                  onClick={rowClick(r.code)}
+                >
                   <td>
                     <button
                       type="button"
                       className="stock-link"
-                      aria-label={`${r.code} ${r.name}・在專注頁開啟`}
-                      onClick={() => onGoFocus(r.code)}
+                      aria-pressed={selected}
+                      aria-label={`${r.code} ${r.name}・${selected ? "收起深入區" : "在下方展開深入區"}`}
+                      onClick={() => onToggleDetail(r.code)}
                     >
                       <span className="num">{r.code}</span>　{r.name}
                     </button>
+                    {selected ? (
+                      <span className="tag ok wl-selected-tag">深入區</span>
+                    ) : null}
                   </td>
                   <td className="hide-m wl-cat">{r.cat}</td>
                   <td className="r num wl-price">
@@ -2600,7 +2751,8 @@ export function WatchlistPage({
                         resistance={srLevelsBySymbol.get(r.code)?.resistance ?? null}
                         code={r.code}
                         name={r.name}
-                        onGoFocus={onGoFocus}
+                        selected={selected}
+                        onGoDetail={onToggleDetail}
                       />
                     </span>
                     {r.priceNote ? (
@@ -2620,14 +2772,11 @@ export function WatchlistPage({
                     {fmtPct(r.chg ?? null)}
                   </td>
                   <td className="r">
-                    {r.isHeld ? (
-                      <span className="tag ok">持有</span>
-                    ) : (
-                      <span className="tag mid">觀察</span>
-                    )}
-                  </td>
-                  <td className="r">
-                    <WeeklyExpectCell windows={weekly.byCode.get(r.code)} small />
+                    <WeeklyForecastCell
+                      entry={weeklyBySymbol.get(r.code)}
+                      loading={weeklyQ.isLoading}
+                      small
+                    />
                   </td>
                   <td className="r">
                     <SignalLightCell
@@ -2646,8 +2795,16 @@ export function WatchlistPage({
                       loading={annoLoading}
                       code={r.code}
                       name={r.name}
-                      onGoFocus={onGoFocus}
+                      selected={selected}
+                      onGoDetail={onToggleDetail}
                     />
+                  </td>
+                  <td className="r">
+                    {r.isHeld ? (
+                      <span className="tag ok">持有</span>
+                    ) : (
+                      <span className="tag mid">觀察</span>
+                    )}
                   </td>
                 </tr>
                 {expanded && sig && sig.light !== "insufficient" ? (
@@ -2663,43 +2820,146 @@ export function WatchlistPage({
             </tbody>
           </table>
           </div>
-          {weekly.isError ? (
-            <p className="sub" style={{ marginTop: 8 }}>
-              下週預測暫時無法取得，稍後會自動再試。
-            </p>
-          ) : null}
-          {/* 支撐壓力與波動提醒的 7 種定義與門檻說明 (added
-              2026-12-11; collapsed per user request): the scan's
-              per-item results live in each row's scan column above
-              and each stock's nearest support / resistance sits to
-              the right of its price on the same line (and on the
-              專注 page), so only the definitions stay, folded into
+          {/* Phone width: the six-column table (with the 下週預測
+              column) cannot fit the card without crushing the name /
+              漲跌幅 text mid-token, so each stock becomes a stacked
+              card instead — same pattern as the 排行 page's market
+              table (.mkt-cards). */}
+          <div className="mkt-cards wl-cards">
+            {visible.map((r) => {
+              const sig = twSignalBySymbol.get(r.code);
+              const expanded = expandedTwLight === r.code;
+              const selected = selectedCode === r.code;
+              return (
+              <div
+                className={`mkt-card wl-clickable${selected ? " wl-selected" : ""}`}
+                key={r.code}
+                onClick={rowClick(r.code)}
+              >
+                <div className="mkt-card-head">
+                  <button
+                    type="button"
+                    className="mkt-card-name"
+                    aria-pressed={selected}
+                    aria-label={`${r.code} ${r.name}・${selected ? "收起深入區" : "在下方展開深入區"}`}
+                    onClick={() => onToggleDetail(r.code)}
+                  >
+                    <span className="num">{r.code}</span>　{r.name}
+                  </button>
+                  {selected ? (
+                    <span className="tag ok">深入區</span>
+                  ) : null}
+                  {r.isHeld ? (
+                    <span className="tag ok">持有</span>
+                  ) : (
+                    <span className="tag mid">觀察</span>
+                  )}
+                </div>
+                <div className="mkt-card-main">
+                  <span className="num mkt-card-price">
+                    {r.price != null ? fmtPrice(r.price) : "—"}
+                  </span>
+                  <SrLevelsInline
+                    support={srLevelsBySymbol.get(r.code)?.support ?? null}
+                    resistance={srLevelsBySymbol.get(r.code)?.resistance ?? null}
+                    code={r.code}
+                    name={r.name}
+                    selected={selected}
+                    onGoDetail={onToggleDetail}
+                  />
+                  <span className={`num ${chgCls(r.chg)}`}>
+                    {arrow(r.chg)}
+                    {fmtPct(r.chg ?? null)}
+                  </span>
+                  {r.priceNote ? (
+                    <span style={{ fontSize: 10.5, color: "var(--dim)" }}>
+                      {r.priceNote}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="mkt-card-sub">
+                  <div>
+                    <span className="mkt-lab">類別</span>
+                    <span className="wl-cat">{r.cat}</span>
+                  </div>
+                  <div>
+                    <span className="mkt-lab">下週預測（週期望值）</span>
+                    <WeeklyForecastCell
+                      entry={weeklyBySymbol.get(r.code)}
+                      loading={weeklyQ.isLoading}
+                      small
+                    />
+                  </div>
+                  <div>
+                    <span className="mkt-lab">燈號</span>
+                    <SignalLightCell
+                      entry={sig}
+                      loading={twSignalQ.isLoading}
+                      expanded={expanded}
+                      market="tw"
+                      onToggle={() =>
+                        setExpandedTwLight(expanded ? null : r.code)
+                      }
+                    />
+                  </div>
+                  <div className="wl-anno-wrap">
+                    <AnnoTagsCell
+                      items={annoBySymbol.get(r.code) ?? []}
+                      loading={annoLoading}
+                      code={r.code}
+                      name={r.name}
+                      selected={selected}
+                      onGoDetail={onToggleDetail}
+                    />
+                  </div>
+                </div>
+                {expanded && sig && sig.light !== "insufficient" ? (
+                  <SignalLightDetail entry={sig} market="tw" />
+                ) : null}
+              </div>
+              );
+            })}
+          </div>
+          {/* 型態／背離／量價異常的 17 種定義說明 (added
+              2026-12-11; collapsed 2026-12-11 per user request):
+              the scan's per-item results live in each row's 標注
+              column above (and on the 深入區 chart below), so the
+              standalone list section that used to sit below this
+              card is gone; only the definitions stay, folded into
               this disclosure at the bottom of the stock block. */}
+          <PatternDefsDisclosure />
+          {/* 支撐壓力與波動提醒的 7 種定義與門檻說明 (added
+              2026-12-11; collapsed 2026-12-11 per user request):
+              the scan's per-item results live in each row's
+              標注 column above and each stock's nearest
+              support / resistance sits to the right of its
+              price on the same line (and in the 深入區), so the
+              standalone list section + levels table that used
+              to sit below this card are gone; only the
+              definitions stay, folded into this disclosure at
+              the bottom of the stock block. */}
           <SrVolDefsDisclosure />
         </section>
 
-        {/* 型態與背離 (added 2026-12-11): the daily pattern /
-            divergence / volume scan over the same 32 Taiwan
-            stocks (getPatternScan); an item click goes to the
-            focus page like every other row on this page, where
-            the stock's K線圖 is the cross-reference. */}
-        <PatternScanSection onGoFocus={onGoFocus} />
-
-        {/* US watchlist (added 2026-12-08): 13 US-listed names,
-            quote display only — Yahoo Finance daily bars in USD,
-            the same source as the international indices. Not part
-            of the Taiwan watchlist: no focus click-through, no
-            mantra / sim / strategy scope. */}
+        {/* US watchlist (added 2026-12-08; BIIB / FTNT added
+            2026-12-09): 13 US-listed names — Yahoo Finance daily
+            bars in USD, the same source as the international
+            indices. Not part of the Taiwan watchlist: no 深入區
+            click-through (US rows never expand a detail), no
+            mantra / sim / strategy scope. The
+            燈號 column (Phase 1, 2026-12-09) is the signal-light
+            engine's per-stock light; the Taiwan table above has
+            its own 燈號 column since Phase 3 (2026-12-10). */}
         <section className="card wl-section" id="us-watchlist" aria-label="美股觀察名單">
           <div className="wl-head">
           <h2>
             美股觀察{" "}
             <span className="mode-badge real">{US_WATCHLIST.length} 檔・美元計價</span>
-            <InfoTip text={`${US_WATCHLIST.length} 檔美股觀察股：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR（2026-12-08 加入），以及百健 Biogen、飛塔 Fortinet（2026-12-09 加入）。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。下週預測欄與台股同一套方法6・週期望值：各股用自己的 Yahoo 日線收盤組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，即時計算、不鎖定；樣本不足的窗口顯示「資料不足」。燈號欄是燈號引擎 v1（與台股共用同一套規則，只用日線 OHLCV 與 MA／RSI／MACD／布林帶／KD 指標）：每天美股收盤後計算一次、當天不變，基準日為美東日期；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。僅供觀察，不進模擬交易、口訣組合與專注頁；台股觀察名單不變（口訣自選池即觀察名單扣除 ${SNAPSHOT_HOLDINGS.length} 檔核心，其餘模擬交易維持 21 檔）。頁面開啟時每 15 分鐘自動更新。`} />
+            <InfoTip text="${US_WATCHLIST.length} 檔美股觀察股：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR（2026-12-08 加入），以及百健 Biogen、飛塔 Fortinet（2026-12-09 加入）。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。下週預測欄與台股同一套方法6・週期望值：各股用自己的 Yahoo 日線收盤組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，不鎖定；結果存入資料庫快照，美股最新交易日與窗口參數沒變時直接用存好的、不重算，每天早上由背景批次在美股收盤後算好；樣本不足的窗口顯示「資料不足」。燈號欄是燈號引擎 v1（與台股共用同一套規則，只用日線 OHLCV 與 MA／RSI／MACD／布林帶／KD 指標）：每天美股收盤後計算一次、當天不變，基準日為美東日期；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。僅供觀察，不進模擬交易與口訣組合，也沒有深入區（點美股列不展開）；台股觀察名單不變（口訣自選池即觀察名單扣除 ${SNAPSHOT_HOLDINGS.length} 檔核心，其餘模擬交易維持 21 檔）。頁面開啟時每 15 分鐘自動更新。" />
           </h2>
           </div>
           <p className="sub wl-sub">
-            美股 {US_WATCHLIST.length} 檔・最新價為美元・資料日期與狀態依美東時間標示；下週預測、燈號的算法說明見標題旁 ⓘ。台股表右欄（型態／支撐壓力掃描）只涵蓋台股，美股不列。
+            美股 {US_WATCHLIST.length} 檔・最新價為美元・資料日期與狀態依美東時間標示；下週預測、燈號的算法說明見標題旁 ⓘ。台股表的標注欄（型態／支撐壓力掃描）只涵蓋台股，美股不列。
           </p>
           {usLoading ? (
             <p style={{ fontSize: 14 }}>美股報價載入中…</p>
@@ -2713,9 +2973,9 @@ export function WatchlistPage({
                   <th className="hide-m">類別</th>
                   <th className="r">最新價（US$）</th>
                   <th className="r">漲跌幅</th>
-                  <th className="r">狀態</th>
                   <th className="r">下週預測（週期望值）</th>
                   <th className="r">燈號</th>
+                  <th className="r">狀態</th>
                 </tr>
               </thead>
               <tbody>
@@ -2732,9 +2992,26 @@ export function WatchlistPage({
                     <td className="r num wl-price">
                       {r.price != null ? fmtPrice(r.price) : "—"}
                     </td>
-                    <td className={`r num wl-chg ${chgCls(r.chg)}`}>
+                    <td className={`r num ${chgCls(r.chg)}`}>
                       {arrow(r.chg)}
                       {fmtPct(r.chg ?? null)}
+                    </td>
+                    <td className="r">
+                      <WeeklyForecastCell
+                        entry={usWeeklyBySymbol.get(r.code)}
+                        loading={usWeeklyQ.isLoading}
+                        small
+                      />
+                    </td>
+                    <td className="r">
+                      <SignalLightCell
+                        entry={sig}
+                        loading={signalQ.isLoading}
+                        expanded={expanded}
+                        onToggle={() =>
+                          setExpandedLight(expanded ? null : r.code)
+                        }
+                      />
                     </td>
                     <td className="r">
                       {r.statusLabel ? (
@@ -2754,19 +3031,6 @@ export function WatchlistPage({
                         </span>
                       ) : null}
                     </td>
-                    <td className="r">
-                      <WeeklyExpectCell windows={usWeekly.byCode.get(r.code)} small />
-                    </td>
-                    <td className="r">
-                      <SignalLightCell
-                        entry={sig}
-                        loading={signalQ.isLoading}
-                        expanded={expanded}
-                        onToggle={() =>
-                          setExpandedLight(expanded ? null : r.code)
-                        }
-                      />
-                    </td>
                   </tr>
                   {expanded && sig && sig.light !== "insufficient" ? (
                     <tr className="wl-detail">
@@ -2781,6 +3045,68 @@ export function WatchlistPage({
               </tbody>
             </table>
             </div>
+            {/* Phone width: stacked cards, same pattern as the
+                Taiwan table above. */}
+            <div className="mkt-cards wl-cards">
+              {usVisible.map((r) => {
+                const sig = signalBySymbol.get(r.code);
+                const expanded = expandedLight === r.code;
+                return (
+                <div className="mkt-card" key={r.code}>
+                  <div className="mkt-card-head">
+                    <span style={{ fontSize: 15 }}>
+                      <span className="num">{r.code}</span>　{r.name}
+                    </span>
+                    {r.statusLabel ? (
+                      <span className="tag mid">{r.statusLabel}</span>
+                    ) : null}
+                  </div>
+                  <div className="mkt-card-main">
+                    <span className="num mkt-card-price">
+                      {r.price != null ? fmtPrice(r.price) : "—"}
+                    </span>
+                    <span className={`num ${chgCls(r.chg)}`}>
+                      {arrow(r.chg)}
+                      {fmtPct(r.chg ?? null)}
+                    </span>
+                    {r.date ? (
+                      <span style={{ fontSize: 10.5, color: "var(--dim)" }}>
+                        資料日期 {r.date.slice(5).replace("-", "/")}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mkt-card-sub">
+                    <div>
+                      <span className="mkt-lab">類別</span>
+                      <span className="wl-cat">{r.cat}</span>
+                    </div>
+                    <div>
+                      <span className="mkt-lab">下週預測（週期望值）</span>
+                      <WeeklyForecastCell
+                        entry={usWeeklyBySymbol.get(r.code)}
+                        loading={usWeeklyQ.isLoading}
+                        small
+                      />
+                    </div>
+                    <div>
+                      <span className="mkt-lab">燈號</span>
+                      <SignalLightCell
+                        entry={sig}
+                        loading={signalQ.isLoading}
+                        expanded={expanded}
+                        onToggle={() =>
+                          setExpandedLight(expanded ? null : r.code)
+                        }
+                      />
+                    </div>
+                  </div>
+                  {expanded && sig && sig.light !== "insufficient" ? (
+                    <SignalLightDetail entry={sig} />
+                  ) : null}
+                </div>
+                );
+              })}
+            </div>
             </>
           )}
           {usMissing ? (
@@ -2788,13 +3114,60 @@ export function WatchlistPage({
               美股報價暫時無法取得（Yahoo Finance 無回應），稍後會自動再試。
             </p>
           ) : null}
-          {usWeekly.isError ? (
-            <p className="sub" style={{ marginTop: 8 }}>
-              美股下週預測暫時無法取得，稍後會自動再試。
-            </p>
-          ) : null}
         </section>
       </div>
+
+      {/* 深入區 (merged from the old 專注 page, 2026-12-12): below
+          whichever summary group is showing (it belongs to
+          neither group, so switching 台股摘要／美股摘要 never
+          closes it), rendered only after a Taiwan stock is
+          selected —
+          opening the page shows the summary alone and loads no
+          detail data. The header stays sticky while scrolling the
+          detail so 回到摘要 / 收起 are always in reach; the lazy
+          detail chunk suspends inside this zone only, never
+          blanking the summary above. */}
+      {selectedCode && (
+        <div
+          className="wl-detail-zone"
+          id="watchlist-detail"
+          ref={detailRef}
+          aria-label={`${selectedCode} ${selectedName} 深入區`}
+        >
+          <div className="wl-detail-head">
+            <button
+              type="button"
+              className="wl-detail-back"
+              onClick={backToSummary}
+            >
+              ↑ 回到摘要
+            </button>
+            <span className="wl-detail-title">
+              深入區・<span className="num">{selectedCode}</span>{" "}
+              {selectedName}
+            </span>
+            <button
+              type="button"
+              className="refresh-btn"
+              aria-label="收起深入區"
+              onClick={closeDetail}
+            >
+              收起 ✕
+            </button>
+          </div>
+          <Suspense
+            fallback={
+              <section className="card" aria-label="深入區載入中">
+                <p style={{ fontSize: 14 }}>
+                  深入區載入中…（{selectedCode} {selectedName}）
+                </p>
+              </section>
+            }
+          >
+            {detail}
+          </Suspense>
+        </div>
+      )}
     </div>
   );
 }

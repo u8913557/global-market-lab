@@ -334,7 +334,7 @@ export function InfoTip({ text, label }: { text: string; label?: string }) {
 
 // ---------------------------------------------------------------------------
 // Technical-indicator votes — ONE rendering shared by 成績 方法 3
-// (the TAIEX eight-vote table) and the 專注 page (per-stock five-vote
+// (the TAIEX eight-vote table) and the 深入區 (per-stock five-vote
 // table). Same rows, same signal wording everywhere.
 // ---------------------------------------------------------------------------
 
@@ -611,7 +611,7 @@ export function HoldingsTable({
   priceLabel: string;
   footer?: ReactNode;
   /** When given, each row's code/name becomes a button that opens
-   *  that stock (the 持股 / 觀察名單 pages route it to 專注). */
+   *  that stock (the 持股 page routes it to the 觀察名單 深入區). */
   onPick?: (code: string) => void;
   /** 方法 6・個股週期望值 column (real mode only): when true, each
    *  row renders its `weekly` windows in an extra 下週預測 column
@@ -649,7 +649,7 @@ export function HoldingsTable({
                 <button
                   type="button"
                   className="stock-link"
-                  aria-label={`${h.code} ${h.name}・在專注頁開啟`}
+                  aria-label={`${h.code} ${h.name}・在觀察名單深入區開啟`}
                   onClick={() => onPick(h.code)}
                 >
                   <span className="num">{h.code}</span>　{h.name}

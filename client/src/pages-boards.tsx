@@ -1618,7 +1618,7 @@ export function BoardsPage({
   focusCode,
   focusMarket,
   etfFocusCode,
-  onGoFocus,
+  onGoDetail,
 }: {
   ledger: Ledger | undefined;
   tab: BoardTabKey;
@@ -1626,7 +1626,7 @@ export function BoardsPage({
   focusCode?: string;
   focusMarket?: "listed" | "otc";
   etfFocusCode?: string;
-  onGoFocus?: (code: string) => void;
+  onGoDetail?: (code: string) => void;
 } & FavProps) {
   const [etfJump, setEtfJump] = useState(0);
   return (
@@ -1660,7 +1660,7 @@ export function BoardsPage({
             toggleFav={toggleFav}
             focusCode={focusCode}
             focusMarket={focusMarket}
-            onGoFocus={onGoFocus}
+            onGoDetail={onGoDetail}
           />
         ) : tab === "etf" ? (
           <EtfBrowser
@@ -1668,7 +1668,7 @@ export function BoardsPage({
             toggleFav={toggleFav}
             focusCode={etfFocusCode}
             jumpToScreen={etfJump}
-            onGoFocus={onGoFocus}
+            onGoDetail={onGoDetail}
           />
         ) : (
           <StrengthBoardContent
@@ -1702,19 +1702,19 @@ type TableRow = ApiResponse<typeof api, "getMarketTable">["rows"][number];
  *  behaving differently. */
 function WatchJumpLink({
   q,
-  onGoFocus,
+  onGoDetail,
 }: {
   q: string;
-  onGoFocus?: (code: string) => void;
+  onGoDetail?: (code: string) => void;
 }) {
-  if (!onGoFocus) return null;
+  if (!onGoDetail) return null;
   const hit = WATCHLIST.find((w) => w.code === q.trim());
   if (!hit) return null;
   return (
     <p style={{ margin: "0 0 8px" }}>
       <PageLink
         label={`${hit.code} ${hit.name} 是觀察名單股 → 在專注頁開啟`}
-        onClick={() => onGoFocus(hit.code)}
+        onClick={() => onGoDetail(hit.code)}
       />
     </p>
   );
@@ -1725,11 +1725,11 @@ function QuotesContent({
   toggleFav,
   focusCode,
   focusMarket,
-  onGoFocus,
+  onGoDetail,
 }: FavProps & {
   focusCode?: string;
   focusMarket?: "listed" | "otc";
-  onGoFocus?: (code: string) => void;
+  onGoDetail?: (code: string) => void;
 }) {
   const [mkt, setMkt] = useState<"listed" | "otc">("listed");
   const [q, setQ] = useState("");
@@ -1869,7 +1869,7 @@ function QuotesContent({
             }}
           />
         </div>
-        <WatchJumpLink q={q} onGoFocus={onGoFocus} />
+        <WatchJumpLink q={q} onGoDetail={onGoDetail} />
         {query.isPending ? (
           <div aria-label="載入中">
             {Array.from({ length: 8 }).map((_, i) => (
@@ -2248,11 +2248,11 @@ function EtfBrowser({
   toggleFav,
   focusCode,
   jumpToScreen,
-  onGoFocus,
+  onGoDetail,
 }: FavProps & {
   focusCode?: string;
   jumpToScreen?: number;
-  onGoFocus?: (code: string) => void;
+  onGoDetail?: (code: string) => void;
 }) {
   const [tab, setTab] = useState<"all" | "bullish" | "long">("all");
   const [cat, setCat] = useState<string>("全部");
@@ -2437,7 +2437,7 @@ function EtfBrowser({
                 }}
               />
             </div>
-            <WatchJumpLink q={q} onGoFocus={onGoFocus} />
+            <WatchJumpLink q={q} onGoDetail={onGoDetail} />
             {query.isPending ? (
               <p style={{ fontSize: 14 }}>載入中…</p>
             ) : (

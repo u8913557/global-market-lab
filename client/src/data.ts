@@ -84,9 +84,10 @@ export const MANTRA_NOTES: Record<string, string> = {};
 // keep trading the original 21 (16 holdings + 5 picks); the mantra
 // ledger's free-pick pool is derived as the watchlist minus the 16
 // core holdings, at most 10 held at once.
-// Used by the top-bar global search (watchlist hits route to 專注),
-// the watchlist page, the focus picker and the strategy pages'
-// symbol scopes. `cat` is the watchlist page's category label for
+// Used by the top-bar global search (watchlist hits route to the
+// watchlist page with that stock's 深入區 expanded), the watchlist
+// page and the strategy pages' symbol scopes. `cat` is the
+// watchlist page's category label for
 // stocks that have no SNAPSHOT_HOLDINGS row.
 export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = [
   ...SNAPSHOT_HOLDINGS.map((h) => ({ code: h.code, name: h.name })),
@@ -109,13 +110,14 @@ export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = [
   { code: "7805", name: "威聯通科技", cat: "個股・數位雲端" },
 ];
 
-// US watchlist stocks (added 2026-12-08 at the user's direction):
+// US watchlist stocks (added 2026-12-08 at the user's direction;
+// BIIB and FTNT added 2026-12-09, Phase 0 of the signal-light plan):
 // 13 US-listed names shown as a quote-only block on the 觀察名單
-// page, below the Taiwan stocks. Quotes come from the server's
+// page, below the Taiwan watchlist stocks. Quotes come from the server's
 // getUsWatchlist action (Yahoo Finance daily bars — the same source
 // as the international indices — priced in USD). Display only:
 // these are deliberately NOT in WATCHLIST above, so they stay out
-// of the global search, the focus picker, the mantra ledger, the
+// of the global search, the 深入區 detail, the mantra ledger, the
 // sim accounts and every strategy scope.
 export const US_WATCHLIST: Array<{ code: string; name: string; cat: string }> = [
   { code: "NVDA", name: "NVIDIA 輝達", cat: "半導體" },
@@ -142,11 +144,15 @@ export const US_WATCHLIST: Array<{ code: string; name: string; cat: string }> = 
 // 21-stock watchlist moved out of 今日 into their own tabs —
 // 持股 (holdings) and 觀察名單 (watchlist) — right after 今日，
 // because the Today page had grown too long.
+// 2026-12-12: 觀察名單 and the old 專注 page merged into one page —
+// the summary tables on top, and the former 專注 cards as a 深入區
+// below that only appears after a Taiwan stock is selected (never
+// expanded on page open; US rows have no detail). The merged page
+// keeps the single 觀察名單 nav entry.
 export const PAGES = [
   { key: "today", label: "今日", icon: "☀" },
   { key: "holdings", label: "持股", icon: "▥" },
   { key: "watchlist", label: "觀察名單", icon: "▧" },
-  { key: "focus", label: "專注", icon: "◎" },
   { key: "boards", label: "排行", icon: "☰" },
   { key: "sectors", label: "板塊", icon: "▩" },
   { key: "calendar", label: "行事曆", icon: "▦" },

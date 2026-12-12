@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { REAL_HOLDINGS_1, WATCHLIST } from "./data";
+import { REAL_HOLDINGS_1 } from "./data";
 import {
 PageLink,
 ProbBar,
@@ -12,58 +12,65 @@ fmtInt,
 fmtPct,
 fmtPrice,
 fmtSigned,
-useStockQuotes,
 } from "./shared";
-import { FIELDS } from "./fields.generated";
 import {
-  TechChart,
-  type ChartAnnotation,
-  type TechBar,
+TechChart,
+type ChartAnnotation,
+type TechBar,
 } from "./tech-chart";
 import { IntradayCard, OrderBookCard, TradeDetailCard } from "./intraday";
-
+import { FIELDS } from "./fields.generated";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
+type FocusDetail = ApiResponse<typeof api, "getFocusDetail">;
 
+// One rung of the 關鍵價 ladder: nearest resistance above the
+// reference price, the reference itself, nearest support below —
+// price first, signed distance % against the reference next, the
+// clustering facts as small print. Same supportResistance numbers
+// as before, only the presentation changed.
 function KeyLevelRow({
   label,
-  kind,
-  level,
-  reference,
+  price,
+  distancePct,
+  note,
+  highlight,
 }: {
   label: string;
-  kind: "support" | "resistance";
-  // NOTE: the Space's 19:33 change named this field `pivots`, but the
-  // engine's SrLevel carries the cluster pivot count as `touches`
-  // (server schema: price / touches / lastDate / distancePct) — the
-  // Space reads level.pivots and renders "undefined". Ported here
-  // with the real field name so the count displays.
-  level: { price: number; distancePct: number; touches: number } | null;
-  reference: number;
+  price: number | null;
+  distancePct: number | null;
+  note: string;
+  highlight?: boolean;
 }) {
   return (
-    <div className="keyLevelRow">
-      <span className={`keyLevelDot ${kind}`} aria-hidden>
-        {kind === "support" ? "支" : "壓"}
+    <div
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "baseline",
+        gap: "1px 14px",
+        padding: "7px 10px",
+        border: "1px solid var(--border)",
+        borderRadius: 8,
+        background: highlight ? "var(--soft)" : "transparent",
+      }}
+    >
+      <span style={{ fontSize: 12, color: "var(--dim)", minWidth: 92 }}>
+        {label}
       </span>
-      <span className="keyLevelLabel">{label}</span>
-      {level ? (
-        <>
-          <b>{fmtPrice(level.price)}</b>
-          <span className="mutedText">
-            {level.distancePct > 0 ? "高於" : "低於"}現價{" "}
-            {Math.abs(level.distancePct).toFixed(2)}%
-          </span>
-          <span className="mutedText">樞紐 {level.touches} 個</span>
-        </>
-      ) : (
-        <span className="mutedText">120 日內無明顯{kind === "support" ? "支撐" : "壓力"}位</span>
-      )}
-      <span className="mutedText keyLevelRef">基準價 {fmtPrice(reference)}</span>
+      <span className="num" style={{ fontSize: 17, fontWeight: 900, minWidth: 78 }}>
+        {price != null ? fmtPrice(price) : "—"}
+      </span>
+      <span
+        className={`num ${chgCls(distancePct)}`}
+        style={{ fontSize: 13.5, fontWeight: 700, minWidth: 72 }}
+      >
+        {distancePct != null ? fmtPct(distancePct) : ""}
+      </span>
+      <span style={{ fontSize: 10.5, color: "var(--dim)" }}>{note}</span>
     </div>
   );
 }
-
 
 // 證交所官方資料卡 (added 2026-12-12): 估值一行（本益比／殖利率／
 // 股價淨值比，BWIBBU）、融資融券籌碼卡（融資餘額、較前日增減、
@@ -227,21 +234,26 @@ function TwseExtrasCard({ symbol }: { symbol: string }) {
   );
 }
 
-
-export function FocusPage({
+// The 深入區 of the merged 觀察名單 page (2026-12-12): every card
+// the old 專注 page had, for the one Taiwan stock the user selected
+// in the summary above. This component is only mounted after a
+// selection (lazy chunk + symbol-keyed queries), so opening the
+// page never loads detail data; the selection itself is recorded
+// in focus_state by the caller (setFocusSymbol) but is deliberately
+// NOT read back here to auto-expand on page open. Shared facts
+// reuse the summary's query keys (patternScan / srVolScan here;
+// stockWeeklyExpectations / twSignalLights / the getLedger quotes
+// in the summary) — nothing is computed or cached twice.
+export function FocusDetail({
   ledger,
+  symbol,
   onGoGuide,
 }: {
   ledger: Ledger | undefined;
+  symbol: string;
   onGoGuide?: () => void;
 }) {
   const queryClient = useQueryClient();
-  const focusState = useQuery({
-    queryKey: ["focus-state"],
-    queryFn: () => api.getFocus({}),
-  });
-  const [picked, setPicked] = useState<string | null>(null);
-  const symbol = picked ?? focusState.data?.symbol ?? "0050";
 
   const detail = useQuery({
     queryKey: ["focus-detail", symbol],
@@ -250,12 +262,10 @@ export function FocusPage({
   const d = detail.data;
 
   // Chart annotations: this stock's hits from the two daily scans
-  // (same query keys as the 觀察名單 sections, so the cache is
+  // (same query keys as the 觀察名單 summary above, so the cache is
   // shared). Facts only — the scans' own kinds, dates and notes,
   // drawn onto the candles by TechChart; nothing is recomputed or
-  // re-judged here. The nearest support / resistance levels come
-  // from getFocusDetail.supportResistance (scanSrVol over this
-  // stock's own bars) and are drawn as dashed level lines.
+  // re-judged here.
   const patternScanQ = useQuery({
     queryKey: ["patternScan"],
     queryFn: () => api.getPatternScan({}),
@@ -301,20 +311,11 @@ export function FocusPage({
     [d],
   );
 
-  const stockQuotes = useStockQuotes();
-  const pricedQuotes = stockQuotes?.quotes ?? ledger?.quotes;
   const quotesBySymbol = useMemo(() => {
     const map = new Map<string, NonNullable<Ledger>["quotes"][number]>();
-    for (const q of pricedQuotes ?? []) map.set(q.symbol, q);
+    for (const q of ledger?.quotes ?? []) map.set(q.symbol, q);
     return map;
-  }, [pricedQuotes]);
-
-  const symbolMut = useMutation({
-    mutationFn: async (s: string) => await api.setFocusSymbol({ symbol: s }),
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ["focus-state"] });
-    },
-  });
+  }, [ledger]);
 
   const [targetInput, setTargetInput] = useState("");
   const [targetError, setTargetError] = useState("");
@@ -365,7 +366,7 @@ export function FocusPage({
     [d],
   );
 
-  const q = quotesBySymbol.get(symbol) ?? d?.quote ?? null;
+  const q = d?.quote ?? quotesBySymbol.get(symbol) ?? null;
   const price = q?.latest ?? null;
   const real = REAL_HOLDINGS_1[symbol];
   const holdingMv = real && price != null ? real.shares * price : null;
@@ -402,69 +403,11 @@ export function FocusPage({
   };
 
   return (
-    <div className="wrap">
-      <section className="card" aria-label="選擇專注標的">
-        <h2>專注模式</h2>
-        <p className="sub">
-          從 {WATCHLIST.length}{" "}
-          檔觀察名單挑一檔深度追蹤；選擇會記住，下次開啟直接回到這檔。
-        </p>
-        <div className="focus-select-row">
-          <label className="focus-select-label" htmlFor="focus-symbol-select">
-            專注標的
-          </label>
-          <select
-            id="focus-symbol-select"
-            className="focus-select"
-            aria-label="選擇專注標的"
-            value={symbol}
-            onChange={(e) => {
-              setPicked(e.target.value);
-              symbolMut.mutate(e.target.value);
-            }}
-          >
-            {WATCHLIST.map((s) => (
-              <option key={s.code} value={s.code}>
-                {s.code} {s.name}
-                {REAL_HOLDINGS_1[s.code] ? "（持有）" : ""}
-              </option>
-            ))}
-          </select>
-          {(() => {
-            const sq = quotesBySymbol.get(symbol);
-            return (
-              <span className="focus-select-price num">
-                {sq?.latest != null ? fmtPrice(sq.latest) : "—"}{" "}
-                <span className={chgCls(sq?.changePct)}>
-                  {fmtPct(sq?.changePct ?? null)}
-                </span>
-              </span>
-            );
-          })()}
-        </div>
-      </section>
-
-      {!d?.ok && q?.latest != null && (
-        <section className="card" aria-label="專注標的總覽">
-          <h2>{q.name} <span className="stk-code">{symbol}</span></h2>
-          <div className="tiles">
-            <div className="tile">
-              <div className="lab">最新報價</div>
-              <div className="val num">{fmtPrice(q.latest)}</div>
-              <div className="note">{q.tradeDate} {q.tradeTime}・證交所行情</div>
-            </div>
-            <div className="tile">
-              <div className="lab">漲跌幅</div>
-              <div className={`val num ${chgCls(q.changePct)}`}>{fmtPct(q.changePct)}</div>
-            </div>
-          </div>
-        </section>
-      )}
-
+    <>
       {detail.isPending && (
         <section className="card">
           <p style={{ fontSize: 14 }}>
-            專注資料載入中…（逐日行情、法人籌碼與融資餘額即時彙整）
+            深入區資料載入中…（逐日行情、法人籌碼與融資餘額即時彙整）
           </p>
         </section>
       )}
@@ -487,7 +430,7 @@ export function FocusPage({
 
       {detail.isError && (
         <section className="card">
-          <h3>專注資料載入失敗</h3>
+          <h3>深入區資料載入失敗</h3>
           <p style={{ fontSize: 14 }}>
             資料下載時發生錯誤，暫時無法顯示結果
             {detail.error instanceof Error && detail.error.message
@@ -509,7 +452,7 @@ export function FocusPage({
       {d && d.ok && (
         <>
           {/* ======= Header: quote + holding + target ======= */}
-          <section className="card" aria-label="專注標的總覽">
+          <section className="card" aria-label="深入區標的總覽">
             <div
               style={{
                 display: "flex",
@@ -572,28 +515,59 @@ export function FocusPage({
               </div>
             </div>
 
-            <h3 className="sim-h">關鍵價位（近 120 日波段群聚）</h3>
+            <h3 className="sim-h">關鍵價（支撐與壓力・近 120 日波段群聚）</h3>
             {d.supportResistance ? (
               <>
-                <KeyLevelRow
-                  label="支撐"
-                  kind="support"
-                  level={d.supportResistance.support}
-                  reference={d.supportResistance.reference}
-                />
-                <KeyLevelRow
-                  label="壓力"
-                  kind="resistance"
-                  level={d.supportResistance.resistance}
-                  reference={d.supportResistance.reference}
-                />
-                <p className="kv" style={{ marginTop: 6 }}>
-                  價位以 {d.supportResistance.basisDate} 以前近 120
-                  日波段高低點群聚計算（距離以{" "}
-                  {d.supportResistance.referenceLabel} 計）
+                <div
+                  style={{ display: "flex", flexDirection: "column", gap: 6 }}
+                  aria-label="關鍵價：最接近現價的支撐與壓力"
+                >
+                  <KeyLevelRow
+                    label="最近壓力"
+                    price={d.supportResistance.resistance?.price ?? null}
+                    distancePct={
+                      d.supportResistance.resistance?.distancePct ?? null
+                    }
+                    note={
+                      d.supportResistance.resistance
+                        ? `${d.supportResistance.resistance.touches} 個波段點群聚・最近 ${d.supportResistance.resistance.lastDate.slice(5).replace("-", "/")}`
+                        : "現價之上近 120 日無波段群聚價位"
+                    }
+                  />
+                  <KeyLevelRow
+                    label={`${d.supportResistance.referenceLabel}（基準）`}
+                    price={d.supportResistance.reference}
+                    distancePct={null}
+                    note={`價位以 ${d.supportResistance.basisDate} 以前近 120 日波段高低點群聚計算，距離以此價為基準`}
+                    highlight
+                  />
+                  <KeyLevelRow
+                    label="最近支撐"
+                    price={d.supportResistance.support?.price ?? null}
+                    distancePct={
+                      d.supportResistance.support?.distancePct ?? null
+                    }
+                    note={
+                      d.supportResistance.support
+                        ? `${d.supportResistance.support.touches} 個波段點群聚・最近 ${d.supportResistance.support.lastDate.slice(5).replace("-", "/")}`
+                        : "現價之下近 120 日無波段群聚價位"
+                    }
+                  />
+                </div>
+                <p
+                  style={{
+                    fontSize: 11,
+                    color: "var(--dim)",
+                    margin: "6px 0 0",
+                    lineHeight: 1.55,
+                  }}
+                >
+                  群聚算法：5 日波段高低點中，價格相距 1.5%
+                  內歸同一群聚、價位取中位數；至少 2
+                  個波段點的群聚優先，一側沒有群聚價位時以最近的單一波段群聚代替（觸及次數照實標示）。
                   {d.supportResistance.ohlc
                     ? ""
-                    : "；這檔的日線來源只有收盤價，波段點以收盤價計算，不補造開高低。"}
+                    : "這檔的日線來源只有收盤價，波段點以收盤價計算，不補造開高低。"}
                 </p>
               </>
             ) : (
@@ -949,13 +923,13 @@ export function FocusPage({
           </div>
 
           <footer className="pagefoot">
-            專注模式資料來源（台股證交所優先、Yahoo 備援，每卡標明來源）：證交所／櫃買中心公開資料（MIS
-            即時行情與上下五檔、STOCK_DAY 日線、T86 法人、融資餘額、每日收盤行情；歷史五檔為本站每日收盤快照累積）、公開資訊觀測站，
+            深入區資料來源（台股證交所優先、Yahoo 備援，每卡標明來源）：證交所／櫃買中心公開資料（MIS
+            即時行情與上下五檔、STOCK_DAY 日線、T86 法人、融資餘額、每日收盤行情；估值 BWIBBU、融資融券 MI_MARGN、月營收 t187ap05_L／櫃買中心 mopsfin_t187ap05_O、綜合損益表 t187ap06_L／櫃買中心 mopsfin_t187ap06_O與上市日線存本站資料庫、歷史背景回補、離線可讀；歷史五檔為本站每日收盤快照累積）、公開資訊觀測站，
             以及 Yahoo Finance 1
             分鐘線（分時走勢與前十筆成交明細的分鐘彙整——證交所公開分時只有 5 分鐘線；台股報價有延遲、非逐筆 tick），開啟時即時彙整；目標價為自行設定的研究紀錄，非投資建議。
           </footer>
         </>
       )}
-    </div>
+    </>
   );
 }

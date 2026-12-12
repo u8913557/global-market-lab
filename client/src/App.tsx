@@ -37,8 +37,11 @@ import { LatestReportLink, ReportPage } from "./report";
 import { TechChart, type TechBar } from "./tech-chart";
 // Heavy pages are lazy-loaded so the first paint only pays for the
 // Today page; each chunk loads on first navigation to that page.
-const FocusPage = lazy(() =>
-  import("./focus").then((m) => ({ default: m.FocusPage })),
+// The 深入區 detail chunk loads only after a stock is selected on
+// the merged 觀察名單 page — opening that page shows the summary
+// alone and pays nothing for the detail cards.
+const FocusDetail = lazy(() =>
+  import("./focus").then((m) => ({ default: m.FocusDetail })),
 );
 const SectorsPage = lazy(() =>
   import("./sectors").then((m) => ({ default: m.SectorsPage })),
@@ -1215,10 +1218,11 @@ function TodayPage({
 }
 
 // ---------------------------------------------------------------------------
-// Global search — covers the 32-stock watchlist, all listed ETFs and
+// Global search — covers the watchlist, all listed ETFs and
 // every listed / OTC code (via the same whole-market tables the 行情
-// and ETF views use). A hit routes to its page: watchlist → 專注，
-// ETF → 排行頁的 ETF 分頁， any other stock → 排行頁的行情分頁.
+// and ETF views use). A hit routes to its page: watchlist → 觀察名單
+// with that stock's 深入區 expanded, ETF → 排行頁的 ETF 分頁， any
+// other stock → 排行頁的行情分頁.
 // ---------------------------------------------------------------------------
 
 type SearchItem = {
@@ -1388,6 +1392,50 @@ export function App() {
       queryClient.invalidateQueries({ queryKey: ["focus-state"] }),
   });
 
+  // Merged 觀察名單 page (2026-12-12): the 深入區 selection. Null =
+  // summary only — the page always opens that way, even though the
+  // last selection is still recorded in focus_state (setFocusSymbol
+  // below); focus_state is never read back to auto-expand. The
+  // nonce re-triggers the scroll-to-detail when an external jump
+  // names the stock whose detail is already open. Collapsing keeps
+  // the focus_state record (it is the last-selected stock, not a
+  // visibility flag).
+  const [detailSel, setDetailSel] = useState<{
+    code: string;
+    nonce: number;
+  } | null>(null);
+
+  // External jump carrying a designated stock (global search, 持股，
+  // 排行…): counts as selected — land on the merged page with the
+  // 深入區 already expanded and scrolled into view.
+  const goWatchlistDetail = (code: string) => {
+    focusMut.mutate(code);
+    setDetailSel((prev) => ({ code, nonce: (prev?.nonce ?? 0) + 1 }));
+    setPage("watchlist");
+  };
+
+  // Click inside the summary itself: select (and record), or
+  // collapse when the already-selected row/tag/levels are clicked
+  // again.
+  const toggleWatchlistDetail = (code: string) => {
+    if (detailSel?.code === code) {
+      setDetailSel(null);
+      return;
+    }
+    focusMut.mutate(code);
+    setDetailSel((prev) => ({ code, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
+
+  // Nav entries: opening 觀察名單 from the nav always starts from
+  // the summary alone (no auto-expanded 深入區）.
+  const goPage = (key: PageKey) => {
+    if (key === "watchlist") {
+      setDetailSel(null);
+    }
+    setPage(key);
+    window.scrollTo({ top: 0 });
+  };
+
   const goStock = (code: string, market: "listed" | "otc") => {
     setStockFocus(code);
     setStockMarket(market);
@@ -1398,9 +1446,7 @@ export function App() {
 
   const onSearchPick = (item: SearchItem) => {
     if (item.kind === "watch") {
-      focusMut.mutate(item.code);
-      setPage("focus");
-      window.scrollTo({ top: 0 });
+      goWatchlistDetail(item.code);
     } else if (item.kind === "etf") {
       setEtfFocus(item.code);
       setBoardTab("etf");
@@ -1570,10 +1616,7 @@ export function App() {
                 type="button"
                 className={page === p.key ? "on" : ""}
                 aria-current={page === p.key ? "page" : undefined}
-                onClick={() => {
-                  setPage(p.key);
-                  window.scrollTo({ top: 0 });
-                }}
+                onClick={() => goPage(p.key)}
               >
                 {p.label}
               </button>
@@ -1657,11 +1700,7 @@ export function App() {
             refreshing={refreshing}
             quoteFetchedAt={dataStatus.data?.quote.fetchedAt ?? null}
             nowMs={nowTick}
-            onGoFocus={(code) => {
-              focusMut.mutate(code);
-              setPage("focus");
-              window.scrollTo({ top: 0 });
-            }}
+            onGoDetail={goWatchlistDetail}
           />
         ))}
         {page === "watchlist" && (
@@ -1670,30 +1709,33 @@ export function App() {
             refreshing={refreshing}
             quoteFetchedAt={dataStatus.data?.quote.fetchedAt ?? null}
             nowMs={nowTick}
-            onGoFocus={(code) => {
-              focusMut.mutate(code);
-              setPage("focus");
-              window.scrollTo({ top: 0 });
-            }}
-          />
-        )}
-        {page === "focus" && (
-          <FocusPage
-            ledger={ledger.data}
-            onGoGuide={() => {
-              setBoardTab("up");
-              setPage("boards");
-              window.setTimeout(() => {
-                // The guide is collapsed by default; expand it first
-                // so this link lands on the actual model write-up.
-                window.dispatchEvent(new Event("open-board-guide"));
-                window.setTimeout(() => {
-                  document
-                    .getElementById("board-guide")
-                    ?.scrollIntoView({ behavior: "smooth" });
-                }, 60);
-              }, 350);
-            }}
+            selectedCode={detailSel?.code ?? null}
+            detailScrollNonce={detailSel?.nonce ?? 0}
+            onToggleDetail={toggleWatchlistDetail}
+            onCloseDetail={() => setDetailSel(null)}
+            detail={
+              detailSel ? (
+                <FocusDetail
+                  ledger={ledger.data}
+                  symbol={detailSel.code}
+                  onGoGuide={() => {
+                    setBoardTab("up");
+                    setPage("boards");
+                    window.setTimeout(() => {
+                      // The guide is collapsed by default; expand it
+                      // first so this link lands on the actual model
+                      // write-up.
+                      window.dispatchEvent(new Event("open-board-guide"));
+                      window.setTimeout(() => {
+                        document
+                          .getElementById("board-guide")
+                          ?.scrollIntoView({ behavior: "smooth" });
+                      }, 60);
+                    }, 350);
+                  }}
+                />
+              ) : null
+            }
           />
         )}
         {page === "boards" && (
@@ -1706,11 +1748,7 @@ export function App() {
             focusCode={stockFocus}
             focusMarket={stockMarket}
             etfFocusCode={etfFocus}
-            onGoFocus={(code) => {
-              focusMut.mutate(code);
-              setPage("focus");
-              window.scrollTo({ top: 0 });
-            }}
+            onGoDetail={goWatchlistDetail}
           />
         )}
         {page === "sectors" && (publicDemo ? <div className="wrap"><PublicSectors /></div> : <SectorsPage />)}
@@ -1754,10 +1792,7 @@ export function App() {
               type="button"
               className={page === p.key ? "on" : ""}
               aria-current={page === p.key ? "page" : undefined}
-              onClick={() => {
-                setPage(p.key);
-                window.scrollTo({ top: 0 });
-              }}
+              onClick={() => goPage(p.key)}
             >
               <span className="ic" aria-hidden="true">
                 {p.icon}

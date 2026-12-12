@@ -1,21 +1,15 @@
-// 型態與背離 section on the 觀察名單 page (added 2026-12-11) —
-// the daily pattern / divergence / volume scan over the 32 Taiwan
-// watchlist stocks (getPatternScan, computed server-side by
-// scanPatterns from Yahoo Finance daily bars). Every item is a
-// fact: stock, kind, occurrence date and a one-line note with the
-// qualifying numbers; clicking an item opens that stock on the
-// 專注 page, whose K線圖 is the chart cross-reference. No buy/sell
-// advice anywhere in this section — the definitions below are the
-// exact rules the server applies.
+// 型態與背離 definitions for the 觀察名單 page (added 2026-12-11;
+// list section removed 2026-12-11 per user request) — the daily
+// pattern / divergence / volume scan over the Taiwan watchlist
+// stocks (getPatternScan, computed server-side by scanPatterns
+// from TWSE STOCK_DAY daily bars (Yahoo for TPEx names)) is surfaced per stock in the
+// watchlist table's 標注 column and on the 深入區 K線圖, so
+// this module now only publishes the kind labels + definitions
+// (the exact rules the server applies) and a collapsed disclosure
+// that shows them next to the stock block. No buy/sell advice —
+// the scan only states facts.
 
-import { useMemo } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { api, type ApiResponse } from "./api";
-import { InfoTip } from "./shared";
-
-type PatternScan = ApiResponse<typeof api, "getPatternScan">;
-type PatternSignal = PatternScan["signals"][number];
-type PatternCategory = PatternSignal["category"];
+type PatternCategory = "pattern" | "divergence" | "volume";
 
 const CATEGORY_LABEL: Record<PatternCategory, string> = {
   pattern: "K 線型態",
@@ -27,7 +21,7 @@ const CATEGORY_ORDER: PatternCategory[] = ["pattern", "divergence", "volume"];
 
 /** Label + the definition the page publishes for each kind — the
  *  wording mirrors the server rules in engine.ts scanPatterns.
- *  Exported for the watchlist table's per-stock scan column. */
+ *  Exported for the watchlist table's per-stock 標注 column. */
 export const KIND_INFO: Record<string, { label: string; def: string }> = {
   bullish_engulfing: {
     label: "多頭吞噬",
@@ -101,133 +95,65 @@ export const KIND_INFO: Record<string, { label: string; def: string }> = {
 
 const KIND_ORDER = Object.keys(KIND_INFO);
 
-function fmtDate(iso: string): string {
-  return iso.slice(5).replace("-", "/");
-}
+/** Which of the three scan families each kind belongs to — used
+ *  only to group the definitions in the disclosure below. */
+const KIND_CATEGORY: Record<string, PatternCategory> = {
+  bullish_engulfing: "pattern",
+  bearish_engulfing: "pattern",
+  doji: "pattern",
+  hammer: "pattern",
+  hanging_man: "pattern",
+  double_bottom: "pattern",
+  head_shoulders_top: "pattern",
+  head_shoulders_bottom: "pattern",
+  gap_up: "pattern",
+  gap_down: "pattern",
+  rsi_bullish_divergence: "divergence",
+  rsi_bearish_divergence: "divergence",
+  macd_bullish_divergence: "divergence",
+  macd_bearish_divergence: "divergence",
+  volume_surge: "volume",
+  up_shrink: "volume",
+  down_expand: "volume",
+};
 
-export function PatternScanSection({
-  onGoFocus,
-}: {
-  onGoFocus: (code: string) => void;
-}) {
-  const scanQ = useQuery({
-    queryKey: ["patternScan"],
-    queryFn: () => api.getPatternScan({}),
-    staleTime: 5 * 60 * 1000,
-    placeholderData: keepPreviousData,
-    refetchInterval: 15 * 60 * 1000,
-  });
-  const data = scanQ.data;
-  const loading = scanQ.isLoading && data == null;
-
-  const grouped = useMemo(() => {
-    const map = new Map<PatternCategory, PatternSignal[]>();
-    for (const cat of CATEGORY_ORDER) map.set(cat, []);
-    for (const s of data?.signals ?? []) map.get(s.category)?.push(s);
-    return map;
-  }, [data]);
-
-  // Stocks whose feed carries no real intraday range: the scan
-  // only ran the close-provable families for them (disclosed, not
-  // hidden) — plus stocks with no usable data at all this scan.
-  const closeOnly = (data?.scopes ?? []).filter((s) => s.basisDate && !s.ohlc);
-  const noData = (data?.scopes ?? []).filter((s) => !s.basisDate);
-  const total = data?.signals.length ?? 0;
-
+/** The 17 種定義說明 as a collapsed disclosure, rendered at the
+ *  bottom of the 觀察名單 card next to the per-stock 標注 column
+ *  (user request 2026-12-11: the per-item list below the watchlist
+ *  duplicated the 標注 column, so only the definitions stay, and
+ *  collapsed so they take no layout space until opened). */
+export function PatternDefsDisclosure() {
   return (
-    <section className="card" aria-label="型態與背離">
-      <h2>
-        型態與背離{" "}
-        <span className="mode-badge real">每日收盤後掃描・32 檔</span>
-        <InfoTip text="每天台股收盤後（14:05）以 Yahoo Finance 日線（開高低收與成交量）掃描觀察名單 32 檔，標出符合公開定義的 K 線型態、價格與 RSI／MACD 的背離、量價異常；頁面開啟時也會即時試算同一次掃描。K 線型態與缺口看最近 10 個交易日、量價異常看最近 5 個交易日、雙底與頭肩看最近 20 個交易日內的完成點、背離的兩個波段點相隔 10–20 個交易日；同一檔同一種只列最近一次。點任一項前往專注頁看該檔 K 線圖對照。本區只標示事實，不提供買賣建議。" />
-      </h2>
+    <details className="pattern-defs-fold">
+      <summary aria-label="展開型態、背離與量價異常的定義說明（17 種）">
+        型態、背離與量價異常定義說明（{KIND_ORDER.length} 種）
+      </summary>
       <p className="sub">
-        {data?.asOf
-          ? `基準日 ${data.asOf}（最新完成交易日）・共標出 ${total} 項。只標示事實，不提供買賣建議；各項的判定定義見本區下方。`
-          : loading
-            ? "掃描載入中…"
-            : "掃描資料暫時無法取得，稍後再試。"}
+        每天台股收盤後（14:05）以證交所 STOCK_DAY
+        官方日線（開高低收與成交量；上櫃標的無公開個股 OHLC
+        來源，改用 Yahoo Finance 日線）掃描觀察名單
+        檔，結果標在上方每檔的標注欄與下方深入區 K
+        線圖上；以下為各項的判定定義，只標示事實，不提供買賣建議。
       </p>
-
-      {loading ? (
-        <p className="sub">掃描載入中…</p>
-      ) : data && data.ok ? (
-        <>
-          {CATEGORY_ORDER.map((cat) => {
-            const items = grouped.get(cat) ?? [];
-            return (
-              <div key={cat} className="pattern-group">
-                <h3 className="pattern-group-title">
-                  {CATEGORY_LABEL[cat]}
-                  <span className="pattern-count">{items.length} 項</span>
-                </h3>
-                {items.length === 0 ? (
-                  <p className="sub">
-                    最近掃描期間內未標出符合定義的{CATEGORY_LABEL[cat]}。
-                  </p>
-                ) : (
-                  <div className="pattern-list">
-                    {items.map((s) => {
-                      const info = KIND_INFO[s.kind];
-                      return (
-                        <button
-                          key={`${s.symbol}-${s.kind}-${s.date}`}
-                          type="button"
-                          className="pattern-item"
-                          aria-label={`${s.symbol} ${s.name}・${info?.label ?? s.kind}・在專注頁看 K 線圖`}
-                          onClick={() => onGoFocus(s.symbol)}
-                        >
-                          <span className="pattern-head">
-                            <span className="num pattern-code">
-                              {s.symbol}　{s.name}
-                            </span>
-                            <span className="tag mid">
-                              {info?.label ?? s.kind}
-                            </span>
-                            <span className="num pattern-date">
-                              {fmtDate(s.date)}
-                            </span>
-                          </span>
-                          <span className="pattern-note">{s.note}</span>
-                        </button>
-                      );
-                    })}
+      {CATEGORY_ORDER.map((cat) => (
+        <div key={cat} className="pattern-group">
+          <h3 className="pattern-group-title">{CATEGORY_LABEL[cat]}</h3>
+          <dl className="pattern-defs">
+            {KIND_ORDER.filter((kind) => KIND_CATEGORY[kind] === cat).map(
+              (kind) => {
+                const info = KIND_INFO[kind];
+                if (!info) return null;
+                return (
+                  <div key={kind} className="pattern-def">
+                    <dt>{info.label}</dt>
+                    <dd>{info.def}</dd>
                   </div>
-                )}
-              </div>
-            );
-          })}
-
-          {closeOnly.length > 0 ? (
-            <p className="sub">
-              {closeOnly.map((s) => `${s.symbol} ${s.name}`).join("、")}
-              的日線來源只有收盤價（無逐日開高低），只掃描收盤價能判定的項目（雙底、頭肩、背離、量價異常），不補造開高低資料。
-            </p>
-          ) : null}
-          {noData.length > 0 ? (
-            <p className="sub">
-              {noData.map((s) => `${s.symbol} ${s.name}`).join("、")}
-              本次掃描資料不足，未標出任何項目。
-            </p>
-          ) : null}
-        </>
-      ) : null}
-
-      <div className="pattern-group">
-        <h3 className="pattern-group-title">定義說明</h3>
-        <dl className="pattern-defs">
-          {KIND_ORDER.map((kind) => {
-            const info = KIND_INFO[kind];
-            if (!info) return null;
-            return (
-              <div key={kind} className="pattern-def">
-                <dt>{info.label}</dt>
-                <dd>{info.def}</dd>
-              </div>
-            );
-          })}
-        </dl>
-      </div>
-    </section>
+                );
+              },
+            )}
+          </dl>
+        </div>
+      ))}
+    </details>
   );
 }
