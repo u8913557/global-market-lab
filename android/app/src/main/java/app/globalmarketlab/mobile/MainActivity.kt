@@ -90,7 +90,10 @@ class MainActivity : ComponentActivity() {
     internal var holdingsGroup by mutableStateOf(0)
     /** 板塊頁功能分組（a64）：0 台股板塊、1 資金流向、2 美股板塊。 */
     internal var sectorsGroup by mutableStateOf(0)
-    internal var expandedSim: String? by mutableStateOf(null)
+    /** 模擬交易頁功能分組（a71）：0 策略比較、1 範本帳本、2 口訣帳本、3 參數區。 */
+    internal var simGroup by mutableStateOf(0)
+    /** 模擬交易顯示帳本（a71）：「all」全部，或某一本帳的 key（含口訣 "mantra"）。 */
+    internal var simView by mutableStateOf("all")
     internal var multiTargetCode: String by mutableStateOf(BacktestMulti.INDEX_CODE)
     internal var multiCompare: List<BacktestMulti.BtOutcome> by mutableStateOf(emptyList())
     internal var multiCompareLabel: String? by mutableStateOf(null)
@@ -128,7 +131,8 @@ class MainActivity : ComponentActivity() {
         todayGroup = savedInstanceState?.getInt("todayGroup") ?: 0
         holdingsGroup = savedInstanceState?.getInt("holdingsGroup") ?: 0
         sectorsGroup = savedInstanceState?.getInt("sectorsGroup") ?: 0
-        expandedSim = savedInstanceState?.getString("expandedSim")
+        simGroup = savedInstanceState?.getInt("simGroup") ?: 0
+        simView = savedInstanceState?.getString("simView") ?: "all"
         BoardsEnhance.restoreState(savedInstanceState)
         // 舊版只存台股／美股切換：存過美股時對應新分組的美股板塊組。
         if (BoardsEnhance.sectorMarketUs) sectorsGroup = 2
@@ -164,7 +168,8 @@ class MainActivity : ComponentActivity() {
         outState.putInt("todayGroup", todayGroup)
         outState.putInt("holdingsGroup", holdingsGroup)
         outState.putInt("sectorsGroup", sectorsGroup)
-        outState.putString("expandedSim", expandedSim)
+        outState.putInt("simGroup", simGroup)
+        outState.putString("simView", simView)
         BoardsEnhance.saveState(outState)
         outState.putString("certificateAddress", certificateAddress)
         super.onSaveInstanceState(outState)

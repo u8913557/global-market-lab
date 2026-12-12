@@ -28,6 +28,14 @@ import java.util.Locale
  * 以及下方的策略比較區——七本帳戶＋口訣帳戶 era 2 的八本合併排名、
  * 展開明細、檢查點手動執行、每本帳戶參數面板、口訣預告卡。
  *
+ * a71：四組按鈕分類切換（對照 Space sim-trading.tsx 的 SIM_GROUPS，預設
+ * 策略比較）。0 策略比較＝八本合併排名表＋執行檢查點＋舊雙均線帳本
+ * （Android 獨有舊帳本，留在預設組）；點任一列跳到該帳明細組（對照
+ * Space openAccount）。1 範本帳本＝七本範本帳明細＋封存歷史；2 口訣帳本
+ * ＝口訣帳戶明細＋封存歷史；3 參數區＝跟著「顯示帳本」選擇走的參數面板。
+ * 「顯示帳本」選擇器常駐按鈕列下方（全部／七本範本帳／口訣帳戶）；從
+ * 明細組選另一種帳本時跟著切組（對照 Space pickView）。
+ *
  * 資料一律在 composable 內直接讀 store；重組由 AppState.tick 與
  * MainActivity 的 mutableStateOf 狀態驅動。背景工作走 activity.runTask；
  * 單純的本機寫入後呼叫 activity.appState.refresh()（舊版 render() 的
@@ -47,15 +55,63 @@ fun SimPage(activity: MainActivity) {
         Unit
     }
 
+    // 顯示帳本選項：全部＋七本範本帳＋口訣帳戶（對照 Space sim-trading.tsx 的 view）。
+    val viewKeys = listOf("all") + SimAccounts.SimAccountKey.entries.map { it.key } + MantraAccount.KEY
+    val viewLabels = listOf("全部帳本") + SimAccounts.SimAccountKey.entries.map { it.label } + MantraAccount.LABEL
+
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(activity.appState.scrollState)
-            .padding(16.dp, 12.dp, 16.dp, 24.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(16.dp, 12.dp, 16.dp, 0.dp),
     ) {
-        SimComparisonSection(activity, today)
-        if (store.paperStart() != null) PaperSection(activity)
+        SectionTitle("模擬交易")
+        GroupBar(
+            labels = listOf("策略比較", "範本帳本", "口訣帳本", "參數區"),
+            selected = activity.simGroup,
+            onSelect = {
+                activity.simGroup = it
+                activity.appState.scrollToTop()
+            },
+        )
+        // 顯示帳本選擇器常駐按鈕列下方；參數區跟著它走。從明細組選另一種
+        // 帳本時跟著切組（對照 Space pickView）。
+        AppDropdown(
+            label = "顯示帳本",
+            options = viewLabels,
+            selectedIndex = viewKeys.indexOf(activity.simView).coerceAtLeast(0),
+            onSelected = { position ->
+                val key = viewKeys[position]
+                activity.simView = key
+                if (key == MantraAccount.KEY && activity.simGroup == 1) {
+                    activity.simGroup = 2
+                } else if (key != "all" && key != MantraAccount.KEY && activity.simGroup == 2) {
+                    activity.simGroup = 1
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(activity.appState.scrollState)
+                .padding(0.dp, 0.dp, 0.dp, 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (activity.simGroup) {
+                0 -> {
+                    // 比較表列點按跳到該帳明細組（對照 Space openAccount）。
+                    SimComparisonSection(activity, today) { key ->
+                        activity.simView = key
+                        activity.simGroup = if (key == MantraAccount.KEY) 2 else 1
+                        activity.appState.scrollToTop()
+                    }
+                    if (store.paperStart() != null) PaperSection(activity)
+                }
+                1 -> TemplateAccountsSection(activity, today)
+                2 -> MantraAccountsSection(activity, today)
+                else -> SimParamsSection(activity)
+            }
+        }
     }
 }
 
@@ -182,20 +238,15 @@ private fun PaperMaPanel(activity: MainActivity) {
 // 策略比較區（MainActivity.simComparison()）
 // ------------------------------------------------------------------
 @Composable
-private fun SimComparisonSection(activity: MainActivity, today: java.time.LocalDate) {
+private fun SimComparisonSection(
+    activity: MainActivity,
+    today: java.time.LocalDate,
+    onOpenAccount: (String) -> Unit,
+) {
     val store = activity.store
     val busy = activity.busy
-    val states = store.simAccounts()
-    // 比較區報價：口訣宇宙由當下觀察名單動態推導（MantraAccount.universe），
-    // 七本帳戶只持有 21 檔（TRADABLE_UNIVERSE）；取兩者聯集才夠估值——
-    // 即使觀察名單刪掉某檔 21 檔宇宙的股票，七本帳戶的估值也不受影響。
-    val mantraUniverse = MantraAccount.universe(store.watchlist().map { it.code })
-    val prices = (mantraUniverse + SimAccounts.TRADABLE_UNIVERSE).distinct().mapNotNull { code ->
-        store.quote(code)?.let { code to it.close }
-    }.toMap()
-    val ranked = SimAccounts.rankAccounts(states, prices)
-    val mantraRow = store.mantraAccount()?.let { MantraAccount.rankRow(it, prices, maxOf(today, MantraAccount.START_DATE)) }
-    val merged = MantraAccount.mergeRanking(ranked, mantraRow)
+    val data = simComparisonData(activity, today)
+    val merged = data.merged
     val last = store.simLastCheckpoint()
 
     AppCard("策略比較（八本模擬帳戶）") {
@@ -211,7 +262,7 @@ private fun SimComparisonSection(activity: MainActivity, today: java.time.LocalD
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            "依開局報酬率排序；點一本帳戶展開明細與參數。",
+            "依開局報酬率排序；點一本帳戶前往該帳明細組。",
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -247,24 +298,117 @@ private fun SimComparisonSection(activity: MainActivity, today: java.time.LocalD
         enabled = !busy,
     )
     merged.forEach { row ->
-        val expanded = activity.expandedSim == row.key
         OutlineButton(
-            "${row.label}　總值 ${activity.fmt(row.totalValue)}　${activity.pct(row.returnPct)}${if (expanded) " ▲" else " ▼"}",
-            onClick = {
-                activity.expandedSim = if (expanded) null else row.key
-            },
+            "${row.label}　總值 ${activity.fmt(row.totalValue)}　${activity.pct(row.returnPct)} ›",
+            onClick = { onOpenAccount(row.key) },
             modifier = Modifier.fillMaxWidth(),
             enabled = !busy,
         )
-        if (expanded) {
-            if (row.key == MantraAccount.KEY) {
-                MantraAccountDetail(activity, row, prices)
-            } else {
-                val key = SimAccounts.SimAccountKey.entries.first { it.key == row.key }
-                SimAccountDetail(activity, key, ranked.first { it.key == key }, prices)
-            }
-            SimAccountHistory(activity, row.key, row.label)
+    }
+}
+
+/** 回測比較共用資料（a71）：比較表、範本帳本、口訣帳本共用同一份排名與報價。 */
+private data class SimComparisonData(
+    val prices: Map<String, Double>,
+    val ranked: List<SimAccounts.SimRankedAccount>,
+    val mantraRow: MantraAccount.RankedRow?,
+    val merged: List<MantraAccount.RankedRow>,
+)
+
+private fun simComparisonData(activity: MainActivity, today: java.time.LocalDate): SimComparisonData {
+    val store = activity.store
+    val states = store.simAccounts()
+    // 比較區報價：口訣宇宙由當下觀察名單動態推導（MantraAccount.universe），
+    // 七本帳戶只持有 21 檔（TRADABLE_UNIVERSE）；取兩者聯集才夠估值——
+    // 即使觀察名單刪掉某檔 21 檔宇宙的股票，七本帳戶的估值也不受影響。
+    val mantraUniverse = MantraAccount.universe(store.watchlist().map { it.code })
+    val prices = (mantraUniverse + SimAccounts.TRADABLE_UNIVERSE).distinct().mapNotNull { code ->
+        store.quote(code)?.let { code to it.close }
+    }.toMap()
+    val ranked = SimAccounts.rankAccounts(states, prices)
+    val mantraRow = store.mantraAccount()?.let { MantraAccount.rankRow(it, prices, maxOf(today, MantraAccount.START_DATE)) }
+    val merged = MantraAccount.mergeRanking(ranked, mantraRow)
+    return SimComparisonData(prices, ranked, mantraRow, merged)
+}
+
+/** 範本帳本組（a71）：七本範本帳的明細＋封存歷史，依「顯示帳本」過濾。 */
+@Composable
+private fun TemplateAccountsSection(activity: MainActivity, today: java.time.LocalDate) {
+    val data = simComparisonData(activity, today)
+    val view = activity.simView
+    if (view == MantraAccount.KEY) {
+        AppCard("範本帳本") {
+            EmptyHint("目前顯示帳本是口訣帳戶：請在上方選擇一本範本帳本，或切到口訣帳本組。")
         }
+        return
+    }
+    val rows = data.merged.filter { it.key != MantraAccount.KEY }
+    val visible = rows.filter { view == "all" || view == it.key }
+    if (visible.isEmpty()) {
+        AppCard("範本帳本") {
+            EmptyHint("尚無範本帳本。")
+        }
+        return
+    }
+    visible.forEach { row ->
+        val key = SimAccounts.SimAccountKey.entries.first { it.key == row.key }
+        SimAccountDetail(activity, key, data.ranked.first { it.key == key }, data.prices)
+        SimAccountHistory(activity, row.key, row.label)
+    }
+}
+
+/** 口訣帳本組（a71）：口訣帳戶明細＋封存歷史。 */
+@Composable
+private fun MantraAccountsSection(activity: MainActivity, today: java.time.LocalDate) {
+    val data = simComparisonData(activity, today)
+    val row = data.mantraRow
+    if (row == null) {
+        AppCard("口訣帳本") {
+            EmptyHint("尚無口訣帳戶。")
+        }
+        return
+    }
+    MantraAccountDetail(activity, row, data.prices)
+    SimAccountHistory(activity, row.key, row.label)
+}
+
+/** 參數區組（a71）：跟著「顯示帳本」選擇走的參數面板。 */
+@Composable
+private fun SimParamsSection(activity: MainActivity) {
+    val store = activity.store
+    when (val view = activity.simView) {
+        "all" -> {
+            AppCard("參數區") {
+                Text(
+                    "請先在上方「顯示帳本」選擇一本帳本，參數區跟著它走。",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        MantraAccount.KEY -> MantraParamCard()
+        else -> {
+            val key = SimAccounts.SimAccountKey.entries.firstOrNull { it.key == view }
+            if (key == null) {
+                AppCard("參數區") {
+                    EmptyHint("找不到這本帳本。")
+                }
+            } else {
+                SimParamPanel(activity, key, store.simParams())
+            }
+        }
+    }
+}
+
+/** 口訣帳戶參數卡（a71：由 MantraAccountDetail 尾端抽出，供參數區使用）。 */
+@Composable
+private fun MantraParamCard() {
+    AppCard("${MantraAccount.LABEL} · 參數") {
+        Text(
+            "門檻依口訣原文固定：大漲／大跌 ±1%、橫盤 ±0.3%，無可調參數。成績頁方法二面板的門檻只影響口訣歷史回測，不影響本帳戶的即時判斷。",
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -360,7 +504,16 @@ private fun SimAccountDetail(
             Text(trade.signal, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    SimParamPanel(activity, key, store.simParams())
+    // 參數面板已併入參數區（a71）：明細組只留前往參數區的連結。
+    OutlineButton(
+        text = "前往參數區",
+        onClick = {
+            activity.simView = key.key
+            activity.simGroup = 3
+            activity.appState.scrollToTop()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 // ------------------------------------------------------------------
@@ -412,13 +565,16 @@ private fun MantraAccountDetail(
             Text(trade.signal, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    AppCard("${MantraAccount.LABEL} · 參數") {
-        Text(
-            "門檻依口訣原文固定：大漲／大跌 ±1%、橫盤 ±0.3%，無可調參數。成績頁方法二面板的門檻只影響口訣歷史回測，不影響本帳戶的即時判斷。",
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+    // 口訣參數卡已併入參數區（a71）：明細組只留前往參數區的連結。
+    OutlineButton(
+        text = "前往參數區",
+        onClick = {
+            activity.simView = MantraAccount.KEY
+            activity.simGroup = 3
+            activity.appState.scrollToTop()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 // ------------------------------------------------------------------
