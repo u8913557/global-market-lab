@@ -19,6 +19,7 @@ fmtSigned
 } from "./shared";
 import { MANTRAS, MANTRA_NOTES, SNAPSHOT_HOLDINGS, WATCHLIST } from "./data";
 import { SCORE_METHOD_LABELS, SnapshotsSection, type ScoreMethod } from "./snapshots";
+import { ConsensusSection } from "./consensus";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Preview = ApiResponse<typeof api, "getPredictionPreview">;
@@ -2159,7 +2160,7 @@ function TechScores({
         <InfoTip text="八個指標投票：KD、RSI、MACD、均線（MA5／MA20）、布林通道五個技術指標，加上三個國際指標——美股大盤（S&P 500／那斯達克／道瓊平均漲跌）、日經 225、韓國 KOSPI——各自依公開規則給出隔日方向訊號，多數決決定方向；上漲機率＝50%＋淨票數×5 個百分點。技術指標以加權指數收盤序列計算（證交所 FMTQIK）；FMTQIK 只有收盤價，KD 的 RSV 以近 9 日收盤區間近似，如實標示。國際指標用目標日之前最近一個該市場交易日的漲跌：超過 +0.3% 投偏漲、低於 −0.3% 投偏跌、其餘中性；美股為隔夜收盤，日韓開盤雖早於台股，但鎖定時點（21:30／07:30）當日盤尚未收，用前一交易日收盤；資料過時（逾 6 天）或未取得時該票自動中性並在數值欄標示。" />
       </h2>
       <p className="sub">
-        八指標投票（五技術＋三國際），多數決決定方向；與專注頁共用同一套指標投票渲染與規則。
+        八指標投票（五技術＋三國際），多數決決定方向；與深入區共用同一套指標投票渲染與規則。
       </p>
       <ScoreLine>
         <span>
@@ -3035,6 +3036,26 @@ function CompareSummary({
   );
 }
 
+// --- 成績頁功能分類（按鈕切換，與今日／持股／觀察名單／板塊／行事曆頁
+// 同一做法）：一次只顯示選中那組的區塊，避免資訊塊一直往下長。
+// 分組只改變呈現方式——每個區塊的內容、數字與資料來源不變，各組
+// 資料切換到該組時才載入（沿用現有 action 與快取）。頁尾計分規則
+// 維持收合、不參與切換；上方的方法選擇器常駐，參數區與鎖定快照
+// 跟著方法選擇走，連動不變。
+//   方法成績：八張方法卡（鎖定／回測視圖）與八種方法比較表
+//   八法共識：八法共識區
+//   個股驗證：個股模型榜驗證
+//   參數優化：參數與自動優化區
+//   鎖定快照：鎖定輸入快照
+const SCORE_GROUPS = [
+  { key: "methods", label: "方法成績" },
+  { key: "consensus", label: "八法共識" },
+  { key: "stock", label: "個股驗證" },
+  { key: "params", label: "參數優化" },
+  { key: "snapshots", label: "鎖定快照" },
+] as const;
+type ScoreGroupKey = (typeof SCORE_GROUPS)[number]["key"];
+
 export function ScoresPage({
   ledger,
   preview,
@@ -3042,16 +3063,25 @@ export function ScoresPage({
   ledger: Ledger | undefined;
   preview: Preview | undefined;
 }) {
-  const methods = useQuery({
-    queryKey: ["method-forecasts"],
-    queryFn: () => api.getMethodForecasts({}),
-    staleTime: 5 * 60 * 1000,
-  });
-  const weekly = useQuery({
-    queryKey: ["weekly-expectation"],
-    queryFn: () => api.getWeeklyExpectation({}),
-    staleTime: 5 * 60 * 1000,
-  });
+  // Selected functional group (see SCORE_GROUPS). Starts on 方法成績
+  // every time the page opens; switching only changes which blocks
+  // render — data comes from the same actions/cache, fetched when
+  // the group is first opened.
+  const [group, setGroup] = useState<ScoreGroupKey>("methods");
+  const groupBarRef = useRef<HTMLDivElement | null>(null);
+  const selectGroup = (key: ScoreGroupKey) => {
+    setGroup(key);
+    // If the toolbar is already stuck to the top (the user scrolled
+    // deep into the previous group), align the new group's top
+    // under the bar instead of leaving the viewport stranded
+    // mid-page; near the top, leave the scroll untouched.
+    const bar = groupBarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (window.scrollY > target) window.scrollTo({ top: target });
+  };
   const [view, setView] = useState<HubView>("lock");
   // Method filter （方法下拉選單）: defaults to 方法1 (gp) so the
   // page opens on one method's detail; "all" shows every method's
@@ -3081,14 +3111,38 @@ export function ScoresPage({
                   : methodSel === "method-8"
                     ? "bbands"
                     : null;
+  // 方法3/4/5/7/8 與比較表的資料（getMethodForecasts）與方法6
+  // 的資料（getWeeklyExpectation）只在方法成績組、且選中的方法
+  // 用得到時才載入；同一 query key／快取，之後切換不重複抓取。
+  const methods = useQuery({
+    queryKey: ["method-forecasts"],
+    queryFn: () => api.getMethodForecasts({}),
+    staleTime: 5 * 60 * 1000,
+    enabled:
+      group === "methods" &&
+      (showAll ||
+        methodSel === "method-3" ||
+        methodSel === "method-4" ||
+        methodSel === "method-5" ||
+        methodSel === "method-7" ||
+        methodSel === "method-8"),
+  });
+  const weekly = useQuery({
+    queryKey: ["weekly-expectation"],
+    queryFn: () => api.getWeeklyExpectation({}),
+    staleTime: 5 * 60 * 1000,
+    enabled: group === "methods" && (showAll || methodSel === "method-6"),
+  });
   // A method card's 「前往參數區」 link selects that method at the
-  // page level (the params hub follows this selection), then scrolls.
+  // page level (the params hub follows this selection), switches to
+  // the 參數優化 group, then scrolls to the params section.
   useEffect(() => {
     const onSelect = (e: Event) => {
       const detail = (e as CustomEvent<ScoreMethod>).detail;
       const idx = PARAM_METHOD_ORDER.indexOf(detail);
       if (idx < 0) return;
       setMethodSel(`method-${idx + 1}`);
+      setGroup("params");
       window.setTimeout(() => {
         document
           .getElementById("scores-params")
@@ -3099,16 +3153,46 @@ export function ScoresPage({
     return () => window.removeEventListener("scores-params-select", onSelect);
   }, []);
   const goMethod = (id: string) => {
-    if (view === "compare") setView("lock");
+    if (id === "consensus") {
+      setGroup("consensus");
+    } else {
+      setGroup("methods");
+      if (view === "compare") setView("lock");
+    }
     window.setTimeout(() => {
       document
         .getElementById(id)
         ?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 60);
   };
+  // 鎖定／回測／比較視圖只作用在方法成績組；從其他組按下時先切回
+  // 方法成績組，讓切換的結果看得見。
+  const selectView = (v: HubView) => {
+    setView(v);
+    setGroup("methods");
+  };
   return (
     <div className="wrap">
-      <div className="subnav">
+      {/* Functional group switcher + resident controls: sticky under
+          the top bar so they stay reachable while scrolling; the
+          category button row scrolls horizontally on phones. The
+          method selector below the buttons never switches — the
+          參數優化 and 鎖定快照 groups follow its selection. */}
+      <div className="scores-toolbar" ref={groupBarRef}>
+        <nav className="scores-groupbar" aria-label="成績頁分類">
+          {SCORE_GROUPS.map((g) => (
+            <button
+              key={g.key}
+              type="button"
+              className={group === g.key ? "on" : ""}
+              aria-pressed={group === g.key}
+              onClick={() => selectGroup(g.key)}
+            >
+              {g.label}
+            </button>
+          ))}
+        </nav>
+        <div className="scores-controls">
         <label
           style={{
             display: "inline-flex",
@@ -3149,7 +3233,7 @@ export function ScoresPage({
             type="button"
             className={effView === "lock" ? "on" : ""}
             aria-pressed={effView === "lock"}
-            onClick={() => setView("lock")}
+            onClick={() => selectView("lock")}
           >
             鎖定
           </button>
@@ -3157,7 +3241,7 @@ export function ScoresPage({
             type="button"
             className={effView === "backtest" ? "on" : ""}
             aria-pressed={effView === "backtest"}
-            onClick={() => setView("backtest")}
+            onClick={() => selectView("backtest")}
           >
             回測
           </button>
@@ -3167,7 +3251,7 @@ export function ScoresPage({
             aria-pressed={view === "compare" && showAll}
             disabled={!showAll}
             title={showAll ? undefined : "選全部方法可比較"}
-            onClick={() => setView("compare")}
+            onClick={() => selectView("compare")}
           >
             比較
           </button>
@@ -3195,8 +3279,20 @@ export function ScoresPage({
               {label}
             </button>
           ))}
+        {showAll && (
+          <button
+            type="button"
+            className="anchor-chip"
+            onClick={() => goMethod("consensus")}
+          >
+            八法共識
+          </button>
+        )}
+        </div>
       </div>
-      {view === "compare" && showAll ? (
+      {group === "consensus" && <ConsensusSection />}
+      {group === "methods" &&
+        (view === "compare" && showAll ? (
         <CompareSummary
           ledger={ledger}
           preview={preview}
@@ -3250,12 +3346,12 @@ export function ScoresPage({
             />
           )}
         </>
+        ))}
+      {group === "stock" && <StockBoardValidation />}
+      {group === "params" && <ParamsHub method={selMethod} />}
+      {group === "snapshots" && (
+        <SnapshotsSection methodFilter={selMethod} />
       )}
-      {effView === "backtest" && (showAll || methodSel === "method-1") && (
-        <StockBoardValidation />
-      )}
-      <ParamsHub method={selMethod} />
-      <SnapshotsSection methodFilter={selMethod} />
       <ScoringRules />
     </div>
   );
