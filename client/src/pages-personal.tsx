@@ -1447,6 +1447,14 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   );
 }
 
+const HOLDINGS_GROUPS = [
+  { key: "detail", label: "明細" },
+  { key: "trend", label: "走勢" },
+  { key: "analysis", label: "分析" },
+  { key: "trades", label: "交易" },
+  { key: "dividends", label: "股息" },
+] as const;
+type HoldingsGroupKey = (typeof HOLDINGS_GROUPS)[number]["key"];
 export function HoldingsPage({
   ledger,
   refreshing,
@@ -1472,6 +1480,26 @@ export function HoldingsPage({
     return map;
   }, [pricedQuotes]);
 
+  // Selected functional group (see HOLDINGS_GROUPS). Starts on
+  // the first group every time the page opens; switching only
+  // changes which blocks render — data comes from the same
+  // actions/cache, fetched when a group is first opened.
+  const [group, setGroup] = useState<HoldingsGroupKey>("detail");
+  const groupBarRef = useRef<HTMLElement | null>(null);
+  const selectGroup = (key: HoldingsGroupKey) => {
+    setGroup(key);
+    // Same scroll handling as the Today page: if the button bar
+    // is already stuck to the top (the user scrolled deep into
+    // the previous group), align the new group's top under the
+    // bar; near the top, leave the scroll untouched so the
+    // resident totals stay in view.
+    const bar = groupBarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (window.scrollY > target) window.scrollTo({ top: target });
+  };
   // The user's manually entered real trades (股票交易 card below):
   // applied on top of the screenshot positions, per account.
   const tradesQ = useQuery({
@@ -1933,6 +1961,82 @@ export function HoldingsPage({
         </div>
         <div
           style={{
+            marginTop: 26,
+            paddingTop: 18,
+            borderTop: "2px solid var(--border)",
+          }}
+        >
+          <h3>
+            帳號二・{account2Holdings.length} 檔{" "}
+            <span className="mode-badge real">持有・第二帳戶</span>
+          </h3>
+          <div className="sim-grid" style={{ margin: "10px 0 14px" }}>
+            <div className="pf-box">
+              <div className="lab">帳號二總市值（元）</div>
+              <div className="val num">
+                {account2TotalMV != null ? fmtInt(account2TotalMV) : "—"}
+              </div>
+              <div className="note">
+                {account2AllQuoted
+                  ? `${account2Holdings.length} 檔股數 × ${live ? "即時價" : "最新價"}加總`
+                  : account2TotalMV != null
+                    ? `已取得 ${account2QuotedCount}/${account2Holdings.length} 檔加總・缺 ${account2MissingCount} 檔未計入`
+                    : `行情待更新（已取得 ${account2QuotedCount}/${account2Holdings.length} 檔）`}
+              </div>
+            </div>
+            <div className="pf-box">
+              <div className="lab">帳號二未實現損益（元）</div>
+              <div className={`val num ${chgCls(account2TotalPnl)}`}>
+                {account2TotalPnl != null ? fmtSigned(account2TotalPnl) : "—"}
+              </div>
+              <div className="note">
+                {account2AllQuoted
+                  ? `總市值 − 總成本 NT$${fmtInt(account2FullCost)}・${fmtPct(account2TotalPnlPct)}`
+                  : account2TotalPnl != null
+                    ? `已取得 ${account2QuotedCount} 檔市值 − 其成本 NT$${fmtInt(account2QuotedCost)}・${fmtPct(account2TotalPnlPct)}（缺 ${account2MissingCount} 檔未計入）`
+                    : `總市值 − 總成本 NT$${fmtInt(account2FullCost)}・${fmtPct(account2TotalPnlPct)}`}
+              </div>
+            </div>
+            <div className="pf-box">
+              <div className="lab">帳號二總成本（含買進手續費）</div>
+              <div className="val num">{fmtInt(account2FullCost)}</div>
+              <div className="note">
+                {account2Holdings.length} 檔・各檔股數 × 各自平均成本逐檔加總
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Functional group switcher: sticky under the top bar so it
+          stays reachable while scrolling; horizontally scrollable
+          on phones. The 我的持有總覽 totals above it never switch. */}
+      <nav
+        className="holdings-groupbar"
+        aria-label="持股頁分類"
+        ref={groupBarRef}
+      >
+        {HOLDINGS_GROUPS.map((g) => (
+          <button
+            key={g.key}
+            type="button"
+            className={group === g.key ? "on" : ""}
+            aria-pressed={group === g.key}
+            onClick={() => selectGroup(g.key)}
+          >
+            {g.label}
+          </button>
+        ))}
+      </nav>
+
+      {group === "detail" && (
+      <section className="card" aria-label="逐檔明細">
+        <h2>逐檔明細</h2>
+        <h3 style={{ marginTop: 12 }}>
+          帳號一・{holdings.length} 檔
+        </h3>
+        <div
+          style={{
             display: "flex",
             alignItems: "center",
             gap: 10,
@@ -2021,8 +2125,6 @@ export function HoldingsPage({
             </tfoot>
           }
         />
-
-        {/* Account 2 overview. */}
         <div
           style={{
             marginTop: 26,
@@ -2038,41 +2140,6 @@ export function HoldingsPage({
             股數與平均成本是帳號二自己的數字，與帳號一分開記、不併入帳號一的總覽與成本；同一代號在兩帳戶的平均成本各自保留、不合併；下方合計只計這{" "}
             {account2Holdings.length} 檔，為本帳戶小計。
           </p>
-          <div className="sim-grid" style={{ margin: "10px 0 14px" }}>
-            <div className="pf-box">
-              <div className="lab">帳號二總市值（元）</div>
-              <div className="val num">
-                {account2TotalMV != null ? fmtInt(account2TotalMV) : "—"}
-              </div>
-              <div className="note">
-                {account2AllQuoted
-                  ? `${account2Holdings.length} 檔股數 × ${live ? "即時價" : "最新價"}加總`
-                  : account2TotalMV != null
-                    ? `已取得 ${account2QuotedCount}/${account2Holdings.length} 檔加總・缺 ${account2MissingCount} 檔未計入`
-                    : `行情待更新（已取得 ${account2QuotedCount}/${account2Holdings.length} 檔）`}
-              </div>
-            </div>
-            <div className="pf-box">
-              <div className="lab">帳號二未實現損益（元）</div>
-              <div className={`val num ${chgCls(account2TotalPnl)}`}>
-                {account2TotalPnl != null ? fmtSigned(account2TotalPnl) : "—"}
-              </div>
-              <div className="note">
-                {account2AllQuoted
-                  ? `總市值 − 總成本 NT$${fmtInt(account2FullCost)}・${fmtPct(account2TotalPnlPct)}`
-                  : account2TotalPnl != null
-                    ? `已取得 ${account2QuotedCount} 檔市值 − 其成本 NT$${fmtInt(account2QuotedCost)}・${fmtPct(account2TotalPnlPct)}（缺 ${account2MissingCount} 檔未計入）`
-                    : `總市值 − 總成本 NT$${fmtInt(account2FullCost)}・${fmtPct(account2TotalPnlPct)}`}
-              </div>
-            </div>
-            <div className="pf-box">
-              <div className="lab">帳號二總成本（含買進手續費）</div>
-              <div className="val num">{fmtInt(account2FullCost)}</div>
-              <div className="note">
-                {account2Holdings.length} 檔・各檔股數 × 各自平均成本逐檔加總
-              </div>
-            </div>
-          </div>
           <HoldingsTable
             mode="real"
             onPick={onGoDetail}
@@ -2130,14 +2197,23 @@ export function HoldingsPage({
           ) : null}
         </div>
       </section>
+      )}
 
+      {group === "trend" && (
+      <>
       {/* Daily total-market-value trend of the real holdings,
           reconstructed from the stored quote snapshots (see
           HoldingsValueChart above): combined by default, with
           per-account views. Days without a complete set of
           recorded quotes are omitted, never filled in. */}
       <HoldingsValueChart trades={realTrades} positions={syncedHoldings} />
+      </>
+      )}
 
+      {group === "analysis" && (
+      <>
+      {/* 持股健檢卡（item 17）lands in c77 — this group holds
+          the PnlContributionCard until then. */}
       {/* 損益貢獻分解 — per-stock decomposition of the current
           unrealised P/L (both accounts combined), with the
           top-3 concentration share and the P/L trend's maximum
@@ -2149,11 +2225,19 @@ export function HoldingsPage({
         positions={syncedHoldings}
         onGoDetail={onGoDetail}
       />
+      </>
+      )}
 
+      {group === "trades" && (
+      <>
       {/* Manual entry — the user's own quick forms (dividend
           quick-add + real buy/sell trades) and the trade list. */}
       <StockTradesCard trades={realTrades} />
+      </>
+      )}
 
+      {group === "dividends" && (
+      <>
       {/* Real dividend receipts — the user's own distribution
           notices, recorded verbatim (see dividends.tsx). Lives on
           the 持股 page below the real-holdings overview it belongs
@@ -2161,6 +2245,8 @@ export function HoldingsPage({
           ex-dividend forecasts stay on the 行事曆 page and are
           never mixed into these totals. */}
       <DividendRecordsCard />
+      </>
+      )}
       </div>
     </div>
   );
