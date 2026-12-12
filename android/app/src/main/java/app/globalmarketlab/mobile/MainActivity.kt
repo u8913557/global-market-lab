@@ -72,6 +72,10 @@ class MainActivity : ComponentActivity() {
     internal var rankMarket by mutableStateOf(StockMarket.LISTED)
     internal var calendarPersonal by mutableStateOf(false)
     internal var calendarLimit by mutableStateOf(30)
+    /** 行事曆分類（a65）：0 全部、1 除權息、2 法說會、3 美股財報、4 國際事件、5 國內市場、6 公告、7 公司事件、8 私人行程。 */
+    internal var calendarGroup by mutableStateOf(0)
+    /** 行事曆搜尋關鍵字（a65）：代號／名稱／主旨。 */
+    internal var calendarQuery by mutableStateOf("")
     internal var scoreMethod by mutableStateOf(0)
     internal var todayMethod by mutableStateOf(0)
     /** 今日頁功能分組（a60）：0 大盤、1 預測、2 排行、3 事件、4 來源。 */
@@ -108,6 +112,8 @@ class MainActivity : ComponentActivity() {
             ?: StockMarket.LISTED
         calendarPersonal = savedInstanceState?.getBoolean("calendarPersonal") ?: false
         calendarLimit = savedInstanceState?.getInt("calendarLimit") ?: 30
+        calendarGroup = savedInstanceState?.getInt("calendarGroup") ?: 0
+        calendarQuery = savedInstanceState?.getString("calendarQuery") ?: ""
         scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
         todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
         todayGroup = savedInstanceState?.getInt("todayGroup") ?: 0
@@ -139,6 +145,8 @@ class MainActivity : ComponentActivity() {
         outState.putString("rankMarket", rankMarket.name)
         outState.putBoolean("calendarPersonal", calendarPersonal)
         outState.putInt("calendarLimit", calendarLimit)
+        outState.putInt("calendarGroup", calendarGroup)
+        outState.putString("calendarQuery", calendarQuery)
         outState.putInt("scoreMethod", scoreMethod)
         outState.putInt("todayMethod", todayMethod)
         outState.putInt("todayGroup", todayGroup)

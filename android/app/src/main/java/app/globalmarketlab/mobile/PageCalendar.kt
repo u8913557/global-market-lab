@@ -29,13 +29,30 @@ import androidx.compose.ui.unit.sp
  * 除權息預告（證交所與櫃買中心）＋法說會／公告／國內外重要事件。
  * 法說會與公告取本機持股公告；國內外事件取固定規則推算的循環事件
  * （台指期結算日每月第三個週三、美國非農就業公布每月第一個週五）。
+ *
+ * 分類切換（a65，對照 Space 行事曆頁 CAL_KINDS）：9 個分類做成固定
+ * 按鈕列（GroupBar、手機橫向捲動），預設全部；只看持股／搜尋／
+ * 回到今天／更新行事曆常駐同一工具列；深捲後切換分類回到列表頂部。
+ * 分類與 Android 資料的對應：除權息＝證交所／櫃買中心除權息預告；
+ * 法說會／公告＝本機持股公告；美股財報＝美股事件 kind=company；
+ * 公司事件＝美股除息事件（本機沒有台股公司事件來源，以美股公司
+ * 除息事件為最接近對應）；國際事件／國內市場＝固定規則推算的循環
+ * 事件（美國非農／台指期結算）；私人行程＝本機沒有私人行程紀錄，
+ * 顯示缺口說明（Space 的私人行程是使用者自建事件，Android 無此表）。
  */
+private val CALENDAR_GROUP_LABELS = listOf(
+    "全部", "除權息", "法說會", "美股財報", "國際事件", "國內市場", "公告", "公司事件", "私人行程",
+)
+
 @Composable
 fun CalendarPage(activity: MainActivity) {
     val store = activity.store
     val today = taipeiToday()
     val personal = (store.holdings().map { it.code } + store.watchlist().map { it.code }).toSet()
-    val events = store.calendarEvents().filter { !activity.calendarPersonal || it.code in personal }
+    val query = activity.calendarQuery.trim()
+    val events = store.calendarEvents()
+        .filter { !activity.calendarPersonal || it.code in personal }
+        .filter { query.isEmpty() || it.code.contains(query, ignoreCase = true) || it.name.contains(query, ignoreCase = true) }
     // BoardsEnhance.calKind 是舊版物件內的普通 var（非 State），用本頁的
     // remember 狀態承接，變更時寫回，舊版 saveState／restoreState 仍能存取。
     var calKind by remember { mutableStateOf(BoardsEnhance.calKind) }
@@ -43,57 +60,147 @@ fun CalendarPage(activity: MainActivity) {
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(activity.appState.scrollState)
-            .padding(16.dp, 12.dp, 16.dp, 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(16.dp, 12.dp, 16.dp, 0.dp),
     ) {
         SectionTitle("行事曆", "除權息預告・含美股 13 檔財報日與除息事件")
-        SegmentedToggle("全部", "持股與觀察", !activity.calendarPersonal) {
-            activity.calendarPersonal = !it
-            activity.calendarLimit = 30
-        }
-        if (events.isEmpty()) {
-            // 舊版此處直接 return，不顯示下方的法說會／公告／事件區。
-            AppCard("尚無符合的除權息預告") {
-                EmptyHint("可以更新行情或切換篩選範圍。")
-            }
-            PrimaryButton(
-                "更新行情",
-                onClick = { if (!activity.busy) activity.refresh() },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            val ordered = events.filter { it.date >= today } +
-                events.filter { it.date < today }.asReversed()
-            for ((day, rows) in ordered.take(activity.calendarLimit).groupBy { it.date }) {
-                AppCard(day.toString()) {
-                    rows.forEach { event ->
-                        val cash = event.cash?.takeIf { it > 0 }
-                            ?.let { " · 每股 ${activity.fmtFine(it)} 元" }.orEmpty()
-                        CalendarStockRow(
-                            activity = activity,
-                            symbol = WatchSymbol(event.code, event.name),
-                            kind = event.kind,
-                            detail = event.market.label + cash,
-                        )
+        GroupBar(
+            labels = CALENDAR_GROUP_LABELS,
+            selected = activity.calendarGroup,
+            onSelect = {
+                activity.calendarGroup = it
+                activity.appState.scrollToTop()
+            },
+        )
+        CalendarToolbar(activity)
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(activity.appState.scrollState)
+                .padding(0.dp, 0.dp, 0.dp, 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            when (activity.calendarGroup) {
+                0 -> {
+                    ExdivEventsList(activity, events, today)
+                    CalendarExtraSection(activity, calKind) {
+                        calKind = it
+                        BoardsEnhance.calKind = it
                     }
+                    // 美股事件（a45）：13 檔財報日＋除息事件，不限持股（全市場 13 檔），
+                    // 台股「持股與觀察」篩選不套用到本區；台股事件為空時本區仍顯示。
+                    UsCalendarSection(activity, kind = null, query = query)
+                }
+                1 -> ExdivEventsList(activity, events, today)
+                2 -> ConferencesCard(activity, query)
+                3 -> UsCalendarSection(activity, kind = "company", query = query)
+                4 -> RecurringEventsCard(activity, "國際事件")
+                5 -> RecurringEventsCard(activity, "國內市場")
+                6 -> AnnouncementsCard(activity, query)
+                7 -> UsCalendarSection(activity, kind = "exdiv", query = query)
+                else -> AppCard("私人行程") {
+                    EmptyHint("本機沒有私人行程紀錄。私人行程是使用者自建的事件，Android 版目前沒有建立私人行程的入口。")
                 }
             }
-            if (activity.calendarLimit < ordered.size) {
+        }
+    }
+}
+
+/**
+ * 行事曆工具列（a65）：只看持股／搜尋／回到今天／更新行事曆常駐
+ * 同一工具列、固定在分類列下方。更新行事曆按鈕在第 8 項
+ * （a66）併入頂欄「更新資料」時移除。
+ */
+@Composable
+private fun CalendarToolbar(activity: MainActivity) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(0.dp, 0.dp, 0.dp, 6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (activity.calendarPersonal) {
                 PrimaryButton(
-                    "顯示更多日期",
-                    onClick = { if (!activity.busy) activity.calendarLimit += 30 },
-                    modifier = Modifier.fillMaxWidth(),
+                    "只看持股",
+                    onClick = {
+                        activity.calendarPersonal = false
+                        activity.calendarLimit = 30
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                OutlineButton(
+                    "只看持股",
+                    onClick = {
+                        activity.calendarPersonal = true
+                        activity.calendarLimit = 30
+                    },
+                    modifier = Modifier.weight(1f),
                 )
             }
-            CalendarExtraSection(activity, calKind) {
-                calKind = it
-                BoardsEnhance.calKind = it
+            AppTextField(
+                value = activity.calendarQuery,
+                onValueChange = { activity.calendarQuery = it },
+                label = "搜尋代號／名稱",
+                modifier = Modifier.weight(2f),
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlineButton(
+                "回到今天",
+                onClick = { activity.appState.scrollToTop() },
+                modifier = Modifier.weight(1f),
+            )
+            OutlineButton(
+                "更新行事曆",
+                onClick = { if (!activity.busy) activity.refresh() },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/** 除權息預告清單（原 CalendarPage 的事件列表段落；第 9 項再改過期事件處理）。 */
+@Composable
+private fun ExdivEventsList(activity: MainActivity, events: List<CalendarEvent>, today: java.time.LocalDate) {
+    if (events.isEmpty()) {
+        AppCard("尚無符合的除權息預告") {
+            EmptyHint("可以更新行情或切換篩選範圍。")
+        }
+        PrimaryButton(
+            "更新行情",
+            onClick = { if (!activity.busy) activity.refresh() },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        return
+    }
+    val ordered = events.filter { it.date >= today } +
+        events.filter { it.date < today }.asReversed()
+    for ((day, rows) in ordered.take(activity.calendarLimit).groupBy { it.date }) {
+        AppCard(day.toString()) {
+            rows.forEach { event ->
+                val cash = event.cash?.takeIf { it > 0 }
+                    ?.let { " · 每股 ${activity.fmtFine(it)} 元" }.orEmpty()
+                CalendarStockRow(
+                    activity = activity,
+                    symbol = WatchSymbol(event.code, event.name),
+                    kind = event.kind,
+                    detail = event.market.label + cash,
+                )
             }
         }
-        // 美股事件（a45）：13 檔財報日＋除息事件，不限持股（全市場 13 檔），
-        // 台股「持股與觀察」篩選不套用到本區；台股事件為空時本區仍顯示。
-        UsCalendarSection(activity)
+    }
+    if (activity.calendarLimit < ordered.size) {
+        PrimaryButton(
+            "顯示更多日期",
+            onClick = { if (!activity.busy) activity.calendarLimit += 30 },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -163,55 +270,75 @@ private fun CalendarExtraSection(
             }
         }
     }
-    val announcements = activity.store.holdingAnnouncements()
-    if (calKind == 0 || calKind == 1) {
-        val conferences = announcements.filter {
-            it.subject.contains("法說") || it.subject.contains("法人說明會")
-        }
-        AppCard("法說會・持股") {
-            if (conferences.isEmpty()) {
-                EmptyHint("近 14 日持股公告中沒有法說會。")
-                Text(
-                    "全市場法說會需公開資訊觀測站重大訊息全文彙整；本機公告查詢只提供持股範圍、最多 8 筆。",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            conferences.forEach { item -> AnnouncementRow(activity, item) }
-        }
+    if (calKind == 0 || calKind == 1) ConferencesCard(activity, "")
+    if (calKind == 0 || calKind == 2) AnnouncementsCard(activity, "")
+    if (calKind == 0 || calKind == 3) RecurringEventsCard(activity, null)
+}
+
+/** 法說會卡（a65：由 CalendarExtraSection 抽出，供法說會分類單獨顯示）。 */
+@Composable
+private fun ConferencesCard(activity: MainActivity, query: String) {
+    val announcements = activity.store.holdingAnnouncements().filter {
+        query.isEmpty() || it.code.contains(query, ignoreCase = true) ||
+            it.subject.contains(query, ignoreCase = true)
     }
-    if (calKind == 0 || calKind == 2) {
-        AppCard("公告・持股") {
-            if (announcements.isEmpty()) {
-                EmptyHint("這台手機目前沒有已快取的持股公告。")
-            }
-            announcements.forEach { item -> AnnouncementRow(activity, item) }
-        }
+    val conferences = announcements.filter {
+        it.subject.contains("法說") || it.subject.contains("法人說明會")
     }
-    if (calKind == 0 || calKind == 3) {
-        val events = BoardsEnhance.recurringEvents(taipeiToday(), 3)
-        AppCard("國內外重要事件・固定規則推算") {
-            events.forEach { event ->
-                Column(Modifier.padding(0.dp, 8.dp, 0.dp, 8.dp)) {
-                    Text(
-                        "${event.date}（${BoardsEnhance.weekdayLabel(event.date)}）・${event.title}",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        event.detail,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+    AppCard("法說會・持股") {
+        if (conferences.isEmpty()) {
+            EmptyHint("近 14 日持股公告中沒有法說會。")
             Text(
-                "聯準會、歐洲央行、日本銀行會議日期無固定規則，需官方行事曆；手機未接該來源，故不列出。事件如有異動，以各來源最新公告為準。",
+                "全市場法說會需公開資訊觀測站重大訊息全文彙整；本機公告查詢只提供持股範圍、最多 8 筆。",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        conferences.forEach { item -> AnnouncementRow(activity, item) }
+    }
+}
+
+/** 公告卡（a65：由 CalendarExtraSection 抽出，供公告分類單獨顯示）。 */
+@Composable
+private fun AnnouncementsCard(activity: MainActivity, query: String) {
+    val announcements = activity.store.holdingAnnouncements().filter {
+        query.isEmpty() || it.code.contains(query, ignoreCase = true) ||
+            it.subject.contains(query, ignoreCase = true)
+    }
+    AppCard("公告・持股") {
+        if (announcements.isEmpty()) {
+            EmptyHint("這台手機目前沒有已快取的持股公告。")
+        }
+        announcements.forEach { item -> AnnouncementRow(activity, item) }
+    }
+}
+
+/** 國內外重要事件卡（a65：由 CalendarExtraSection 抽出；category 為 null 時全列，否則只列該類）。 */
+@Composable
+private fun RecurringEventsCard(activity: MainActivity, category: String?) {
+    val events = BoardsEnhance.recurringEvents(taipeiToday(), 3)
+        .filter { category == null || it.kind == category }
+    AppCard("國內外重要事件・固定規則推算") {
+        events.forEach { event ->
+            Column(Modifier.padding(0.dp, 8.dp, 0.dp, 8.dp)) {
+                Text(
+                    "${event.date}（${BoardsEnhance.weekdayLabel(event.date)}）・${event.title}",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    event.detail,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text(
+            "聯準會、歐洲央行、日本銀行會議日期無固定規則，需官方行事曆；手機未接該來源，故不列出。事件如有異動，以各來源最新公告為準。",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -246,13 +373,22 @@ private fun AnnouncementRow(activity: MainActivity, item: MarketAnnouncement) {
  * 不限持股，全市場 13 檔；「看行情」跳觀察名單頁的美股區塊（美股不在專注頁範圍內）。
  */
 @Composable
-private fun UsCalendarSection(activity: MainActivity) {
+private fun UsCalendarSection(activity: MainActivity, kind: String? = null, query: String = "") {
     val store = activity.store
     val today = taipeiToday()
     val usEvents = BoardsEnhance.usCalendarEvents(store)
+        .filter { (kind == null || it.kind == kind) &&
+            (query.isEmpty() || it.symbol.contains(query, ignoreCase = true) ||
+                it.name.contains(query, ignoreCase = true) || it.title.contains(query, ignoreCase = true)) }
     val earnings = usEvents.count { it.kind == "company" }
     val exdivs = usEvents.count { it.kind == "exdiv" }
-    AppCard("美股事件・財報 $earnings 筆＋除息 $exdivs 筆") {
+    val title = when (kind) {
+        "company" -> "美股事件・財報 $earnings 筆"
+        // 公司事件分類：本機沒有台股公司事件來源，以美股除息事件為最接近對應。
+        "exdiv" -> "美股事件・除息 $exdivs 筆（公司事件）"
+        else -> "美股事件・財報 $earnings 筆＋除息 $exdivs 筆"
+    }
+    AppCard(title) {
         Text(
             "13 檔的財報日為財報日曆預估（手動查核寫入，標明來源與美東日期，另註台北時間對照，公司尚未正式公告者以公告為準）；除息日為 Yahoo Finance chart events 公布之已宣告股利事件（美東日期）。事件如有異動，以各來源最新公告為準。",
             fontSize = 13.sp,
@@ -315,13 +451,15 @@ private fun UsCalendarSection(activity: MainActivity) {
             }
         }
     }
-    PrimaryButton(
-        "更新美股除息",
-        onClick = {
-            activity.runTask("正在更新美股除息…") {
-                BoardsEnhance.refreshUsDividends(store)
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    )
+    if (kind == null) {
+        PrimaryButton(
+            "更新美股除息",
+            onClick = {
+                activity.runTask("正在更新美股除息…") {
+                    BoardsEnhance.refreshUsDividends(store)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
