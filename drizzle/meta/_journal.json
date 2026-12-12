@@ -253,6 +253,13 @@
       "when": 1797046147419,
       "tag": "0036_add_twse_history_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1797072621119,
+      "tag": "0040_prune_expired_calendar_events",
+      "breakpoints": true
     }
   ]
 }

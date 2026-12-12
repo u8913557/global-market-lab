@@ -10175,10 +10175,11 @@ async function computeAndStoreMantraBacktest(
 //     verified live 2026-12-10 that the events payload carries
 //     declared dividends (ex-date + amount per share; splits are
 //     returned too but not used). US auto rows are insert-if-missing
-//     and are NOT deleted by a refresh: the refresh's auto-row
-//     replacement covers Taiwan auto rows only (Yahoo only carries
+//     and are NOT deleted by the refresh's auto-row replacement
+//     (that covers Taiwan auto rows only; Yahoo only carries
 //     declared dividends, so a US row Yahoo stops returning is a
-//     past event that stays true, not a forecast to retract).
+//     past event that stays true, not a forecast to retract) —
+//     but the expired-event prune below applies to them too.
 // US earnings dates are KNOWN_EVENTS below (manual, like 00919's):
 // no reliable free auto source exists; the 13 next-quarter dates
 // were checked 2026-12-10 against published earnings calendars and
@@ -10192,11 +10193,65 @@ async function computeAndStoreMantraBacktest(
 // schedules (Federal Reserve FOMC calendar; BLS December 2026 release
 // schedule; ECB and BoJ meeting calendars). Times for US releases are
 // shown in both ET and Taipei time (EST = UTC-5 in December).
+//
+// Expired-event retention (user rule, 2026-12-12): past events are
+// kept for 7 days so they can still be looked back on, then deleted
+// on refresh — every category, known and auto rows alike, so the
+// table never accumulates without bound. An event counts as past
+// once its last day (endDate, else date) has gone by; it is pruned
+// when that last day is more than 7 days before today (Asia/Taipei),
+// i.e. last day < today − 7. The prune runs at the end of
+// doRefreshCalendar, which every refresh path shares (the 更新資料
+// button's refreshCalendar, the warmup and the closing data batch),
+// and the sources below never re-insert a pruned event: known rows
+// past the cutoff are no longer seeded, and the auto fetches skip
+// dates before it. loadCalendar likewise only returns events whose
+// last day is within the window, so the page's 已過事件 section can
+// only ever show the last 7 days even between refreshes.
 // ---------------------------------------------------------------------------
 
 const CAL_RANGE_START = "2026-11-28";
 const CAL_RANGE_END = "2027-01-15";
-const CAL_SHOW_FROM = "2026-11-17";
+const CAL_PAST_KEEP_DAYS = 7;
+
+/** Earliest last-day still kept: today (Asia/Taipei) − 7 days. */
+function calendarKeepFromIso(): string {
+  const d = new Date(`${taipeiTodayIso()}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - CAL_PAST_KEEP_DAYS);
+  return d.toISOString().slice(0, 10);
+}
+
+/** An event's last day — the date the retention rule judges. */
+function calendarEventLastDay(e: {
+  date: string;
+  endDate?: string | null;
+}): string {
+  return e.endDate ?? e.date;
+}
+
+/**
+ * Delete every event whose last day is more than 7 days past,
+ * whatever its category or origin. Returns how many were deleted.
+ */
+async function pruneExpiredCalendarEvents(ctx: Ctx): Promise<number> {
+  const db = ctx.db<typeof schema>();
+  const keepFrom = calendarKeepFromIso();
+  const rows = await db
+    .select({
+      id: schema.calendarEvents.id,
+      date: schema.calendarEvents.date,
+      endDate: schema.calendarEvents.endDate,
+    })
+    .from(schema.calendarEvents);
+  const expiredIds = rows
+    .filter((r) => calendarEventLastDay(r) < keepFrom)
+    .map((r) => r.id);
+  if (expiredIds.length === 0) return 0;
+  await db
+    .delete(schema.calendarEvents)
+    .where(inArray(schema.calendarEvents.id, expiredIds));
+  return expiredIds.length;
+}
 
 type KnownEvent = {
   date: string;
@@ -10621,7 +10676,11 @@ async function ensureKnownCalendarEvents(ctx: Ctx): Promise<void> {
   const keys = new Set(existing.map((r) => `${r.date}|${r.title}`));
   const byKey = new Map(existing.map((r) => [`${r.date}|${r.title}`, r]));
   const now = new Date();
+  const keepFrom = calendarKeepFromIso();
   for (const e of KNOWN_EVENTS) {
+    // A known event expired more than 7 days ago was pruned on
+    // purpose — never seed it back.
+    if (calendarEventLastDay(e) < keepFrom) continue;
     // Backfill the official source link onto rows inserted before the
     // link was recorded (insert-if-missing alone would never add it).
     const existingRow = byKey.get(`${e.date}|${e.title}`);
@@ -10663,8 +10722,11 @@ async function loadCalendar(
       asc(schema.calendarEvents.sortOrder),
       asc(schema.calendarEvents.id),
     );
-  const visible = rows.filter((r) => r.date >= CAL_SHOW_FROM);
-  const auto = rows.filter((r) => r.origin === "auto");
+  // Only events still inside the retention window are returned:
+  // upcoming events plus those that ended within the last 7 days.
+  const keepFrom = calendarKeepFromIso();
+  const visible = rows.filter((r) => calendarEventLastDay(r) >= keepFrom);
+  const auto = visible.filter((r) => r.origin === "auto");
   const latestAuto = auto[auto.length - 1];
   return {
     ok: true,
@@ -10683,6 +10745,11 @@ async function doRefreshCalendar(
   const errors: string[] = [];
   const fresh: Array<typeof schema.calendarEvents.$inferInsert> = [];
   const now = new Date();
+  // Auto sources only contribute events inside the retention
+  // window, so a refresh never re-inserts an event the prune
+  // deleted (the forecast tables still list recent past dates).
+  const keepFrom = calendarKeepFromIso();
+  const freshFrom = keepFrom > CAL_RANGE_START ? keepFrom : CAL_RANGE_START;
 
   // --- Ex-dividend / ex-rights: TWSE listed forecast table ---
   try {
@@ -10691,7 +10758,7 @@ async function doRefreshCalendar(
     >;
     for (const r of rows) {
       const iso = r.Date ? rocToIso(r.Date) : "";
-      if (!iso || iso < CAL_RANGE_START || iso > CAL_RANGE_END) continue;
+      if (!iso || iso < freshFrom || iso > CAL_RANGE_END) continue;
       const code = r.Code ?? "";
       const name = r.Name ?? "";
       if (!code || !name) continue;
@@ -10731,7 +10798,7 @@ async function doRefreshCalendar(
       const iso = r.ExRrightsExDividendDate
         ? rocToIso(r.ExRrightsExDividendDate)
         : "";
-      if (!iso || iso < CAL_RANGE_START || iso > CAL_RANGE_END) continue;
+      if (!iso || iso < freshFrom || iso > CAL_RANGE_END) continue;
       const code = r.SecuritiesCompanyCode ?? "";
       const name = r.CompanyName ?? "";
       if (!code || !name || /[購售]/.test(name)) continue;
@@ -10779,7 +10846,7 @@ async function doRefreshCalendar(
       );
       if (!dateMatch?.[1]) continue;
       const iso = rocSlashToIso(dateMatch[1]);
-      if (!iso || iso < CAL_RANGE_START || iso > CAL_RANGE_END) continue;
+      if (!iso || iso < freshFrom || iso > CAL_RANGE_END) continue;
       const code = r["公司代號"] ?? "";
       const name = r["公司名稱"] ?? "";
       if (!code || !name) continue;
@@ -10877,7 +10944,7 @@ async function doRefreshCalendar(
         for (const ev of Object.values(dividends)) {
           if (ev.date == null || ev.amount == null) continue;
           const iso = tzDateIso(ev.date, "America/New_York");
-          if (!iso || iso < CAL_SHOW_FROM) continue;
+          if (!iso || iso < keepFrom) continue;
           const key = `${iso}|${s.symbol}|exdiv`;
           if (existingKeys.has(key)) continue;
           existingKeys.add(key);
@@ -10935,14 +11002,21 @@ async function doRefreshCalendar(
       await db.insert(schema.calendarEvents).values(f);
     }
   }
+  // Retention rule: every refresh deletes events that ended more
+  // than 7 days ago (all categories, known and auto alike); the
+  // last 7 days stay for looking back. Runs even when a source
+  // failed above, so cleanup never waits on a healthy fetch.
+  const pruned = await pruneExpiredCalendarEvents(ctx);
+  const prunedNote =
+    pruned > 0 ? `，已清理過期超過 7 天事件 ${pruned} 筆` : "";
   const loaded = await loadCalendar(ctx);
   return {
     ...loaded,
     ok: errors.length === 0,
     message:
       errors.length === 0
-        ? `行事曆已更新：自動事件 ${loaded.autoCount} 筆（除權息預告＋法說會公告＋美股除息${usDivInserted > 0 ? `，本次新增 ${usDivInserted} 筆` : ""}）`
-        : `行事曆部分更新（${errors.join("；")}），其餘來源已更新`,
+        ? `行事曆已更新：自動事件 ${loaded.autoCount} 筆（除權息預告＋法說會公告＋美股除息${usDivInserted > 0 ? `，本次新增 ${usDivInserted} 筆` : ""}）${prunedNote}`
+        : `行事曆部分更新（${errors.join("；")}），其餘來源已更新${prunedNote}`,
   };
 }
 

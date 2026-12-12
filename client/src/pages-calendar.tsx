@@ -250,11 +250,19 @@ export function CalendarPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtered]);
 
-  const pastGroups = groups.filter(([date]) => date < todayIso);
+  // Retention rule: past events are kept 7 days for looking back,
+  // then deleted on refresh (server-side). The collapsed section
+  // only ever shows that window, even if an older row is still in
+  // the payload between refreshes.
+  const keepFromIso = addDaysIso(todayIso, -7);
+  const pastGroups = groups.filter(
+    ([date]) => date < todayIso && date >= keepFromIso,
+  );
   const upcomingGroups = groups.filter(([date]) => date >= todayIso);
-  const pastCount = filtered.filter(
-    (e) => (e.endDate ?? e.date) < todayIso,
-  ).length;
+  const pastCount = filtered.filter((e) => {
+    const lastDay = e.endDate ?? e.date;
+    return lastDay < todayIso && lastDay >= keepFromIso;
+  }).length;
   const hasEarnings = filtered.some((e) => calCategory(e) === "earnings");
   const dateCount = new Set(events.map((e) => e.date)).size;
 
@@ -467,7 +475,7 @@ export function CalendarPage({
                   aria-expanded={showPast}
                   onClick={() => setShowPast((v) => !v)}
                 >
-                  {showPast ? "收合" : "展開"}已過事件（{pastCount} 筆）
+                  {showPast ? "收合" : "展開"}已過事件（近 7 天，{pastCount}{" "}筆）
                 </button>
                 {showPast ? pastGroups.map((g) => renderGroup(g, false)) : null}
               </div>
@@ -490,7 +498,8 @@ export function CalendarPage({
               國際事件依聯準會、BLS、歐洲央行與日本銀行公布的會議／發布行事曆（美國時間為美東，另註台北時間）；
               配息發放日與 00919 公告時點為使用者確認事項。美股事件：13 檔的財報日為財報日曆預估（手動查核寫入，標明來源與美東日期，
               另註台北時間對照，公司尚未正式公告者以公告為準）；除息日為 Yahoo Finance chart events
-              公布之已宣告股利事件（美東日期）。美股事件的「看行情」前往觀察名單頁的美股區塊（美股不在專注頁範圍內）。
+              公布之已宣告股利事件（美東日期）。美股事件的「看行情」前往觀察名單頁的美股區塊（美股沒有深入區）。
+              過期事件保留 7 天供回看，超過 7 天於刷新時刪除（全部類別適用）。
               事件如有異動，以各來源最新公告為準。
             </p>
           ) : null}
