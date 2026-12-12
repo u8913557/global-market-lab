@@ -152,6 +152,30 @@ export function CalendarPage({
   const [showPast, setShowPast] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  // Category switcher (same pattern as 今日／持股／觀察名單／板塊）:
+  // the sticky toolbar stays reachable while scrolling the long
+  // event list; switching only changes which category's events
+  // show — filtering logic and content are unchanged.
+  const selectKind = (key: string) => {
+    setKind(key);
+    // If the toolbar is already stuck to the top (the user scrolled
+    // deep into the previous category), align the new list's top
+    // under it instead of leaving the viewport stranded mid-page;
+    // near the top, leave the scroll untouched. The toolbar's own
+    // rect is useless once stuck (its top is pinned at stickyTop),
+    // so derive its natural position from the title card above it,
+    // which never sticks. Self-hosted scrolls the window (Space
+    // walks up to its SDK scroll container instead).
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const prev = bar.previousElementSibling;
+    if (!prev) return;
+    const target =
+      prev.getBoundingClientRect().bottom + window.scrollY - stickyTop;
+    if (window.scrollY > target + 4) window.scrollTo({ top: target });
+  };
   const query = useQuery({
     queryKey: ["calendar"],
     queryFn: () => api.getCalendar({}),
@@ -335,46 +359,35 @@ export function CalendarPage({
     <div className="wrap">
       <section className="card">
         <h2>行事曆</h2>
-        <p className="sub">
+        <p className="sub" style={{ marginBottom: 0 }}>
           除權息、法說會、國際事件與市場行程・共 {events.length} 筆、跨{" "}
           {dateCount} 個日期
           {query.data?.fetchedAt
             ? `・自動資料更新於 ${query.data.fetchedAt.slice(0, 10)}`
             : ""}
         </p>
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 8,
-            alignItems: "center",
-            marginBottom: 10,
-          }}
-        >
-          <span style={{ fontSize: 12.5, color: "var(--dim)" }}>分類</span>
-          <div className="seg" role="group" aria-label="事件類型篩選" style={{ marginBottom: 0, flexWrap: "wrap" }}>
-            {CAL_KINDS.map((k) => (
-              <button
-                key={k.key}
-                type="button"
-                className={kind === k.key ? "on" : ""}
-                aria-pressed={kind === k.key}
-                onClick={() => setKind(k.key)}
-              >
-                {k.label} {catCount(k.key)}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 8,
-            alignItems: "center",
-            marginBottom: 10,
-          }}
-        >
+      </section>
+      {/* Category switcher: sticky under the top bar so it stays
+          reachable while scrolling the event list; horizontally
+          scrollable on phones. 「只看持股」、keyword search,
+          回到今天 and 更新行事曆 stay resident in the same toolbar
+          (refreshing moves to the top bar's 更新資料 button in c68,
+          item 8). One category's events show at a time; default 全部. */}
+      <div className="calendar-toolbar" ref={toolbarRef}>
+        <nav className="calendar-groupbar" aria-label="事件類型篩選">
+          {CAL_KINDS.map((k) => (
+            <button
+              key={k.key}
+              type="button"
+              className={kind === k.key ? "on" : ""}
+              aria-pressed={kind === k.key}
+              onClick={() => selectKind(k.key)}
+            >
+              {k.label} {catCount(k.key)}
+            </button>
+          ))}
+        </nav>
+        <div className="calendar-controls">
           <button
             type="button"
             className="refresh-btn"
@@ -428,6 +441,8 @@ export function CalendarPage({
             {refreshMut.isPending ? "更新中…" : "更新行事曆"}
           </button>
         </div>
+      </div>
+      <section className="card">
         {refreshMut.data && !refreshMut.data.ok && (
           <p className="sub" role="status">
             {refreshMut.data.message}
