@@ -40,6 +40,13 @@ import java.util.Locale
  * 注意：BoardsEnhance.rankTab／volumeMarket／factorSort／etfCategory／
  * etfUp 是物件上的普通 var，不是 mutableStateOf；本頁用 boardsTick
  * 強制重組，改動後遞增即可。
+ *
+ * a72：六分類固定按鈕列（對照 Space pages-boards.tsx 的 BOARD_TABS，預設
+ * 連漲榜；按鈕列固定在頁首下方、手機橫向捲動——Android 用 GroupBar 常駐
+ * 在捲動區上方，深捲不消失）。連漲榜→rankTab 1、連空榜→2、事實榜→0
+ * （第二層切換：漲幅／跌幅／成交量／成交金額）、因子選股→5、行情→
+ * QuotesBoard（全市場報價表，依漲跌幅／收盤價排序，可搜尋；本機報價無
+ * 成交量／成交金額）、ETF→6。頁尾「榜單與篩選說明」卡不隨分類切換。
  */
 
 private fun fmt1(value: Double): String = String.format(Locale.TAIWAN, "%.1f", value)
@@ -59,69 +66,169 @@ fun RankingPage(activity: MainActivity) {
     val rankMarket = activity.rankMarket
     val rankLosers = activity.rankLosers
 
+    // 六分類與 rankTab 的對照（a72，對照 Space pages-boards.tsx 的 BOARD_TABS，
+    // 預設連漲榜）：連漲榜→1、連空榜→2、事實榜→0（另有第二層切換）、
+    // 因子選股→5、行情→QuotesBoard（不使用 rankTab）、ETF→6。
+    val latest = store.latestQuotes(rankMarket)
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(activity.appState.scrollState)
-            .padding(16.dp, 12.dp, 16.dp, 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(16.dp, 12.dp, 16.dp, 0.dp),
     ) {
-        val latest = store.latestQuotes(rankMarket)
-        if (BoardsEnhance.rankTab == 0 && !BoardsEnhance.rankMarketUs) {
-            SectionTitle(
-                "漲跌排行",
-                latest.firstOrNull()?.date?.let { "$it · ${rankMarket.label}收盤" },
-            )
-        }
-        // 市場切換（a45）：台股／美股。美股版：事實榜＋連漲／連空榜＋因子選股
+        SectionTitle("排行")
+        // 市場切換（a45）：台股／美股，常駐。美股版：事實榜＋連漲／連空榜＋因子選股
         // 縮減版；成交量榜／成交金額榜／ETF 瀏覽器為台股市場榜，美股版不提供。
         SegmentedToggle("台股", "美股", !BoardsEnhance.rankMarketUs) {
             BoardsEnhance.rankMarketUs = !it
             bumpBoards()
         }
-        // 舊版 renderRankTabs：兩排分頁按鈕。
-        TabRow(
-            listOf("漲跌排行", "連漲榜", "連空榜", "成交量榜"),
-            BoardsEnhance.rankTab,
-        ) {
-            BoardsEnhance.rankTab = it
-            bumpBoards()
-        }
-        TabRow(
-            listOf("成交金額榜", "因子選股", "ETF 瀏覽器"),
-            if (BoardsEnhance.rankTab >= 4) BoardsEnhance.rankTab - 4 else -1,
-        ) {
-            BoardsEnhance.rankTab = it + 4
-            bumpBoards()
-        }
-        key(boardsVersion) {
-            if (BoardsEnhance.rankMarketUs) {
-                when (BoardsEnhance.rankTab) {
-                    0 -> UsFactsBoard(activity, bumpBoards)
-                    1 -> UsStreakBoard(activity, up = true)
-                    2 -> UsStreakBoard(activity, up = false)
-                    3, 4 -> UsUnavailableBoard(
-                        if (BoardsEnhance.rankTab == 3) "成交量榜" else "成交金額榜",
-                        "本榜為台股市場榜（證交所／櫃買中心收盤彙整）；美股成交量／成交金額見「漲跌排行」美股版的事實榜。",
-                    )
-                    5 -> UsFactorBoard(activity, bumpBoards)
-                    else -> UsUnavailableBoard(
-                        "ETF 瀏覽器",
-                        "美股 ETF 瀏覽器不提供；11 檔 GICS 板塊 ETF 見板塊頁美股版。",
-                    )
+        GroupBar(
+            labels = listOf("連漲榜", "連空榜", "事實榜", "因子選股", "行情", "ETF"),
+            selected = activity.rankGroup,
+            onSelect = { group ->
+                activity.rankGroup = group
+                when (group) {
+                    0 -> BoardsEnhance.rankTab = 1
+                    1 -> BoardsEnhance.rankTab = 2
+                    2 -> if (BoardsEnhance.rankTab !in listOf(0, 3, 4)) BoardsEnhance.rankTab = 0
+                    3 -> BoardsEnhance.rankTab = 5
+                    5 -> BoardsEnhance.rankTab = 6
                 }
-            } else {
-                when (BoardsEnhance.rankTab) {
-                    0 -> RankChangeBoard(activity, latest, rankMarket, rankLosers)
-                    1 -> StreakBoard(activity, up = true)
-                    2 -> StreakBoard(activity, up = false)
-                    3 -> VolumeBoard(activity, byValue = false, bumpBoards)
-                    4 -> VolumeBoard(activity, byValue = true, bumpBoards)
-                    5 -> FactorBoard(activity, bumpBoards)
-                    6 -> EtfBoard(activity, bumpBoards)
+                bumpBoards()
+                activity.appState.scrollToTop()
+            },
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(activity.appState.scrollState)
+                .padding(0.dp, 0.dp, 0.dp, 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            when (activity.rankGroup) {
+                2 -> {
+                    // 事實榜第二層切換：漲幅／跌幅／成交量／成交金額（對照 Space
+                    // FACT_TABS 的前四項；其餘九項是伺服器資料，Android 本機沒有，
+                    // 見頁尾說明卡）。
+                    val factSubIndex = when {
+                        BoardsEnhance.rankTab == 0 && !rankLosers -> 0
+                        BoardsEnhance.rankTab == 0 && rankLosers -> 1
+                        BoardsEnhance.rankTab == 3 -> 2
+                        BoardsEnhance.rankTab == 4 -> 3
+                        else -> 0
+                    }
+                    TabRow(
+                        listOf("漲幅", "跌幅", "成交量", "成交金額"),
+                        factSubIndex,
+                    ) { index ->
+                        when (index) {
+                            0 -> {
+                                BoardsEnhance.rankTab = 0
+                                activity.rankLosers = false
+                            }
+                            1 -> {
+                                BoardsEnhance.rankTab = 0
+                                activity.rankLosers = true
+                            }
+                            2 -> BoardsEnhance.rankTab = 3
+                            3 -> BoardsEnhance.rankTab = 4
+                        }
+                        bumpBoards()
+                    }
+                    RankBoardContent(activity, latest, rankMarket, rankLosers, boardsVersion, bumpBoards)
                 }
+                4 -> QuotesBoard(activity, latest)
+                else -> RankBoardContent(activity, latest, rankMarket, rankLosers, boardsVersion, bumpBoards)
+            }
+            // 共用說明卡（對照 Space 榜單與篩選說明）：不隨分類切換。
+            AppCard("榜單與篩選說明") {
+                Note("連漲榜／連空榜：持股與觀察股連續漲跌 ≥ 2 天，依模型次日上漲機率排序；全市場版手機未接彙整來源。", 14)
+                Note("事實榜：漲幅／跌幅／成交量／成交金額四種排行；連買／連賣、法人買超金額、融資增減、低本益比、高殖利率、月營收年增、創一年新高／新低是伺服器資料，Android 本機沒有。", 14)
+                Note("行情：全市場報價表，依漲跌幅或收盤價排序；本機報價無成交量／成交金額。點任一列進專注頁。", 14)
             }
         }
+    }
+}
+
+/** 排行榜單內容（a72：由 RankingPage 抽出，六分類共用同一份 dispatch）。 */
+@Composable
+private fun RankBoardContent(
+    activity: MainActivity,
+    latest: List<Quote>,
+    rankMarket: StockMarket,
+    rankLosers: Boolean,
+    boardsVersion: Int,
+    bumpBoards: () -> Unit,
+) {
+    key(boardsVersion) {
+        if (BoardsEnhance.rankMarketUs) {
+            when (BoardsEnhance.rankTab) {
+                0 -> UsFactsBoard(activity, bumpBoards)
+                1 -> UsStreakBoard(activity, up = true)
+                2 -> UsStreakBoard(activity, up = false)
+                3, 4 -> UsUnavailableBoard(
+                    if (BoardsEnhance.rankTab == 3) "成交量榜" else "成交金額榜",
+                    "本榜為台股市場榜（證交所／櫃買中心收盤彙整）；美股成交量／成交金額見「漲跌排行」美股版的事實榜。",
+                )
+                5 -> UsFactorBoard(activity, bumpBoards)
+                else -> UsUnavailableBoard(
+                    "ETF 瀏覽器",
+                    "美股 ETF 瀏覽器不提供；11 檔 GICS 板塊 ETF 見板塊頁美股版。",
+                )
+            }
+        } else {
+            when (BoardsEnhance.rankTab) {
+                0 -> RankChangeBoard(activity, latest, rankMarket, rankLosers)
+                1 -> StreakBoard(activity, up = true)
+                2 -> StreakBoard(activity, up = false)
+                3 -> VolumeBoard(activity, byValue = false, bumpBoards)
+                4 -> VolumeBoard(activity, byValue = true, bumpBoards)
+                5 -> FactorBoard(activity, bumpBoards)
+                6 -> EtfBoard(activity, bumpBoards)
+            }
+        }
+    }
+}
+
+/** 行情（a72）：全市場報價表，依漲跌幅或收盤價排序，可搜尋，點列進專注頁。
+ *  對照 Space 行情分頁；本機報價沒有成交量／成交金額，故不提供該兩種排序。
+ *  美股沒有全市場報價表（見美股版事實榜）。 */
+@Composable
+private fun QuotesBoard(activity: MainActivity, latest: List<Quote>) {
+    val store = activity.store
+    var query by remember { mutableStateOf("") }
+    var sortIndex by remember { mutableStateOf(0) }
+    if (BoardsEnhance.rankMarketUs) {
+        AppCard("行情") {
+            EmptyHint("美股行情見美股版事實榜；全市場報價表只有台股。")
+        }
+        return
+    }
+    AppTextField(
+        value = query,
+        onValueChange = { query = it },
+        label = "搜尋代號／名稱",
+    )
+    TabRow(listOf("漲跌幅", "收盤價"), sortIndex) { sortIndex = it }
+    val q = query.trim()
+    val filtered = latest.filter { q.isEmpty() || it.code.contains(q, ignoreCase = true) || it.name.contains(q) }
+    val sorted = when (sortIndex) {
+        0 -> filtered.sortedByDescending { it.changePct ?: Double.NEGATIVE_INFINITY }
+        else -> filtered.sortedByDescending { it.close }
+    }
+    AppCard("行情 · ${latest.firstOrNull()?.date?.toString() ?: "尚無行情"}（前 200 名）") {
+        if (sorted.isEmpty()) {
+            EmptyHint("目前沒有符合條件的收盤行情。")
+        }
+    }
+    sorted.take(200).forEach { quote ->
+        RankStockRow(
+            activity,
+            WatchSymbol(quote.code, quote.name),
+            activity.fmt(quote.close),
+            quote.changePct?.let(activity::pct),
+            trendColor(quote.changePct),
+        )
     }
 }
 
