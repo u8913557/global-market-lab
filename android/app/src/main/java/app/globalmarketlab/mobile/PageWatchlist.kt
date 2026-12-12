@@ -139,6 +139,23 @@ fun WatchlistPage(activity: MainActivity) {
             selected = group,
             onSelect = { activity.watchlistGroup = it },
         )
+        // 排序共用（a62，對照 Space 觀察名單頁的 holdSort）：兩組共用同一
+        // 排序，常駐按鈕列下方；深入區維持選取後展開，不受排序影響。
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(0.dp, 0.dp, 0.dp, 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf("預設順序", "漲跌幅 高→低", "漲跌幅 低→高").forEachIndexed { index, label ->
+                val modifier = Modifier.weight(1f)
+                if (index == activity.watchlistSort) {
+                    PrimaryButton(label, onClick = { }, modifier = modifier)
+                } else {
+                    OutlineButton(label, onClick = { activity.watchlistSort = index }, modifier = modifier)
+                }
+            }
+        }
         key(activity.appState.tick) {
             LazyColumn(
                 state = listState,
@@ -214,7 +231,7 @@ fun WatchlistPage(activity: MainActivity) {
                             }
                         } else {
                             AppCard("觀察股 · ${watched.size} 檔") {
-                                watched.forEach { symbol ->
+                                sortedWatch(activity, watched).forEach { symbol ->
                                     val quote = store.quote(symbol.code)
                                     val weekly = activity.weeklyCallText(symbol.code)
                                     val detail = quote?.let { "${it.market.label} · ${it.date}" }
@@ -304,15 +321,10 @@ fun WatchlistPage(activity: MainActivity) {
                         AppCard("美股觀察 · ${usPool.size} 檔") {
                             EmptyHint("美股報價與週預測來自 Yahoo Finance（美元計價）。燈號基準日為美東交易日。")
                             Spacer(Modifier.height(4.dp))
-                            usPool.forEach { (symbol, name) ->
+                            sortedUsPool(activity, usPool).forEach { (symbol, name) ->
                                 val bars = store.stockBars(symbol)
                                 val last = bars.lastOrNull()
-                                val prev = bars.getOrNull(bars.size - 2)
-                                val changePct = if (last != null && prev != null && prev.close > 0) {
-                                    (last.close / prev.close - 1) * 100
-                                } else {
-                                    null
-                                }
+                                val changePct = usChangePct(store, symbol)
                                 val weekly = activity.weeklyCallText(symbol)
                                 val detail = when {
                                     last == null -> "尚未下載日線，請先下載美股週預測日線"
@@ -418,6 +430,44 @@ private fun lightLine(row: SignalLights.LightRow): String {
     val basis = row.result.date?.let { "基準 $it（${SignalLights.basisZoneLabel(row.market)}）" } ?: "無基準日"
     return "燈號：${row.result.light.label} · $basis"
 }
+
+/**
+ * 共用排序（a62）：台股摘要與美股摘要共用同一排序；無漲跌幅者排最後。
+ * 0 預設順序、1 漲跌幅高→低、2 漲跌幅低→高。
+ */
+private fun sortedWatch(activity: MainActivity, watched: List<WatchSymbol>): List<WatchSymbol> =
+    when (activity.watchlistSort) {
+        1 -> watched.sortedWith(
+            compareByDescending { activity.store.quote(it.code)?.changePct ?: Double.NEGATIVE_INFINITY },
+        )
+        2 -> watched.sortedWith(
+            compareBy { activity.store.quote(it.code)?.changePct ?: Double.POSITIVE_INFINITY },
+        )
+        else -> watched
+    }
+
+/** 美股單檔漲跌幅（近兩根日線收盤價，缺資料為 null）。 */
+private fun usChangePct(store: MarketStore, symbol: String): Double? {
+    val bars = store.stockBars(symbol)
+    val last = bars.lastOrNull()
+    val prev = bars.getOrNull(bars.size - 2)
+    return if (last != null && prev != null && prev.close > 0) {
+        (last.close / prev.close - 1) * 100
+    } else {
+        null
+    }
+}
+
+private fun sortedUsPool(activity: MainActivity, pool: List<Pair<String, String>>): List<Pair<String, String>> =
+    when (activity.watchlistSort) {
+        1 -> pool.sortedWith(
+            compareByDescending { usChangePct(activity.store, it.first) ?: Double.NEGATIVE_INFINITY },
+        )
+        2 -> pool.sortedWith(
+            compareBy { usChangePct(activity.store, it.first) ?: Double.POSITIVE_INFINITY },
+        )
+        else -> pool
+    }
 
 /**
  * 型態與背離區（a58；Space client/src/pattern-scan.tsx 的 Android 版）：

@@ -64,6 +64,8 @@ class MainActivity : ComponentActivity() {
     internal var watchlistDeepNonce by mutableStateOf(0)
     /** 觀察名單摘要分組（a59）：0 台股摘要、1 美股摘要。 */
     internal var watchlistGroup by mutableStateOf(0)
+    /** 觀察名單排序（a62，兩組共用）：0 預設順序、1 漲跌幅高→低、2 漲跌幅低→高。 */
+    internal var watchlistSort by mutableStateOf(0)
     /** 行事曆美股事件「看行情」跳轉用：true 時觀察名單頁捲動至美股觀察區塊，用後即清。 */
     internal var watchlistJumpToUs by mutableStateOf(false)
     internal var rankLosers by mutableStateOf(false)
@@ -98,6 +100,7 @@ class MainActivity : ComponentActivity() {
             WatchSymbol(code, savedInstanceState.getString("focusName") ?: code)
         }
         watchlistGroup = savedInstanceState?.getInt("watchlistGroup") ?: 0
+        watchlistSort = savedInstanceState?.getInt("watchlistSort") ?: 0
         rankLosers = savedInstanceState?.getBoolean("rankLosers") ?: false
         rankMarket = StockMarket.entries.find { it.name == savedInstanceState?.getString("rankMarket") }
             ?: StockMarket.LISTED
@@ -126,6 +129,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("focusCode", focused?.code)
         outState.putString("focusName", focused?.name)
         outState.putInt("watchlistGroup", watchlistGroup)
+        outState.putInt("watchlistSort", watchlistSort)
         outState.putBoolean("rankLosers", rankLosers)
         outState.putString("rankMarket", rankMarket.name)
         outState.putBoolean("calendarPersonal", calendarPersonal)
