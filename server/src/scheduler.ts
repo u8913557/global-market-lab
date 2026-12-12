@@ -61,6 +61,12 @@ export function startScheduler(invoke: Invoke) {
   // are not final yet are skipped, stored sessions never
   // rewritten.
   schedule("40 13 * * 1-5", [["snapshotOrderBooks", {}]]);
+  // 證交所歷史回補 (twse-history-backfill): every 15 minutes —
+  // one throttled backfill step (watchlist STOCK_DAY months first,
+  // then whole-market valuation / margin / daily-bar dates walking
+  // backwards to 2023-01-01) into the twse_* tables; stored
+  // sessions are never refetched, holidays advance the cursor.
+  schedule("*/15 * * * *", [["backfillTwseHistory", {}]]);
   // Batched background refresh (data-batch-*): quotes every
   // 30 minutes (off-hours runs are no-ops via local reuse),
   // closing on weekday afternoons, boards later in the
