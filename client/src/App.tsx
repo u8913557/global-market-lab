@@ -18,7 +18,6 @@ InfoTip,
 IntlIndicesCard,
 PageLink,
 ProbBar,
-arrow,
 chgCls,
 fmtInt,
 fmtPct,
@@ -34,6 +33,7 @@ ScoresPage,
 type BoardTabKey,
 } from "./pages";
 import { LatestReportLink, ReportPage } from "./report";
+import { AskCard } from "./ask";
 import { TechChart, type TechBar } from "./tech-chart";
 // Heavy pages are lazy-loaded so the first paint only pays for the
 // Today page; each chunk loads on first navigation to that page.
@@ -55,7 +55,6 @@ const SimTradingPage = lazy(() =>
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
-type NewsItem = ApiResponse<typeof api, "getHoldingsNews">["items"][number];
 
 // "2026-12-01T06:10:05.000Z" -> "12/1 14:10"（Asia/Taipei) — the
 // per-section last-updated labels in the Today page dateline.
@@ -121,40 +120,39 @@ function dirLabel(direction: string): string {
 // >=55% / <=45% rule are listed: gp (方法 1, the default), tech
 // （方法 3）, arima （方法 4）, lstm （方法 5）, hht （方法 7） and
 // bbands （方法 8）.
-// 方法 2・口訣 is a same-day scenario record, not a next-session
-// forecast, so it is deliberately NOT offered here. 方法 6・週期望值
-// is a weekly track, not a next-session forecast, so it is not
-// offered here either.
+// 方法2・口訣 is a same-day scenario record, not a next-session
+// forecast, and 方法6・週期望值 is a weekly-frequency call, so
+// neither is deliberately offered here.
 const PRED_METHODS = [
   {
     key: "gp",
-    label: "方法 1・gp 式大盤預測模型",
-    note: "方法 1・gp 式大盤預測模型（公開訊號加權）",
+    label: "方法1・gp 式大盤預測模型",
+    note: "方法1・gp 式大盤預測模型（公開訊號加權）",
   },
   {
     key: "tech",
-    label: "方法 3・技術指標投票",
-    note: "方法 3・技術指標投票（KD／RSI／MACD／均線／布林帶五票＋美股／日經／韓股三票，多數決）",
+    label: "方法3・技術指標投票",
+    note: "方法3・技術指標投票（KD／RSI／MACD／均線／布林帶五票＋美股／日經／韓股三票，多數決）",
   },
   {
     key: "arima",
-    label: "方法 4・ARIMAX 統計基準",
-    note: "方法 4・ARIMAX 統計基準（指數序列自我迴歸，美股與日韓漲跌為外生變數）",
+    label: "方法4・ARIMAX 統計基準",
+    note: "方法4・ARIMAX 統計基準（指數序列自我迴歸，美股與日韓漲跌為外生變數）",
   },
   {
     key: "lstm",
-    label: "方法 5・LSTM 深度學習",
-    note: "方法 5・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
+    label: "方法5・LSTM 深度學習",
+    note: "方法5・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
   },
   {
     key: "hht",
-    label: "方法 7・HHT 週期預測",
-    note: "方法 7・HHT 週期預測（EMD 分解＋希爾伯特轉換，抓指數的週期能量方向）",
+    label: "方法7・HHT 週期預測",
+    note: "方法7・HHT 週期預測（EMD 經驗模態分解＋希爾伯特轉換，依主導週期相位推估方向）",
   },
   {
     key: "bbands",
-    label: "方法 8・布林帶均值回歸",
-    note: "方法 8・布林帶均值回歸（與模擬交易布林通道策略帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
+    label: "方法8・布林帶均值回歸",
+    note: "方法8・布林帶均值回歸（與模擬交易布林帶帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
   },
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];
@@ -200,12 +198,26 @@ function slimEventDetail(e: CalEvent): string | null {
 // Today page
 // ---------------------------------------------------------------------------
 
+const TODAY_GROUPS = [
+  { key: "market", label: "大盤" },
+  { key: "forecast", label: "預測" },
+  { key: "rank", label: "排行" },
+  { key: "events", label: "事件" },
+  { key: "sources", label: "來源" },
+] as const;
+type TodayGroupKey = (typeof TODAY_GROUPS)[number]["key"];
+
+
+
+// ---------------------------------------------------------------------------
+// Today page
+// ---------------------------------------------------------------------------
+
 function TodayPage({
+  publicDemo,
   ledger,
   preview,
   dataStatus,
-  events,
-  news,
   refreshing,
   onGoScores,
   onGoBoards,
@@ -213,11 +225,10 @@ function TodayPage({
   onGoCalendar,
   onGoReport,
 }: {
+  publicDemo: boolean;
   ledger: Ledger | undefined;
   preview: ApiResponse<typeof api, "getPredictionPreview"> | undefined;
   dataStatus: ApiResponse<typeof api, "getDataStatus"> | undefined;
-  events: CalEvent[];
-  news: NewsItem[];
   /** True while a manual quote refresh is in flight: sections keep
    *  their current values and only carry a 更新中 badge. */
   refreshing: boolean;
@@ -231,18 +242,12 @@ function TodayPage({
   // FMTQIK history — no fixed snapshot constants. Missing data shows
   // as — (待更新） rather than a frozen value.
   const snapshot = usePublicSnapshot();
-  const todayMarket = useQuery({
-    enabled: !publicDemo,
-    queryKey: ["today-market"],
-    queryFn: () => api.getTodayMarket({}),
-    placeholderData: keepPreviousData,
-  }).data;
   const closingQuote = (entry: NonNullable<typeof snapshot.data>["indices"][number] | undefined) => entry ? {
     latest: entry.close, changePct: entry.changePct, change: entry.change ?? null,
     tradeDate: entry.date, tradeTime: "收盤", open: null, high: null, low: null, prevClose: null,
   } : null;
   const idx = publicDemo ? closingQuote(snapshot.data?.indices.find((entry) => entry.name === "加權指數"))
-    : todayMarket?.indexQuote ?? ledger?.indexQuote ?? null;
+    : ledger?.indexQuote ?? null;
   const live = idx != null;
   const index = {
     close: idx?.latest ?? null,
@@ -256,8 +261,44 @@ function TodayPage({
     tradeTime: idx?.tradeTime ?? "",
   };
   const otcIdx = publicDemo ? closingQuote(snapshot.data?.indices.find((entry) => entry.name === "櫃買指數"))
-    : todayMarket?.otcIndexQuote ?? ledger?.otcIndexQuote ?? null;
+    : ledger?.otcIndexQuote ?? null;
   const mstats = preview?.marketStats ?? null;
+
+  // Selected functional group (see TODAY_GROUPS). Starts on the
+  // first group every time the page opens; switching only changes
+  // which blocks render — data comes from the same actions/cache.
+  const [group, setGroup] = useState<TodayGroupKey>("market");
+  const groupBarRef = useRef<HTMLElement | null>(null);
+  const selectGroup = (key: TodayGroupKey) => {
+    setGroup(key);
+    // If the button bar is already stuck to the top (the user
+    // scrolled deep into the previous group), align the new
+    // group's top under the bar instead of leaving the viewport
+    // stranded mid-page; near the top, leave the scroll untouched
+    // so the dateline and 問一問 stay in view.
+    const bar = groupBarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (window.scrollY > target) window.scrollTo({ top: target });
+  };
+
+  // 近期大事 / 持股相關公告 data: same actions and query keys as
+  // before （行事曆頁 shares the ["calendar"] cache), but only
+  // fetched once the 事件 group is opened.
+  const calendar = useQuery({
+    queryKey: ["calendar"],
+    queryFn: () => api.getCalendar({}),
+    enabled: !publicDemo && group === "events",
+  });
+  const holdingsNews = useQuery({
+    queryKey: ["holdings-news"],
+    queryFn: () => api.getHoldingsNews({}),
+    enabled: !publicDemo && group === "events",
+  });
+  const events = calendar.data?.events ?? [];
+  const news = holdingsNews.data?.items ?? [];
 
   const upcomingEvents = events.filter(
     (e) => !index.tradeDate || e.date >= index.tradeDate,
@@ -269,18 +310,19 @@ function TodayPage({
   const [newsOpen, setNewsOpen] = useState(false);
   const shownNews = newsOpen ? news : news.slice(0, 7);
 
-  const market = todayMarket?.market ?? ledger?.market ?? null;
-
-  // 大盤預測 hero 的方法切換（預設 gp＝方法 1）。方法 3／4／5／7／8 的
-  // 鎖定紀錄與即時試算取自 getMethodForecasts（與成績頁同一支
-  // action、同一 queryKey 共用快取），只在切到非 gp 方法時才抓，
-  // 今日頁預設開啟不增加任何負擔。
-  const [predMethod, setPredMethod] = useState<PredMethodKey>("gp");
-  const methodForecasts = useQuery({
-    queryKey: ["method-forecasts"],
-    queryFn: () => api.getMethodForecasts({}),
+  const market = ledger?.market ?? null;
+  // Sector summary reads the SAME getSectorRotation payload as the
+  // 板塊 page (one source, one labeled date) — top / bottom 3 by the
+  // latest session's change.
+  const rotation = useQuery({
+    queryKey: ["sector-rotation"],
+    queryFn: () => api.getSectorRotation({}),
     staleTime: 5 * 60 * 1000,
-    enabled: predMethod !== "gp",
+    // 類股強弱 lives in the 排行 group: fetch on first open, then
+    // reuse the shared cache （板塊頁 uses the same key).
+    enabled: !publicDemo && group === "rank",
+    // Refetches keep the previous sectors on screen until the new
+    // payload lands — never blank the card mid-refresh.
     placeholderData: keepPreviousData,
   });
 
@@ -290,6 +332,9 @@ function TodayPage({
     queryKey: ["index-chart"],
     queryFn: () => api.getIndexChart({}),
     staleTime: 5 * 60 * 1000,
+    // 大盤走勢 lives in the 大盤 group (the default), so this runs
+    // on open as before and pauses while another group shows.
+    enabled: !publicDemo && group === "market",
     placeholderData: keepPreviousData,
   });
   const indexTechBars = useMemo<TechBar[]>(
@@ -316,27 +361,42 @@ function TodayPage({
     [indexChart.data],
   );
 
-  const sectorsSorted = (market?.sectors ?? [])
-    .filter((s) => s.changePct != null)
-    .sort((a, b) => (b.changePct ?? 0) - (a.changePct ?? 0));
-  const sectorDate = sectorsSorted.length ? market?.tradeDate : undefined;
+  // 大盤預測 hero 的方法切換（預設 gp＝方法1）。方法3／4／5的
+  // 鎖定紀錄與即時試算取自 getMethodForecasts（與成績頁同一支
+  // action、同一 queryKey 共用快取），只在切到非 gp 方法時才抓，
+  // 今日頁預設開啟不增加任何負擔。
+  const [predMethod, setPredMethod] = useState<PredMethodKey>("gp");
+  const methodForecasts = useQuery({
+    queryKey: ["method-forecasts"],
+    queryFn: () => api.getMethodForecasts({}),
+    staleTime: 5 * 60 * 1000,
+    enabled: !publicDemo && group === "forecast" && predMethod !== "gp",
+    placeholderData: keepPreviousData,
+  });
+
+  // Sector card keeps only the day's strongest / weakest three; the
+  // full 37-sector rotation table lives on the 板塊 page.
+  const rotationOk = rotation.data?.ok ? rotation.data : null;
+  const sectorsSorted = (rotationOk?.sectors ?? [])
+    .filter((s) => s.chg1d != null)
+    .slice()
+    .sort((a, b) => (b.chg1d ?? 0) - (a.chg1d ?? 0));
   const sectorTop = sectorsSorted.slice(0, 3);
   const sectorBottom = sectorsSorted.slice(-3).reverse();
 
-  const predictions = todayMarket?.predictions ?? ledger?.predictions ?? [];
-  const todayIso = taipeiTodayIso();
+  const predictions = ledger?.predictions ?? [];
+  const finalPredictions = predictions.filter((p) => p.kind === "final");
+  const latestFinal = finalPredictions[0] ?? null;
   const pv = preview ?? null;
 
-  // Prefer a final lock over a preliminary one for the same target only.
-  function newestLockFirst(a: { date: string; kind: string }, b: { date: string; kind: string }) {
-    return b.date.localeCompare(a.date) || Number(b.kind === "final") - Number(a.kind === "final");
-  }
-  function lockStatus(date: string, kind: string) {
-    const history = date < todayIso ? "歷史紀錄・" : "";
-    return kind === "final"
-      ? `${history}定案鎖定・目標日 ${date}（07:30 開盤前鎖定）`
-      : `${history}初估鎖定・目標日 ${date}（21:30 鎖定）`;
-  }
+  // ----- 大盤預測 hero: the selected method's headline -----
+  // gp keeps its long-standing behavior (latest final lock, else the
+  // live preview). The other methods read ONLY their own track:
+  // newest final lock from method_predictions (data-quality-flagged
+  // rows excluded), else their live trial (tech / arima / hht) or latest
+  // lock of either kind (lstm, which has no live trial). No method
+  // ever borrows another method's numbers; a method with nothing to
+  // show gets an honest empty note.
   type PredHead = {
     direction: string;
     probability: number | null;
@@ -352,19 +412,22 @@ function TodayPage({
   const methodLocks = (mf?.locks ?? [])
     .filter((l) => l.method === predMethod && l.dataQuality == null)
     .slice()
-    .sort(newestLockFirst);
-  const marketLock = [...predictions].sort(newestLockFirst)[0] ?? null;
-  const methodLock = methodLocks[0] ?? null;
+    .sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      if (a.kind === b.kind) return 0;
+      return a.kind === "final" ? -1 : 1;
+    });
+  const methodFinal = methodLocks.find((l) => l.kind === "final") ?? null;
   let selHead: PredHead | null = null;
   let selLock: PredLock | null = null;
   let selEmpty: string | null = null;
   if (predMethod === "gp") {
-    selLock = marketLock;
-    selHead = marketLock
+    selLock = latestFinal;
+    selHead = latestFinal
       ? {
-          direction: marketLock.direction,
-          probability: marketLock.probability,
-          status: lockStatus(marketLock.date, marketLock.kind),
+          direction: latestFinal.direction,
+          probability: latestFinal.probability,
+          status: `定案鎖定・目標日 ${latestFinal.date}（07:30 開盤前鎖定）`,
         }
       : pv?.ok && pv.probability != null && pv.direction != null && pv.asOf != null
         ? {
@@ -379,12 +442,12 @@ function TodayPage({
           ? `大盤預測試算暫時無法取得（${pv.message}）。`
           : "大盤預測試算中…（彙整大盤歷史、法人籌碼與期權訊號）";
     }
-  } else if (methodLock) {
-    selLock = methodLock;
+  } else if (methodFinal) {
+    selLock = methodFinal;
     selHead = {
-      direction: methodLock.direction,
-      probability: methodLock.probability,
-      status: lockStatus(methodLock.date, methodLock.kind),
+      direction: methodFinal.direction,
+      probability: methodFinal.probability,
+      status: `定案鎖定・目標日 ${methodFinal.date}（07:30 開盤前鎖定）`,
     };
   } else if (predMethod === "lstm" && mf?.lstm) {
     const l = mf.lstm;
@@ -392,19 +455,20 @@ function TodayPage({
     selHead = {
       direction: l.direction,
       probability: l.probability,
-      status: lockStatus(l.targetDate, l.kind),
+      status:
+        l.kind === "final"
+          ? `定案鎖定・目標日 ${l.targetDate}（07:30 開盤前鎖定）`
+          : `初估鎖定・目標日 ${l.targetDate}（21:30 鎖定；定案於開盤前 07:30 更新）`,
     };
   } else if (predMethod !== "lstm" && mf?.asOf) {
     const t =
       predMethod === "tech"
         ? mf.tech
-        : predMethod === "arima"
-          ? mf.arima
-          : predMethod === "hht"
-            ? mf.hht
-            : predMethod === "bbands"
-              ? mf.bbands
-              : mf.arima;
+        : predMethod === "hht"
+          ? mf.hht
+          : predMethod === "bbands"
+            ? mf.bbands
+            : mf.arima;
     if (t) {
       selHead = {
         direction: t.direction,
@@ -429,6 +493,7 @@ function TodayPage({
   // lock) wins; before that grading runs, the same rule is applied
   // to the live index quote's closing change so the badge appears
   // right after the close instead of the next morning.
+  const todayIso = taipeiTodayIso();
   let verify: {
     outcome: "right" | "wrong" | "unclear";
     actualChangePct: number;
@@ -492,727 +557,822 @@ function TodayPage({
     : "待更新";
 
   return (
-    <div className="wrap today-dashboard">
-      <div className="today-status">
-        <div className="dateline today-session">
-          <span>
-            <b>
-              {index.tradeDate
-                ? (() => {
-                    const [y = "", m = "", d = ""] = index.tradeDate.split("-");
-                    return `${y} 年 ${Number(m)} 月 ${Number(d)} 日（${weekdayLabel(index.tradeDate)}）`;
-                  })()
-                : "日期待更新"}
-            </b>
-            {live ? "行情資料" : "行情待更新"}
-          </span>
-          <span className={`live-badge ${live ? "live" : "snap"}`}>
-            {live
+    <div className="wrap">
+      <p className="dateline">
+        <span>
+          <b>
+            {index.tradeDate
+              ? (() => {
+                  const [y = "", m = "", d = ""] = index.tradeDate.split("-");
+                  return `${y} 年 ${Number(m)} 月 ${Number(d)} 日（${weekdayLabel(index.tradeDate)}）`;
+                })()
+              : "日期待更新"}
+          </b>
+          {live ? "行情資料" : "行情待更新"}
+        </span>
+        <span className={`live-badge ${live ? "live" : "snap"}`}>
+          {live
+            ? publicDemo
               ? `${index.tradeTime}・證交所行情`
-              : "行情待更新"}
+              : `資料時間：${index.tradeDate} ${index.tradeTime}・證交所即時行情`
+            : "即時行情連線未取得・數字待更新"}
+        </span>
+        {refreshing && (
+          <span className="live-badge snap" role="status">
+            更新中…
           </span>
-          {refreshing && (
-            <span className="live-badge snap" role="status">
-              更新中…
-            </span>
-          )}
-          {!publicDemo && (
-            <span>
-              最後更新：全市場{" "}
-              {dataStatus?.market.tradeDate
-                ? `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤（${fmtFetchedAt(dataStatus?.market.fetchedAt)}）`
-                : "待更新"}
-              ・行事曆 {fmtFetchedAt(dataStatus?.calendar.updatedAt)}・國際{" "}
-              {fmtFetchedAt(dataStatus?.intl.fetchedAt)}
-              {/* Durable cache status （項目7 客戶端）：歷史庫存檔數／看板
-                  與週期望值的上次彙整時間。欄位由 getDataStatus 的
-                  history／boards／weekly 提供（項目7 伺服器端）；尚未
-                  提供時如實顯示尚無，不編造時間。 */}
-              {(() => {
-                const cache = dataStatus as
-                  | (NonNullable<typeof dataStatus> & {
-                      history?: {
-                        sessions: number;
-                        latestDate: string | null;
-                      };
-                      boards?: {
-                        computedAt: string | null;
-                        tradeDate: string | null;
-                      };
-                      weekly?: {
-                        computedAt: string | null;
-                        taiexAsOf: string | null;
-                        twAsOf: string | null;
-                        usAsOf: string | null;
-                      };
-                    })
-                  | undefined;
-                return (
-                  <>
-                    ・歷史{" "}
-                    {cache?.history?.sessions
-                      ? `${cache.history.sessions} 日（最新 ${cache.history.latestDate?.slice(5).replace("-", "/") ?? "—"}）`
-                      : "尚無"}
-                    ・看板{" "}
-                    {cache?.boards?.computedAt
-                      ? fmtFetchedAt(cache.boards.computedAt)
-                      : "尚無"}
-                    ・週期望值{" "}
-                    {cache?.weekly?.computedAt
-                      ? fmtFetchedAt(cache.weekly.computedAt)
-                      : "尚無"}
-                  </>
-                );
-              })()}
-            </span>
-          )}
-          <span>
-            <span className="up">紅漲</span>／<span className="down">綠跌</span>
-          </span>
-        </div>
-      </div>
-
-      {/* ======= Market summary ======= */}
-      <section
-        className="card"
-        id="summary"
-        aria-label="大盤總覽"
-        aria-busy={refreshing}
-        style={
-          refreshing
-            ? { opacity: 0.72, transition: "opacity .2s" }
-            : { transition: "opacity .2s" }
-        }
-      >
-        <h2>
-          大盤總覽
-          {!publicDemo && <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。" />}
-        </h2>
-        {/* Tiles: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 / 週線.
-            Open/high/low and the intraday range fold into the index
-            tile's secondary line (open merged with high/low when
-            equal, so the same price is never printed twice). The two
-            FMTQIK tiles （成交值 / 週線） render only when they have
-            a value; while pending they collapse into one 待更新 line
-            under the grid instead of two empty tiles. */}
-        <div className="tiles">
-          <div className="tile">
-            {index.tradeDate && (
-              <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
-            )}
-            <div className="lab">加權指數{live ? (publicDemo ? "・收盤" : "・最新") : "・待更新"}</div>
-            <div className="val num">
-              {index.close != null ? fmtPrice(index.close) : "—"}
-            </div>
-            {!publicDemo && <div className="note">
-              {(() => {
-                const o = index.open;
-                const h = index.high;
-                const l = index.low;
-                const fp = (v: number | null) => (v != null ? fmtPrice(v) : "—");
-                const parts: string[] =
-                  o != null && h != null && o === h
-                    ? [`開／高 ${fp(o)}`, `低 ${fp(l)}`]
-                    : o != null && l != null && o === l
-                      ? [`開／低 ${fp(o)}`, `高 ${fp(h)}`]
-                      : [`開 ${fp(o)}`, `高 ${fp(h)}`, `低 ${fp(l)}`];
-                if (h != null && l != null)
-                  parts.push(`震盪 ${fmtInt(h - l)} 點`);
-                parts.push(`昨收 ${fp(index.prevClose)}`);
-                return parts.join("・");
-              })()}
-            </div>}
-          </div>
-          <div className="tile">
-            {index.tradeDate && (
-              <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
-            )}
-            <div className="lab">漲跌</div>
-            {publicDemo && index.change == null && index.changePct != null ? (
-              <div className={`val num ${chgCls(index.changePct)}`}>{arrow(index.changePct)}{fmtPct(index.changePct)}</div>
-            ) : index.change != null ? (
-              <>
-                <div className={`val num ${chgCls(index.change)}`}>
-                  {arrow(index.change)}
-                  {(index.change > 0 ? "+" : index.change < 0 ? "−" : "") +
-                    fmtPrice(Math.abs(index.change))}
-                </div>
-                <div className="note">
-                  <span className={`num ${chgCls(index.changePct)}`}>
-                    {fmtPct(index.changePct)}
-                  </span>
-                  ・{live && !publicDemo ? "最新成交" : "收盤"}對昨收
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="val num">—</div>
-                <div className="note">待更新</div>
-              </>
-            )}
-          </div>
-          {!publicDemo && mstats?.tradeValueYi != null && <div className="tile">
-            {preview?.asOf && (
-              <span className="tdate">{preview.asOf.slice(5).replace("-", "/")}</span>
-            )}
-            <div className="lab">成交值</div>
-            <div className="val num">
-              {mstats.tradeValueYi.toLocaleString("en-US", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-              <span style={{ fontSize: 14 }}> 億</span>
-            </div>
-            <div className="note">上市市場・新台幣・證交所市場成交資訊</div>
-          </div>
-          }
-          <div className="tile">
-            {otcIdx?.latest != null && (
-              <span className="tdate">{otcIdx.tradeDate.slice(5).replace("-", "/")}</span>
-            )}
-            <div className="lab">櫃買指數</div>
-            {otcIdx?.latest != null ? (
-              <>
-                <div className="val num">{fmtPrice(otcIdx.latest)}</div>
-                <div className="note">
-                  <span className={`num ${chgCls(otcIdx.changePct)}`}>
-                    {arrow(otcIdx.changePct)}
-                    {fmtPct(otcIdx.changePct)}
-                  </span>
-                  ・上櫃市場
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="val num">—</div>
-                <div className="note">待更新・上櫃市場</div>
-              </>
-            )}
-          </div>
-          {!publicDemo && <>
-          <div className="tile">
-            {market != null && (
-              <span className="tdate">{market.tradeDate.slice(5).replace("-", "/")}</span>
-            )}
-            <div className="lab">漲跌家數（上市）</div>
-            {market != null && market.breadth.listedUp != null ? (
-              <>
-                <div
-                  className="val num"
-                  style={{
-                    fontSize: 19,
-                    whiteSpace: "normal",
-                    overflow: "visible",
-                    textOverflow: "clip",
-                    display: "flex",
-                    flexWrap: "wrap",
-                    columnGap: 10,
-                  }}
-                >
-                  <span className="up" style={{ whiteSpace: "nowrap" }}>
-                    ▲ {market.breadth.listedUp}
-                  </span>
-                  <span className="down" style={{ whiteSpace: "nowrap" }}>
-                    ▼ {market.breadth.listedDown ?? "—"}
-                  </span>
-                </div>
-                <div className="note">
-                  平盤 {market.breadth.listedFlat ?? "—"} 家・證交所收盤統計
-                  {idx?.tradeDate && market.tradeDate !== idx.tradeDate
-                    ? "・家數彙整較即時指數晚一日"
-                    : ""}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="val num">—</div>
-                <div className="note">待更新・證交所收盤統計</div>
-              </>
-            )}
-          </div>
-          {mstats?.weekChangePoints != null && <div className="tile">
-            {mstats.weekBaseDate && (
-              <span className="tdate">自 {mstats.weekBaseDate.slice(5).replace("-", "/")}</span>
-            )}
-            <div className="lab">週線表現</div>
-            <div className={`val num ${chgCls(mstats.weekChangePoints)}`}>
-              {`${mstats.weekChangePoints > 0 ? "+" : mstats.weekChangePoints < 0 ? "−" : ""}${fmtInt(Math.abs(mstats.weekChangePoints))}`}
-              <span style={{ fontSize: 14 }}> 點</span>
-            </div>
-            <div className="note">
-              自上週最後交易日收盤起算・{fmtPct(mstats.weekChangePct)}
-            </div>
-          </div>}
-          </>}
-        </div>
-        {!publicDemo && (mstats?.tradeValueYi == null || mstats?.weekChangePoints == null) && (
-          <p className="sub" style={{ marginTop: 8 }}>
-            待更新：
-            {[
-              mstats?.tradeValueYi == null ? "成交值" : null,
-              mstats?.weekChangePoints == null ? "週線表現" : null,
-            ]
-              .filter(Boolean)
-              .join("、")}
-            （證交所 FMTQIK 收盤資料，取得後自動補上）
-          </p>
         )}
-      </section>
+        <span>
+          最後更新：全市場{" "}
+          {dataStatus?.market.tradeDate
+            ? `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤（${fmtFetchedAt(dataStatus?.market.fetchedAt)}）`
+            : "待更新"}
+          ・行事曆 {fmtFetchedAt(dataStatus?.calendar.updatedAt)}・國際{" "}
+          {fmtFetchedAt(dataStatus?.intl.fetchedAt)}・歷史{" "}
+          {dataStatus?.history.sessions
+            ? `${dataStatus.history.sessions} 日（最新 ${dataStatus.history.latestDate?.slice(5).replace("-", "/") ?? "—"}）`
+            : "尚無"}
+          ・看板{" "}
+          {dataStatus?.boards.computedAt
+            ? fmtFetchedAt(dataStatus.boards.computedAt)
+            : "尚無"}
+          ・週期望值{" "}
+          {dataStatus?.weekly.computedAt
+            ? fmtFetchedAt(dataStatus.weekly.computedAt)
+            : "尚無"}
+          ・<span className="up">紅漲</span>／<span className="down">綠跌</span>
+        </span>
+      </p>
 
-      {/* ======= 大盤走勢： broker-style TAIEX chart ======= */}
-      {!publicDemo && (
-        <section className="card" aria-label="大盤走勢">
-          <h2>
-            大盤走勢
-            <InfoTip text="加權指數日 K 線：開高低收取自證交所 MI_5MINS_HIST（index_history 快取），收盤與成交金額取自 FMTQIK；今日盤中以即時行情接續一根。均線 MA5／10／20／60 與 KD／RSI／MACD 由完整序列計算（與成績頁方法3、專注頁同一套指標工廠），切換 1M／3M／6M／1Y 只切顯示區間、不重算。KD 的 RSV 以近 9 日收盤區間近似（FMTQIK 只有收盤價），如實標示。量能柱為上市成交金額（億元），不是成交股數。" />
-          </h2>
-          {indexChart.data?.ok && indexTechBars.length > 0 ? (
-            <TechChart
-              bars={indexTechBars}
-              ohlc
-              volumeLabel="成交金額（億元）"
-              defaultRange="6M"
-            />
-          ) : indexChart.isPending ? (
-            <p style={{ fontSize: 14 }}>大盤走勢載入中…（彙整加權指數逐日 OHLC 與成交金額）</p>
-          ) : (
-            <p style={{ fontSize: 14 }}>
-              大盤走勢資料暫時無法取得，請稍後點「更新行情」再試。
-            </p>
-          )}
-        </section>
-      )}
+      {/* 問一問 — natural-language Q&A over the Space's own data */}
+      <AskCard />
 
-      {publicDemo ? <PublicSectors compact onShowAll={onGoSectors} /> : <>
-      <div
-        className="today-grid"
-        aria-busy={refreshing}
-        style={
-          refreshing
-            ? { opacity: 0.72, transition: "opacity .2s" }
-            : { transition: "opacity .2s" }
-        }
+      {/* Functional group switcher: sticky under the top bar so it
+          stays reachable while scrolling; horizontally scrollable
+          on phones. The 問一問 card above it never switches. */}
+      <nav
+        className="today-groupbar"
+        aria-label="今日頁分類"
+        ref={groupBarRef}
       >
-        <div className="today-stack">
-          {/* 大盤預測 — Prediction Hub headline only: the selected
-              method's newest call (direction + probability + ProbBar)
-              on a dark hero card. Default method is gp （方法 1）; the
-              dropdown switches to the other next-session forecast
-              tracks （方法 3／四／五／七）. Signal detail, lock tables and
-              backtests live once on the 成績 page hub. */}
-          <section className="hero" aria-label="大盤預測">
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "6px 14px",
-              }}
-            >
-              <div className="lab">
-                大盤預測・下一個交易日（≥55% 偏漲、≤45% 偏跌、其餘持平）
-              </div>
-              <label
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 7,
-                }}
-              >
-                <span className="note">預測方法</span>
-                <select
-                  className="hero-select"
-                  aria-label="大盤預測方法"
-                  value={predMethod}
-                  onChange={(e) =>
-                    setPredMethod(e.target.value as PredMethodKey)
-                  }
-                >
-                  {PRED_METHODS.map((m) => (
-                    <option key={m.key} value={m.key}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {selHead ? (
-              <>
-                <div className="note" style={{ marginTop: 4 }}>
-                  {selHead.status}
-                </div>
-                <div className="big" style={{ margin: "2px 0 4px" }}>
-                  <span
-                    className={
-                      selHead.direction === "up"
-                        ? "up"
-                        : selHead.direction === "down"
-                          ? "down"
-                          : ""
-                    }
-                  >
-                    {dirLabel(selHead.direction)}
-                  </span>
-                  ・上漲機率{" "}
-                  {selHead.probability != null
-                    ? `${selHead.probability.toFixed(1)}%`
-                    : "—"}
-                </div>
-                {selHead.probability != null && (
-                  <ProbBar
-                    probability={selHead.probability}
-                    direction={selHead.direction}
-                  />
+        {TODAY_GROUPS.map((g) => (
+          <button
+            key={g.key}
+            type="button"
+            className={group === g.key ? "on" : ""}
+            aria-pressed={group === g.key}
+            onClick={() => selectGroup(g.key)}
+          >
+            {g.label}
+          </button>
+        ))}
+      </nav>
+
+      {group === "market" && (
+        <>
+          {/* ======= Market summary ======= */}
+          <section
+            className="card"
+            id="summary"
+            aria-label="大盤總覽"
+            aria-busy={refreshing}
+            style={
+              refreshing
+                ? { opacity: 0.72, transition: "opacity .2s" }
+                : { transition: "opacity .2s" }
+            }
+          >
+            <h2>
+              大盤總覽
+              <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。" />
+            </h2>
+            {/* Tiles: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 / 週線.
+                Open/high/low and the intraday range fold into the index
+                tile's secondary line (open merged with high/low when
+                equal, so the same price is never printed twice). The two
+                FMTQIK tiles （成交值 / 週線） render only when they have
+                a value; while pending they collapse into one 待更新 line
+                under the grid instead of two empty tiles. */}
+            <div className="tiles">
+              <div className="tile">
+                {index.tradeDate && (
+                  <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
                 )}
-                {headLock != null && verify != null && (
-                  <div style={{ marginTop: 10 }}>
-                    <span
+                <div className="lab">加權指數{live ? (publicDemo ? "・收盤" : "・最新") : "・待更新"}</div>
+                <div className="val num">
+                  {index.close != null ? fmtPrice(index.close) : "—"}
+                </div>
+                <div className="note">
+                  {(() => {
+                    const o = index.open;
+                    const h = index.high;
+                    const l = index.low;
+                    const fp = (v: number | null) => (v != null ? fmtPrice(v) : "—");
+                    const parts: string[] =
+                      o != null && h != null && o === h
+                        ? [`開／高 ${fp(o)}`, `低 ${fp(l)}`]
+                        : o != null && l != null && o === l
+                          ? [`開／低 ${fp(o)}`, `高 ${fp(h)}`]
+                          : [`開 ${fp(o)}`, `高 ${fp(h)}`, `低 ${fp(l)}`];
+                    if (h != null && l != null)
+                      parts.push(`震盪 ${fmtInt(h - l)} 點`);
+                    parts.push(`昨收 ${fp(index.prevClose)}`);
+                    return parts.join("・");
+                  })()}
+                </div>
+              </div>
+              <div className="tile">
+                {index.tradeDate && (
+                  <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
+                )}
+                <div className="lab">漲跌</div>
+                {publicDemo && index.change == null && index.changePct != null ? (
+                  <>
+                    <div className={`val num ${chgCls(index.changePct)}`}>
+                      {fmtPct(index.changePct)}
+                    </div>
+                    <div className="note">收盤對昨收</div>
+                  </>
+                ) : index.change != null ? (
+                  <>
+                    <div className={`val num ${chgCls(index.change)}`}>
+                      {(index.change > 0 ? "+" : index.change < 0 ? "−" : "") +
+                        fmtPrice(Math.abs(index.change))}
+                    </div>
+                    <div className="note">
+                      <span className={`num ${chgCls(index.changePct)}`}>
+                        {fmtPct(index.changePct)}
+                      </span>
+                      ・{live && !publicDemo ? "最新成交" : "收盤"}對昨收
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="val num">—</div>
+                    <div className="note">待更新</div>
+                  </>
+                )}
+              </div>
+              {mstats?.tradeValueYi != null && (
+                <div className="tile">
+                  {preview?.asOf && (
+                    <span className="tdate">{preview.asOf.slice(5).replace("-", "/")}</span>
+                  )}
+                  <div className="lab">成交值</div>
+                  <div className="val num">
+                    {mstats.tradeValueYi.toLocaleString("en-US", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                    <span style={{ fontSize: 14 }}> 億</span>
+                  </div>
+                  <div className="note">上市市場・新台幣・證交所市場成交資訊</div>
+                </div>
+              )}
+              <div className="tile">
+                {otcIdx?.latest != null && (
+                  <span className="tdate">{otcIdx.tradeDate.slice(5).replace("-", "/")}</span>
+                )}
+                <div className="lab">櫃買指數</div>
+                {otcIdx?.latest != null ? (
+                  <>
+                    <div className="val num">{fmtPrice(otcIdx.latest)}</div>
+                    <div className="note">
+                      <span className={`num ${chgCls(otcIdx.changePct)}`}>
+                        {fmtPct(otcIdx.changePct)}
+                      </span>
+                      ・上櫃市場
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="val num">—</div>
+                    <div className="note">待更新・上櫃市場</div>
+                  </>
+                )}
+              </div>
+              <div className="tile">
+                {market != null && (
+                  <span className="tdate">{market.tradeDate.slice(5).replace("-", "/")}</span>
+                )}
+                <div className="lab">漲跌家數（上市）</div>
+                {market != null && market.breadth.listedUp != null ? (
+                  <>
+                    <div
+                      className="val num"
                       style={{
-                        display: "inline-block",
-                        fontSize: 13.5,
-                        fontWeight: 700,
-                        padding: "3px 12px",
-                        borderRadius: 20,
-                        border: "1px solid",
-                        color:
-                          verify.outcome === "right"
-                            ? "#ffd97a"
-                            : verify.outcome === "wrong"
-                              ? "#ff9d97"
-                              : "var(--navy-dim)",
+                        fontSize: 19,
+                        whiteSpace: "normal",
+                        overflow: "visible",
+                        textOverflow: "clip",
+                        display: "flex",
+                        flexWrap: "wrap",
+                        columnGap: 10,
                       }}
                     >
-                      {verify.outcome === "right"
-                        ? "✓ "
-                        : verify.outcome === "wrong"
-                          ? "✗ "
-                          : ""}
-                      {verify.isToday
-                        ? "今日已驗證"
-                        : `已驗證（目標日 ${headLock.date.slice(5).replace("-", "/")}）`}
-                      ：
-                      {verify.outcome === "right"
-                        ? "方向對"
-                        : verify.outcome === "wrong"
-                          ? "方向錯"
-                          : "落在持平帶・未明確判定"}
-                      （實際收盤 {fmtPct(verify.actualChangePct)}）
-                    </span>
-                  </div>
+                      <span className="up" style={{ whiteSpace: "nowrap" }}>
+                        ▲ {market.breadth.listedUp}
+                      </span>
+                      <span className="down" style={{ whiteSpace: "nowrap" }}>
+                        ▼ {market.breadth.listedDown ?? "—"}
+                      </span>
+                    </div>
+                    <div className="note">
+                      平盤 {market.breadth.listedFlat ?? "—"} 家・證交所收盤統計
+                      {idx?.tradeDate && market.tradeDate !== idx.tradeDate
+                        ? "・家數彙整較即時指數晚一日"
+                        : ""}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="val num">—</div>
+                    <div className="note">待更新・證交所收盤統計</div>
+                  </>
                 )}
-                {verifyPending && (
-                  <div className="note" style={{ marginTop: 8 }}>
-                    尚未驗收・今日收盤後對照實際漲跌驗證
+              </div>
+              {mstats?.weekChangePoints != null && (
+                <div className="tile">
+                  {mstats.weekBaseDate && (
+                    <span className="tdate">自 {mstats.weekBaseDate.slice(5).replace("-", "/")}</span>
+                  )}
+                  <div className="lab">週線表現</div>
+                  <div className={`val num ${chgCls(mstats.weekChangePoints)}`}>
+                    {`${mstats.weekChangePoints > 0 ? "+" : mstats.weekChangePoints < 0 ? "−" : ""}${fmtInt(Math.abs(mstats.weekChangePoints))}`}
+                    <span style={{ fontSize: 14 }}> 點</span>
                   </div>
-                )}
-              </>
-            ) : (
-              <p style={{ fontSize: 14, marginTop: 6 }}>{selEmpty}</p>
-            )}
-            <div className="note" style={{ marginTop: 8 }}>
-              {PRED_METHODS.find((m) => m.key === predMethod)?.note ?? ""}
-              ・方法 2・口訣為當日情境對照、方法 6 為週頻，不列入次日預測切換（八種方法見成績頁）。
+                  <div className="note">
+                    自上週最後交易日收盤起算・{fmtPct(mstats.weekChangePct)}
+                  </div>
+                </div>
+              )}
             </div>
-            <p style={{ marginTop: 8 }}>
-              <button
-                type="button"
-                className="linklike"
-                onClick={onGoScores}
+            {(mstats?.tradeValueYi == null || mstats?.weekChangePoints == null) && (
+              <p className="sub" style={{ marginTop: 8 }}>
+                待更新：
+                {[
+                  mstats?.tradeValueYi == null ? "成交值" : null,
+                  mstats?.weekChangePoints == null ? "週線表現" : null,
+                ]
+                  .filter(Boolean)
+                  .join("、")}
+                （證交所 FMTQIK 收盤資料，取得後自動補上）
+              </p>
+            )}
+          </section>
+
+          {/* ======= 大盤走勢： broker-style TAIEX chart ======= */}
+          {!publicDemo && (
+          <section className="card" aria-label="大盤走勢">
+            <h2>
+              大盤走勢
+              <InfoTip text="加權指數日 K 線：開高低收取自證交所 MI_5MINS_HIST（index_history 快取），收盤與成交金額取自 FMTQIK；今日盤中以即時行情接續一根。均線 MA5／10／20／60 與 KD／RSI／MACD 由完整序列計算（與成績頁方法3、深入區同一套指標工廠），切換 1M／3M／6M／1Y 只切顯示區間、不重算。KD 的 RSV 以近 9 日收盤區間近似（FMTQIK 只有收盤價），如實標示。量能柱為上市成交金額（億元），不是成交股數。" />
+            </h2>
+            {indexChart.data?.ok && indexTechBars.length > 0 ? (
+              <TechChart
+                bars={indexTechBars}
+                ohlc
+                volumeLabel="成交金額（億元）"
+                defaultRange="6M"
+              />
+            ) : indexChart.isPending ? (
+              <p style={{ fontSize: 14 }}>大盤走勢載入中…（彙整加權指數逐日 OHLC 與成交金額）</p>
+            ) : (
+              <p style={{ fontSize: 14 }}>
+                大盤走勢資料暫時無法取得，請稍後點「更新行情」再試。
+              </p>
+            )}
+          </section>)}
+        </>
+      )}
+
+      {group === "forecast" && (
+        <div
+          className="cols"
+          aria-busy={refreshing}
+          style={
+            refreshing
+              ? { opacity: 0.72, transition: "opacity .2s" }
+              : { transition: "opacity .2s" }
+          }
+        >
+          <div>
+            {/* 大盤預測 — Prediction Hub headline only: the selected
+                method's newest call (direction + probability + ProbBar)
+                on a dark hero card. Default method is gp （方法1）; the
+                dropdown switches to the other next-session forecast
+                tracks （方法3／4／5）. Signal detail, lock tables and
+                backtests live once on the 成績 page hub. */}
+            <section className="hero" aria-label="大盤預測">
+              <div
                 style={{
-                  background: "none",
-                  border: "none",
-                  cursor: "pointer",
-                  fontSize: 13.5,
-                  padding: 0,
-                  minHeight: 32,
-                  fontFamily: "inherit",
-                  fontWeight: 700,
-                  textAlign: "left",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "6px 14px",
                 }}
               >
-                看完整成績：訊號明細、回測、實際鎖定紀錄與八種方法 → 成績頁
-              </button>
-            </p>
-          </section>
-
-          <LatestReportLink onGoReport={onGoReport} />
-        </div>
-        <IntlIndicesCard onGoScores={onGoScores} preview={preview} />
-
-        <section className="card today-calendar" aria-label="近期大事">
-          <h3>近期大事</h3>
-          <p className="sub">
-            行事曆即時資料・除權息、法說會、國際事件與公司事件（完整清單見行事曆頁）
-          </p>
-          {shownEvents.length === 0 ? (
-            <p style={{ fontSize: 14 }}>
-              行事曆資料載入中或尚無事件；開啟行事曆頁可手動更新。
-            </p>
-          ) : (
-            <ul className="plain">
-              {shownEvents.map((e) => (
-                <li key={e.id}>
-                  <span className="ev-date ev-chip">
-                    {e.date.slice(5).replace("-", "/")}
-                  </span>
-                  <div>
-                    <span className="today-event-title">{e.title}</span>
-                    {e.detail && <span className="div-note">{slimEventDetail(e)}</span>}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p style={{ marginTop: 6 }}>
-            <PageLink
-              label="配息日、除權息與完整行事曆 → 行事曆頁（金額與日期以行事曆即時資料為準）"
-              onClick={onGoCalendar}
-            />
-          </p>
-        </section>
-
-        <div className="today-stack">
-          <section
-            className={sectorDate ? "card" : "card compact-card"}
-            aria-label="類股強弱"
-          >
-            <h3>類股強弱</h3>
-            <p className="sub">
-              {sectorDate
-                ? `${sectorDate} 收盤・證交所類股指數漲跌幅`
-                : "類股收盤資料待更新"}
-            </p>
-            {sectorDate ? (
-              <>
-                <h4 className="sim-h" style={{ marginTop: 2 }}>
-                  {sectorTop.length > 0 &&
-                  sectorTop.every((s) => (s.changePct ?? 0) <= 0)
-                    ? "當日跌幅最小"
-                    : "當日最強"}
-                </h4>
-                {sectorTop.map((s) => (
-                  <div
-                    key={s.name}
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "baseline",
-                      padding: "3px 0",
-                      fontSize: 14,
-                    }}
+                <div className="lab">
+                  大盤預測・下一個交易日（≥55% 偏漲、≤45% 偏跌、其餘持平）
+                </div>
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 7,
+                  }}
+                >
+                  <span className="note">預測方法</span>
+                  <select
+                    className="hero-select"
+                    aria-label="大盤預測方法"
+                    value={predMethod}
+                    onChange={(e) =>
+                      setPredMethod(e.target.value as PredMethodKey)
+                    }
                   >
-                    <span className="stk-name">{s.name}</span>
-                    <span className={`num ${chgCls(s.changePct)}`}>
-                      {arrow(s.changePct)}
-                      {fmtPct(s.changePct)}
-                    </span>
+                    {PRED_METHODS.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {selHead ? (
+                <>
+                  <div className="note" style={{ marginTop: 4 }}>
+                    {selHead.status}
                   </div>
-                ))}
-                <h4 className="sim-h">
-                  {sectorBottom.length > 0 &&
-                  sectorBottom.every((s) => (s.changePct ?? 0) >= 0)
-                    ? "當日漲幅最小"
-                    : "當日最弱"}
-                </h4>
-                {sectorBottom.map((s) => (
-                  <div
-                    key={s.name}
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "baseline",
-                      padding: "3px 0",
-                      fontSize: 14,
-                    }}
-                  >
-                    <span className="stk-name">{s.name}</span>
-                    <span className={`num ${chgCls(s.changePct)}`}>
-                      {arrow(s.changePct)}
-                      {fmtPct(s.changePct)}
+                  <div className="big" style={{ margin: "2px 0 4px" }}>
+                    <span
+                      className={
+                        selHead.direction === "up"
+                          ? "up"
+                          : selHead.direction === "down"
+                            ? "down"
+                            : ""
+                      }
+                    >
+                      {dirLabel(selHead.direction)}
                     </span>
+                    ・上漲機率{" "}
+                    {selHead.probability != null
+                      ? `${selHead.probability.toFixed(1)}%`
+                      : "—"}
                   </div>
-                ))}
-              </>
-            ) : null}
-            <p style={{ marginTop: 6 }}>
-              <PageLink label="看完整輪動 → 板塊頁" onClick={onGoSectors} />
-            </p>
-          </section>
-
-          {/* News — MOPS major announcements for the research universe.
-              Layout mirrors 近期大事 above: date first (ev-date),
-              company code + name bold on the same line, the subject
-              on its own second line; only the newest 7 show until
-              expanded. Same data, same source, same empty state. */}
-          <section className="card" aria-label="持股相關公告">
-            <h3>持股相關公告</h3>
-            <p className="sub">
-              公開資訊觀測站重大訊息・研究清單（開啟時即時抓取）
-            </p>
-            {news.length === 0 ? (
-              <p style={{ fontSize: 14 }}>
-                最近一期公開資訊觀測站重大訊息清單中，尚無 16
-                檔持股的公告；有新的法說會、配息或公司公告時會出現在這裡。
+                  {selHead.probability != null && (
+                    <ProbBar
+                      probability={selHead.probability}
+                      direction={selHead.direction}
+                    />
+                  )}
+                  {headLock != null && verify != null && (
+                    <div style={{ marginTop: 10 }}>
+                      <span
+                        style={{
+                          display: "inline-block",
+                          fontSize: 13.5,
+                          fontWeight: 700,
+                          padding: "3px 12px",
+                          borderRadius: 20,
+                          border: "1px solid",
+                          color:
+                            verify.outcome === "right"
+                              ? "#ffd97a"
+                              : verify.outcome === "wrong"
+                                ? "#ff9d97"
+                                : "var(--navy-dim)",
+                        }}
+                      >
+                        {verify.outcome === "right"
+                          ? "✓ "
+                          : verify.outcome === "wrong"
+                            ? "✗ "
+                            : ""}
+                        {verify.isToday
+                          ? "今日已驗證"
+                          : `已驗證（目標日 ${headLock.date.slice(5).replace("-", "/")}）`}
+                        ：
+                        {verify.outcome === "right"
+                          ? "方向對"
+                          : verify.outcome === "wrong"
+                            ? "方向錯"
+                            : "落在持平帶・未明確判定"}
+                        （實際收盤 {fmtPct(verify.actualChangePct)}）
+                      </span>
+                    </div>
+                  )}
+                  {verifyPending && (
+                    <div className="note" style={{ marginTop: 8 }}>
+                      尚未驗收・今日收盤後對照實際漲跌驗證
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p style={{ fontSize: 14, marginTop: 6 }}>{selEmpty}</p>
+              )}
+              <div className="note" style={{ marginTop: 8 }}>
+                {PRED_METHODS.find((m) => m.key === predMethod)?.note ?? ""}
+                ・方法2・口訣為當日情境對照、方法6為週頻，不列入次日預測切換（八種方法見成績頁）。
+              </div>
+              <p style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="linklike"
+                  onClick={onGoScores}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    cursor: "pointer",
+                    fontSize: 13.5,
+                    padding: 0,
+                    minHeight: 32,
+                    fontFamily: "inherit",
+                    fontWeight: 700,
+                    textAlign: "left",
+                  }}
+                >
+                  看完整成績：訊號明細、回測、實際鎖定紀錄與八種方法 → 成績頁
+                </button>
               </p>
-            ) : (
-              <>
-                <ul className="plain news">
-                  {shownNews.map((n, i) => (
-                    <li key={`${n.code}-${n.date}-${i}`}>
-                      <span className="ev-date ev-chip">
-                        {/^\d{4}-\d{2}-\d{2}$/.test(n.date)
-                          ? n.date.slice(5).replace("-", "/")
-                          : n.date}
+            </section>
+            {/* 最新日報 — the daily summary lives only on the 日報 page;
+                here just the newest report's date + headline + link. */}
+            <LatestReportLink onGoReport={onGoReport} />
+          </div>
+          <div>
+            {/* 國際指數 — US majors overnight + KOSPI/Nikkei early
+                reference; also feeds the prediction model. */}
+            <IntlIndicesCard onGoScores={onGoScores} preview={preview} />
+          </div>
+        </div>
+      )}
+
+      {group === "rank" && (
+        <div
+          className="cols"
+          aria-busy={refreshing}
+          style={
+            refreshing
+              ? { opacity: 0.72, transition: "opacity .2s" }
+              : { transition: "opacity .2s" }
+          }
+        >
+          <div>
+            {/* Sector strength — summary only: strongest / weakest 3
+                from the SAME getSectorRotation payload the 板塊 page
+                renders in full (one source, one labeled date). */}
+            <section
+              className={rotationOk ? "card" : "card compact-card"}
+              aria-label="類股強弱"
+            >
+              <h3>類股強弱</h3>
+              <p className="sub">
+                {rotationOk
+                  ? `${rotationOk.tradeDate} 收盤・與板塊頁同一份類股輪動資料・漲幅前 3 與後 3`
+                  : "類股輪動資料（尚待更新）"}
+              </p>
+              {rotationOk ? (
+                <>
+                  <h4 className="sim-h" style={{ marginTop: 2 }}>
+                    {sectorTop.length > 0 &&
+                    sectorTop.every((s) => (s.chg1d ?? 0) <= 0)
+                      ? "當日跌幅最小"
+                      : "當日最強"}
+                  </h4>
+                  {sectorTop.map((s) => (
+                    <div
+                      key={s.name}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "baseline",
+                        padding: "3px 0",
+                        fontSize: 14,
+                      }}
+                    >
+                      <span className="stk-name">{s.name}</span>
+                      <span className={`num ${chgCls(s.chg1d)}`}>
+                        {fmtPct(s.chg1d)}
                       </span>
+                    </div>
+                  ))}
+                  <h4 className="sim-h">
+                    {sectorBottom.length > 0 &&
+                    sectorBottom.every((s) => (s.chg1d ?? 0) >= 0)
+                      ? "當日漲幅最小"
+                      : "當日最弱"}
+                  </h4>
+                  {sectorBottom.map((s) => (
+                    <div
+                      key={s.name}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "baseline",
+                        padding: "3px 0",
+                        fontSize: 14,
+                      }}
+                    >
+                      <span className="stk-name">{s.name}</span>
+                      <span className={`num ${chgCls(s.chg1d)}`}>
+                        {fmtPct(s.chg1d)}
+                      </span>
+                    </div>
+                  ))}
+                </>
+              ) : null}
+              <p style={{ marginTop: 6 }}>
+                <PageLink label="看完整輪動 → 板塊頁" onClick={onGoSectors} />
+              </p>
+            </section>
+          </div>
+          <div>
+            {/* Whole-market boards live on the 排行 page (their one
+                authoritative home); here just a pointer. */}
+            <section
+              className={
+                market != null && market.listed.up.length > 0
+                  ? "card"
+                  : "card compact-card"
+              }
+              aria-label="全市場排行與行情"
+            >
+              <h3>全市場排行・行情</h3>
+              {market != null && market.listed.up.length > 0 ? (
+                <>
+                  <p className="sub">
+                    {market.tradeDate} 收盤・上市漲幅前 3（共{" "}
+                    {market.listed.count} 檔）
+                  </p>
+                  {market.listed.up.slice(0, 3).map((m) => (
+                    <div
+                      key={m.code}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "baseline",
+                        padding: "3px 0",
+                        fontSize: 14,
+                      }}
+                    >
                       <span className="stk-name">
-                        {n.code} {n.name}
+                        {m.name}（{m.code}）
                       </span>
-                      {n.time ? (
-                        <span className="news-time">
-                          {n.time.slice(0, 2)}:{n.time.slice(2, 4)}
-                        </span>
+                      <span className={`num ${chgCls(m.changePct)}`}>
+                        {fmtPct(m.changePct)}
+                      </span>
+                    </div>
+                  ))}
+                  <p style={{ marginTop: 6 }}>
+                    <PageLink label="全部排行與全表行情 → 排行頁" onClick={onGoBoards} />
+                  </p>
+                </>
+              ) : (
+                <PageLink label="前往排行頁 →" onClick={onGoBoards} />
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {group === "events" && (
+        <div
+          className="cols"
+          aria-busy={refreshing}
+          style={
+            refreshing
+              ? { opacity: 0.72, transition: "opacity .2s" }
+              : { transition: "opacity .2s" }
+          }
+        >
+          <div>
+            {/* Events — driven by the live calendar (getCalendar) */}
+            <section className="card" aria-label="近期大事">
+              <h3>近期大事</h3>
+              <p className="sub">
+                行事曆即時資料・除權息、法說會、國際事件與公司事件（完整清單見行事曆頁）
+              </p>
+              {shownEvents.length === 0 ? (
+                <p style={{ fontSize: 14 }}>
+                  行事曆資料載入中或尚無事件；開啟行事曆頁可手動更新。
+                </p>
+              ) : (
+                <ul className="plain">
+                  {shownEvents.map((e) => (
+                    <li key={e.id}>
+                      <span className="ev-date ev-chip">
+                        {e.date.slice(5).replace("-", "/")}
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        style={{ color: "var(--dim)", marginRight: 6 }}
+                      >
+                        ・
+                      </span>
+                      {e.title}
+                      {e.detail ? (
+                        <span className="div-note">{slimEventDetail(e)}</span>
                       ) : null}
-                      <span className="news-subj">{n.subject}</span>
                     </li>
                   ))}
                 </ul>
-                {news.length > 7 ? (
-                  <p style={{ marginTop: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() => setNewsOpen((v) => !v)}
-                      aria-expanded={newsOpen}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        color: "var(--accent)",
-                        cursor: "pointer",
-                        fontSize: 13.5,
-                        padding: 0,
-                        minHeight: 32,
-                        fontFamily: "inherit",
-                        fontWeight: 700,
-                        textAlign: "left",
-                      }}
-                    >
-                      {newsOpen
-                        ? "收合公告"
-                        : `顯示全部 ${news.length} 筆公告（還有 ${news.length - 7} 筆）`}
-                    </button>
-                  </p>
-                ) : null}
-              </>
-            )}
-          </section>
-        </div>
-
-        <section className="card today-boards" aria-label="全市場排行與行情">
-          <h3>全市場排行・行情</h3>
-          {market != null && market.listed.up.length > 0 ? (
-            <>
-              <p className="sub">
-                {market.tradeDate} 收盤・上市漲幅前 3（共{" "}
-                {market.listed.count} 檔）
-              </p>
-              {market.listed.up.slice(0, 3).map((m) => (
-                <div
-                  key={m.code}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "baseline",
-                    padding: "3px 0",
-                    fontSize: 14,
-                  }}
-                >
-                  <span className="stk-name">
-                    {m.name}（{m.code}）
-                  </span>
-                  <span className={`num ${chgCls(m.changePct)}`}>
-                    {fmtPct(m.changePct)}
-                  </span>
-                </div>
-              ))}
+              )}
               <p style={{ marginTop: 6 }}>
-                <PageLink label="全部排行與全表行情 → 排行頁" onClick={onGoBoards} />
+                <PageLink
+                  label="配息日、除權息與完整行事曆 → 行事曆頁（金額與日期以行事曆即時資料為準）"
+                  onClick={onGoCalendar}
+                />
               </p>
-            </>
-          ) : (
-            <PageLink label="前往排行頁 →" onClick={onGoBoards} />
-          )}
-        </section>
-      </div>
-
-      <section className="sources-foot" aria-label="資料來源">
-        <h3>資料來源</h3>
-
-        <div className="src-group">
-          <p className="src-glabel">行情與指數</p>
-          <div className="src-row">
-            <span className="src-name">台灣證券交易所 MIS 即時行情</span>
-            <span className="src-data">即時行情與加權／櫃買指數</span>
-            <span className="src-time">{srcTimeQuote}</span>
+            </section>
           </div>
-          <div className="src-row">
-            <span className="src-name">證交所／櫃買中心公開資料</span>
-            <span className="src-data">全市場收盤、類股指數與漲跌家數</span>
-            <span className="src-time">{srcTimeMarket}</span>
-          </div>
-          <div className="src-row">
-            <span className="src-name">證交所加權指數歷史（FMTQIK）</span>
-            <span className="src-data">成交值與週線</span>
-            <span className="src-time">開啟時即時取得</span>
-          </div>
-          <div className="src-row">
-            <span className="src-name">Yahoo Finance 日線</span>
-            <span className="src-data">國際指數</span>
-            <span className="src-time">{srcTimeIntl}</span>
+          <div>
+            {/* News — MOPS major announcements for the 16 holdings.
+                Layout mirrors 近期大事 above: date first (ev-date),
+                company code + name bold on the same line, the subject
+                on its own second line; only the newest 7 show until
+                expanded. Same data, same source, same empty state. */}
+            <section className="card" aria-label="持股相關公告">
+              <h3>持股相關公告</h3>
+              <p className="sub">
+                公開資訊觀測站重大訊息・16 檔持股相關（開啟時即時抓取）
+              </p>
+              {news.length === 0 ? (
+                <p style={{ fontSize: 14 }}>
+                  最近一期公開資訊觀測站重大訊息清單中，尚無 16
+                  檔持股的公告；有新的法說會、配息或公司公告時會出現在這裡。
+                </p>
+              ) : (
+                <>
+                  <ul className="plain news">
+                    {shownNews.map((n, i) => (
+                      <li key={`${n.code}-${n.date}-${i}`}>
+                        <span className="ev-date ev-chip">
+                          {/^\d{4}-\d{2}-\d{2}$/.test(n.date)
+                            ? n.date.slice(5).replace("-", "/")
+                            : n.date}
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          style={{ color: "var(--dim)", marginRight: 6 }}
+                        >
+                          ・
+                        </span>
+                        <span className="stk-name">
+                          {n.code} {n.name}
+                        </span>
+                        {n.time ? (
+                          <span className="news-time">
+                            {n.time.slice(0, 2)}:{n.time.slice(2, 4)}
+                          </span>
+                        ) : null}
+                        <span className="news-subj">{n.subject}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {news.length > 7 ? (
+                    <p style={{ marginTop: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() => setNewsOpen((v) => !v)}
+                        aria-expanded={newsOpen}
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "var(--accent)",
+                          cursor: "pointer",
+                          fontSize: 13.5,
+                          padding: 0,
+                          minHeight: 32,
+                          fontFamily: "inherit",
+                          fontWeight: 700,
+                          textAlign: "left",
+                        }}
+                      >
+                        {newsOpen
+                          ? "收合公告"
+                          : `顯示全部 ${news.length} 筆公告（還有 ${news.length - 7} 筆）`}
+                      </button>
+                    </p>
+                  ) : null}
+                </>
+              )}
+            </section>
           </div>
         </div>
+      )}
 
-        <div className="src-group">
-          <p className="src-glabel">類股・公告・行事曆</p>
-          <div className="src-row">
-            <span className="src-name">證交所逐日指數行情</span>
-            <span className="src-data">
-              類股強弱（證交所類股指數收盤快照）
-            </span>
-            <span className="src-time">開啟時即時取得</span>
-          </div>
-          <div className="src-row">
-            <span className="src-name">公開資訊觀測站</span>
-            <span className="src-data">持股相關重大訊息</span>
-            <span className="src-time">開啟時即時取得</span>
-          </div>
-          <div className="src-row">
-            <span className="src-name">本站行事曆</span>
-            <span className="src-data">
-              近期大事：除權息預告、法說會公告與國際官方行事曆
-            </span>
-            <span className="src-time">{srcTimeCal}</span>
-          </div>
-        </div>
+      {group === "sources" && (
+        <>
+          <section className="sources-foot" aria-label="資料來源">
+            <h3>資料來源</h3>
+            <p className="sub" style={{ fontSize: 11 }}>
+              台股資料證交所優先（MIS 即時、盤後官方報表），沒有或抓不到才切 Yahoo
+              Finance 備援並在該處註明；美股走 Yahoo。各卡片另標自己的來源與資料時間。
+            </p>
 
-        <div className="src-group">
-          <p className="src-glabel">使用者提供</p>
-          <div className="src-row">
-            <span className="src-name">收益分配通知書</span>
-            <span className="src-data">股息入帳紀錄，逐筆標示來源</span>
-            <span className="src-time">使用者提供</span>
-          </div>
-        </div>
+            <div className="src-group">
+              <p className="src-glabel">行情與指數</p>
+              <div className="src-row">
+                <span className="src-name">台灣證券交易所 MIS 即時行情</span>
+                <span className="src-data">即時行情與加權／櫃買指數</span>
+                <span className="src-time">{srcTimeQuote}</span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">證交所／櫃買中心公開資料</span>
+                <span className="src-data">全市場收盤、類股指數與漲跌家數</span>
+                <span className="src-time">{srcTimeMarket}</span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">本站彙整</span>
+                <span className="src-data">
+                  逐日全市場歷史、看板與週期望值
+                </span>
+                <span className="src-time">
+                  {dataStatus?.boards.computedAt
+                    ? fmtFetchedAt(dataStatus.boards.computedAt)
+                    : "尚無"}
+                </span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">證交所加權指數歷史（FMTQIK）</span>
+                <span className="src-data">成交值與週線</span>
+                <span className="src-time">開啟時即時取得</span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">證交所 STOCK_DAY 官方日線</span>
+                <span className="src-data">
+                  上市個股日線（燈號、掃描、深入區 K 線；上櫃標的改用 Yahoo）
+                </span>
+                <span className="src-time">開啟時即時取得</span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">Yahoo Finance</span>
+                <span className="src-data">
+                  國際指數、美股日線、台股 1 分鐘線（證交所公開分時只有 5
+                  分鐘線）與上櫃個股日線備援
+                </span>
+                <span className="src-time">{srcTimeIntl}</span>
+              </div>
+            </div>
 
-        <p className="src-note">
-          所有數字開啟時自動連線更新，連線未取得時顯示待更新，不放固定快照值。
-        </p>
-      </section>
-      </>}
+            <div className="src-group">
+              <p className="src-glabel">類股・公告・行事曆</p>
+              <div className="src-row">
+                <span className="src-name">證交所逐日指數行情</span>
+                <span className="src-data">
+                  類股強弱（與板塊頁同一份類股輪動彙整）
+                </span>
+                <span className="src-time">開啟時即時取得</span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">公開資訊觀測站</span>
+                <span className="src-data">持股相關重大訊息</span>
+                <span className="src-time">開啟時即時取得</span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">本站行事曆</span>
+                <span className="src-data">
+                  近期大事：除權息預告、法說會公告與國際官方行事曆
+                </span>
+                <span className="src-time">{srcTimeCal}</span>
+              </div>
+            </div>
 
-      {!publicDemo && <footer className="pagefoot">
+            <div className="src-group">
+              <p className="src-glabel">使用者提供</p>
+              <div className="src-row">
+                <span className="src-name">帳號一券商截圖</span>
+                <span className="src-data">持有（帳號一）股數與平均成本</span>
+                <span className="src-time">2026-11-18 提供</span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">帳號二券商截圖</span>
+                <span className="src-data">
+                  持有（帳號二 4 檔）股數與平均成本，兩帳戶分開列示
+                </span>
+                <span className="src-time">2026-12-01 提供</span>
+              </div>
+              <div className="src-row">
+                <span className="src-name">收益分配通知書</span>
+                <span className="src-data">股息入帳紀錄，逐筆標示來源</span>
+                <span className="src-time">使用者提供</span>
+              </div>
+            </div>
+
+            <p className="src-note">
+              所有數字開啟時自動連線更新，連線未取得時顯示待更新，不放固定快照值。
+            </p>
+          </section>
+        </>
+      )}
+
+      {!publicDemo && (<footer className="pagefoot">
         研究聲明：本頁為個人投資研究與口訣觀察紀錄，所有內容（包含大盤預測模型與口訣模擬交易）皆為假設性推演，
         不構成任何投資建議或買賣邀約。模擬交易頁的各策略帳本為現金紙上交易，未涉及真實資金。
-      </footer>}
+      </footer>)}
     </div>
   );
 }
@@ -1472,16 +1632,6 @@ export function App() {
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   });
-  const calendar = useQuery({
-    queryKey: ["calendar"],
-    enabled: !publicDemo,
-    queryFn: () => api.getCalendar({}),
-  });
-  const holdingsNews = useQuery({
-    queryKey: ["holdings-news"],
-    enabled: !publicDemo,
-    queryFn: () => api.getHoldingsNews({}),
-  });
   const dataStatus = useQuery({
     queryKey: ["data-status"],
     enabled: !publicDemo,
@@ -1524,7 +1674,6 @@ export function App() {
         return;
       }
       setRefreshError(null);
-      queryClient.invalidateQueries({ queryKey: ["today-market"] });
       queryClient.invalidateQueries({ queryKey: ["holding-quotes"] });
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
@@ -1543,7 +1692,6 @@ export function App() {
       api.refreshMarketData({ force: vars?.force }),
     onSuccess: (res) => {
       if (!res.market) return;
-      queryClient.invalidateQueries({ queryKey: ["today-market"] });
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
     },
@@ -1668,11 +1816,10 @@ export function App() {
         >
         {page === "today" && (
           <TodayPage
+            publicDemo={publicDemo}
             ledger={ledger.data}
             preview={preview.data}
             dataStatus={dataStatus.data}
-            events={calendar.data?.events ?? []}
-            news={holdingsNews.data?.items ?? []}
             refreshing={refreshing}
             onGoScores={() => setPage("scores")}
             onGoBoards={() => {
