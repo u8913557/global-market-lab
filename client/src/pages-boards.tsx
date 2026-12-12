@@ -1,6 +1,21 @@
 // 排行 page module (boards / facts / quotes / ETF browser + the
 // shared BoardGuide). Split out of pages.tsx; pages.tsx re-exports.
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+//
+// 2026-12-12 功能分類按鈕切換 (same pattern as 今日／持股／觀察名單／
+// 板塊／行事曆／成績／日報／回測／模擬交易）: the six tabs （連漲榜／
+// 連空榜／事實榜／因子選股／行情／ETF) move out of the card into the
+// sticky category button bar under the top bar, so it stays
+// reachable while scrolling and scrolls horizontally on phones.
+// Group contents are unchanged — each tab keeps its own second
+// switch layer （市場／檢視／排行／類別 etc.) and the collapsed
+// 榜單與篩選說明 card stays resident below. A tab mounts on first
+// visit only and stays mounted hidden afterwards, so switching
+// back neither refetches nor loses the inner switch state;
+// 連漲／連空 share one StrengthBoardContent instance (mode flips)
+// exactly as before, keeping their 市場／檢視 choices across the
+// up/down switch. Grouping changes presentation only, never
+// numbers or content.
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
@@ -55,7 +70,7 @@ export function BoardGuide({
 }) {
   // Collapsed by default: the full definitions live here exactly
   // once, and each board above keeps only a one-line pointer. The
-  // 專注 page's 「看模型說明」 link dispatches "open-board-guide"
+  // 深入區's 「看模型說明」 link dispatches "open-board-guide"
   // (App.tsx) so following it lands on the expanded guide.
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -1609,6 +1624,14 @@ const BOARD_TITLES: Record<BoardTabKey, string> = {
   etf: "ETF 瀏覽器",
 };
 
+/** Mount unit per tab: 連漲／連空 are one StrengthBoardContent
+ *  whose mode flips, so they share a unit (and its 市場／檢視
+ *  state) instead of mounting two instances. */
+type BoardUnit = "strength" | "facts" | "factors" | "quotes" | "etf";
+
+const unitOf = (t: BoardTabKey): BoardUnit =>
+  t === "up" || t === "down" ? "strength" : t;
+
 export function BoardsPage({
   ledger,
   favs,
@@ -1629,59 +1652,118 @@ export function BoardsPage({
   onGoDetail?: (code: string) => void;
 } & FavProps) {
   const [etfJump, setEtfJump] = useState(0);
+  // A tab mounts on first visit only, then stays mounted hidden,
+  // so switching back neither refetches nor loses the inner
+  // switch state. The initial tab may come from an external jump
+  // （行情／ETF), not always 連漲榜.
+  const [visited, setVisited] = useState<ReadonlySet<BoardUnit>>(
+    () => new Set<BoardUnit>([unitOf(tab)]),
+  );
+  useEffect(() => {
+    const unit = unitOf(tab);
+    setVisited((v) => (v.has(unit) ? v : new Set(v).add(unit)));
+  }, [tab]);
+  const groupBarRef = useRef<HTMLElement | null>(null);
+  const selectTab = (t: BoardTabKey) => {
+    onTabChange(t);
+    const unit = unitOf(t);
+    setVisited((v) => (v.has(unit) ? v : new Set(v).add(unit)));
+    // If the button bar is already stuck to the top (the reader
+    // scrolled deep into the previous tab), align the new tab's
+    // top under it instead of leaving the viewport stranded
+    // mid-page; near the top, leave the scroll untouched.
+    const bar = groupBarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (window.scrollY > target) window.scrollTo({ top: target });
+  };
+  const activeUnit = unitOf(tab);
   return (
     <div className="wrap">
+      {/* Functional group switcher: sticky under the top bar so it
+          stays reachable while scrolling; horizontally scrollable
+          on phones. The 榜單與篩選說明 card below never switches. */}
+      <nav
+        className="boards-groupbar"
+        aria-label="排行頁分類"
+        ref={groupBarRef}
+      >
+        {BOARD_TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            className={tab === t.key ? "on" : ""}
+            aria-pressed={tab === t.key}
+            onClick={() => selectTab(t.key)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </nav>
       <section className="card">
         <h2>{BOARD_TITLES[tab]}</h2>
-        <LabeledSeg label="分頁">
-          <div className="seg segwrap" role="group" aria-label="榜單切換">
-            {BOARD_TABS.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                className={tab === t.key ? "on" : ""}
-                aria-pressed={tab === t.key}
-                onClick={() => onTabChange(t.key)}
-              >
-                {t.label}
-              </button>
-            ))}
+        {visited.has("strength") && (
+          <div
+            style={{
+              display: activeUnit === "strength" ? undefined : "none",
+            }}
+          >
+            <StrengthBoardContent
+              ledger={ledger}
+              mode={tab === "down" ? "down" : "up"}
+              favs={favs}
+              toggleFav={toggleFav}
+            />
           </div>
-        </LabeledSeg>
-        {tab === "facts" ? (
-          <FactsContent ledger={ledger} favs={favs} toggleFav={toggleFav} />
-        ) : tab === "factors" ? (
-          <Suspense fallback={<p className="sub">因子選股載入中…</p>}>
-          <FactorScreenerContent />
-        </Suspense>
-        ) : tab === "quotes" ? (
-          <QuotesContent
-            favs={favs}
-            toggleFav={toggleFav}
-            focusCode={focusCode}
-            focusMarket={focusMarket}
-            onGoDetail={onGoDetail}
-          />
-        ) : tab === "etf" ? (
-          <EtfBrowser
-            favs={favs}
-            toggleFav={toggleFav}
-            focusCode={etfFocusCode}
-            jumpToScreen={etfJump}
-            onGoDetail={onGoDetail}
-          />
-        ) : (
-          <StrengthBoardContent
-            ledger={ledger}
-            mode={tab}
-            favs={favs}
-            toggleFav={toggleFav}
-          />
+        )}
+        {visited.has("facts") && (
+          <div
+            style={{ display: activeUnit === "facts" ? undefined : "none" }}
+          >
+            <FactsContent ledger={ledger} favs={favs} toggleFav={toggleFav} />
+          </div>
+        )}
+        {visited.has("factors") && (
+          <div
+            style={{
+              display: activeUnit === "factors" ? undefined : "none",
+            }}
+          >
+            <Suspense fallback={<p className="sub">因子選股載入中…</p>}>
+              <FactorScreenerContent />
+            </Suspense>
+          </div>
+        )}
+        {visited.has("quotes") && (
+          <div
+            style={{ display: activeUnit === "quotes" ? undefined : "none" }}
+          >
+            <QuotesContent
+              favs={favs}
+              toggleFav={toggleFav}
+              focusCode={focusCode}
+              focusMarket={focusMarket}
+              onGoDetail={onGoDetail}
+            />
+          </div>
+        )}
+        {visited.has("etf") && (
+          <div style={{ display: activeUnit === "etf" ? undefined : "none" }}>
+            <EtfBrowser
+              favs={favs}
+              toggleFav={toggleFav}
+              focusCode={etfFocusCode}
+              jumpToScreen={etfJump}
+              onGoDetail={onGoDetail}
+            />
+          </div>
         )}
       </section>
       <BoardGuide
         onGoShortScreen={() => {
-          onTabChange("etf");
+          selectTab("etf");
           setEtfJump((n) => n + 1);
         }}
       />
@@ -1696,9 +1778,9 @@ export function BoardsPage({
 type TableRow = ApiResponse<typeof api, "getMarketTable">["rows"][number];
 
 /** Unified search behavior across the four search entries (top-bar
- *  global search, 行情 code filter, ETF code filter, 專注 watchlist
- *  selector): an exact watchlist-code match always offers the same
- *  jump — open that stock on the 專注 page — instead of each entry
+ *  global search, 行情 code filter, ETF code filter): an exact
+ *  watchlist-code match always offers the same jump — open that
+ *  stock's 深入區 on the merged 觀察名單 page — instead of each entry
  *  behaving differently. */
 function WatchJumpLink({
   q,
@@ -1713,7 +1795,7 @@ function WatchJumpLink({
   return (
     <p style={{ margin: "0 0 8px" }}>
       <PageLink
-        label={`${hit.code} ${hit.name} 是觀察名單股 → 在專注頁開啟`}
+        label={`${hit.code} ${hit.name} 是觀察名單股 → 在觀察名單深入區開啟`}
         onClick={() => onGoDetail(hit.code)}
       />
     </p>
