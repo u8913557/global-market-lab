@@ -64,6 +64,170 @@ function KeyLevelRow({
   );
 }
 
+
+// 證交所官方資料卡 (added 2026-12-12): 估值一行（本益比／殖利率／
+// 股價淨值比，BWIBBU）、融資融券籌碼卡（融資餘額、較前日增減、
+// 融券餘額、券資比，MI_MARGN）、月營收一行（最新月營收、年增、
+// 月增，t187ap05_L）。讀本站資料庫（getFocusTwseExtras，最新快照
+// 自動同步、歷史背景回補）；每處註明資料來源（證交所）與資料日期，
+// ETF／上櫃／庫裡尚無的顯示缺資料與原因，不補造。
+function TwseExtrasCard({ symbol }: { symbol: string }) {
+  const query = useQuery({
+    queryKey: ["focus-twse-extras", symbol],
+    queryFn: () => api.getFocusTwseExtras({ symbol }),
+    staleTime: 5 * 60 * 1000,
+  });
+  const d = query.data;
+  const signedLots = (v: number | null): string =>
+    v == null ? "—" : `${fmtSigned(v)} 張`;
+  return (
+    <section className="card" aria-label="估值、融資融券與月營收">
+      <h3>估值・融資融券・月營收（證交所）</h3>
+      {query.isPending ? (
+        <p style={{ fontSize: 14 }}>證交所資料載入中…（讀本站資料庫）</p>
+      ) : !d ? (
+        <p style={{ fontSize: 14 }}>
+          證交所資料暫時無法取得，請稍後重新整理。
+          <button
+            type="button"
+            className="refresh-btn"
+            style={{ marginLeft: 8 }}
+            onClick={() => void query.refetch()}
+          >
+            重新載入
+          </button>
+        </p>
+      ) : (
+        <>
+          <p className="kv" style={{ margin: "2px 0 8px" }}>
+            <b>估值</b>：
+            {d.valuation ? (
+              <>
+                本益比{" "}
+                <b className="num">
+                  {d.valuation.pe != null
+                    ? d.valuation.pe.toFixed(2)
+                    : "—（證交所未公布）"}
+                </b>
+                ・殖利率{" "}
+                <b className="num">
+                  {d.valuation.dividendYield != null
+                    ? `${d.valuation.dividendYield.toFixed(2)}%`
+                    : "—"}
+                </b>
+                ・股價淨值比{" "}
+                <b className="num">
+                  {d.valuation.pb != null ? d.valuation.pb.toFixed(2) : "—"}
+                </b>
+                <span className="sub">
+                  （{d.valuation.date}・{d.valuationNote}
+                  {d.valuation.storedDays > 1
+                    ? `・本站已存 ${d.valuation.storedDays} 個交易日歷史`
+                    : ""}
+                  ）
+                </span>
+              </>
+            ) : (
+              <span>{d.valuationNote}</span>
+            )}
+          </p>
+
+          <h4 className="sim-h">融資融券</h4>
+          {d.margin ? (
+            <>
+              <div className="tiles">
+                <div className="tile">
+                  <div className="lab">融資餘額</div>
+                  <div className="val num" style={{ fontSize: 17 }}>
+                    {d.margin.marginBalance != null
+                      ? `${fmtInt(d.margin.marginBalance)} 張`
+                      : "—"}
+                  </div>
+                  <div className="note">{d.margin.date}</div>
+                </div>
+                <div className="tile">
+                  <div className="lab">較前日增減</div>
+                  <div
+                    className={`val num ${chgCls(d.margin.marginDelta)}`}
+                    style={{ fontSize: 17 }}
+                  >
+                    {signedLots(d.margin.marginDelta)}
+                  </div>
+                  <div className="note">融資餘額變化</div>
+                </div>
+                <div className="tile">
+                  <div className="lab">融券餘額</div>
+                  <div className="val num" style={{ fontSize: 17 }}>
+                    {d.margin.shortBalance != null
+                      ? `${fmtInt(d.margin.shortBalance)} 張`
+                      : "—"}
+                  </div>
+                  <div className="note">
+                    較前日 {signedLots(d.margin.shortDelta)}
+                  </div>
+                </div>
+                <div className="tile">
+                  <div className="lab">券資比</div>
+                  <div className="val num" style={{ fontSize: 17 }}>
+                    {d.margin.shortMarginRatioPct != null
+                      ? `${d.margin.shortMarginRatioPct.toFixed(2)}%`
+                      : "—"}
+                  </div>
+                  <div className="note">融券 ÷ 融資餘額</div>
+                </div>
+              </div>
+              <p className="sub" style={{ margin: "6px 0 8px" }}>
+                {d.marginNote}・資料日期 {d.margin.date}
+                {d.margin.storedDays > 1
+                  ? `・本站已存 ${d.margin.storedDays} 個交易日歷史`
+                  : ""}
+              </p>
+            </>
+          ) : (
+            <p style={{ fontSize: 14 }}>{d.marginNote}</p>
+          )}
+
+          <p className="kv" style={{ margin: "2px 0 8px" }}>
+            <b>月營收</b>：
+            {d.revenue ? (
+              <>
+                {d.revenue.yearMonth} 營收{" "}
+                <b className="num">
+                  {d.revenue.revenueYi != null
+                    ? `${d.revenue.revenueYi.toLocaleString("en-US", { maximumFractionDigits: 2 })} 億元`
+                    : "—"}
+                </b>
+                ・年增{" "}
+                <b className={`num ${chgCls(d.revenue.yoyPct)}`}>
+                  {fmtPct(d.revenue.yoyPct, 1)}
+                </b>
+                ・月增{" "}
+                <b className={`num ${chgCls(d.revenue.momPct)}`}>
+                  {fmtPct(d.revenue.momPct, 1)}
+                </b>
+                ・累計年增{" "}
+                <span className={`num ${chgCls(d.revenue.cumYoyPct)}`}>
+                  {fmtPct(d.revenue.cumYoyPct, 1)}
+                </span>
+                <span className="sub">
+                  （資料年月 {d.revenue.yearMonth}
+                  {d.revenue.reportDate
+                    ? `・出表日期 ${d.revenue.reportDate}`
+                    : ""}
+                  ・{d.revenueNote}）
+                </span>
+              </>
+            ) : (
+              <span>{d.revenueNote}</span>
+            )}
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+
 export function FocusPage({
   ledger,
   onGoGuide,
@@ -544,6 +708,9 @@ export function FocusPage({
 
           {/* ======= 前十筆成交明細 (分鐘彙整, 即時/歷史) ======= */}
           <TradeDetailCard symbol={symbol} />
+
+          {/* ======= 估值・融資融券・月營收 (證交所官方資料) ======= */}
+          <TwseExtrasCard symbol={symbol} />
 
           {/* ======= Chart ======= */}
           <section className="card" aria-label="股價走勢">
