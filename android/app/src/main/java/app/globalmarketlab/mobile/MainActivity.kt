@@ -78,6 +78,8 @@ class MainActivity : ComponentActivity() {
     internal var todayGroup by mutableStateOf(0)
     /** 持股頁功能分組（a61）：0 明細、1 走勢、2 分析、3 交易、4 股息。 */
     internal var holdingsGroup by mutableStateOf(0)
+    /** 板塊頁功能分組（a64）：0 台股板塊、1 資金流向、2 美股板塊。 */
+    internal var sectorsGroup by mutableStateOf(0)
     internal var expandedSim: String? by mutableStateOf(null)
     internal var multiTargetCode: String by mutableStateOf(BacktestMulti.INDEX_CODE)
     internal var multiCompare: List<BacktestMulti.BtOutcome> by mutableStateOf(emptyList())
@@ -110,8 +112,11 @@ class MainActivity : ComponentActivity() {
         todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
         todayGroup = savedInstanceState?.getInt("todayGroup") ?: 0
         holdingsGroup = savedInstanceState?.getInt("holdingsGroup") ?: 0
+        sectorsGroup = savedInstanceState?.getInt("sectorsGroup") ?: 0
         expandedSim = savedInstanceState?.getString("expandedSim")
         BoardsEnhance.restoreState(savedInstanceState)
+        // 舊版只存台股／美股切換：存過美股時對應新分組的美股板塊組。
+        if (BoardsEnhance.sectorMarketUs) sectorsGroup = 2
         certificateAddress = savedInstanceState?.getString("certificateAddress")
         enableEdgeToEdge()
         setContent {
@@ -138,6 +143,7 @@ class MainActivity : ComponentActivity() {
         outState.putInt("todayMethod", todayMethod)
         outState.putInt("todayGroup", todayGroup)
         outState.putInt("holdingsGroup", holdingsGroup)
+        outState.putInt("sectorsGroup", sectorsGroup)
         outState.putString("expandedSim", expandedSim)
         BoardsEnhance.saveState(outState)
         outState.putString("certificateAddress", certificateAddress)
