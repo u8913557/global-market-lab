@@ -54,6 +54,13 @@ export function startScheduler(invoke: Invoke) {
   // 32 watchlist stocks and stores one sr_vol_signals row per
   // detected fact.
   schedule("5 14 * * *", [["updateSrVolScan", {}]]);
+  // Daily closing five-level order-book snapshots: weekday 13:40
+  // Asia/Taipei, right after the close — stores one
+  // order_book_snapshots row per watchlist stock (one MIS
+  // request for the whole watchlist). Safe any time: books that
+  // are not final yet are skipped, stored sessions never
+  // rewritten.
+  schedule("40 13 * * 1-5", [["snapshotOrderBooks", {}]]);
   // Batched background refresh (data-batch-*): quotes every
   // 30 minutes (off-hours runs are no-ops via local reuse),
   // closing on weekday afternoons, boards later in the

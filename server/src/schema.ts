@@ -1210,3 +1210,29 @@ export const weeklyExpectationSnapshots = sqliteTable(
       .$defaultFn(() => new Date()),
   },
 );
+
+// order_book_snapshots: daily closing five-level order-book
+// snapshots for the watchlist Taiwan stocks (added 2026-12-12,
+// user request: 上下五檔委買委賣即時＋歷史）. TWSE MIS serves only
+// the current book — there is no public historical five-level
+// source — so history accumulates from these snapshots: one row
+// per (symbol, session date), written by the weekday 13:40
+// snapshotOrderBooks cron and opportunistically when the focus
+// page reads a final (post-close) book. payload is the JSON book
+// (bids/asks price+lots, totals, last price, prev close, MIS
+// data time + tlong); a stored closing book is final exchange
+// data and is never rewritten with a different session's book.
+export const orderBookSnapshots = sqliteTable("order_book_snapshots", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  symbol: text("symbol").notNull(),
+  // Session date the book belongs to, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  // JSON: { bids, asks, bidTotalLots, askTotalLots, lastPrice,
+  // prevClose, dataTime, timestampMs }
+  payload: text("payload").notNull(),
+  // MIS data time of the book, HH:MM:SS (Asia/Taipei).
+  dataTime: text("data_time").notNull().default(""),
+  capturedAt: integer("captured_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

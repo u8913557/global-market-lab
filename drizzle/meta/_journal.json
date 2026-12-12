@@ -239,6 +239,13 @@
       "when": 1796983776058,
       "tag": "0034_add_weekly_expectation_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797040278549,
+      "tag": "0035_add_order_book_snapshots",
+      "breakpoints": true
     }
   ]
 }

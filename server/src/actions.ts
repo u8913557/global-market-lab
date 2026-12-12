@@ -12863,6 +12863,443 @@ async function loadFocusIntraday(
   }
 }
 
+// --- 上下五檔委買委賣 (five-level order book, added 2026-12-12) ----
+// TWSE MIS getStockInfo (the same endpoint as the live quotes):
+// a = ask prices, b = bid prices, f = ask lots, g = bid lots
+// (underscore-joined, best first, lots), t = data time HH:MM:SS,
+// tlong = data timestamp epoch ms, d = session date. Verified
+// 2026-12-12 against the user's screenshots: 6770's closing book
+// matched exactly (bid 47.25×103 … 47.05×565, ask 47.30×45 …
+// 47.50×156, t=13:30:00 on 2026-12-11, still served Saturday
+// morning); 2330 and otc_7805 likewise. Routed through the
+// data-source layer as TWSE-primary with NO Yahoo fallback —
+// Yahoo has no five-level book, so failure surfaces labeled.
+// MIS is an unofficial snapshot feed (~5s cadence, userDelay
+// 5000): the card shows the data timestamp and, while the market
+// is open, the computed delay; after the close it shows the
+// final book labeled 收盤資料. History: MIS serves only the
+// current book and TWSE publishes no historical five-level
+// source, so closing books accumulate into order_book_snapshots
+// (weekday 13:40 cron for the whole watchlist + opportunistic
+// capture when the focus page reads a final book); the history
+// view reads those snapshots and says when accumulation started.
+
+const orderBookLevelOut = z.object({
+  price: z.number().nullable(),
+  lots: z.number().nullable(),
+});
+
+const focusOrderBookResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  mode: z.enum(["live", "history"]),
+  // Routing-layer metadata (source + fetch timestamp + fallback).
+  source: z.string(),
+  sourceLabel: z.string(),
+  fetchedAt: z.string().nullable(),
+  fellBack: z.boolean(),
+  fallbackReason: z.string().nullable(),
+  // Session date the book belongs to (YYYY-MM-DD).
+  date: z.string().nullable(),
+  // MIS data time HH:MM:SS Asia/Taipei (t field) and its epoch ms
+  // (tlong) — the book's own timestamp, shown on the card.
+  dataTime: z.string().nullable(),
+  timestampMs: z.number().nullable(),
+  // Seconds between the book timestamp and now; only meaningful
+  // while the market is open (null after the close / history).
+  delaySec: z.number().nullable(),
+  status: z.enum([
+    "live",
+    "preopen",
+    "closed_today",
+    "prev_close",
+    "history",
+    "unavailable",
+  ]),
+  lastPrice: z.number().nullable(),
+  prevClose: z.number().nullable(),
+  bids: z.array(orderBookLevelOut),
+  asks: z.array(orderBookLevelOut),
+  bidTotalLots: z.number().nullable(),
+  askTotalLots: z.number().nullable(),
+  // Snapshot dates available for this symbol, newest first —
+  // drives the history date picker in both modes.
+  snapshotDates: z.array(z.string()),
+  // History mode: when the snapshot was captured (ISO).
+  capturedAt: z.string().nullable(),
+});
+
+type FocusOrderBook = z.infer<typeof focusOrderBookResponse>;
+type OrderBookLevel = z.infer<typeof orderBookLevelOut>;
+
+type ParsedOrderBook = {
+  symbol: string;
+  date: string;
+  dataTime: string;
+  timestampMs: number | null;
+  lastPrice: number | null;
+  prevClose: number | null;
+  bids: OrderBookLevel[];
+  asks: OrderBookLevel[];
+  bidTotalLots: number | null;
+  askTotalLots: number | null;
+};
+
+function parseMisLevels(
+  pricesRaw: string | undefined,
+  lotsRaw: string | undefined,
+): OrderBookLevel[] {
+  const prices = (pricesRaw ?? "").split("_");
+  const lots = (lotsRaw ?? "").split("_");
+  const out: OrderBookLevel[] = [];
+  for (let i = 0; i < 5; i++) {
+    const price = parseTwsePrice(prices[i]);
+    const lotNum = parseNum(lots[i]);
+    out.push({
+      price,
+      lots: lotNum != null && lotNum >= 0 ? Math.round(lotNum) : null,
+    });
+  }
+  return out;
+}
+
+function parseMisOrderBook(
+  item: Record<string, string> & { trade?: { z?: string } },
+): ParsedOrderBook | null {
+  const symbol = item.c ?? "";
+  const rawDate = item.d ?? "";
+  if (!symbol || rawDate.length !== 8) return null;
+  const bids = parseMisLevels(item.b, item.g);
+  const asks = parseMisLevels(item.a, item.f);
+  if (
+    bids.every((l) => l.price == null) &&
+    asks.every((l) => l.price == null)
+  ) {
+    return null;
+  }
+  const sumLots = (levels: OrderBookLevel[]): number | null => {
+    const known = levels.filter((l) => l.lots != null);
+    return known.length > 0
+      ? known.reduce((s, l) => s + (l.lots ?? 0), 0)
+      : null;
+  };
+  const tlong = parseNum(item.tlong);
+  return {
+    symbol,
+    date: `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`,
+    dataTime: item.t ?? "",
+    timestampMs: tlong != null && tlong > 0 ? tlong : null,
+    lastPrice:
+      parseTwsePrice(item.z) ??
+      parseTwsePrice(item.pz) ??
+      parseTwsePrice(item.trade?.z),
+    prevClose: parseTwsePrice(item.y),
+    bids,
+    asks,
+    bidTotalLots: sumLots(bids),
+    askTotalLots: sumLots(asks),
+  };
+}
+
+const ORDER_BOOK_CACHE_MS = 10 * 1000;
+const orderBookCache = new Map<
+  string,
+  { at: number; routed: RoutedTwData<ParsedOrderBook> }
+>();
+
+async function fetchMisOrderBook(
+  symbol: string,
+): Promise<RoutedTwData<ParsedOrderBook>> {
+  const cached = orderBookCache.get(symbol);
+  if (cached && Date.now() - cached.at < ORDER_BOOK_CACHE_MS) {
+    return cached.routed;
+  }
+  const ex = OTC_SYMBOLS.has(symbol) ? "otc" : "tse";
+  const routed = await routeTwData<ParsedOrderBook>({
+    primary: {
+      source: "twse",
+      label: "證交所 MIS 五檔",
+      run: async () => {
+        const data = (await fetchJson(
+          `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${ex}_${symbol}.tw&json=1&delay=0`,
+          15000,
+        )) as {
+          msgArray?: Array<
+            Record<string, string> & { trade?: { z?: string } }
+          >;
+        };
+        const item = (data.msgArray ?? []).find((m) => m.c === symbol);
+        const book = item ? parseMisOrderBook(item) : null;
+        if (!book) throw new Error("MIS 未回傳五檔資料");
+        return book;
+      },
+    },
+    // No fallback leg: Yahoo has no five-level book.
+  });
+  orderBookCache.set(symbol, { at: Date.now(), routed });
+  return routed;
+}
+
+/** A book is final (storable as the session's closing snapshot)
+ *  when its session is already over: a past date, or today at/
+ *  after the 13:30 close — and its own data time is the closing
+ *  book (<= 13:30:00), never a later after-hours update. */
+function orderBookIsFinal(book: ParsedOrderBook): boolean {
+  const now = taipeiNowParts();
+  if (book.dataTime > "13:30:00") return false;
+  if (book.date < now.today) return true;
+  return book.date === now.today && now.minutes >= 13 * 60 + 30;
+}
+
+async function storeOrderBookSnapshot(
+  ctx: Ctx,
+  book: ParsedOrderBook,
+): Promise<boolean> {
+  if (!orderBookIsFinal(book)) return false;
+  const db = ctx.db<typeof schema>();
+  const inserted = await db
+    .insert(schema.orderBookSnapshots)
+    .values({
+      symbol: book.symbol,
+      date: book.date,
+      payload: JSON.stringify({
+        bids: book.bids,
+        asks: book.asks,
+        bidTotalLots: book.bidTotalLots,
+        askTotalLots: book.askTotalLots,
+        lastPrice: book.lastPrice,
+        prevClose: book.prevClose,
+        dataTime: book.dataTime,
+        timestampMs: book.timestampMs,
+      }),
+      dataTime: book.dataTime,
+    })
+    .onConflictDoNothing()
+    .returning({ id: schema.orderBookSnapshots.id });
+  return inserted.length > 0;
+}
+
+async function orderBookSnapshotDates(
+  ctx: Ctx,
+  symbol: string,
+): Promise<string[]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select({ date: schema.orderBookSnapshots.date })
+    .from(schema.orderBookSnapshots)
+    .where(eq(schema.orderBookSnapshots.symbol, symbol))
+    .orderBy(desc(schema.orderBookSnapshots.date))
+    .limit(120);
+  return rows.map((r) => r.date);
+}
+
+async function loadFocusOrderBook(
+  ctx: Ctx,
+  symbol: string,
+  mode: "live" | "history",
+  wantDate?: string,
+): Promise<FocusOrderBook> {
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const base: FocusOrderBook = {
+    ok: false,
+    message: "",
+    symbol,
+    name,
+    mode,
+    source: "twse",
+    sourceLabel: TW_SOURCE_LABEL.twse,
+    fetchedAt: null,
+    fellBack: false,
+    fallbackReason: null,
+    date: null,
+    dataTime: null,
+    timestampMs: null,
+    delaySec: null,
+    status: "unavailable",
+    lastPrice: null,
+    prevClose: null,
+    bids: [],
+    asks: [],
+    bidTotalLots: null,
+    askTotalLots: null,
+    snapshotDates: [],
+    capturedAt: null,
+  };
+  const snapshotDates = await orderBookSnapshotDates(ctx, symbol).catch(
+    () => [] as string[],
+  );
+  base.snapshotDates = snapshotDates;
+
+  if (mode === "history") {
+    const date = wantDate ?? snapshotDates[0];
+    if (!date) {
+      return {
+        ...base,
+        message:
+          "尚無歷史五檔快照。證交所無公開歷史五檔來源，本站自 2026-12-12 起每個交易日收盤後累積快照，之後即可回看。",
+      };
+    }
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.orderBookSnapshots)
+      .where(
+        and(
+          eq(schema.orderBookSnapshots.symbol, symbol),
+          eq(schema.orderBookSnapshots.date, date),
+        ),
+      )
+      .limit(1);
+    const row = rows[0];
+    if (!row) {
+      return {
+        ...base,
+        date,
+        message: `${date} 尚無五檔快照（快照自 2026-12-12 起每日收盤累積，該日可能在累積開始之前或當日未抓到）。`,
+      };
+    }
+    let payload: {
+      bids?: OrderBookLevel[];
+      asks?: OrderBookLevel[];
+      bidTotalLots?: number | null;
+      askTotalLots?: number | null;
+      lastPrice?: number | null;
+      prevClose?: number | null;
+      dataTime?: string;
+      timestampMs?: number | null;
+    } = {};
+    try {
+      payload = JSON.parse(row.payload) as typeof payload;
+    } catch {
+      payload = {};
+    }
+    return {
+      ...base,
+      ok: true,
+      message: "歷史五檔快照已載入",
+      date: row.date,
+      dataTime: payload.dataTime ?? row.dataTime,
+      timestampMs: payload.timestampMs ?? null,
+      status: "history",
+      lastPrice: payload.lastPrice ?? null,
+      prevClose: payload.prevClose ?? null,
+      bids: payload.bids ?? [],
+      asks: payload.asks ?? [],
+      bidTotalLots: payload.bidTotalLots ?? null,
+      askTotalLots: payload.askTotalLots ?? null,
+      capturedAt: row.capturedAt.toISOString(),
+    };
+  }
+
+  try {
+    const routed = await fetchMisOrderBook(symbol);
+    const book = routed.value;
+    // Opportunistic capture: reading a final book stores it as
+    // that session's closing snapshot (idempotent).
+    const stored = await storeOrderBookSnapshot(ctx, book).catch(
+      () => false,
+    );
+    if (stored && !base.snapshotDates.includes(book.date)) {
+      base.snapshotDates = [book.date, ...base.snapshotDates].sort((a, b) =>
+        b.localeCompare(a),
+      );
+    }
+    const now = taipeiNowParts();
+    const status: FocusOrderBook["status"] =
+      book.date < now.today
+        ? "prev_close"
+        : now.minutes < 9 * 60
+          ? "preopen"
+          : now.minutes >= 13 * 60 + 30
+            ? "closed_today"
+            : "live";
+    return {
+      ...base,
+      ok: true,
+      message: "五檔資料已載入",
+      source: routed.source,
+      sourceLabel: routed.sourceLabel,
+      fetchedAt: routed.fetchedAt,
+      fellBack: routed.fellBack,
+      fallbackReason: routed.fallbackReason,
+      date: book.date,
+      dataTime: book.dataTime,
+      timestampMs: book.timestampMs,
+      delaySec:
+        (status === "live" || status === "preopen") &&
+        book.timestampMs != null
+          ? Math.max(0, Math.round((Date.now() - book.timestampMs) / 1000))
+          : null,
+      status,
+      lastPrice: book.lastPrice,
+      prevClose: book.prevClose,
+      bids: book.bids,
+      asks: book.asks,
+      bidTotalLots: book.bidTotalLots,
+      askTotalLots: book.askTotalLots,
+    };
+  } catch (err) {
+    return {
+      ...base,
+      message: `五檔資料暫時無法取得（${err instanceof Error ? err.message : "證交所 MIS 未回應"}），請稍後重新載入。`,
+    };
+  }
+}
+
+/** Daily closing snapshot for the whole watchlist in ONE MIS
+ *  request (TWSE_QUOTE_URL already lists every watchlist symbol).
+ *  Run by the weekday 13:40 cron; safe to run any time — books
+ *  that are not final yet are skipped, stored sessions are never
+ *  rewritten (unique symbol+date, onConflictDoNothing). */
+async function snapshotAllOrderBooks(
+  ctx: Ctx,
+): Promise<{ ok: boolean; message: string; saved: number; date: string }> {
+  const now = taipeiNowParts();
+  try {
+    const data = (await fetchJson(TWSE_QUOTE_URL, 20000)) as {
+      msgArray?: Array<Record<string, string> & { trade?: { z?: string } }>;
+    };
+    let saved = 0;
+    let seen = 0;
+    let latestDate = "";
+    for (const item of data.msgArray ?? []) {
+      const symbol = item.c ?? "";
+      if (!NAME_BY_SYMBOL.has(symbol)) continue;
+      const book = parseMisOrderBook(item);
+      if (!book) continue;
+      seen += 1;
+      if (book.date > latestDate) latestDate = book.date;
+      if (await storeOrderBookSnapshot(ctx, book)) saved += 1;
+    }
+    if (seen === 0) {
+      return {
+        ok: false,
+        message: "證交所 MIS 未回傳五檔資料，快照未儲存",
+        saved: 0,
+        date: now.today,
+      };
+    }
+    return {
+      ok: true,
+      message:
+        saved > 0
+          ? `已儲存 ${saved} 檔 ${latestDate} 收盤五檔快照`
+          : `${latestDate} 五檔快照已存在或尚未收盤，未新增`,
+      saved,
+      date: latestDate || now.today,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `五檔快照失敗：${err instanceof Error ? err.message : String(err)}`,
+      saved: 0,
+      date: now.today,
+    };
+  }
+}
+
 // --- 股息入帳紀錄 (real dividend receipts) ---------------------------
 // One row per distribution notice the user hands over; amounts are
 // transcribed verbatim from the notice, never derived from holdings
@@ -24676,6 +25113,67 @@ export const Actions = {
         };
       }
       return loadFocusIntraday(args.symbol, args.date);
+    },
+  }),
+
+  getFocusOrderBook: defineAction({
+    description:
+      "Returns the 上下五檔委買委賣 (five-level order book) for one watchlist Taiwan stock on the 專注 page, routed through the Taiwan data-source layer with TWSE MIS as primary and no Yahoo fallback (Yahoo has no five-level book). mode=live fetches the current MIS book (a/b/f/g fields, lots) with its own data timestamp (t + tlong), a computed delaySec while the market is open, and a status (live/preopen/closed_today/prev_close) so the page labels post-close books as 收盤資料； reading a final book also stores it as that session's closing snapshot. mode=history reads the stored closing snapshot for date (default: latest available) — TWSE publishes no historical five-level source, so history accumulates from daily snapshots starting 2026-12-12; snapshotDates lists what is available for the picker. Taiwan stocks only (US names have no book source here).",
+    request: z.object({
+      symbol: z.string().min(1).max(10),
+      mode: z.enum(["live", "history"]).default("live"),
+      date: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional(),
+    }),
+    response: focusOrderBookResponse,
+    async handler(ctx, args): Promise<FocusOrderBook> {
+      if (!NAME_BY_SYMBOL.has(args.symbol)) {
+        return {
+          ok: false,
+          message: "專注標的必須是觀察名單之一（五檔僅台股）。",
+          symbol: args.symbol,
+          name: args.symbol,
+          mode: args.mode,
+          source: "twse",
+          sourceLabel: TW_SOURCE_LABEL.twse,
+          fetchedAt: null,
+          fellBack: false,
+          fallbackReason: null,
+          date: null,
+          dataTime: null,
+          timestampMs: null,
+          delaySec: null,
+          status: "unavailable",
+          lastPrice: null,
+          prevClose: null,
+          bids: [],
+          asks: [],
+          bidTotalLots: null,
+          askTotalLots: null,
+          snapshotDates: [],
+          capturedAt: null,
+        };
+      }
+      return loadFocusOrderBook(ctx, args.symbol, args.mode, args.date);
+    },
+  }),
+
+  snapshotOrderBooks: defineAction({
+    description:
+      "Stores today's closing five-level order-book snapshot for every watchlist Taiwan stock (one TWSE MIS request for the whole watchlist) into order_book_snapshots, building the 歷史五檔 history that TWSE does not publish. Run by the weekday 13:40 Asia/Taipei cron after the close; safe to run any time — books that are not final yet are skipped and already-stored sessions are never rewritten. Returns how many snapshots were newly saved.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      saved: z.number(),
+      date: z.string(),
+    }),
+    async handler(ctx) {
+      const result = await snapshotAllOrderBooks(ctx);
+      if (result.saved > 0) ctx.invalidateQueries();
+      return result;
     },
   }),
 
