@@ -22,7 +22,23 @@
 // starting line; the old era's archive renders once, inside the
 // 口訣帳本明細 below. Later restarts are purely manual, from the
 // restart button below — no date gate.
-import { Fragment, useState } from "react";
+//
+// 2026-12-12 功能分類按鈕切換 (same pattern as 今日／持股／觀察名單／
+// 板塊／行事曆／成績／日報／回測）: the blocks below the page head
+// group into four functional groups — 策略比較 (the eight-account
+// compare table), 範本帳本 (the seven template account details,
+// archives staying inside each account), 口訣帳本 (the mantra
+// account + its ledger detail) and 參數區 (the parameter hub that
+// follows the 顯示帳本 selection). The sticky toolbar under the
+// page head holds the group buttons and the resident 顯示帳本
+// selector; the page head itself (run button with last/next
+// checkpoint, 細則 fold) stays in place above it and scrolls away.
+// One group shows at a time (default 策略比較）; a group mounts on
+// first visit only and stays mounted hidden afterwards, so drafts,
+// confirm states and the query cache survive switching — grouping
+// changes presentation only, never numbers or content. The anchor
+// chips are replaced by the group buttons.
+import { Fragment, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
@@ -33,7 +49,6 @@ import {
   fmtPrice,
   fmtSigned,
 } from "./shared";
-import { AnchorChips } from "./strategy-shared";
 import { MantraLedgerDetail } from "./pages-scores";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
@@ -244,10 +259,8 @@ function simParamDiffLines(
     );
 }
 
-/** Per-account parameter panel （帳戶參數）: manual edits of the
- *  account's key parameters, saved through updateSimAccountParams.
- *  New values steer future checkpoints only; the change log below
- *  lists every saved adjustment with before/after values. */
+/** One account's parameter panel, rendered only inside the single
+ *  參數區 hub. New values steer future checkpoints only. */
 function SimParamsPanel({ account }: { account: SimAccount }) {
   const queryClient = useQueryClient();
   const [draftText, setDraftText] = useState<Record<string, string> | null>(
@@ -651,6 +664,15 @@ function nextCheckpointLabel(now: Date): string {
   return label(base.toISOString().slice(0, 10), d, CHECKPOINTS[0] ?? "09:05");
 }
 
+type SimGroup = "compare" | "templates" | "mantra" | "params";
+
+const SIM_GROUPS: Array<{ key: SimGroup; label: string }> = [
+  { key: "compare", label: "策略比較" },
+  { key: "templates", label: "範本帳本" },
+  { key: "mantra", label: "口訣帳本" },
+  { key: "params", label: "參數區" },
+];
+
 export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
   const queryClient = useQueryClient();
   const sim = useQuery({
@@ -660,6 +682,31 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
   });
   const [view, setView] = useState<string>("all");
   const [notice, setNotice] = useState<string>("");
+  // Selected functional group (see SIM_GROUPS); a group mounts on
+  // first visit only, then stays mounted hidden, so switching back
+  // neither refetches nor loses drafts / confirm / archive states.
+  const [group, setGroup] = useState<SimGroup>("compare");
+  const [visited, setVisited] = useState<ReadonlySet<SimGroup>>(
+    () => new Set<SimGroup>(["compare"]),
+  );
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const alignToToolbar = () => {
+    // If the toolbar is already stuck to the top (the reader
+    // scrolled deep into the previous group), align the new
+    // group's top under it instead of leaving the viewport
+    // stranded mid-page; near the top, leave the scroll untouched.
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (window.scrollY > target) window.scrollTo({ top: target });
+  };
+  const selectGroup = (g: SimGroup) => {
+    setGroup(g);
+    setVisited((v) => (v.has(g) ? v : new Set(v).add(g)));
+    alignToToolbar();
+  };
   const restartMut = useMutation({
     mutationFn: (generation: number) => api.restartMantraAccount({ generation, confirmed: true }),
     onSuccess: (result) => {
@@ -714,11 +761,21 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
     view === "all" ? null : (accounts.find((a) => a.key === view) ?? null);
   const goParams = (key: string) => {
     setView(key);
-    requestAnimationFrame(() =>
-      document
-        .getElementById("sim-params")
-        ?.scrollIntoView({ behavior: "smooth", block: "start" }),
-    );
+    selectGroup("params");
+  };
+  // Compare-table row: show that account's detail group.
+  const openAccount = (key: string) => {
+    setView(key);
+    selectGroup(key === "mantra" ? "mantra" : "templates");
+  };
+  // 顯示帳本 selector: the 參數區 linkage follows the selection in
+  // place; from a detail group, picking an account of the other
+  // kind follows it to its own group instead of showing an empty one.
+  const pickView = (key: string) => {
+    setView(key);
+    if (key === "mantra" && group === "templates") selectGroup("mantra");
+    else if (key !== "all" && key !== "mantra" && group === "mantra")
+      selectGroup("templates");
   };
   const visibleAccounts = compare.filter(
     (a) => a.key !== "mantra" && showAccount(a.key),
@@ -768,24 +825,6 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
             {notice}
           </p>
         )}
-        <div className="strat-grid">
-          <label className="strat-field">
-            <span>顯示帳本</span>
-            <select
-              className="strat-select"
-              aria-label="選擇要顯示的帳本"
-              value={view}
-              onChange={(e) => setView(e.target.value)}
-            >
-              <option value="all">全部帳本（{accounts.length} 本全展開）</option>
-              {accounts.map((a) => (
-                <option key={a.key} value={a.key}>
-                  {a.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
         <details className="bt-fold">
           <summary>
             細則
@@ -810,7 +849,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               以 0050 為指數代理，故都只交易 0050。
             </p>
             <p className="sub">
-              <b>參數與重新開局</b>：七本範本帳的關鍵參數在下方參數區調整（跟著「顯示帳本」選擇），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
+              <b>參數與重新開局</b>：七本範本帳的關鍵參數在「參數區」分類調整（跟著「顯示帳本」選擇），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
               NT$1,000,000 重新開局，其他帳戶完全不受影響。
             </p>
             <p className="sub" style={{ marginBottom: 0 }}>
@@ -821,21 +860,54 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         </details>
       </section>
 
-      <AnchorChips
-        label="模擬交易章節"
-        items={[
-          { id: "sim-compare", label: "策略比較" },
-          { id: "sim-params", label: "參數區" },
-          ...visibleAccounts.map((a) => ({
-            id: `sim-acc-${a.key}`,
-            label: a.label,
-          })),
-          ...(showAccount("mantra")
-            ? [{ id: "sim-mantra", label: mantraLabel }]
-            : []),
-        ]}
-      />
+      <div className="sim-toolbar" ref={toolbarRef}>
+        {/* Functional group switcher: sticky under the top bar so
+            it stays reachable while scrolling; horizontally
+            scrollable on phones. The 顯示帳本 selector stays
+            resident under it (the 參數區 follows it). */}
+        <nav className="sim-groupbar" aria-label="模擬交易頁分類">
+          {SIM_GROUPS.map((g) => (
+            <button
+              key={g.key}
+              type="button"
+              className={group === g.key ? "on" : ""}
+              aria-pressed={group === g.key}
+              onClick={() => selectGroup(g.key)}
+            >
+              {g.label}
+            </button>
+          ))}
+        </nav>
+        <div className="sim-controls">
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 8,
+              fontSize: 13.5,
+              fontWeight: 700,
+            }}
+          >
+            顯示帳本
+            <select
+              className="strat-select"
+              aria-label="選擇要顯示的帳本"
+              value={view}
+              onChange={(e) => pickView(e.target.value)}
+            >
+              <option value="all">全部帳本（{accounts.length} 本）</option>
+              {accounts.map((a) => (
+                <option key={a.key} value={a.key}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
 
+      {visited.has("compare") && (
+        <div style={{ display: group === "compare" ? undefined : "none" }}>
       <section
         className="card report-anchor"
         id="sim-compare"
@@ -865,7 +937,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               {ranked.map((a, i) => (
                 <tr
                   key={a.key}
-                  onClick={() => setView(a.key)}
+                  onClick={() => openAccount(a.key)}
                   style={{
                     cursor: "pointer",
                     background:
@@ -903,7 +975,11 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
           </table>
         )}
       </section>
+        </div>
+      )}
 
+      {visited.has("params") && (
+        <div style={{ display: group === "params" ? undefined : "none" }}>
       <section
         className="card report-anchor"
         id="sim-params"
@@ -919,23 +995,47 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
           </p>
         ) : paramsAccount.key === "mantra" ? (
           <p style={{ fontSize: 14 }}>
-            {mantraLabel}沒有參數面板——它的規則就是口訣本身，見下方帳本明細。
+            {mantraLabel}沒有參數面板——它的規則就是口訣本身，見「口訣帳本」分類的帳本明細。
           </p>
         ) : (
           <SimParamsPanel key={paramsAccount.key} account={paramsAccount} />
         )}
       </section>
+        </div>
+      )}
 
-      {visibleAccounts.map((a) => (
-        <TemplateAccountDetail
-          key={a.key}
-          account={a}
-          domain={domain}
-          onGoParams={goParams}
-        />
-      ))}
+      {visited.has("templates") && (
+        <div style={{ display: group === "templates" ? undefined : "none" }}>
+          {visibleAccounts.length > 0 ? (
+            visibleAccounts.map((a) => (
+              <TemplateAccountDetail
+                key={a.key}
+                account={a}
+                domain={domain}
+                onGoParams={goParams}
+              />
+            ))
+          ) : (
+            <section className="card" aria-label="範本帳本">
+              <h2>範本帳本</h2>
+              <p style={{ fontSize: 14 }}>
+                目前「顯示帳本」選的是{mantraLabel}，它的明細在「口訣帳本」分類；在上方改選一本範本帳或「全部帳本」，這裡就顯示範本帳明細。
+              </p>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => selectGroup("mantra")}
+              >
+                前往口訣帳本
+              </button>
+            </section>
+          )}
+        </div>
+      )}
 
-      {showAccount("mantra") && (
+      {visited.has("mantra") && (
+        <div style={{ display: group === "mantra" ? undefined : "none" }}>
+      {showAccount("mantra") ? (
         <>
           <section
             className="card report-anchor"
@@ -947,10 +1047,10 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               {mantra ? (
                 <>
                   自 <b>{mantra.startDate}</b> 以現金 NT$1,000,000、零持股開局（第{" "}
-                  {mantra.generation ?? 1} 代），與其他帳同一起跑點，列入上方策略比較排名。
+                  {mantra.generation ?? 1} 代），與其他帳同一起跑點，列入「策略比較」分類排名。
                 </>
               ) : (
-                "與其他帳同一起跑點，列入上方策略比較排名。"
+                "與其他帳同一起跑點，列入「策略比較」分類排名。"
               )}
               交易規則：整張買賣、不買零股、當日買進當日不可賣、費用
               0、任選最多 10 檔（自選池為觀察名單，16
@@ -998,6 +1098,23 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
             }
           />
         </>
+      ) : (
+        <section className="card" aria-label="口訣帳本">
+          <h2>{mantraLabel}</h2>
+          <p style={{ fontSize: 14 }}>
+            目前「顯示帳本」選的是範本帳，它的明細在「範本帳本」分類；在上方改選
+            {mantraLabel}或「全部帳本」，這裡就顯示口訣帳本明細。
+          </p>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => selectGroup("templates")}
+          >
+            前往範本帳本
+          </button>
+        </section>
+      )}
+        </div>
       )}
     </div>
   );
