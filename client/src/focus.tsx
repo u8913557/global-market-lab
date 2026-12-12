@@ -20,7 +20,7 @@ import {
   type ChartAnnotation,
   type TechBar,
 } from "./tech-chart";
-import { IntradayCard } from "./intraday";
+import { IntradayCard, OrderBookCard, TradeDetailCard } from "./intraday";
 
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
@@ -539,6 +539,12 @@ export function FocusPage({
           {/* ======= Intraday (Yahoo 1-minute) ======= */}
           <IntradayCard symbol={symbol} />
 
+          {/* ======= 上下五檔委買委賣 (TWSE MIS, 即時/歷史) ======= */}
+          <OrderBookCard symbol={symbol} />
+
+          {/* ======= 前十筆成交明細 (分鐘彙整, 即時/歷史) ======= */}
+          <TradeDetailCard symbol={symbol} />
+
           {/* ======= Chart ======= */}
           <section className="card" aria-label="股價走勢">
             <h3>{d.ohlc ? "K 線圖" : "收盤走勢"}</h3>
@@ -776,8 +782,10 @@ export function FocusPage({
           </div>
 
           <footer className="pagefoot">
-            專注模式資料來源：證交所／櫃買中心公開資料（即時行情、STOCK_DAY、T86、融資餘額、
-            每日收盤行情）與公開資訊觀測站，開啟時即時彙整；目標價為自行設定的研究紀錄，非投資建議。
+            專注模式資料來源（台股證交所優先、Yahoo 備援，每卡標明來源）：證交所／櫃買中心公開資料（MIS
+            即時行情與上下五檔、STOCK_DAY 日線、T86 法人、融資餘額、每日收盤行情；歷史五檔為本站每日收盤快照累積）、公開資訊觀測站，
+            以及 Yahoo Finance 1
+            分鐘線（分時走勢與前十筆成交明細的分鐘彙整——證交所公開分時只有 5 分鐘線；台股報價有延遲、非逐筆 tick），開啟時即時彙整；目標價為自行設定的研究紀錄，非投資建議。
           </footer>
         </>
       )}
