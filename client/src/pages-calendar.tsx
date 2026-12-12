@@ -1,6 +1,6 @@
 // 行事曆 page module. Split out of pages.tsx; pages.tsx re-exports.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { REAL_HOLDINGS_1, REAL_HOLDINGS_2, US_WATCHLIST } from "./data";
 
@@ -139,13 +139,20 @@ function groupSourceLine(list: CalEvent[]): ReactNode {
 }
 
 export function CalendarPage({
+  onAutoRefreshCalendar,
+  calendarRefreshMessage,
   onGoStock,
   onGoUsStock,
 }: {
+  // Manual refresh lives on the top bar's 更新資料 button (which
+  // refreshes quotes and the calendar together); this page only
+  // asks for the one-off auto-refresh when it opens with no auto
+  // events yet, and shows the refresh failure message, if any.
+  onAutoRefreshCalendar: () => void;
+  calendarRefreshMessage: string | null;
   onGoStock: (code: string) => void;
   onGoUsStock: (symbol: string) => void;
 }) {
-  const queryClient = useQueryClient();
   const [kind, setKind] = useState<string>("all");
   const [heldOnly, setHeldOnly] = useState(false);
   const [search, setSearch] = useState("");
@@ -180,17 +187,12 @@ export function CalendarPage({
     queryKey: ["calendar"],
     queryFn: () => api.getCalendar({}),
   });
-  const refreshMut = useMutation({
-    mutationFn: () => api.refreshCalendar({}),
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["calendar"] }),
-  });
   const refreshedOnce = useRef(false);
   useEffect(() => {
     if (refreshedOnce.current) return;
     if (query.data && query.data.autoCount === 0) {
       refreshedOnce.current = true;
-      refreshMut.mutate();
+      onAutoRefreshCalendar();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query.data]);
@@ -370,9 +372,9 @@ export function CalendarPage({
       {/* Category switcher: sticky under the top bar so it stays
           reachable while scrolling the event list; horizontally
           scrollable on phones. 「只看持股」、keyword search,
-          回到今天 and 更新行事曆 stay resident in the same toolbar
-          (refreshing moves to the top bar's 更新資料 button in c68,
-          item 8). One category's events show at a time; default 全部. */}
+          回到今天 stay resident in the same toolbar; refreshing is
+          the top bar's 更新資料 button. One category's events show
+          at a time; default 全部. */}
       <div className="calendar-toolbar" ref={toolbarRef}>
         <nav className="calendar-groupbar" aria-label="事件類型篩選">
           {CAL_KINDS.map((k) => (
@@ -432,27 +434,19 @@ export function CalendarPage({
           >
             回到今天
           </button>
-          <button
-            type="button"
-            className="refresh-btn"
-            disabled={refreshMut.isPending}
-            onClick={() => refreshMut.mutate()}
-          >
-            {refreshMut.isPending ? "更新中…" : "更新行事曆"}
-          </button>
         </div>
       </div>
       <section className="card">
-        {refreshMut.data && !refreshMut.data.ok && (
+        {calendarRefreshMessage && (
           <p className="sub" role="status">
-            {refreshMut.data.message}
+            {calendarRefreshMessage}
           </p>
         )}
         {query.isPending ? (
           <p style={{ fontSize: 14 }}>載入中…</p>
         ) : events.length === 0 ? (
           <p style={{ fontSize: 14 }}>
-            目前沒有事件紀錄。點「更新行事曆」可重新向證交所、櫃買中心與公開資訊觀測站抓取最新公告。
+            目前沒有事件紀錄。點上方「更新資料」可重新向證交所、櫃買中心與公開資訊觀測站抓取最新公告。
           </p>
         ) : filtered.length === 0 ? (
           <p style={{ fontSize: 14 }}>

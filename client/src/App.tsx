@@ -1663,8 +1663,11 @@ export function App() {
   // quote refresh also re-runs the sector rotation and the
   // prediction preview (both keep their previous data on screen via
   // keepPreviousData until the new payload lands) and the
-  // international indices; holdings news and the calendar are
-  // deliberately NOT invalidated by the refresh button.
+  // international indices; holdings news is deliberately NOT
+  // invalidated by the refresh button. On the 行事曆 page the same
+  // top-bar button is labelled 更新資料 and additionally runs the
+  // calendar refresh below, so that page has a single refresh
+  // button; on every other page it stays 更新行情 (quotes only).
   // Last quote-refresh failure, shown as an alert bar under the
   // header until the next successful refresh. A failed refresh
   // (the action's { ok: false } or a thrown transport error) never
@@ -1706,6 +1709,29 @@ export function App() {
     onSuccess: (res) => {
       if (!res.market) return;
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
+      queryClient.invalidateQueries({ queryKey: ["data-status"] });
+    },
+  });
+  // Calendar refresh, owned here because the top-bar 更新資料
+  // button (行事曆 page) triggers it together with the quote and
+  // market refreshes. The 行事曆 page's own auto-refresh (when it
+  // opens with no auto events yet) goes through the same mutation,
+  // and a failure message is handed back down for display in the
+  // page, where the page's old refresh button used to report it.
+  const [calendarRefreshMessage, setCalendarRefreshMessage] =
+    useState<string | null>(null);
+  const refreshCalendarMut = useMutation({
+    mutationFn: () => api.refreshCalendar({}),
+    onSuccess: (res) => {
+      setCalendarRefreshMessage(res.ok ? null : res.message);
+    },
+    onError: (err) => {
+      setCalendarRefreshMessage(
+        `行事曆更新失敗：${err instanceof Error ? err.message : String(err)}`,
+      );
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["calendar"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
     },
   });
@@ -1759,6 +1785,13 @@ export function App() {
   }, [page]);
 
   const refreshing = refreshQuoteMut.isPending;
+  // On the 行事曆 page the top-bar button is 更新資料 and refreshes
+  // quotes and the calendar together, so its pending state also
+  // waits for the calendar refresh; elsewhere it is 更新行情 and
+  // only the quote refresh gates it.
+  const isCalendarPage = page === "calendar";
+  const topRefreshing =
+    refreshing || (isCalendarPage && refreshCalendarMut.isPending);
   const navigation = publicDemo
     ? PAGES.filter(({ key }) => key === "today" || key === "holdings" || key === "sectors" || key === "sim")
     : PAGES;
@@ -1788,14 +1821,19 @@ export function App() {
             <button
               type="button"
               className="refresh-btn"
-              disabled={refreshing}
+              disabled={topRefreshing}
               onClick={() => {
                 refreshQuoteMut.mutate({ force: true });
                 refreshMarketMut.mutate({ force: true });
+                if (isCalendarPage) refreshCalendarMut.mutate();
               }}
-              aria-label="更新行情"
+              aria-label={isCalendarPage ? "更新資料" : "更新行情"}
             >
-              {refreshing ? "更新中…" : "更新行情"}
+              {topRefreshing
+                ? "更新中…"
+                : isCalendarPage
+                  ? "更新資料"
+                  : "更新行情"}
             </button>
           </div>}
         </div>
@@ -1916,6 +1954,8 @@ export function App() {
         {page === "sectors" && (publicDemo ? <div className="wrap"><PublicSectors /></div> : <SectorsPage />)}
         {page === "calendar" && (
           <CalendarPage
+            onAutoRefreshCalendar={() => refreshCalendarMut.mutate()}
+            calendarRefreshMessage={calendarRefreshMessage}
             onGoStock={(code) => goStock(code, "listed")}
             onGoUsStock={() => {
               setDetailSel(null);
