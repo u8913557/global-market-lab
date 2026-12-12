@@ -8,6 +8,7 @@ const outdir = publicDemo ? "client/pages-dist" : "client/dist";
 const actions = {
   addDividendRecord: Actions.addDividendRecord,
   addRealTrade: Actions.addRealTrade,
+  askQuestion: Actions.askQuestion,
   getFactorScreener: Actions.getFactorScreener,
   getUsFactorScreener: Actions.getUsFactorScreener,
   setFocusTarget: Actions.setFocusTarget,

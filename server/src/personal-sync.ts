@@ -138,6 +138,19 @@ export function personalSync(db: Database) {
   const positionSnapshot = () => holdings().values;
   const checkpointThrough = (account: string, code: string) =>
     checkpoints.all().find(row => row.account === account && row.code === code)?.through ?? 0;
+  // Raw synced checkpoints (the 問一問 holdings basis): the
+  // broker-screenshot positions per account, BEFORE the manual
+  // real_trades on top — positionSnapshot() already has those
+  // trades applied, which the Q&A must not apply a second time.
+  const checkpointRows = () =>
+    checkpoints.all().map((row) => ({
+      account: row.account,
+      code: row.code,
+      name: row.name,
+      shares: row.shares,
+      averageCost: row.averageCost,
+      through: row.through,
+    }));
   const write = db.transaction((body: z.infer<typeof updates>) => {
     const current = holdings();
     const indexed = new Map(current.values.map(row => [key(row.account, row.code), row]));
@@ -172,5 +185,5 @@ export function personalSync(db: Database) {
     return snapshot();
   });
 
-  return { snapshot, positionSnapshot, checkpointThrough, write, updates };
+  return { snapshot, positionSnapshot, checkpointThrough, checkpointRows, write, updates };
 }

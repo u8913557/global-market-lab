@@ -7,7 +7,7 @@ export { z };
 export interface Ctx {
   db<T extends Record<string, unknown>>(): BunSQLiteDatabase<T>;
   invalidateQueries(): void;
-  personal: Pick<ReturnType<typeof personalSync>, "positionSnapshot" | "checkpointThrough">;
+  personal: Pick<ReturnType<typeof personalSync>, "positionSnapshot" | "checkpointThrough" | "checkpointRows">;
   inference: {
     complete<S extends z.ZodType>(
       prompt: string,
