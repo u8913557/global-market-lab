@@ -260,6 +260,13 @@
       "when": 1797072621119,
       "tag": "0040_prune_expired_calendar_events",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1797075995210,
+      "tag": "0037_add_fundamentals_income_quarterly_and_revenue_market",
+      "breakpoints": true
     }
   ]
 }

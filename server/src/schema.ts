@@ -1302,6 +1302,10 @@ export const twseRevenueMonthly = sqliteTable("twse_revenue_monthly", {
   // Revenue month, YYYY-MM.
   yearMonth: text("year_month").notNull(),
   code: text("code").notNull(),
+  // "listed" （證交所 t187ap05_L) or "otc" （櫃買中心
+  // mopsfin_t187ap05_O, added 2026-12-12 for the 基本面三圖）.
+  // The 排行頁月營收榜 reads listed rows only.
+  market: text("market").notNull().default("listed"),
   name: text("name").notNull().default(""),
   industry: text("industry").notNull().default(""),
   // 當月營收， NT$ thousand as published （千元）.
@@ -1349,6 +1353,50 @@ export const twseBackfillState = sqliteTable("twse_backfill_state", {
   targetFrom: text("target_from").notNull().default(""),
   note: text("note").notNull().default(""),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// ---------------------------------------------------------------------------
+// 基本面財報 store (added 2026-12-12, user request: 「三張基本面圖
+// 都做」近三年月營收／毛利率／EPS 走勢圖，上市與上櫃都要能看）.
+// One row per (year, quarter, code) from the 綜合損益表 OpenAPI
+// files — listed t187ap06_L_* （證交所） and OTC mopsfin_t187ap06_O_*
+// （櫃買中心）, six industry variants each (ci 一般業 / basi 銀行業 /
+// bd 證券期貨業 / fh 金控業 / ins 保險業 / mim 異業）. Only the ci
+// variant carries 營業收入 + 營業毛利（毛損）淨額 (gross margin);
+// every variant carries 基本每股盈餘（元）. ALL amounts are
+// CUMULATIVE year-to-date as published （年初至該季底） — single-
+// quarter figures are derived at read time by subtracting the
+// previous quarter of the same year, never stored as if published.
+// The OpenAPI files carry only the latest quarter, so history
+// accumulates one stored quarter at a time via the background
+// backfill (syncFundamentals); stored rows are never rewritten.
+// Monthly revenue history lives in twse_revenue_monthly above
+// (market column distinguishes listed / OTC).
+// ---------------------------------------------------------------------------
+
+export const fundIncomeQuarterly = sqliteTable("fund_income_quarterly", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Gregorian year (ROC 年度 + 1911).
+  year: integer("year").notNull(),
+  // 1–4.
+  quarter: integer("quarter").notNull(),
+  code: text("code").notNull(),
+  name: text("name").notNull().default(""),
+  // "listed" | "otc".
+  market: text("market").notNull().default("listed"),
+  // Industry variant suffix: ci | basi | bd | fh | ins | mim.
+  industryType: text("industry_type").notNull().default("ci"),
+  // 營業收入， NT$ thousand, cumulative YTD; null outside ci/ins.
+  revenueThousand: real("revenue_thousand"),
+  // 營業毛利（毛損）淨額， NT$ thousand, cumulative YTD; ci only.
+  grossProfitThousand: real("gross_profit_thousand"),
+  // 基本每股盈餘（元）, cumulative YTD as published.
+  epsCum: real("eps_cum"),
+  // 出表日期， YYYY-MM-DD.
+  reportDate: text("report_date").notNull().default(""),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });

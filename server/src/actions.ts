@@ -22183,6 +22183,29 @@ const TWSE_MI_MARGN_ALL_URL =
   "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN";
 const TWSE_REVENUE_URL =
   "https://openapi.twse.com.tw/v1/opendata/t187ap05_L";
+// 基本面三圖 (added 2026-12-12): OTC monthly revenue + 綜合損益表
+// for both markets. OpenAPI carries only the latest month/quarter;
+// history accumulates in the store via syncFundamentals (called by
+// the backfill cron and the focus fundamentals read). MOPS
+// historical queries block cloud hosts (verified 2026-12-12), so
+// there is no historical endpoint to backfill from — stored
+// periods only, nothing fabricated.
+const TPEX_REVENUE_URL =
+  "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O";
+const INCOME_VARIANTS = ["ci", "basi", "bd", "fh", "ins", "mim"] as const;
+type IncomeVariant = (typeof INCOME_VARIANTS)[number];
+const INCOME_VARIANT_LABEL: Record<IncomeVariant, string> = {
+  ci: "一般業",
+  basi: "銀行業",
+  bd: "證券期貨業",
+  fh: "金控業",
+  ins: "保險業",
+  mim: "異業",
+};
+const TWSE_INCOME_URL = (v: IncomeVariant) =>
+  `https://openapi.twse.com.tw/v1/opendata/t187ap06_L_${v}`;
+const TPEX_INCOME_URL = (v: IncomeVariant) =>
+  `https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_${v}`;
 const TWSE_BWIBBU_DAY_URL = (yyyymmdd: string) =>
   `https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?date=${yyyymmdd}&selectType=ALL&response=json`;
 const TWSE_MI_MARGN_DAY_URL = (yyyymmdd: string) =>
@@ -22192,6 +22215,7 @@ type ValuationInsert = typeof schema.twseValuationDaily.$inferInsert;
 type MarginInsert = typeof schema.twseMarginDaily.$inferInsert;
 type RevenueInsert = typeof schema.twseRevenueMonthly.$inferInsert;
 type DailyBarInsert = typeof schema.twseDailyBars.$inferInsert;
+type IncomeInsert = typeof schema.fundIncomeQuarterly.$inferInsert;
 
 function twseSleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -22221,7 +22245,8 @@ async function insertChunked<T extends Record<string, unknown>>(
     | typeof schema.twseValuationDaily
     | typeof schema.twseMarginDaily
     | typeof schema.twseRevenueMonthly
-    | typeof schema.twseDailyBars,
+    | typeof schema.twseDailyBars
+    | typeof schema.fundIncomeQuarterly,
   rows: T[],
 ): Promise<number> {
   if (rows.length === 0) return 0;
@@ -22508,7 +22533,10 @@ function parseMarginDay(
   return out;
 }
 
-function parseRevenueAll(rows: Array<Record<string, string>>): {
+function parseRevenueAll(
+  rows: Array<Record<string, string>>,
+  market: "listed" | "otc" = "listed",
+): {
   yearMonth: string | null;
   inserts: RevenueInsert[];
 } {
@@ -22523,6 +22551,7 @@ function parseRevenueAll(rows: Array<Record<string, string>>): {
     inserts.push({
       yearMonth: ym,
       code,
+      market,
       name: (r["公司名稱"] ?? "").trim(),
       industry: (r["產業別"] ?? "").trim(),
       revenueThousand: parseNum(r["營業收入-當月營收"]),
@@ -22534,6 +22563,46 @@ function parseRevenueAll(rows: Array<Record<string, string>>): {
     });
   }
   return { yearMonth, inserts };
+}
+
+/** 綜合損益表 one industry variant. Listed files use Chinese keys
+ *  （公司代號/年度/季別/出表日期）; OTC files mostly use English keys
+ *  (SecuritiesCompanyCode/Year/Season/Date) with a few variants
+ *  mixed — read both. Amounts are cumulative YTD （年初至該季底）
+ *  in NT$ thousand; only ci carries 營業毛利（毛損）淨額. */
+function parseIncomeAll(
+  rows: Array<Record<string, string>>,
+  market: "listed" | "otc",
+  industryType: IncomeVariant,
+): { year: number | null; quarter: number | null; inserts: IncomeInsert[] } {
+  let year: number | null = null;
+  let quarter: number | null = null;
+  const inserts: IncomeInsert[] = [];
+  for (const r of rows) {
+    const code = (r["公司代號"] ?? r["SecuritiesCompanyCode"] ?? "").trim();
+    const rocYear = parseNum(r["年度"] ?? r["Year"]);
+    const q = parseNum(r["季別"] ?? r["Season"]);
+    if (!code || rocYear == null || q == null || q < 1 || q > 4) continue;
+    const y = Math.round(rocYear) + 1911;
+    if (year == null) {
+      year = y;
+      quarter = Math.round(q);
+    }
+    const reportRaw = (r["出表日期"] ?? r["Date"] ?? "").trim();
+    inserts.push({
+      year: y,
+      quarter: Math.round(q),
+      code,
+      name: (r["公司名稱"] ?? r["CompanyName"] ?? "").trim(),
+      market,
+      industryType,
+      revenueThousand: parseNum(r["營業收入"]),
+      grossProfitThousand: parseNum(r["營業毛利（毛損）淨額"]),
+      epsCum: parseNum(r["基本每股盈餘（元）"]),
+      reportDate: reportRaw ? rocToIso(reportRaw) : "",
+    });
+  }
+  return { year, quarter, inserts };
 }
 
 function parseMiIndexDay(
@@ -22707,6 +22776,100 @@ async function syncLatestTwse(
   return { notes, valuationDate };
 }
 
+async function syncFundamentals(
+  ctx: Ctx,
+  force = false,
+): Promise<{ notes: string[] }> {
+  const notes: string[] = [];
+  const db = ctx.db<typeof schema>();
+
+  // OTC monthly revenue (checked a few times a day, like listed).
+  if (syncDue("fund-revenue-otc", 6 * 60 * 60 * 1000, force)) {
+    const agg = await db
+      .select({
+        latestFetch: sql<number | null>`max(${schema.twseRevenueMonthly.fetchedAt})`,
+      })
+      .from(schema.twseRevenueMonthly)
+      .where(eq(schema.twseRevenueMonthly.market, "otc"));
+    const lastFetch = agg[0]?.latestFetch ?? null;
+    if (force || lastFetch == null || Date.now() - lastFetch >= 6 * 60 * 60 * 1000) {
+      twseSyncAttemptAt.set("fund-revenue-otc", Date.now());
+      try {
+        const rows = (await fetchJson(TPEX_REVENUE_URL, 30000)) as Array<
+          Record<string, string>
+        >;
+        const parsed = parseRevenueAll(rows, "otc");
+        if (parsed.yearMonth && parsed.inserts.length > 0) {
+          const n = await insertChunked(
+            ctx,
+            schema.twseRevenueMonthly,
+            parsed.inserts,
+          );
+          if (n > 0) {
+            notes.push(`上櫃月營收已同步 ${parsed.yearMonth}（新增 ${n} 檔）`);
+          }
+        }
+      } catch (err) {
+        notes.push(
+          `上櫃月營收同步失敗，沿用庫存資料（${err instanceof Error ? err.message : String(err)}）`,
+        );
+      }
+    }
+  }
+
+  // 綜合損益表， both markets × six variants. Quarterly data, but
+  // during filing season companies appear progressively, so check
+  // twice a day.
+  if (syncDue("fund-income", 12 * 60 * 60 * 1000, force)) {
+    const agg = await db
+      .select({
+        latestFetch: sql<number | null>`max(${schema.fundIncomeQuarterly.fetchedAt})`,
+      })
+      .from(schema.fundIncomeQuarterly);
+    const lastFetch = agg[0]?.latestFetch ?? null;
+    if (force || lastFetch == null || Date.now() - lastFetch >= 12 * 60 * 60 * 1000) {
+      twseSyncAttemptAt.set("fund-income", Date.now());
+      let inserted = 0;
+      let period = "";
+      const failures: string[] = [];
+      for (const market of ["listed", "otc"] as const) {
+        for (const variant of INCOME_VARIANTS) {
+          try {
+            const rows = (await fetchJson(
+              market === "listed"
+                ? TWSE_INCOME_URL(variant)
+                : TPEX_INCOME_URL(variant),
+              30000,
+            )) as Array<Record<string, string>>;
+            const parsed = parseIncomeAll(rows, market, variant);
+            if (parsed.year != null && parsed.quarter != null) {
+              period = `${parsed.year}Q${parsed.quarter}`;
+            }
+            inserted += await insertChunked(
+              ctx,
+              schema.fundIncomeQuarterly,
+              parsed.inserts,
+            );
+          } catch (err) {
+            failures.push(
+              `${market === "listed" ? "上市" : "上櫃"}${INCOME_VARIANT_LABEL[variant]}（${err instanceof Error ? err.message : String(err)}）`,
+            );
+          }
+          await twseSleep(300);
+        }
+      }
+      if (inserted > 0) {
+        notes.push(`綜合損益表已同步 ${period}（新增 ${inserted} 檔）`);
+      }
+      if (failures.length > 0) {
+        notes.push(`綜合損益表部分同步失敗，沿用庫存資料：${failures.join("、")}`);
+      }
+    }
+  }
+
+  return { notes };
+}
+
 // --- Background backfill -----------------------------------------------------
 
 /** One throttled backfill step. Watchlist STOCK_DAY months first
@@ -22730,6 +22893,10 @@ async function backfillTwseHistoryStep(
 }> {
   const db = ctx.db<typeof schema>();
   const sync = await syncLatestTwse(ctx, opts.forceSync);
+  // 基本面三圖 store （上櫃月營收＋上市/上櫃綜合損益表） accumulates
+  // on the same background cadence; its notes join the sync notes.
+  const fundSync = await syncFundamentals(ctx, opts.forceSync);
+  sync.notes.push(...fundSync.notes);
   const notes: string[] = [];
   let watchlistFetched = 0;
   let watchlistInserted = 0;
@@ -23194,6 +23361,273 @@ const focusTwseExtrasResponse = z.object({
 
 type FocusTwseExtras = z.infer<typeof focusTwseExtrasResponse>;
 
+// --- 基本面三圖 (focus page, added 2026-12-12) ------------------------------
+// 近三年月營收走勢 (1–12 月 × 近三年）, 近三年毛利率走勢 (single-
+// quarter gross margin), 近三年 EPS 走勢 (single-quarter EPS).
+// Listed + OTC both covered; ETFs have no 財報/月營收 and return
+// explicit 缺資料 notes. Income-statement amounts are cumulative
+// YTD as published, so single-quarter figures subtract the
+// previous quarter of the same year (Q1 cumulative is already
+// single-quarter); when the previous quarter is not stored yet
+// the single-quarter point is null — cumulative numbers are never
+// drawn as single-quarter. History accumulates via
+// syncFundamentals; only stored periods are returned.
+
+const focusFundamentalsResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  market: z.enum(["listed", "otc"]),
+  isEtf: z.boolean(),
+  revenue: z.object({
+    years: z.array(z.number()),
+    points: z.array(
+      z.object({
+        year: z.number(),
+        month: z.number(),
+        revenueYi: z.number().nullable(),
+        yoyPct: z.number().nullable(),
+      }),
+    ),
+    latestYearMonth: z.string().nullable(),
+    compareMonth: z.number().nullable(),
+    compare: z.array(
+      z.object({ year: z.number(), revenueYi: z.number().nullable() }),
+    ),
+    storedMonths: z.number(),
+    earliestYearMonth: z.string().nullable(),
+    reportDate: z.string(),
+    sourceNote: z.string(),
+    missingNote: z.string(),
+  }),
+  income: z.object({
+    industryType: z.string(),
+    industryLabel: z.string(),
+    quarters: z.array(
+      z.object({
+        year: z.number(),
+        quarter: z.number(),
+        label: z.string(),
+        grossMarginPct: z.number().nullable(),
+        epsSingle: z.number().nullable(),
+        epsCum: z.number().nullable(),
+      }),
+    ),
+    latestLabel: z.string().nullable(),
+    latestYear: z.number().nullable(),
+    latestQuarter: z.number().nullable(),
+    latestGrossMarginPct: z.number().nullable(),
+    latestEpsSingle: z.number().nullable(),
+    latestEpsCum: z.number().nullable(),
+    latestCumGrossMarginPct: z.number().nullable(),
+    grossMarginHigh: z.number().nullable(),
+    grossMarginLow: z.number().nullable(),
+    epsHigh: z.number().nullable(),
+    epsLow: z.number().nullable(),
+    storedQuarters: z.number(),
+    earliestLabel: z.string().nullable(),
+    reportDate: z.string(),
+    sourceNote: z.string(),
+    grossMarginNote: z.string(),
+    epsNote: z.string(),
+  }),
+});
+
+type FocusFundamentals = z.infer<typeof focusFundamentalsResponse>;
+
+async function loadFocusFundamentals(
+  ctx: Ctx,
+  symbol: string,
+): Promise<FocusFundamentals> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const market: "listed" | "otc" = OTC_SYMBOLS.has(symbol) ? "otc" : "listed";
+  const isEtf = /^00/.test(symbol);
+  const revenueSource =
+    market === "otc"
+      ? "資料來源：櫃買中心 mopsfin_t187ap05_O 月營收（每月 10 日前公告）"
+      : "資料來源：證交所 t187ap05_L 月營收（每月 10 日前公告）";
+  const etfNote =
+    "ETF 為受益憑證，沒有公司財報與月營收，基本面資料缺資料（不以成分股或他欄冒充）。";
+
+  if (!isEtf) {
+    // Keep the store current on read (throttled inside); failures
+    // leave stored rows in place.
+    await syncLatestTwse(ctx);
+    await syncFundamentals(ctx);
+  }
+
+  const [revRows, incRows] = isEtf
+    ? [[], []]
+    : await Promise.all([
+        db
+          .select()
+          .from(schema.twseRevenueMonthly)
+          .where(eq(schema.twseRevenueMonthly.code, symbol))
+          .orderBy(asc(schema.twseRevenueMonthly.yearMonth)),
+        db
+          .select()
+          .from(schema.fundIncomeQuarterly)
+          .where(eq(schema.fundIncomeQuarterly.code, symbol))
+          .orderBy(
+            asc(schema.fundIncomeQuarterly.year),
+            asc(schema.fundIncomeQuarterly.quarter),
+          ),
+      ]);
+
+  // --- Monthly revenue: last three years ending at the latest
+  // stored month (current Taipei year before anything is stored).
+  const latestRev = revRows[revRows.length - 1];
+  const latestYear = latestRev
+    ? Number(latestRev.yearMonth.slice(0, 4))
+    : Number(taipeiNowParts().today.slice(0, 4));
+  const years = [latestYear - 2, latestYear - 1, latestYear];
+  const revPoints = revRows
+    .filter((r) => years.includes(Number(r.yearMonth.slice(0, 4))))
+    .map((r) => ({
+      year: Number(r.yearMonth.slice(0, 4)),
+      month: Number(r.yearMonth.slice(5, 7)),
+      revenueYi:
+        r.revenueThousand != null ? round2(r.revenueThousand / 100000) : null,
+      yoyPct: r.yoyPct != null ? round2(r.yoyPct) : null,
+    }));
+  const compareMonth = latestRev
+    ? Number(latestRev.yearMonth.slice(5, 7))
+    : null;
+  const compare = years.map((y) => ({
+    year: y,
+    revenueYi:
+      revPoints.find((p) => p.year === y && p.month === compareMonth)
+        ?.revenueYi ?? null,
+  }));
+
+  // --- Income statement: derive single-quarter figures from the
+  // cumulative published amounts, then keep the last 12 quarters.
+  const byYearQuarter = new Map(
+    incRows.map((r) => [`${r.year}Q${r.quarter}`, r]),
+  );
+  const singleOf = (
+    row: (typeof incRows)[number],
+    pick: (r: (typeof incRows)[number]) => number | null,
+  ): number | null => {
+    const cum = pick(row);
+    if (cum == null) return null;
+    if (row.quarter === 1) return cum;
+    const prev = byYearQuarter.get(`${row.year}Q${row.quarter - 1}`);
+    const prevCum = prev ? pick(prev) : null;
+    return prevCum == null ? null : cum - prevCum;
+  };
+  const allQuarters = incRows.map((r) => {
+    const revSingle = singleOf(r, (x) => x.revenueThousand);
+    const grossSingle = singleOf(r, (x) => x.grossProfitThousand);
+    const epsSingleRaw = singleOf(r, (x) => x.epsCum);
+    return {
+      year: r.year,
+      quarter: r.quarter,
+      label: `${String(r.year).slice(2)}Q${r.quarter}`,
+      grossMarginPct:
+        revSingle != null && grossSingle != null && revSingle !== 0
+          ? round2((grossSingle / revSingle) * 100)
+          : null,
+      epsSingle: epsSingleRaw != null ? round2(epsSingleRaw) : null,
+      epsCum: r.epsCum != null ? round2(r.epsCum) : null,
+    };
+  });
+  const quarters = allQuarters.slice(-12);
+  const latestInc = incRows[incRows.length - 1];
+  const latestQ = quarters[quarters.length - 1];
+  const industryType = latestInc?.industryType ?? "";
+  const industryLabel =
+    industryType in INCOME_VARIANT_LABEL
+      ? INCOME_VARIANT_LABEL[industryType as IncomeVariant]
+      : "";
+  const incomeSource = latestInc
+    ? market === "otc"
+      ? `資料來源：櫃買中心 mopsfin_t187ap06_O_${industryType} 綜合損益表（${industryLabel}）`
+      : `資料來源：證交所 t187ap06_L_${industryType} 綜合損益表（${industryLabel}）`
+    : market === "otc"
+      ? "資料來源：櫃買中心 mopsfin_t187ap06_O 綜合損益表"
+      : "資料來源：證交所 t187ap06_L 綜合損益表";
+  const margins = quarters
+    .map((q) => q.grossMarginPct)
+    .filter((v): v is number => v != null);
+  const epsSingles = quarters
+    .map((q) => q.epsSingle)
+    .filter((v): v is number => v != null);
+  const latestCumGrossMarginPct =
+    latestInc?.revenueThousand != null &&
+    latestInc.grossProfitThousand != null &&
+    latestInc.revenueThousand !== 0
+      ? round2(
+          (latestInc.grossProfitThousand / latestInc.revenueThousand) * 100,
+        )
+      : null;
+
+  return {
+    ok: true,
+    message: "基本面三圖資料已載入",
+    symbol,
+    name,
+    market,
+    isEtf,
+    revenue: {
+      years,
+      points: revPoints,
+      latestYearMonth: latestRev?.yearMonth ?? null,
+      compareMonth,
+      compare,
+      storedMonths: revRows.length,
+      earliestYearMonth: revRows[0]?.yearMonth ?? null,
+      reportDate: latestRev?.reportDate ?? "",
+      sourceNote: revenueSource,
+      missingNote: isEtf
+        ? etfNote
+        : revRows.length === 0
+          ? industryType === "fh" || industryType === "basi"
+            ? `${industryLabel}未列入月營收彙總表（${market === "otc" ? "mopsfin_t187ap05_O" : "t187ap05_L"}），月營收缺資料。`
+            : "庫裡尚無此檔月營收資料（背景同步中），缺資料。"
+          : "",
+    },
+    income: {
+      industryType,
+      industryLabel,
+      quarters,
+      latestLabel: latestQ?.label ?? null,
+      latestYear: latestInc?.year ?? null,
+      latestQuarter: latestInc?.quarter ?? null,
+      latestGrossMarginPct: latestQ?.grossMarginPct ?? null,
+      latestEpsSingle: latestQ?.epsSingle ?? null,
+      latestEpsCum: latestQ?.epsCum ?? null,
+      latestCumGrossMarginPct,
+      grossMarginHigh: margins.length ? Math.max(...margins) : null,
+      grossMarginLow: margins.length ? Math.min(...margins) : null,
+      epsHigh: epsSingles.length ? Math.max(...epsSingles) : null,
+      epsLow: epsSingles.length ? Math.min(...epsSingles) : null,
+      storedQuarters: incRows.length,
+      earliestLabel: allQuarters[0]?.label ?? null,
+      reportDate: latestInc?.reportDate ?? "",
+      sourceNote: incomeSource,
+      grossMarginNote: isEtf
+        ? etfNote
+        : incRows.length === 0
+          ? "庫裡尚無此檔財報資料（背景同步中），缺資料。"
+          : industryType !== "ci"
+            ? `${industryLabel}綜合損益表無營業毛利欄位，毛利率缺資料（EPS 圖照常顯示）。`
+            : margins.length === 0
+              ? "單季毛利率需以本季累計減上季累計計算，上一季財報尚未累積進本站，暫缺單季數值（不以累計毛利率冒充單季）。"
+              : "",
+      epsNote: isEtf
+        ? etfNote
+        : incRows.length === 0
+          ? "庫裡尚無此檔財報資料（背景同步中），缺資料。"
+          : epsSingles.length === 0
+            ? "單季 EPS 需以本季累計減上季累計計算，上一季財報尚未累積進本站，暫缺單季數值（不以累計 EPS 冒充單季）。"
+            : "",
+    },
+  };
+}
+
 async function loadFocusTwseExtras(
   ctx: Ctx,
   symbol: string,
@@ -23202,6 +23636,10 @@ async function loadFocusTwseExtras(
   const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
   const market: "listed" | "otc" = OTC_SYMBOLS.has(symbol) ? "otc" : "listed";
   await syncLatestTwse(ctx);
+  // OTC monthly revenue lives in the fundamentals sync; keep the
+  // extras card's revenue line current for 上櫃 names too (and the
+  // income-industry lookup below needs the 財報 store populated).
+  await syncFundamentals(ctx);
 
   const [valRows, marRows, revRows] = await Promise.all([
     db
@@ -23248,6 +23686,24 @@ async function loadFocusTwseExtras(
   const val = valRows[0];
   const mar = marRows[0];
   const rev = revRows[0];
+  // 金控／銀行業未列入月營收彙總表 — say so instead of implying
+  // the background sync will eventually fill it.
+  let revenueIndustryNote = "";
+  if (!rev && !isEtf) {
+    const inc = await db
+      .select({ industryType: schema.fundIncomeQuarterly.industryType })
+      .from(schema.fundIncomeQuarterly)
+      .where(eq(schema.fundIncomeQuarterly.code, symbol))
+      .orderBy(
+        desc(schema.fundIncomeQuarterly.year),
+        desc(schema.fundIncomeQuarterly.quarter),
+      )
+      .limit(1);
+    const t = inc[0]?.industryType;
+    if (t === "fh" || t === "basi") {
+      revenueIndustryNote = `${INCOME_VARIANT_LABEL[t]}未列入月營收彙總表（${market === "otc" ? "mopsfin_t187ap05_O" : "t187ap05_L"}），月營收缺資料。`;
+    }
+  }
   return {
     ok: true,
     message: "證交所估值／融資融券／月營收已載入",
@@ -23319,12 +23775,13 @@ async function loadFocusTwseExtras(
         }
       : null,
     revenueNote: rev
-      ? "資料來源：證交所 t187ap05_L 月營收（每月 10 日前公告）"
-      : market === "otc"
-        ? "上櫃標的未納入本批（櫃買中心資料待驗證雲端連線後再做），月營收缺資料。"
-        : isEtf
-          ? "ETF 無月營收（t187ap05_L 為上市公司營收），缺資料。"
-          : "庫裡尚無此檔月營收資料（背景同步中），缺資料。",
+      ? rev.market === "otc"
+        ? "資料來源：櫃買中心 mopsfin_t187ap05_O 月營收（每月 10 日前公告）"
+        : "資料來源：證交所 t187ap05_L 月營收（每月 10 日前公告）"
+      : isEtf
+        ? "ETF 無月營收（月營收為上市／上櫃公司營收），缺資料。"
+        : revenueIndustryNote ||
+          "庫裡尚無此檔月營收資料（背景同步中），缺資料。",
   };
 }
 
@@ -26356,7 +26813,7 @@ export const Actions = {
 
   setFocusTarget: defineAction({
     description:
-      "Sets (or clears, with targetPrice=null) the user-entered profit target price for one watchlist stock on the 專注 page. Stored per symbol in focus_targets; never seeded — a target exists only when the user saves one.",
+      "Sets (or clears, with targetPrice=null) the user-entered profit target price for one watchlist stock in the 深入區. Stored per symbol in focus_targets; never seeded — a target exists only when the user saves one.",
     request: z.object({
       symbol: z.string().min(1).max(10),
       targetPrice: z.number().positive().max(1000000).nullable(),
@@ -26504,7 +26961,7 @@ export const Actions = {
 
   getFocusOrderBook: defineAction({
     description:
-      "Returns the 上下五檔委買委賣 (five-level order book) for one watchlist Taiwan stock on the 專注 page, routed through the Taiwan data-source layer with TWSE MIS as primary and no Yahoo fallback (Yahoo has no five-level book). mode=live fetches the current MIS book (a/b/f/g fields, lots) with its own data timestamp (t + tlong), a computed delaySec while the market is open, and a status (live/preopen/closed_today/prev_close) so the page labels post-close books as 收盤資料； reading a final book also stores it as that session's closing snapshot. mode=history reads the stored closing snapshot for date (default: latest available) — TWSE publishes no historical five-level source, so history accumulates from daily snapshots starting 2026-12-12; snapshotDates lists what is available for the picker. Taiwan stocks only (US names have no book source here).",
+      "Returns the 上下五檔委買委賣 (five-level order book) for one watchlist Taiwan stock in the 深入區, routed through the Taiwan data-source layer with TWSE MIS as primary and no Yahoo fallback (Yahoo has no five-level book). mode=live fetches the current MIS book (a/b/f/g fields, lots) with its own data timestamp (t + tlong), a computed delaySec while the market is open, and a status (live/preopen/closed_today/prev_close) so the page labels post-close books as 收盤資料； reading a final book also stores it as that session's closing snapshot. mode=history reads the stored closing snapshot for date (default: latest available) — TWSE publishes no historical five-level source, so history accumulates from daily snapshots starting 2026-12-12; snapshotDates lists what is available for the picker. Taiwan stocks only (US names have no book source here).",
     request: z.object({
       symbol: z.string().min(1).max(10),
       mode: z.enum(["live", "history"]).default("live"),
@@ -26575,7 +27032,7 @@ export const Actions = {
 
   getFocusTwseExtras: defineAction({
     description:
-      "Returns the 證交所 official-data extras for one watchlist stock on the 專注 page, read from the local twse_* history store (latest snapshot auto-synced when behind): valuation line (PE / dividend yield / PB from BWIBBU with data date and how many stored days of history this code has), the 融資融券 chips card numbers (margin balance, day change in lots, short balance, 券資比 from MI_MARGN), and the latest monthly revenue line (revenue in NT$ 億， YoY/MoM/cumulative YoY from t187ap05_L with the revenue month). ETFs have no BWIBBU valuation or monthly revenue and TPEx names are not covered in this batch — those return null with an explicit 缺資料 note, never a substitute column.",
+      "Returns the 證交所 official-data extras for one watchlist stock in the 深入區, read from the local twse_* history store (latest snapshot auto-synced when behind): valuation line (PE / dividend yield / PB from BWIBBU with data date and how many stored days of history this code has), the 融資融券 chips card numbers (margin balance, day change in lots, short balance, 券資比 from MI_MARGN), and the latest monthly revenue line (revenue in NT$ 億， YoY/MoM/cumulative YoY from t187ap05_L for listed names / 櫃買中心 mopsfin_t187ap05_O for OTC names, with the revenue month). ETFs have no BWIBBU valuation or monthly revenue, and TPEx names have no BWIBBU/MI_MARGN coverage in this batch — those return null with an explicit 缺資料 note, never a substitute column.",
     request: z.object({ symbol: z.string().min(1).max(10) }),
     response: focusTwseExtrasResponse,
     async handler(ctx, args): Promise<FocusTwseExtras> {
@@ -26583,9 +27040,19 @@ export const Actions = {
     },
   }),
 
+  getFocusFundamentals: defineAction({
+    description:
+      "Returns the 基本面三圖 data for one watchlist stock in the 深入區, read from the local store (latest snapshots auto-synced when stale): 近三年月營收 points (months 1–12 × last three years, revenue in NT$ 億 with YoY, plus the latest month's three-year comparison; listed 證交所 t187ap05_L / OTC 櫃買中心 mopsfin_t187ap05_O), and the last 12 quarters of single-quarter gross margin % （營業毛利淨額÷營業收入， general-industry 綜合損益表 t187ap06_*_ci only — financial-industry variants have no gross-profit column and return an explicit 缺資料 note) and single-quarter EPS in TWD/share （基本每股盈餘 from all six industry variants). Published income-statement amounts are cumulative year-to-date, so single-quarter figures subtract the previous quarter of the same year and are null until that quarter is stored — cumulative numbers are never presented as single-quarter (the latest cumulative EPS/margin are returned separately, labeled). OpenAPI carries only the latest month/quarter, so history accumulates period by period via the background backfill; only stored periods are returned. ETFs have no 財報 or monthly revenue and return 缺資料 notes. Every section carries its source and data date.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: focusFundamentalsResponse,
+    async handler(ctx, args): Promise<FocusFundamentals> {
+      return loadFocusFundamentals(ctx, args.symbol);
+    },
+  }),
+
   backfillTwseHistory: defineAction({
     description:
-      "One throttled step of the 證交所 history backfill into the local twse_* tables (run by the interval cron; also safe to run manually): first syncs the newest OpenAPI snapshots (BWIBBU_ALL valuation, MI_MARGN margin, t187ap05_L monthly revenue, MI_INDEX whole-market daily bars), then backfills watchlist STOCK_DAY stock-months (priority), then whole-market session dates walking backwards (BWIBBU_d + MI_MARGN + MI_INDEX by date) toward 2023-01-01, a few units per run with ~1.2s between requests so the exchange is never burst. Stored sessions are never refetched; holidays advance the cursor; network failures stop the step and retry next run. Returns what was fetched/inserted plus per-dataset progress (stored sessions, earliest–latest, codes, cursor) for the UI.",
+      "One throttled step of the 證交所 history backfill into the local twse_* tables (run by the interval cron; also safe to run manually): first syncs the newest OpenAPI snapshots (BWIBBU_ALL valuation, MI_MARGN margin, t187ap05_L monthly revenue, MI_INDEX whole-market daily bars) plus the 基本面 store (OTC monthly revenue mopsfin_t187ap05_O and 綜合損益表 t187ap06_L_*/mopsfin_t187ap06_O_* six industry variants each, latest month/quarter only — history accumulates period by period), then backfills watchlist STOCK_DAY stock-months (priority), then whole-market session dates walking backwards (BWIBBU_d + MI_MARGN + MI_INDEX by date) toward 2023-01-01, a few units per run with ~1.2s between requests so the exchange is never burst. Stored sessions are never refetched; holidays advance the cursor; network failures stop the step and retry next run. Returns what was fetched/inserted plus per-dataset progress (stored sessions, earliest–latest, codes, cursor) for the UI.",
     request: z.object({
       maxWatchlistMonths: z.number().int().min(0).max(40).default(10),
       maxMarketDates: z.number().int().min(0).max(20).default(4),
