@@ -74,6 +74,8 @@ class MainActivity : ComponentActivity() {
     internal var todayMethod by mutableStateOf(0)
     /** 今日頁功能分組（a60）：0 大盤、1 預測、2 排行、3 事件、4 來源。 */
     internal var todayGroup by mutableStateOf(0)
+    /** 持股頁功能分組（a61）：0 明細、1 走勢、2 分析、3 交易、4 股息。 */
+    internal var holdingsGroup by mutableStateOf(0)
     internal var expandedSim: String? by mutableStateOf(null)
     internal var multiTargetCode: String by mutableStateOf(BacktestMulti.INDEX_CODE)
     internal var multiCompare: List<BacktestMulti.BtOutcome> by mutableStateOf(emptyList())
@@ -104,6 +106,7 @@ class MainActivity : ComponentActivity() {
         scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
         todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
         todayGroup = savedInstanceState?.getInt("todayGroup") ?: 0
+        holdingsGroup = savedInstanceState?.getInt("holdingsGroup") ?: 0
         expandedSim = savedInstanceState?.getString("expandedSim")
         BoardsEnhance.restoreState(savedInstanceState)
         certificateAddress = savedInstanceState?.getString("certificateAddress")
@@ -130,6 +133,7 @@ class MainActivity : ComponentActivity() {
         outState.putInt("scoreMethod", scoreMethod)
         outState.putInt("todayMethod", todayMethod)
         outState.putInt("todayGroup", todayGroup)
+        outState.putInt("holdingsGroup", holdingsGroup)
         outState.putString("expandedSim", expandedSim)
         BoardsEnhance.saveState(outState)
         outState.putString("certificateAddress", certificateAddress)
