@@ -23863,6 +23863,566 @@ async function storeFetchedDailyBars(
 }
 
 
+// Daily consensus therefore votes with the six daily structured tracks
+// (1/3/4/5/7/8) on their FINAL （定案 07:30) locks — the same graded record
+// the 成績 page tallies. Methods joined on different dates, so early days
+// have fewer voters; stats group by (voter count × consensus strength) and
+// the card also reports the all-six intersection day count for reconciliation.
+// Scoring reuses gradeOutcome (±0.3% flat band; flat on either side =
+// unclear). Regime （市況） uses only data known before the target session:
+// the prior session's close vs its 20-session mean (bias > +1% 多頭,
+// < −1% 空頭， otherwise 盤整）, from the cached FMTQIK index history.
+// Read-only: no backtest is rerun, only stored locks/grades are aggregated.
+
+type ConsensusMethodKey = "gp" | "tech" | "arima" | "lstm" | "hht" | "bbands";
+type ConsensusDirection = "up" | "down" | "flat";
+
+const CONSENSUS_METHODS: Array<{ key: ConsensusMethodKey; label: string }> = [
+  { key: "gp", label: "方法1・大盤預測模型" },
+  { key: "tech", label: "方法3・技術指標投票" },
+  { key: "arima", label: "方法4・ARIMAX" },
+  { key: "lstm", label: "方法5・LSTM" },
+  { key: "hht", label: "方法7・HHT" },
+  { key: "bbands", label: "方法8・布林帶均值回歸" },
+];
+
+type ConsensusVote = {
+  method: ConsensusMethodKey;
+  direction: ConsensusDirection;
+  probability: number | null;
+  outcome: "right" | "wrong" | "unclear" | null;
+  actualChangePct: number | null;
+};
+
+function asDirection(value: string): ConsensusDirection | null {
+  return value === "up" || value === "down" || value === "flat"
+    ? value
+    : null;
+}
+
+function consensusOf(votes: ConsensusVote[]): {
+  direction: ConsensusDirection | null;
+  count: number;
+  pct: number;
+  tied: boolean;
+} {
+  const counts: Record<ConsensusDirection, number> = {
+    up: 0,
+    down: 0,
+    flat: 0,
+  };
+  for (const v of votes) counts[v.direction] += 1;
+  const top = Math.max(counts.up, counts.down, counts.flat);
+  const leaders = (Object.keys(counts) as ConsensusDirection[]).filter(
+    (d) => counts[d] === top,
+  );
+  return {
+    direction: leaders.length === 1 ? (leaders[0] ?? null) : null,
+    count: top,
+    pct: votes.length > 0 ? Math.round((top / votes.length) * 1000) / 10 : 0,
+    tied: leaders.length > 1,
+  };
+}
+
+function consensusBucket(
+  voters: number,
+  topCount: number,
+  tied: boolean,
+): { key: string; label: string } {
+  if (tied || topCount / voters < 0.6)
+    return { key: "split", label: "分歧（多數未達六成或並列）" };
+  if (topCount === voters) return { key: "unanimous", label: "全體一致" };
+  if (topCount === voters - 1) return { key: "minus-one", label: "少一票" };
+  return { key: "sixty", label: "六成以上（未達少一票）" };
+}
+
+const consensusVoteOut = z.object({
+  method: z.string(),
+  label: z.string(),
+  direction: z.enum(["up", "down", "flat"]).nullable(),
+  probability: z.number().nullable(),
+});
+
+const consensusResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  inventory: z.array(
+    z.object({
+      method: z.string(),
+      label: z.string(),
+      table: z.string(),
+      included: z.boolean(),
+      reason: z.string(),
+      firstDate: z.string().nullable(),
+      lastDate: z.string().nullable(),
+      lockRows: z.number(),
+      gradedFinalDays: z.number(),
+    }),
+  ),
+  latest: z
+    .object({
+      date: z.string(),
+      kind: z.enum(["preliminary", "final"]),
+      votes: z.array(consensusVoteOut),
+      voterCount: z.number(),
+      consensusDirection: z.enum(["up", "down", "flat"]).nullable(),
+      consensusCount: z.number(),
+      consensusPct: z.number(),
+      tied: z.boolean(),
+    })
+    .nullable(),
+  weeklyLatest: z
+    .object({
+      targetWeekEnd: z.string(),
+      rows: z.array(
+        z.object({
+          windowDays: z.number(),
+          direction: z.string(),
+          expectedPct: z.number(),
+          outcome: z.enum(["right", "wrong", "unclear"]).nullable(),
+        }),
+      ),
+    })
+    .nullable(),
+  stats: z.object({
+    totalDays: z.number(),
+    intersectionDays: z.number(),
+    firstDate: z.string().nullable(),
+    lastDate: z.string().nullable(),
+    groups: z.array(
+      z.object({
+        voters: z.number(),
+        bucket: z.string(),
+        label: z.string(),
+        samples: z.number(),
+        right: z.number(),
+        wrong: z.number(),
+        unclear: z.number(),
+        hitRate: z.number().nullable(),
+        avgChangePct: z.number().nullable(),
+        avgAbsChangePct: z.number().nullable(),
+        insufficient: z.boolean(),
+      }),
+    ),
+  }),
+  timeline: z.array(
+    z.object({
+      date: z.string(),
+      kind: z.enum(["preliminary", "final"]),
+      votes: z.array(consensusVoteOut),
+      voterCount: z.number(),
+      consensusDirection: z.enum(["up", "down", "flat"]).nullable(),
+      consensusCount: z.number(),
+      consensusPct: z.number(),
+      tied: z.boolean(),
+      actualChangePct: z.number().nullable(),
+      outcome: z.enum(["right", "wrong", "unclear"]).nullable(),
+      regime: z.enum(["bull", "bear", "range"]).nullable(),
+    }),
+  ),
+  regimes: z.array(
+    z.object({
+      regime: z.enum(["bull", "bear", "range"]),
+      label: z.string(),
+      days: z.number(),
+      insufficient: z.boolean(),
+      methods: z.array(
+        z.object({
+          method: z.string(),
+          label: z.string(),
+          samples: z.number(),
+          right: z.number(),
+          wrong: z.number(),
+          unclear: z.number(),
+          hitRate: z.number().nullable(),
+          insufficient: z.boolean(),
+        }),
+      ),
+    }),
+  ),
+  regimeUnknownDays: z.number(),
+});
+
+type ConsensusOut = z.infer<typeof consensusResponse>;
+
+async function loadConsensus(ctx: Ctx): Promise<ConsensusOut> {
+  const db = ctx.db<typeof schema>();
+  const [gpRows, methodRows, dayRows, weeklyRows] = await Promise.all([
+    db.select().from(schema.marketPredictions),
+    db.select().from(schema.methodPredictions),
+    db.select().from(schema.days),
+    db.select().from(schema.weeklyPredictions),
+  ]);
+  const history = await fetchIndexHistory().catch(() => [] as IndexDay[]);
+
+  // Unified daily lock rows for the six voting tracks.
+  type LockRow = {
+    method: ConsensusMethodKey;
+    date: string;
+    kind: "preliminary" | "final";
+    direction: ConsensusDirection | null;
+    probability: number | null;
+    outcome: "right" | "wrong" | "unclear" | null;
+    actualChangePct: number | null;
+    dataQuality: string | null;
+  };
+  const locks: LockRow[] = [
+    ...gpRows.map((r) => ({
+      method: "gp" as const,
+      date: r.date,
+      kind: r.kind,
+      direction: asDirection(r.direction),
+      probability: r.probability,
+      outcome: r.outcome,
+      actualChangePct: r.actualChangePct,
+      dataQuality: null,
+    })),
+    ...methodRows.map((r) => ({
+      method: r.method as ConsensusMethodKey,
+      date: r.date,
+      kind: r.kind,
+      direction: asDirection(r.direction),
+      probability: r.probability,
+      outcome: r.outcome,
+      actualChangePct: r.actualChangePct,
+      dataQuality: r.dataQuality ?? null,
+    })),
+  ].filter((r) => CONSENSUS_METHODS.some((m) => m.key === r.method));
+
+  const dateRange = (dates: string[]) =>
+    dates.length > 0
+      ? {
+          firstDate: dates.reduce((a, b) => (a < b ? a : b)),
+          lastDate: dates.reduce((a, b) => (a > b ? a : b)),
+        }
+      : { firstDate: null, lastDate: null };
+
+  const inventory: ConsensusOut["inventory"] = CONSENSUS_METHODS.map((m) => {
+    const rows = locks.filter((r) => r.method === m.key);
+    return {
+      method: m.key,
+      label: m.label,
+      table: m.key === "gp" ? "market_predictions" : "method_predictions",
+      included: true,
+      reason: "每日定案鎖定方向＋收盤計分，納入日共識投票",
+      ...dateRange(rows.map((r) => r.date)),
+      lockRows: rows.length,
+      gradedFinalDays: rows.filter(
+        (r) => r.kind === "final" && r.outcome != null && !r.dataQuality,
+      ).length,
+    };
+  });
+  // 方法2 / 方法6 sit between the daily tracks in method-number order.
+  inventory.splice(1, 0, {
+    method: "mantra",
+    label: "方法2・口訣預測",
+    table: "days＋mantra_stats",
+    included: false,
+    reason:
+      "盤中情境判斷的文字紀錄（matched scenario＋收盤 verdict），沒有單一盤前鎖定方向；納入投票會混入盤中已發生的走勢，故排除",
+    ...dateRange(dayRows.map((r) => r.date)),
+    lockRows: dayRows.length,
+    gradedFinalDays: dayRows.filter((r) => r.verdict.trim() !== "").length,
+  });
+  inventory.splice(5, 0, {
+    method: "weekly",
+    label: "方法6・週期望值預測",
+    table: "weekly_predictions",
+    included: false,
+    reason: "週頻率（每週五鎖定下週方向），不併入日共識，另列本週預測",
+    ...dateRange(weeklyRows.map((r) => r.targetWeekEnd)),
+    lockRows: weeklyRows.length,
+    gradedFinalDays: weeklyRows.filter((r) => r.outcome != null).length,
+  });
+
+  // Regime per target date from the prior session only (no look-ahead).
+  const regimeOf = (date: string): "bull" | "bear" | "range" | null => {
+    const idx = history.findIndex((h) => h.date >= date);
+    const priorIdx = idx === -1 ? history.length - 1 : idx - 1;
+    if (priorIdx < 19) return null;
+    const prior = history[priorIdx];
+    if (!prior || prior.date >= date) return null;
+    const window = history.slice(priorIdx - 19, priorIdx + 1);
+    if (window.length < 20) return null;
+    const ma20 = window.reduce((s, h) => s + h.close, 0) / 20;
+    const bias = (prior.close / ma20 - 1) * 100;
+    return bias > 1 ? "bull" : bias < -1 ? "bear" : "range";
+  };
+
+  const votesFor = (date: string, kind: "preliminary" | "final") =>
+    CONSENSUS_METHODS.map((m) => {
+      const row = locks.find(
+        (r) =>
+          r.method === m.key &&
+          r.date === date &&
+          r.kind === kind &&
+          !r.dataQuality &&
+          r.direction != null,
+      );
+      return { meta: m, row: row ?? null };
+    });
+
+  const voteOut = (
+    entries: ReturnType<typeof votesFor>,
+  ): z.infer<typeof consensusVoteOut>[] =>
+    entries.map(({ meta, row }) => ({
+      method: meta.key,
+      label: meta.label,
+      direction: row?.direction ?? null,
+      probability: row?.probability ?? null,
+    }));
+
+  const presentVotes = (
+    entries: ReturnType<typeof votesFor>,
+  ): ConsensusVote[] =>
+    entries.flatMap(({ meta, row }) =>
+      row && row.direction
+        ? [
+            {
+              method: meta.key,
+              direction: row.direction,
+              probability: row.probability,
+              outcome: row.outcome,
+              actualChangePct: row.actualChangePct,
+            },
+          ]
+        : [],
+    );
+
+  // Graded final days: the statistics base. A day counts when at least one
+  // voting track has a graded final lock that day; voter count varies
+  // because 方法7/8 joined later.
+  const gradedDates = [
+    ...new Set(
+      locks
+        .filter((r) => r.kind === "final" && r.outcome != null && !r.dataQuality)
+        .map((r) => r.date),
+    ),
+  ].sort();
+
+  type DayConsensus = {
+    date: string;
+    votes: ConsensusVote[];
+    direction: ConsensusDirection | null;
+    count: number;
+    pct: number;
+    tied: boolean;
+    actualChangePct: number | null;
+    outcome: "right" | "wrong" | "unclear" | null;
+    regime: "bull" | "bear" | "range" | null;
+  };
+  const gradedDays: DayConsensus[] = gradedDates.map((date) => {
+    const votes = presentVotes(votesFor(date, "final")).filter(
+      (v) => v.outcome != null,
+    );
+    const c = consensusOf(votes);
+    const actual =
+      votes.find((v) => v.actualChangePct != null)?.actualChangePct ?? null;
+    return {
+      date,
+      votes,
+      direction: c.direction,
+      count: c.count,
+      pct: c.pct,
+      tied: c.tied,
+      actualChangePct: actual,
+      outcome:
+        c.direction == null || actual == null
+          ? "unclear"
+          : gradeOutcome(c.direction, actual),
+      regime: regimeOf(date),
+    };
+  });
+
+  const bucketOrder = ["unanimous", "minus-one", "sixty", "split"];
+  const groupMap = new Map<
+    string,
+    {
+      voters: number;
+      bucket: string;
+      label: string;
+      days: DayConsensus[];
+    }
+  >();
+  for (const day of gradedDays) {
+    const b = consensusBucket(day.votes.length, day.count, day.tied);
+    const key = `${day.votes.length}|${b.key}`;
+    const group = groupMap.get(key) ?? {
+      voters: day.votes.length,
+      bucket: b.key,
+      label: b.label,
+      days: [],
+    };
+    group.days.push(day);
+    groupMap.set(key, group);
+  }
+  const groups = [...groupMap.values()]
+    .sort(
+      (a, b) =>
+        b.voters - a.voters ||
+        bucketOrder.indexOf(a.bucket) - bucketOrder.indexOf(b.bucket),
+    )
+    .map((g) => {
+      const right = g.days.filter((d) => d.outcome === "right").length;
+      const wrong = g.days.filter((d) => d.outcome === "wrong").length;
+      const unclear = g.days.length - right - wrong;
+      const actuals = g.days
+        .map((d) => d.actualChangePct)
+        .filter((v): v is number => v != null);
+      return {
+        voters: g.voters,
+        bucket: g.bucket,
+        label: g.label,
+        samples: g.days.length,
+        right,
+        wrong,
+        unclear,
+        hitRate:
+          g.days.length > 0
+            ? Math.round((right / g.days.length) * 1000) / 10
+            : null,
+        avgChangePct:
+          actuals.length > 0
+            ? Math.round(
+                (actuals.reduce((s, v) => s + v, 0) / actuals.length) * 100,
+              ) / 100
+            : null,
+        avgAbsChangePct:
+          actuals.length > 0
+            ? Math.round(
+                (actuals.reduce((s, v) => s + Math.abs(v), 0) /
+                  actuals.length) *
+                  100,
+              ) / 100
+            : null,
+        insufficient: g.days.length < 20,
+      };
+    });
+
+  // Latest lock day (graded or not): final wins over preliminary.
+  const allDates = [...new Set(locks.map((r) => r.date))].sort();
+  const latestDate = allDates[allDates.length - 1] ?? null;
+  let latest: ConsensusOut["latest"] = null;
+  if (latestDate) {
+    const hasFinal = locks.some(
+      (r) => r.date === latestDate && r.kind === "final" && !r.dataQuality,
+    );
+    const kind = hasFinal ? "final" : "preliminary";
+    const entries = votesFor(latestDate, kind);
+    const votes = presentVotes(entries);
+    const c = consensusOf(votes);
+    latest = {
+      date: latestDate,
+      kind,
+      votes: voteOut(entries),
+      voterCount: votes.length,
+      consensusDirection: c.direction,
+      consensusCount: c.count,
+      consensusPct: c.pct,
+      tied: c.tied,
+    };
+  }
+
+  // Timeline: graded final days plus the latest ungraded lock day, newest
+  // first, capped at 30 entries (only as many as actually exist).
+  const timeline: ConsensusOut["timeline"] = gradedDays.map((day) => ({
+    date: day.date,
+    kind: "final" as const,
+    votes: voteOut(votesFor(day.date, "final")),
+    voterCount: day.votes.length,
+    consensusDirection: day.direction,
+    consensusCount: day.count,
+    consensusPct: day.pct,
+    tied: day.tied,
+    actualChangePct: day.actualChangePct,
+    outcome: day.outcome,
+    regime: day.regime,
+  }));
+  if (latest && !gradedDates.includes(latest.date)) {
+    timeline.push({
+      date: latest.date,
+      kind: latest.kind,
+      votes: latest.votes,
+      voterCount: latest.voterCount,
+      consensusDirection: latest.consensusDirection,
+      consensusCount: latest.consensusCount,
+      consensusPct: latest.consensusPct,
+      tied: latest.tied,
+      actualChangePct: null,
+      outcome: null,
+      regime: regimeOf(latest.date),
+    });
+  }
+  timeline.sort((a, b) => b.date.localeCompare(a.date));
+
+  const regimeLabels = { bull: "多頭", bear: "空頭", range: "盤整" } as const;
+  const regimes = (["bull", "bear", "range"] as const).map((regime) => {
+    const days = gradedDays.filter((d) => d.regime === regime);
+    return {
+      regime,
+      label: regimeLabels[regime],
+      days: days.length,
+      insufficient: days.length < 20,
+      methods: CONSENSUS_METHODS.map((m) => {
+        const rows = days.flatMap((d) =>
+          d.votes.filter((v) => v.method === m.key),
+        );
+        const right = rows.filter((v) => v.outcome === "right").length;
+        const wrong = rows.filter((v) => v.outcome === "wrong").length;
+        return {
+          method: m.key,
+          label: m.label,
+          samples: rows.length,
+          right,
+          wrong,
+          unclear: rows.length - right - wrong,
+          hitRate:
+            rows.length > 0
+              ? Math.round((right / rows.length) * 1000) / 10
+              : null,
+          insufficient: rows.length < 20,
+        };
+      }),
+    };
+  });
+
+  const weeklyDates = [...new Set(weeklyRows.map((r) => r.targetWeekEnd))].sort();
+  const latestWeek = weeklyDates[weeklyDates.length - 1] ?? null;
+
+  return {
+    ok: true,
+    message: "八法共識統計完成",
+    inventory,
+    latest,
+    weeklyLatest: latestWeek
+      ? {
+          targetWeekEnd: latestWeek,
+          rows: weeklyRows
+            .filter((r) => r.targetWeekEnd === latestWeek)
+            .sort((a, b) => a.windowDays - b.windowDays)
+            .map((r) => ({
+              windowDays: r.windowDays,
+              direction: r.direction,
+              expectedPct: r.expectedPct,
+              outcome: r.outcome,
+            })),
+        }
+      : null,
+    stats: {
+      totalDays: gradedDays.length,
+      intersectionDays: gradedDays.filter(
+        (d) => d.votes.length === CONSENSUS_METHODS.length,
+      ).length,
+      ...dateRange(gradedDates),
+      groups,
+    },
+    timeline: timeline.slice(0, 30),
+    regimes,
+    regimeUnknownDays: gradedDays.filter((d) => d.regime == null).length,
+  };
+}
+
+
 export const Actions = {
   getLedger: defineAction({
     description:
@@ -23871,6 +24431,16 @@ export const Actions = {
     response: ledgerResponse,
     async handler(ctx): Promise<Ledger> {
       return loadLedger(ctx);
+    },
+  }),
+
+  getConsensusAnalysis: defineAction({
+    description:
+      "Returns the 八法共識 analysis for the 成績 page, aggregated live from stored locks only (no backtest rerun): a data inventory of all eight methods (source table, first/last lock date, lock rows, graded final days, included or excluded with reason — 方法2 口訣 is intraday scenario text with no single pre-open locked direction and 方法6 is weekly, so the daily consensus votes with 方法1/3/4/5/7/8 final locks); the latest lock day's per-method directions and consensus share labelled 初估 21:30 or 定案 07:30; consensus-strength statistics over graded final days grouped by voter count and strength （全體一致/少一票/六成以上/分歧） with samples, right/wrong/unclear, three-way hit rate and mean actual change (groups under 20 samples flagged 樣本不足）; a per-day timeline (latest 30 lock days) with each method's direction, consensus share, actual change and outcome; per-regime （多頭/空頭/盤整 by prior-session close vs its 20-session mean, ±1% bias) hit rates per method; and 方法6's latest weekly call on its own. Scoring reuses the shared ±0.3% flat band. Read-only; no trading advice.",
+    request: z.object({}),
+    response: consensusResponse,
+    async handler(ctx): Promise<ConsensusOut> {
+      return loadConsensus(ctx);
     },
   }),
 
