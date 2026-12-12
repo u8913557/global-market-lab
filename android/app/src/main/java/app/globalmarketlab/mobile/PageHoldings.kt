@@ -303,6 +303,7 @@ fun HoldingsPage(activity: MainActivity) {
                 }
                 2 -> {
                     HoldingsAnalysisSection(activity, positions, targets)
+                    HoldingsHealthSection(activity, positions)
                 }
                 3 -> {
                     PrimaryButton(

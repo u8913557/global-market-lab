@@ -43,6 +43,9 @@ import java.util.concurrent.Future
  * - 型態與背離掃描每日寫入（a58）：同一支 Job 兼跑，與台股燈號同一
  *   14:05–15:05 時段（執行日分開記，任一邊失敗不擋另一邊）；寫入
  *   pattern_signals，INSERT OR IGNORE 保證同日不覆寫。
+ * - ETF 成分股每月更新（a74）：同一支 Job 兼跑，每月 2 日（或距上次
+ *   抓取滿 30 天）抓取 14 檔投信官網／CMoney 持股明細，寫入
+ *   etf_constituents；當月至少一檔成功才記執行月，否則隔日再試。
  */
 internal object SimCheckpointJobs {
     private const val JOB = 580
@@ -81,6 +84,11 @@ internal object SimCheckpointJobs {
         // Job 兼跑（見 runPatternScanIfDue）；台股只在平日跑。
         val patternMessage = runPatternScanIfDue(context, store, now.toLocalTime(), today)
         if (patternMessage.isNotBlank()) messages.add(patternMessage)
+        // ETF 成分股每月更新（a74；Space refreshEtfConstituents 的月排程）：
+        // 每月 2 日（或距上次抓取滿 30 天）由同一支 Job 兼跑；逐檔失敗不擋
+        // 其他工作，當月至少一檔成功才記執行月，否則隔日再試。
+        val etfMessage = runEtfConstituentsIfDue(context, store, today)
+        if (etfMessage.isNotBlank()) messages.add(etfMessage)
         if (today.dayOfWeek.value > 5) return messages.joinToString(" ").ifEmpty { "今日非交易日，不執行檢查點。" }
 
         val due = dueCheckpoint(now.toLocalTime())
@@ -171,6 +179,29 @@ internal object SimCheckpointJobs {
                 "型態與背離掃描已更新（寫入 $it 筆歷史）。"
             },
             onFailure = { "型態與背離掃描更新失敗，下一班再試。" },
+        )
+    }
+
+    /**
+     * ETF 成分股每月更新（a74；Space refreshEtfConstituents 的月排程）：
+     * 每月 2 日（或距上次抓取滿 30 天）由同一支 Job 兼跑，執行月記在
+     * SharedPreferences；當月至少一檔成功才記執行月，否則隔日再試。
+     * 抓取本身逐檔回報，失敗檔舊快照保留，不影響其他工作。
+     */
+    private fun runEtfConstituentsIfDue(context: Context, store: MarketStore, today: LocalDate): String {
+        val prefs = MarketSync.preferences(context)
+        val key = "etf_constituents_last_month"
+        val lastMonth = prefs.getString(key, null)
+        if (!EtfConstituents.isMonthlyDue(store, today, lastMonth)) return ""
+        val result = runCatching { EtfConstituents.refreshAll(store) }
+        return result.fold(
+            onSuccess = {
+                if (it.succeeded.isNotEmpty()) {
+                    prefs.edit().putString(key, "%04d-%02d".format(today.year, today.monthValue)).apply()
+                }
+                "ETF 成分股每月更新：${it.message()}"
+            },
+            onFailure = { "ETF 成分股每月更新失敗，隔日再試。" },
         )
     }
 

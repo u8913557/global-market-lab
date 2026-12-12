@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 24) {
+    SQLiteOpenHelper(context, name, null, 25) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -36,6 +36,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createPatternTables(db)
         createUsCalendarTable(db)
         createFundamentalsTables(db)
+        createEtfConstituentsTable(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
         db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
@@ -283,6 +284,104 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     fun fundLastFetched(table: String, market: String): Long? = readableDatabase.rawQuery(
         "SELECT max(fetched_at) FROM $table WHERE market=?",
         arrayOf(market),
+    ).use { cursor ->
+        if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+    }
+
+    /**
+     * ETF 成分股表（v25 新增，a74；對照 Space migration 0036＋0037
+     * etf_constituents，含 source 欄）：
+     * 每檔 ETF 的成分股快照（投信官網公布的持股明細為主；00878／00687B／
+     * 00918 官網無法取得時以 CMoney 持股明細補齊，逐檔標示來源）。
+     * 同一 ETF 同一資料日期的快照整批取代（先刪後寫），舊日期保留；
+     * 抓取失敗不寫入，舊快照保留、卡上標示待更新。
+     */
+    private fun createEtfConstituentsTable(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS etf_constituents (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            etf_code TEXT NOT NULL, issuer TEXT NOT NULL DEFAULT '',
+            constituent_code TEXT NOT NULL, constituent_name TEXT NOT NULL DEFAULT '',
+            weight REAL NOT NULL, data_date TEXT NOT NULL, fetched_at INTEGER NOT NULL,
+            source TEXT NOT NULL DEFAULT '')""")
+        db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS etf_constituents_unique
+            ON etf_constituents (etf_code, data_date, constituent_code)""")
+    }
+
+    /** 寫入一檔 ETF 的成分股快照（同資料日期整批取代，舊日期保留）。 */
+    fun putConstituentSnapshot(snapshot: EtfConstituentSnapshot) = transaction { db ->
+        db.delete(
+            "etf_constituents",
+            "etf_code=? AND data_date=?",
+            arrayOf(snapshot.etfCode, snapshot.dataDate),
+        )
+        for (row in snapshot.rows) {
+            db.insertWithOnConflict(
+                "etf_constituents",
+                null,
+                ContentValues().apply {
+                    put("etf_code", snapshot.etfCode)
+                    put("issuer", snapshot.issuer)
+                    put("constituent_code", row.code)
+                    put("constituent_name", row.name)
+                    put("weight", row.weight)
+                    put("data_date", snapshot.dataDate)
+                    put("fetched_at", snapshot.fetchedAt)
+                    put("source", snapshot.source)
+                },
+                SQLiteDatabase.CONFLICT_IGNORE,
+            )
+        }
+    }
+
+    /** 一檔 ETF 最新資料日期的成分股快照；沒有快照時為 null。 */
+    fun latestConstituents(etfCode: String): EtfConstituentSnapshot? = readableDatabase.rawQuery(
+        """SELECT issuer, source, data_date, fetched_at, constituent_code, constituent_name, weight
+            FROM etf_constituents WHERE etf_code=? AND data_date=(
+              SELECT max(data_date) FROM etf_constituents WHERE etf_code=?)
+            ORDER BY weight DESC""",
+        arrayOf(etfCode, etfCode),
+    ).use { cursor ->
+        if (!cursor.moveToFirst()) return null
+        val issuer = cursor.getString(0)
+        val source = cursor.getString(1)
+        val dataDate = cursor.getString(2)
+        val fetchedAt = cursor.getLong(3)
+        val rows = buildList {
+            do {
+                add(EtfConstituentRow(cursor.getString(4), cursor.getString(5), cursor.getDouble(6)))
+            } while (cursor.moveToNext())
+        }
+        EtfConstituentSnapshot(etfCode, issuer, source, dataDate, rows, fetchedAt)
+    }
+
+    /** 各 ETF 最新快照的摘要（issuer／source／dataDate／fetchedAt／檔數），供健檢卡新鮮度列。 */
+    fun constituentMetaAll(): List<EtfConstituentMeta> = readableDatabase.rawQuery(
+        """SELECT e.etf_code, e.issuer, e.source, e.data_date, e.fetched_at, COUNT(*)
+            FROM etf_constituents e
+            JOIN (SELECT etf_code, max(data_date) AS d FROM etf_constituents GROUP BY etf_code) m
+              ON m.etf_code = e.etf_code AND m.d = e.data_date
+            GROUP BY e.etf_code, e.issuer, e.source, e.data_date, e.fetched_at""",
+        null,
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    EtfConstituentMeta(
+                        etfCode = cursor.getString(0),
+                        issuer = cursor.getString(1),
+                        source = cursor.getString(2),
+                        dataDate = cursor.getString(3),
+                        fetchedAt = cursor.getLong(4),
+                        count = cursor.getInt(5),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 成分股最近一次抓取時間（毫秒 epoch），供每月排程判斷；沒有紀錄時為 null。 */
+    fun constituentLastFetched(): Long? = readableDatabase.rawQuery(
+        "SELECT max(fetched_at) FROM etf_constituents",
+        null,
     ).use { cursor ->
         if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
     }
@@ -615,6 +714,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         // a73：基本面三圖（月營收＋綜合損益表，對照 Space migration 0035
         // fund_income_quarterly 與 twse_revenue_monthly）。
         if (oldVersion < 24) createFundamentalsTables(db)
+        // a74：持股健檢 ETF 成分股（對照 Space migration 0036＋0037
+        // etf_constituents，含 source 欄）。
+        if (oldVersion < 25) createEtfConstituentsTable(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
