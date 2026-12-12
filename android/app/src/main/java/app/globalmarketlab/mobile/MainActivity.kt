@@ -79,6 +79,8 @@ class MainActivity : ComponentActivity() {
     internal var scoreMethod by mutableStateOf(0)
     /** 日報頁功能分組（a69）：0 總結、1 市場國際、2 預測驗收、3 板塊新聞、4 口訣紀錄。 */
     internal var reportGroup by mutableStateOf(0)
+    /** 回測頁功能分組（a70）：0 回測工具、1 訂單部位、2 季節性、3 燈號回放、4 說明規則。 */
+    internal var backtestGroup by mutableStateOf(0)
     /** 成績頁功能分組（a68）：0 方法成績、1 八法共識、2 個股驗證、3 參數優化、4 鎖定快照。 */
     internal var scoresGroup by mutableStateOf(0)
     internal var todayMethod by mutableStateOf(0)
@@ -120,6 +122,7 @@ class MainActivity : ComponentActivity() {
         calendarQuery = savedInstanceState?.getString("calendarQuery") ?: ""
         scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
         reportGroup = savedInstanceState?.getInt("reportGroup") ?: 0
+        backtestGroup = savedInstanceState?.getInt("backtestGroup") ?: 0
         scoresGroup = savedInstanceState?.getInt("scoresGroup") ?: 0
         todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
         todayGroup = savedInstanceState?.getInt("todayGroup") ?: 0
@@ -155,6 +158,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("calendarQuery", calendarQuery)
         outState.putInt("scoreMethod", scoreMethod)
         outState.putInt("reportGroup", reportGroup)
+        outState.putInt("backtestGroup", backtestGroup)
         outState.putInt("scoresGroup", scoresGroup)
         outState.putInt("todayMethod", todayMethod)
         outState.putInt("todayGroup", todayGroup)
