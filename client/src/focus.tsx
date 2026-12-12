@@ -20,9 +20,50 @@ import {
   type ChartAnnotation,
   type TechBar,
 } from "./tech-chart";
+import { IntradayCard } from "./intraday";
 
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
+
+function KeyLevelRow({
+  label,
+  kind,
+  level,
+  reference,
+}: {
+  label: string;
+  kind: "support" | "resistance";
+  // NOTE: the Space's 19:33 change named this field `pivots`, but the
+  // engine's SrLevel carries the cluster pivot count as `touches`
+  // (server schema: price / touches / lastDate / distancePct) — the
+  // Space reads level.pivots and renders "undefined". Ported here
+  // with the real field name so the count displays.
+  level: { price: number; distancePct: number; touches: number } | null;
+  reference: number;
+}) {
+  return (
+    <div className="keyLevelRow">
+      <span className={`keyLevelDot ${kind}`} aria-hidden>
+        {kind === "support" ? "支" : "壓"}
+      </span>
+      <span className="keyLevelLabel">{label}</span>
+      {level ? (
+        <>
+          <b>{fmtPrice(level.price)}</b>
+          <span className="mutedText">
+            {level.distancePct > 0 ? "高於" : "低於"}現價{" "}
+            {Math.abs(level.distancePct).toFixed(2)}%
+          </span>
+          <span className="mutedText">樞紐 {level.touches} 個</span>
+        </>
+      ) : (
+        <span className="mutedText">120 日內無明顯{kind === "support" ? "支撐" : "壓力"}位</span>
+      )}
+      <span className="mutedText keyLevelRef">基準價 {fmtPrice(reference)}</span>
+    </div>
+  );
+}
+
 export function FocusPage({
   ledger,
   onGoGuide,
@@ -367,55 +408,28 @@ export function FocusPage({
               </div>
             </div>
 
-            <h3 className="sim-h">支撐與壓力（近 120 日波段群聚）</h3>
+            <h3 className="sim-h">關鍵價位（近 120 日波段群聚）</h3>
             {d.supportResistance ? (
               <>
-                <div className="pf-summary">
-                  <div className="pf-box">
-                    <div className="lab">最近支撐</div>
-                    <div className="val num" style={{ fontSize: 17 }}>
-                      {d.supportResistance.support
-                        ? fmtPrice(d.supportResistance.support.price)
-                        : "—"}
-                    </div>
-                    <div className="note">
-                      {d.supportResistance.support
-                        ? `距離 ${fmtPct(d.supportResistance.support.distancePct)}・${d.supportResistance.support.touches} 個波段點群聚・最近 ${d.supportResistance.support.lastDate.slice(5).replace("-", "/")}`
-                        : "現價之下近 120 日無波段群聚價位"}
-                    </div>
-                  </div>
-                  <div className="pf-box">
-                    <div className="lab">最近壓力</div>
-                    <div className="val num" style={{ fontSize: 17 }}>
-                      {d.supportResistance.resistance
-                        ? fmtPrice(d.supportResistance.resistance.price)
-                        : "—"}
-                    </div>
-                    <div className="note">
-                      {d.supportResistance.resistance
-                        ? `距離 ${fmtPct(d.supportResistance.resistance.distancePct)}・${d.supportResistance.resistance.touches} 個波段點群聚・最近 ${d.supportResistance.resistance.lastDate.slice(5).replace("-", "/")}`
-                        : "現價之上近 120 日無波段群聚價位"}
-                    </div>
-                  </div>
-                  <div className="pf-box">
-                    <div className="lab">計算基準</div>
-                    <div className="val num" style={{ fontSize: 17 }}>
-                      {fmtPrice(d.supportResistance.reference)}
-                    </div>
-                    <div className="note">
-                      {d.supportResistance.referenceLabel}・價位以{" "}
-                      {d.supportResistance.basisDate} 以前近 120
-                      日波段高低點群聚計算（距離以此基準計）
-                    </div>
-                  </div>
-                </div>
+                <KeyLevelRow
+                  label="支撐"
+                  kind="support"
+                  level={d.supportResistance.support}
+                  reference={d.supportResistance.reference}
+                />
+                <KeyLevelRow
+                  label="壓力"
+                  kind="resistance"
+                  level={d.supportResistance.resistance}
+                  reference={d.supportResistance.reference}
+                />
                 <p className="kv" style={{ marginTop: 6 }}>
-                  群聚算法：5 日波段高低點中，價格相距 1.5%
-                  內歸同一群聚、價位取中位數；至少 2
-                  個波段點的群聚優先，一側沒有群聚價位時以最近的單一波段群聚代替（觸及次數照實標示）。
+                  價位以 {d.supportResistance.basisDate} 以前近 120
+                  日波段高低點群聚計算（距離以{" "}
+                  {d.supportResistance.referenceLabel} 計）
                   {d.supportResistance.ohlc
                     ? ""
-                    : "這檔的日線來源只有收盤價，波段點以收盤價計算，不補造開高低。"}
+                    : "；這檔的日線來源只有收盤價，波段點以收盤價計算，不補造開高低。"}
                 </p>
               </>
             ) : (
@@ -522,12 +536,15 @@ export function FocusPage({
             )}
           </section>
 
+          {/* ======= Intraday (Yahoo 1-minute) ======= */}
+          <IntradayCard symbol={symbol} />
+
           {/* ======= Chart ======= */}
           <section className="card" aria-label="股價走勢">
             <h3>{d.ohlc ? "K 線圖" : "收盤走勢"}</h3>
             <p className="sub">
-              {d.historyNote}・今日盤中以即時行情接續・均線、成交量與
-              KD／MACD／RSI 副圖可切換；圖上標記為每日掃描結果與支撐／壓力水平線，各類可開關。
+              {d.historyNote}・均線、成交量與 KD／MACD／RSI
+              副圖可切換；圖上記號為每日掃描結果與支撐／壓力水平線，各類可開關。
             </p>
             {techBars.length > 0 ? (
               <TechChart

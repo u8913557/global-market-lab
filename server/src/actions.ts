@@ -12434,6 +12434,275 @@ const focusStateResponse = z.object({
   targetPrice: z.number().nullable(),
 });
 
+// --- 當日分時走勢 (focus intraday chart, added 2026-12-11) ----------
+// Yahoo Finance 1-minute bars for one watchlist Taiwan stock.
+// Source policy (user 2026-12-12, TWSE-first): this stays Yahoo
+// because TWSE's public intraday chart is 5-minute bars
+// (getChartOhlcStatis frequency=5; verified 2026-12-12 it also
+// returns "Information Data Not Found" outside a session) — there
+// is no public TWSE 1-minute series, so the 1-minute chart and
+// the 前十筆成交明細（分鐘版） keep Yahoo and label it. Yahoo's
+// Taiwan quotes are delayed, not a real-time tick feed; the page
+// says so next to the chart. Points keep only minutes Yahoo
+// actually returned a close for (sparse names like 7805 stay
+// sparse — nothing is forward-filled), trimmed to one session:
+// the latest in the payload by default (outside trading hours
+// that is the most recent session, isToday=false), or the
+// requested past date for the 明細歷史回看 (period1/period2 for
+// that Taipei day; Yahoo keeps ~30 days of 1-minute bars —
+// verified 2026-12-12: 2026-11-13 returns its session,
+// 2026-11-02 is HTTP 422). prevClose is Yahoo meta previousClose
+// for the live session; for a past date it is chartPreviousClose
+// (the close before that session — previousClose meta always
+// describes the LATEST session and would be wrong for history).
+// latest is the last returned minute close and changePct is
+// measured against prevClose. Cached 60 seconds per symbol (30
+// minutes for a past date — immutable) so the page's
+// once-a-minute refresh does not hammer Yahoo; failures are
+// never cached.
+const focusIntradayResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  // Data-source routing layer metadata: which source served the
+  // bars, when the fetch completed, and whether a fallback switch
+  // happened (with the reason) — the page labels all three.
+  source: z.string(),
+  sourceLabel: z.string(),
+  fetchedAt: z.string().nullable(),
+  fellBack: z.boolean(),
+  fallbackReason: z.string().nullable(),
+  // Asia/Taipei session date of the points (null when unavailable).
+  date: z.string().nullable(),
+  isToday: z.boolean(),
+  prevClose: z.number().nullable(),
+  latest: z.number().nullable(),
+  changePct: z.number().nullable(),
+  high: z.number().nullable(),
+  low: z.number().nullable(),
+  points: z.array(
+    z.object({
+      // "HH:MM" Asia/Taipei.
+      time: z.string(),
+      // Minutes since Taipei midnight, for the chart's x scale.
+      minutes: z.number(),
+      price: z.number(),
+      // Shares traded that minute, when Yahoo reports it.
+      volume: z.number().nullable(),
+    }),
+  ),
+});
+
+type FocusIntraday = z.infer<typeof focusIntradayResponse>;
+
+const INTRADAY_CACHE_MS = 60 * 1000;
+const intradayCache = new Map<string, { at: number; value: FocusIntraday }>();
+
+function tzHm(epochSec: number, tz: string): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: tz,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(epochSec * 1000));
+}
+
+async function loadFocusIntraday(
+  symbol: string,
+  wantDate?: string,
+): Promise<FocusIntraday> {
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const todayTaipei = tzNowParts("Asia/Taipei").date;
+  const cacheKey = wantDate ? `${symbol}@${wantDate}` : symbol;
+  const cacheMs =
+    wantDate && wantDate < todayTaipei ? 30 * 60 * 1000 : INTRADAY_CACHE_MS;
+  const cached = intradayCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cacheMs) {
+    return cached.value;
+  }
+  const fail = (message: string): FocusIntraday => ({
+    ok: false,
+    message,
+    symbol,
+    name,
+    source: "yahoo",
+    sourceLabel: "Yahoo Finance",
+    fetchedAt: null,
+    fellBack: false,
+    fallbackReason: null,
+    date: wantDate ?? null,
+    isToday: false,
+    prevClose: null,
+    latest: null,
+    changePct: null,
+    high: null,
+    low: null,
+    points: [],
+  });
+  if (wantDate && wantDate > todayTaipei) {
+    return fail("歷史日期不能晚於今日。");
+  }
+  // Taipei has no DST, so the +08:00 day window is exact.
+  const rangeQuery = wantDate
+    ? (() => {
+        const p1 = Math.floor(
+          Date.parse(`${wantDate}T00:00:00+08:00`) / 1000,
+        );
+        return `period1=${p1}&period2=${p1 + 86400}`;
+      })()
+    : "range=1d";
+  // Yahoo 1-minute is the source by policy exception (TWSE's
+  // public intraday is 5-minute bars only — see the section
+  // comment); there is no second 1-minute source to fall back
+  // to, so failure surfaces with the source labeled. (The
+  // 2026-12-12 routing layer routes this through routeTwData;
+  // wired in the next commit.)
+  const fetchYahooMinute = async (): Promise<
+    Omit<
+      FocusIntraday,
+      "source" | "sourceLabel" | "fetchedAt" | "fellBack" | "fallbackReason"
+    >
+  > => {
+    for (const suffix of twSuffixOrder(symbol)) {
+      try {
+        const payload = (await fetchJson(
+          `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}${suffix}?interval=1m&${rangeQuery}`,
+          15000,
+        )) as {
+          chart?: {
+            result?: Array<{
+              meta?: {
+                previousClose?: number | null;
+                chartPreviousClose?: number | null;
+              };
+              timestamp?: number[];
+              indicators?: {
+                quote?: Array<{
+                  close?: Array<number | null>;
+                  volume?: Array<number | null>;
+                }>;
+              };
+            }>;
+          };
+        };
+        const result = payload.chart?.result?.[0];
+        const stamps = result?.timestamp ?? [];
+        const quote = result?.indicators?.quote?.[0];
+        const closes = quote?.close ?? [];
+        const volumes = quote?.volume ?? [];
+        type RawPoint = {
+          date: string;
+          minutes: number;
+          time: string;
+          price: number;
+          volume: number | null;
+        };
+        const raw: RawPoint[] = [];
+        for (let i = 0; i < stamps.length; i++) {
+          const ts = stamps[i];
+          const close = closes[i];
+          if (ts == null || close == null || !Number.isFinite(close) || close <= 0) {
+            continue;
+          }
+          const time = tzHm(ts, "Asia/Taipei");
+          const [h = 0, m = 0] = time.split(":").map(Number);
+          const volume = volumes[i];
+          raw.push({
+            date: tzDateIso(ts, "Asia/Taipei"),
+            minutes: h * 60 + m,
+            time,
+            price: round2(close),
+            volume:
+              volume != null && Number.isFinite(volume) && volume >= 0
+                ? volume
+                : null,
+          });
+        }
+        if (raw.length === 0) continue;
+        // Keep only one session: the requested past date, else the
+        // latest session in the payload. (Yahoo's period query also
+        // appends one stray latest-session point — the date filter
+        // drops it.)
+        const date = wantDate ?? raw[raw.length - 1]?.date ?? null;
+        if (date == null) continue;
+        const byMinute = new Map<number, RawPoint>();
+        for (const p of raw) {
+          if (p.date === date) byMinute.set(p.minutes, p);
+        }
+        const session = [...byMinute.values()].sort(
+          (a, b) => a.minutes - b.minutes,
+        );
+        if (session.length === 0) continue;
+        // Past date: chartPreviousClose is the close before that
+        // session; previousClose meta always describes the latest
+        // session and would mislabel history.
+        const prevRaw = wantDate
+          ? result?.meta?.chartPreviousClose
+          : (result?.meta?.previousClose ??
+            result?.meta?.chartPreviousClose);
+        const prevClose =
+          prevRaw != null && Number.isFinite(prevRaw) && prevRaw > 0
+            ? round2(prevRaw)
+            : null;
+        const latest = session[session.length - 1]?.price ?? null;
+        const prices = session.map((p) => p.price);
+        TW_SUFFIX_CACHE.set(symbol, suffix);
+        return {
+          ok: true,
+          message: "分時資料已載入",
+          symbol,
+          name,
+          date,
+          isToday: date === todayTaipei,
+          prevClose,
+          latest,
+          changePct:
+            latest != null && prevClose != null
+              ? round2(((latest - prevClose) / prevClose) * 100)
+              : null,
+          high: Math.max(...prices),
+          low: Math.min(...prices),
+          points: session.map((p) => ({
+            time: p.time,
+            minutes: p.minutes,
+            price: p.price,
+            volume: p.volume,
+          })),
+        };
+      } catch {
+        // try the next suffix
+      }
+    }
+    throw new Error(
+      wantDate
+        ? `${wantDate} 無分鐘資料（可能為非交易日，或超出 Yahoo 1 分鐘線近約 30 天保存範圍）`
+        : "Yahoo 1 分鐘線未回應",
+    );
+  };
+  try {
+    const fetched = await fetchYahooMinute();
+    const value: FocusIntraday = {
+      ...fetched,
+      source: "yahoo",
+      sourceLabel: "Yahoo Finance",
+      fetchedAt: new Date().toISOString(),
+      fellBack: false,
+      fallbackReason: null,
+    };
+    intradayCache.set(cacheKey, { at: Date.now(), value });
+    return value;
+  } catch (err) {
+    return fail(
+      wantDate
+        ? err instanceof Error
+          ? err.message
+          : "歷史分鐘資料暫時無法取得，請稍後重新載入。"
+        : "分時資料暫時無法取得（Yahoo 1 分鐘線未回應），請稍後重新載入。",
+    );
+  }
+}
+
 // --- 股息入帳紀錄 (real dividend receipts) ---------------------------
 // One row per distribution notice the user hands over; amounts are
 // transcribed verbatim from the notice, never derived from holdings
@@ -24252,6 +24521,40 @@ export const Actions = {
           supportResistance: null,
         };
       }
+    },
+  }),
+
+  getFocusIntraday: defineAction({
+    description:
+      "Returns one watchlist Taiwan stock's 1-minute bars for the focus page's 分時走勢 chart (Yahoo Finance 1-minute series — TWSE's public intraday chart is 5-minute bars only — trimmed to one session: today's in-progress session, or the requested past Taipei date when date is given; outside trading hours the latest session is returned and labeled 最近交易日）. Includes the session date, prev close (chartPreviousClose for a past date), latest close, % change, high/low, and per-minute close + volume points. Cached 60 seconds per symbol (30 minutes for a past date); failures are never cached. Read-only.",
+    request: z.object({
+      symbol: z.string(),
+      date: z.string().optional(),
+    }),
+    response: focusIntradayResponse,
+    async handler(_ctx, args) {
+      if (!NAME_BY_SYMBOL.has(args.symbol)) {
+        return {
+          ok: false,
+          message: "此標的未在觀察名單中。",
+          symbol: args.symbol,
+          name: args.symbol,
+          source: "yahoo",
+          sourceLabel: "Yahoo Finance",
+          fetchedAt: null,
+          fellBack: false,
+          fallbackReason: null,
+          date: args.date ?? null,
+          isToday: false,
+          prevClose: null,
+          latest: null,
+          changePct: null,
+          high: null,
+          low: null,
+          points: [],
+        };
+      }
+      return loadFocusIntraday(args.symbol, args.date);
     },
   }),
 
