@@ -151,11 +151,6 @@ fun HoldingsPage(activity: MainActivity) {
             when (activity.holdingsGroup) {
                 0 -> {
                     PrimaryButton(
-                        "更新收盤行情",
-                        onClick = { if (!activity.busy) activity.refreshHoldingQuotes(force = true) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    PrimaryButton(
                         "下載個股週預測日線",
                         onClick = {
                             if (!activity.busy) {

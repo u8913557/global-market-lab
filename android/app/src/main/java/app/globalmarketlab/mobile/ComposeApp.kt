@@ -147,6 +147,8 @@ private fun AppHeader(activity: MainActivity, state: AppState) {
                 letterSpacing = 0.13.em,
             )
         }
+        OutlineButton("更新行情", onClick = { if (!busy) activity.refresh() })
+        Spacer(Modifier.width(8.dp))
         OutlineButton("搜尋", onClick = { if (!busy) state.showSearch = true })
         Spacer(Modifier.width(8.dp))
         Box {
