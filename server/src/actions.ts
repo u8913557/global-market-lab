@@ -49,6 +49,7 @@ isNull,
 lt,
 lte,
 notInArray,
+sql,
 type SQL,
 } from "drizzle-orm";
 import * as schema from "./schema";
@@ -13440,14 +13441,39 @@ const focusBarsCache = new Map<
   { at: number; bars: FocusBar[] }
 >();
 
+let stockDayInflight = 0;
+const stockDayWaiters: Array<() => void> = [];
+async function withStockDaySlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (stockDayInflight >= 12) {
+    await new Promise<void>((resolve) => stockDayWaiters.push(resolve));
+  }
+  stockDayInflight += 1;
+  try {
+    return await fn();
+  } finally {
+    stockDayInflight -= 1;
+    stockDayWaiters.shift()?.();
+  }
+}
+
 async function fetchListedFocusBars(
   symbol: string,
   latestIso: string,
+  ctx?: Ctx,
 ): Promise<FocusBar[]> {
-  const ym = latestIso.slice(0, 7).replace("-", "");
-  const key = `${symbol}:${ym}`;
+  const key = `${symbol}:${latestIso}`;
   const hit = focusBarsCache.get(key);
   if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.bars;
+  // Offline-first (2026-12-12 user request): when the local
+  // twse_daily_bars store already covers this code through the
+  // latest completed session, serve it without touching TWSE.
+  if (ctx) {
+    const stored = await loadStoredDailyBars(ctx, symbol, latestIso);
+    if (stored && stored.length > 0) {
+      focusBarsCache.set(key, { at: Date.now(), bars: stored });
+      return stored;
+    }
+  }
   const months: string[] = [];
   {
     const d = new Date(`${latestIso}T00:00:00`);
@@ -13461,12 +13487,24 @@ async function fetchListedFocusBars(
   const byDate = new Map<string, FocusBar>();
   await Promise.all(
     months.map(async (month) => {
+      // One retry per month: a whole-watchlist burst can drop
+      // individual months to TWSE throttling, and a silently
+      // shortened series would distort MA60/dd60 inputs.
+      for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const data = (await fetchJson(STOCK_DAY_URL(month, symbol), 15000)) as {
+        const data = (await withStockDaySlot(() =>
+          fetchJson(STOCK_DAY_URL(month, symbol), 15000),
+        )) as {
           stat?: string;
           data?: string[][];
         };
-        if (data.stat !== "OK" || !data.data) return;
+        if (data.stat !== "OK" || !data.data) {
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 400));
+            continue;
+          }
+          return;
+        }
         for (const r of data.data) {
           const iso = r[0] ? rocSlashToIso(r[0]) : "";
           const close = parseNum(r[6]);
@@ -13483,15 +13521,27 @@ async function fetchListedFocusBars(
             volumeShares: shares,
           });
         }
+        return;
       } catch {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
         // one missing month just shortens the series
+      }
       }
     }),
   );
   const bars = [...byDate.values()].sort((a, b) =>
     a.date.localeCompare(b.date),
   );
-  focusBarsCache.set(key, { at: Date.now(), bars });
+  // Never cache an empty result: a transient TWSE outage would
+  // otherwise pin "no bars" for 30 minutes (and block the Yahoo
+  // fallback verdict in fetchTwYearBars from recovering).
+  if (bars.length > 0) focusBarsCache.set(key, { at: Date.now(), bars });
+  // Keep what was fetched: the store grows toward full offline
+  // coverage and stored sessions are never refetched by backfill.
+  if (ctx && bars.length > 0) void storeFetchedDailyBars(ctx, symbol, bars);
   return bars;
 }
 
@@ -13600,7 +13650,7 @@ async function loadFocusDetail(
   }
   if (market === "listed") {
     try {
-      bars = await fetchListedFocusBars(symbol, latestIso);
+      bars = await fetchListedFocusBars(symbol, latestIso, ctx);
     } catch {
       bars = [];
     }
@@ -17463,7 +17513,7 @@ async function loadStrategyBars(
         "櫃買個股逐日 OHLC：櫃買中心每日收盤行情（近 66 個交易日）",
     });
   }
-  const bars = await fetchListedFocusBars(symbol, latestIso);
+  const bars = await fetchListedFocusBars(symbol, latestIso, ctx);
   return finish({
     rows: bars
       .filter((b) => b.close > 0)
@@ -22019,6 +22069,1268 @@ type MarketTableCacheEntry = {
 };
 const marketTableCache = new Map<string, MarketTableCacheEntry>();
 
+
+// ---------------------------------------------------------------------------
+// 證交所官方資料三批＋歷史回補 (added 2026-12-12, user request:
+// 「三批都做，再加月營收排行」＋「歷史資料背景慢慢下載、之後離線用」).
+//
+// Batch 1 估值： TWSE OpenAPI BWIBBU_ALL (latest) / www BWIBBU_d?date=
+//   (history) — PE / dividend yield / PB, listed ordinary shares
+//   only (ETFs are not in BWIBBU; the boards say so).
+// Batch 2 融資融券： OpenAPI MI_MARGN (latest, no date field — dated
+//   by the BWIBBU session date) / www MI_MARGN?date= (history).
+// Batch 3 月營收： OpenAPI t187ap05_L (latest month only; TWSE
+//   publishes no dated historical endpoint for it, so history
+//   accumulates one stored month at a time from now on).
+// Daily bars: watchlist STOCK_DAY monthly reports first, then the
+//   whole-market MI_INDEX daily report by date (OHLCV for every
+//   listed code in one request per session).
+//
+// Everything lands in twse_* tables (migration 0034). Stored
+// (date, code) rows are final exchange data: inserts ignore
+// conflicts and a stored session is never refetched. Read paths
+// (getTwseBoards / getFocusTwseExtras / fetchListedFocusBars with
+// ctx) serve the store first and only pull the newest OpenAPI
+// snapshot when the store is behind; if TWSE is unreachable the
+// stored rows are served with their date labels (offline use).
+// backfillTwseHistory (interval cron) walks backwards in small
+// throttled steps — a few watchlist stock-months and a few market
+// dates per run, ~1.2s between requests — so the exchange is
+// never burst. Progress (stored sessions/months, earliest–latest,
+// codes, cursor, target) is returned to the UI. Missing stored
+// data is shown as missing; nothing is fabricated. Listed market
+// only in this batch; TPEx （上櫃） is explicitly not covered.
+// ---------------------------------------------------------------------------
+
+const TWSE_HISTORY_TARGET_FROM = "2023-01-01";
+const TWSE_BWIBBU_ALL_URL =
+  "https://openapi.twse.com.tw/v1/exchangeReport/BWIBBU_ALL";
+const TWSE_MI_MARGN_ALL_URL =
+  "https://openapi.twse.com.tw/v1/exchangeReport/MI_MARGN";
+const TWSE_REVENUE_URL =
+  "https://openapi.twse.com.tw/v1/opendata/t187ap05_L";
+const TWSE_BWIBBU_DAY_URL = (yyyymmdd: string) =>
+  `https://www.twse.com.tw/rwd/zh/afterTrading/BWIBBU_d?date=${yyyymmdd}&selectType=ALL&response=json`;
+const TWSE_MI_MARGN_DAY_URL = (yyyymmdd: string) =>
+  `https://www.twse.com.tw/rwd/zh/marginTrading/MI_MARGN?date=${yyyymmdd}&selectType=ALL&response=json`;
+
+type ValuationInsert = typeof schema.twseValuationDaily.$inferInsert;
+type MarginInsert = typeof schema.twseMarginDaily.$inferInsert;
+type RevenueInsert = typeof schema.twseRevenueMonthly.$inferInsert;
+type DailyBarInsert = typeof schema.twseDailyBars.$inferInsert;
+
+function twseSleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isoAddDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function isoWeekday(iso: string): number {
+  return new Date(`${iso}T00:00:00Z`).getUTCDay();
+}
+
+/** Previous weekday (Mon–Fri) strictly before iso; holidays are
+ *  discovered by the fetch itself (empty report) and skipped. */
+function prevWeekdayIso(iso: string): string {
+  let d = isoAddDays(iso, -1);
+  while (isoWeekday(d) === 0 || isoWeekday(d) === 6) d = isoAddDays(d, -1);
+  return d;
+}
+
+async function insertChunked<T extends Record<string, unknown>>(
+  ctx: Ctx,
+  table:
+    | typeof schema.twseValuationDaily
+    | typeof schema.twseMarginDaily
+    | typeof schema.twseRevenueMonthly
+    | typeof schema.twseDailyBars,
+  rows: T[],
+): Promise<number> {
+  if (rows.length === 0) return 0;
+  const db = ctx.db<typeof schema>();
+  let inserted = 0;
+  for (let i = 0; i < rows.length; i += 200) {
+    const chunk = rows.slice(i, i + 200);
+    const res = await db
+      .insert(table)
+      .values(chunk as never[])
+      .onConflictDoNothing()
+      .returning({ id: table.id });
+    inserted += res.length;
+  }
+  return inserted;
+}
+
+async function twseTableStats(
+  ctx: Ctx,
+  table:
+    | typeof schema.twseValuationDaily
+    | typeof schema.twseMarginDaily
+    | typeof schema.twseDailyBars,
+): Promise<{
+  sessions: number;
+  earliest: string | null;
+  latest: string | null;
+  rows: number;
+  latestCodes: number;
+}> {
+  const db = ctx.db<typeof schema>();
+  const agg = await db
+    .select({
+      sessions: sql<number>`count(distinct ${table.date})`,
+      earliest: sql<string | null>`min(${table.date})`,
+      latest: sql<string | null>`max(${table.date})`,
+      rows: sql<number>`count(*)`,
+    })
+    .from(table);
+  const a = agg[0];
+  let latestCodes = 0;
+  if (a?.latest) {
+    const c = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(table)
+      .where(eq(table.date, a.latest));
+    latestCodes = c[0]?.n ?? 0;
+  }
+  return {
+    sessions: a?.sessions ?? 0,
+    earliest: a?.earliest ?? null,
+    latest: a?.latest ?? null,
+    rows: a?.rows ?? 0,
+    latestCodes,
+  };
+}
+
+const twseDatasetProgressOut = z.object({
+  label: z.string(),
+  sessions: z.number(),
+  earliest: z.string().nullable(),
+  latest: z.string().nullable(),
+  rows: z.number(),
+  latestCodes: z.number(),
+  targetFrom: z.string(),
+  cursor: z.string(),
+  note: z.string(),
+});
+
+const twseProgressOut = z.object({
+  valuation: twseDatasetProgressOut,
+  margin: twseDatasetProgressOut,
+  revenue: twseDatasetProgressOut,
+  bars: twseDatasetProgressOut,
+  watchlistBarsNote: z.string(),
+  targetFrom: z.string(),
+});
+
+type TwseProgress = z.infer<typeof twseProgressOut>;
+
+async function loadTwseProgress(ctx: Ctx): Promise<TwseProgress> {
+  const db = ctx.db<typeof schema>();
+  const [valuation, margin, bars, states, revAgg] = await Promise.all([
+    twseTableStats(ctx, schema.twseValuationDaily),
+    twseTableStats(ctx, schema.twseMarginDaily),
+    twseTableStats(ctx, schema.twseDailyBars),
+    db.select().from(schema.twseBackfillState),
+    db
+      .select({
+        sessions: sql<number>`count(distinct ${schema.twseRevenueMonthly.yearMonth})`,
+        earliest: sql<string | null>`min(${schema.twseRevenueMonthly.yearMonth})`,
+        latest: sql<string | null>`max(${schema.twseRevenueMonthly.yearMonth})`,
+        rows: sql<number>`count(*)`,
+      })
+      .from(schema.twseRevenueMonthly),
+  ]);
+  const stateByKey = new Map(states.map((s) => [s.key, s]));
+  const rev = revAgg[0];
+  let revLatestCodes = 0;
+  if (rev?.latest) {
+    const c = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.twseRevenueMonthly)
+      .where(eq(schema.twseRevenueMonthly.yearMonth, rev.latest));
+    revLatestCodes = c[0]?.n ?? 0;
+  }
+  const marketState = stateByKey.get("market");
+  const watchState = stateByKey.get("bars_watchlist");
+  return {
+    valuation: {
+      label: "估值（本益比／殖利率／股價淨值比）",
+      ...valuation,
+      targetFrom: TWSE_HISTORY_TARGET_FROM,
+      cursor: marketState?.cursor ?? "",
+      note: "證交所 BWIBBU，上市普通股（不含 ETF）",
+    },
+    margin: {
+      label: "融資融券",
+      ...margin,
+      targetFrom: TWSE_HISTORY_TARGET_FROM,
+      cursor: marketState?.cursor ?? "",
+      note: "證交所 MI_MARGN，上市（含 ETF）",
+    },
+    revenue: {
+      label: "月營收",
+      sessions: rev?.sessions ?? 0,
+      earliest: rev?.earliest ?? null,
+      latest: rev?.latest ?? null,
+      rows: rev?.rows ?? 0,
+      latestCodes: revLatestCodes,
+      targetFrom: "",
+      cursor: "",
+      note: "證交所 t187ap05_L；官方只給最新一月，歷史自本站開始逐月累積",
+    },
+    bars: {
+      label: "上市日線（OHLCV）",
+      ...bars,
+      targetFrom: TWSE_HISTORY_TARGET_FROM,
+      cursor: marketState?.cursor ?? "",
+      note: "證交所 STOCK_DAY（觀察名單優先）＋ MI_INDEX（全市場）",
+    },
+    watchlistBarsNote:
+      watchState?.note ??
+      "觀察名單日線回補尚未開始；背景排程啟動後先補觀察名單，再補全市場。",
+    targetFrom: TWSE_HISTORY_TARGET_FROM,
+  };
+}
+
+async function setBackfillState(
+  ctx: Ctx,
+  key: string,
+  cursor: string,
+  note: string,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db
+    .insert(schema.twseBackfillState)
+    .values({
+      key,
+      cursor,
+      targetFrom: TWSE_HISTORY_TARGET_FROM,
+      note,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: schema.twseBackfillState.key,
+      set: { cursor, note, updatedAt: new Date() },
+    });
+}
+
+// --- Parsers ---------------------------------------------------------------
+
+function parseBwibbuAll(rows: Array<Record<string, string>>): {
+  date: string | null;
+  inserts: ValuationInsert[];
+} {
+  let date: string | null = null;
+  const inserts: ValuationInsert[] = [];
+  for (const r of rows) {
+    const code = (r["Code"] ?? "").trim();
+    if (!code) continue;
+    const iso = r["Date"] ? rocToIso(r["Date"].trim()) : "";
+    if (iso && !date) date = iso;
+    inserts.push({
+      date: iso || date || "",
+      code,
+      name: (r["Name"] ?? "").trim(),
+      close: null,
+      pe: parseNum(r["PEratio"]),
+      dividendYield: parseNum(r["DividendYield"]),
+      pb: parseNum(r["PBratio"]),
+    });
+  }
+  return { date, inserts: inserts.filter((i) => i.date) };
+}
+
+function parseBwibbuDay(
+  payload: { stat?: string; data?: string[][] },
+  iso: string,
+): ValuationInsert[] {
+  if (payload.stat !== "OK" || !payload.data) return [];
+  const out: ValuationInsert[] = [];
+  for (const r of payload.data) {
+    const code = (r[0] ?? "").trim();
+    if (!code) continue;
+    out.push({
+      date: iso,
+      code,
+      name: (r[1] ?? "").trim(),
+      close: parseNum(r[2]),
+      dividendYield: parseNum(r[3]),
+      pe: parseNum(r[5]),
+      pb: parseNum(r[6]),
+    });
+  }
+  return out;
+}
+
+function parseMarginAll(
+  rows: Array<Record<string, string>>,
+  iso: string,
+): MarginInsert[] {
+  const out: MarginInsert[] = [];
+  for (const r of rows) {
+    const code = (r["股票代號"] ?? "").trim();
+    if (!code) continue;
+    out.push({
+      date: iso,
+      code,
+      name: (r["股票名稱"] ?? "").trim(),
+      marginBuy: parseNum(r["融資買進"]),
+      marginSell: parseNum(r["融資賣出"]),
+      marginCashRepay: parseNum(r["融資現金償還"]),
+      marginPrevBalance: parseNum(r["融資前日餘額"]),
+      marginBalance: parseNum(r["融資今日餘額"]),
+      marginLimit: parseNum(r["融資限額"]),
+      shortBuy: parseNum(r["融券買進"]),
+      shortSell: parseNum(r["融券賣出"]),
+      shortStockRepay: parseNum(r["融券現券償還"]),
+      shortPrevBalance: parseNum(r["融券前日餘額"]),
+      shortBalance: parseNum(r["融券今日餘額"]),
+      shortLimit: parseNum(r["融券限額"]),
+      offsetLots: parseNum(r["資券互抵"]),
+    });
+  }
+  return out;
+}
+
+function parseMarginDay(
+  payload: {
+    stat?: string;
+    tables?: Array<{ fields?: string[]; data?: string[][] }>;
+  },
+  iso: string,
+): MarginInsert[] {
+  if (payload.stat !== "OK") return [];
+  const table = (payload.tables ?? []).find(
+    (t) => t.fields?.[0] === "代號" && (t.data?.length ?? 0) > 0,
+  );
+  if (!table?.data) return [];
+  const out: MarginInsert[] = [];
+  for (const r of table.data) {
+    const code = (r[0] ?? "").trim();
+    if (!code) continue;
+    out.push({
+      date: iso,
+      code,
+      name: (r[1] ?? "").trim(),
+      marginBuy: parseNum(r[2]),
+      marginSell: parseNum(r[3]),
+      marginCashRepay: parseNum(r[4]),
+      marginPrevBalance: parseNum(r[5]),
+      marginBalance: parseNum(r[6]),
+      marginLimit: parseNum(r[7]),
+      shortBuy: parseNum(r[8]),
+      shortSell: parseNum(r[9]),
+      shortStockRepay: parseNum(r[10]),
+      shortPrevBalance: parseNum(r[11]),
+      shortBalance: parseNum(r[12]),
+      shortLimit: parseNum(r[13]),
+      offsetLots: parseNum(r[14]),
+    });
+  }
+  return out;
+}
+
+function parseRevenueAll(rows: Array<Record<string, string>>): {
+  yearMonth: string | null;
+  inserts: RevenueInsert[];
+} {
+  let yearMonth: string | null = null;
+  const inserts: RevenueInsert[] = [];
+  for (const r of rows) {
+    const code = (r["公司代號"] ?? "").trim();
+    const ymRaw = (r["資料年月"] ?? "").trim();
+    if (!code || ymRaw.length !== 5) continue;
+    const ym = `${Number(ymRaw.slice(0, 3)) + 1911}-${ymRaw.slice(3, 5)}`;
+    if (!yearMonth) yearMonth = ym;
+    inserts.push({
+      yearMonth: ym,
+      code,
+      name: (r["公司名稱"] ?? "").trim(),
+      industry: (r["產業別"] ?? "").trim(),
+      revenueThousand: parseNum(r["營業收入-當月營收"]),
+      momPct: parseNum(r["營業收入-上月比較增減(%)"]),
+      yoyPct: parseNum(r["營業收入-去年同月增減(%)"]),
+      cumRevenueThousand: parseNum(r["累計營業收入-當月累計營收"]),
+      cumYoyPct: parseNum(r["累計營業收入-前期比較增減(%)"]),
+      reportDate: r["出表日期"] ? rocToIso(r["出表日期"].trim()) : "",
+    });
+  }
+  return { yearMonth, inserts };
+}
+
+function parseMiIndexDay(
+  payload: {
+    stat?: string;
+    tables?: Array<{ fields?: string[]; data?: string[][] }>;
+  },
+  iso: string,
+): DailyBarInsert[] {
+  if (payload.stat !== "OK") return [];
+  const table = (payload.tables ?? []).find(
+    (t) =>
+      t.fields?.[0] === "證券代號" &&
+      t.fields.includes("收盤價") &&
+      (t.data?.length ?? 0) > 0,
+  );
+  if (!table?.data) return [];
+  const out: DailyBarInsert[] = [];
+  for (const r of table.data) {
+    const code = (r[0] ?? "").trim();
+    const close = parseNum(r[8]);
+    if (!code || close == null || close <= 0) continue;
+    const signRaw = (r[9] ?? "").replace(/<[^>]*>/g, "").trim();
+    const changeAbs = parseNum(r[10]);
+    out.push({
+      date: iso,
+      code,
+      name: (r[1] ?? "").trim(),
+      volumeShares: parseNum(r[2]),
+      trades: parseNum(r[3]),
+      value: parseNum(r[4]),
+      open: parseNum(r[5]),
+      high: parseNum(r[6]),
+      low: parseNum(r[7]),
+      close,
+      changePoints:
+        changeAbs == null ? null : signRaw === "-" ? -changeAbs : changeAbs,
+      source: "MI_INDEX",
+    });
+  }
+  return out;
+}
+
+// --- Latest snapshot sync ----------------------------------------------------
+
+const twseSyncAttemptAt = new Map<string, number>();
+
+function syncDue(key: string, ttlMs: number, force: boolean): boolean {
+  if (force) return true;
+  const last = twseSyncAttemptAt.get(key) ?? 0;
+  return Date.now() - last >= ttlMs;
+}
+
+/** Pull the newest OpenAPI snapshots into the store when it is
+ *  behind. Best-effort: failures leave the stored rows in place
+ *  (offline serving) and are reported in the returned notes. */
+async function syncLatestTwse(
+  ctx: Ctx,
+  force = false,
+): Promise<{ notes: string[]; valuationDate: string | null }> {
+  const notes: string[] = [];
+  const db = ctx.db<typeof schema>();
+  const today = taipeiNowParts().today;
+
+  // Valuation first: its Date field is the session date the other
+  // dateless snapshots (MI_MARGN) belong to.
+  let valuationDate: string | null = null;
+  {
+    const agg = await db
+      .select({ latest: sql<string | null>`max(${schema.twseValuationDaily.date})` })
+      .from(schema.twseValuationDaily);
+    valuationDate = agg[0]?.latest ?? null;
+    if (
+      (!valuationDate || valuationDate < today) &&
+      syncDue("valuation", 20 * 60 * 1000, force)
+    ) {
+      twseSyncAttemptAt.set("valuation", Date.now());
+      try {
+        const rows = (await fetchJson(TWSE_BWIBBU_ALL_URL, 30000)) as Array<
+          Record<string, string>
+        >;
+        const parsed = parseBwibbuAll(rows);
+        if (parsed.date && parsed.inserts.length > 0) {
+          const n = await insertChunked(
+            ctx,
+            schema.twseValuationDaily,
+            parsed.inserts,
+          );
+          valuationDate = parsed.date;
+          if (n > 0) notes.push(`估值已同步 ${parsed.date}（新增 ${n} 檔）`);
+        }
+      } catch (err) {
+        notes.push(
+          `估值最新快照同步失敗，沿用庫存資料（${err instanceof Error ? err.message : String(err)}）`,
+        );
+      }
+    }
+  }
+
+  // Margin (no date field in OpenAPI; dated by the valuation session).
+  if (valuationDate && syncDue("margin", 20 * 60 * 1000, force)) {
+    const agg = await db
+      .select({ latest: sql<string | null>`max(${schema.twseMarginDaily.date})` })
+      .from(schema.twseMarginDaily);
+    if (!agg[0]?.latest || agg[0].latest < valuationDate) {
+      twseSyncAttemptAt.set("margin", Date.now());
+      try {
+        const rows = (await fetchJson(TWSE_MI_MARGN_ALL_URL, 30000)) as Array<
+          Record<string, string>
+        >;
+        const inserts = parseMarginAll(rows, valuationDate);
+        const n = await insertChunked(ctx, schema.twseMarginDaily, inserts);
+        if (n > 0) notes.push(`融資融券已同步 ${valuationDate}（新增 ${n} 檔）`);
+      } catch (err) {
+        notes.push(
+          `融資融券最新快照同步失敗，沿用庫存資料（${err instanceof Error ? err.message : String(err)}）`,
+        );
+      }
+    }
+  }
+
+  // Whole-market daily bars for the latest session (MI_INDEX).
+  if (valuationDate && syncDue("bars", 20 * 60 * 1000, force)) {
+    const agg = await db
+      .select({ latest: sql<string | null>`max(${schema.twseDailyBars.date})` })
+      .from(schema.twseDailyBars);
+    if (!agg[0]?.latest || agg[0].latest < valuationDate) {
+      twseSyncAttemptAt.set("bars", Date.now());
+      try {
+        const payload = (await fetchJson(
+          MI_INDEX_DAY_URL(valuationDate.replaceAll("-", "")),
+          30000,
+        )) as Parameters<typeof parseMiIndexDay>[0];
+        const inserts = parseMiIndexDay(payload, valuationDate);
+        const n = await insertChunked(ctx, schema.twseDailyBars, inserts);
+        if (n > 0) notes.push(`上市日線已同步 ${valuationDate}（新增 ${n} 檔）`);
+      } catch (err) {
+        notes.push(
+          `上市日線最新同步失敗，沿用庫存資料（${err instanceof Error ? err.message : String(err)}）`,
+        );
+      }
+    }
+  }
+
+  // Monthly revenue (latest month only; checked a few times a day
+  // so the new month lands soon after companies announce).
+  if (syncDue("revenue", 6 * 60 * 60 * 1000, force)) {
+    twseSyncAttemptAt.set("revenue", Date.now());
+    try {
+      const rows = (await fetchJson(TWSE_REVENUE_URL, 30000)) as Array<
+        Record<string, string>
+      >;
+      const parsed = parseRevenueAll(rows);
+      if (parsed.yearMonth && parsed.inserts.length > 0) {
+        const n = await insertChunked(
+          ctx,
+          schema.twseRevenueMonthly,
+          parsed.inserts,
+        );
+        if (n > 0) {
+          notes.push(`月營收已同步 ${parsed.yearMonth}（新增 ${n} 檔）`);
+        }
+      }
+    } catch (err) {
+      notes.push(
+        `月營收同步失敗，沿用庫存資料（${err instanceof Error ? err.message : String(err)}）`,
+      );
+    }
+  }
+
+  return { notes, valuationDate };
+}
+
+// --- Background backfill -----------------------------------------------------
+
+/** One throttled backfill step. Watchlist STOCK_DAY months first
+ *  (priority per user instruction), then whole-market dates
+ *  (BWIBBU_d + MI_MARGN + MI_INDEX for the same session). Stored
+ *  sessions are skipped without a request; holidays (empty
+ *  reports) advance the cursor; network failures stop the step
+ *  without advancing, so the date is retried next run. */
+async function backfillTwseHistoryStep(
+  ctx: Ctx,
+  opts: { maxWatchlistMonths: number; maxMarketDates: number; forceSync: boolean },
+): Promise<{
+  ok: boolean;
+  message: string;
+  syncNotes: string[];
+  watchlistFetched: number;
+  watchlistInserted: number;
+  marketDatesDone: string[];
+  marketInserted: number;
+  progress: TwseProgress;
+}> {
+  const db = ctx.db<typeof schema>();
+  const sync = await syncLatestTwse(ctx, opts.forceSync);
+  const notes: string[] = [];
+  let watchlistFetched = 0;
+  let watchlistInserted = 0;
+  const marketDatesDone: string[] = [];
+  let marketInserted = 0;
+
+  // Phase A: watchlist STOCK_DAY months, newest month first.
+  const listedWatchlist = WATCHLIST_STOCKS.filter(
+    (s) => !OTC_SYMBOLS.has(s.symbol),
+  ).map((s) => s.symbol);
+  const today = taipeiNowParts().today;
+  const months: string[] = [];
+  {
+    const d = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
+    while (d.toISOString().slice(0, 10) >= TWSE_HISTORY_TARGET_FROM) {
+      months.push(d.toISOString().slice(0, 7).replace("-", ""));
+      d.setUTCMonth(d.getUTCMonth() - 1);
+    }
+  }
+  const pairs: Array<{ month: string; code: string }> = [];
+  for (const month of months) {
+    for (const code of listedWatchlist) pairs.push({ month, code });
+  }
+  const watchStateRows = await db
+    .select()
+    .from(schema.twseBackfillState)
+    .where(eq(schema.twseBackfillState.key, "bars_watchlist"))
+    .limit(1);
+  let pairIdx = Number.parseInt(watchStateRows[0]?.cursor ?? "0", 10);
+  if (!Number.isFinite(pairIdx) || pairIdx < 0) pairIdx = 0;
+  if (pairIdx < pairs.length && opts.maxWatchlistMonths > 0) {
+    // Which (code, month) already hold a month of bars — those are
+    // never refetched.
+    const stored = await db
+      .select({
+        code: schema.twseDailyBars.code,
+        ym: sql<string>`substr(${schema.twseDailyBars.date}, 1, 7)`,
+        n: sql<number>`count(*)`,
+      })
+      .from(schema.twseDailyBars)
+      .where(inArray(schema.twseDailyBars.code, listedWatchlist))
+      .groupBy(
+        schema.twseDailyBars.code,
+        sql`substr(${schema.twseDailyBars.date}, 1, 7)`,
+      );
+    const storedCount = new Map(
+      stored.map((s) => [`${s.code}:${s.ym.replace("-", "")}`, s.n]),
+    );
+    let fetchedThisRun = 0;
+    while (pairIdx < pairs.length && fetchedThisRun < opts.maxWatchlistMonths) {
+      const pair = pairs[pairIdx];
+      pairIdx += 1;
+      if (!pair) continue;
+      if ((storedCount.get(`${pair.code}:${pair.month}`) ?? 0) >= 10) {
+        continue; // already stored — no request
+      }
+      try {
+        const data = (await fetchJson(
+          STOCK_DAY_URL(pair.month, pair.code),
+          20000,
+        )) as { stat?: string; data?: string[][] };
+        fetchedThisRun += 1;
+        watchlistFetched += 1;
+        if (data.stat === "OK" && data.data) {
+          const inserts: DailyBarInsert[] = [];
+          for (const r of data.data) {
+            const iso = r[0] ? rocSlashToIso(r[0]) : "";
+            const close = parseNum(r[6]);
+            if (!iso || close == null || close <= 0) continue;
+            const changeRaw = (r[7] ?? "").trim();
+            inserts.push({
+              date: iso,
+              code: pair.code,
+              name: NAME_BY_SYMBOL.get(pair.code) ?? pair.code,
+              volumeShares: parseNum(r[1]),
+              value: parseNum(r[2]),
+              open: parseNum(r[3]),
+              high: parseNum(r[4]),
+              low: parseNum(r[5]),
+              close,
+              changePoints: parseNum(changeRaw),
+              trades: parseNum(r[8]),
+              source: "STOCK_DAY",
+            });
+          }
+          watchlistInserted += await insertChunked(
+            ctx,
+            schema.twseDailyBars,
+            inserts,
+          );
+        }
+      } catch (err) {
+        // Stop without losing the place: retry this pair next run.
+        pairIdx -= 1;
+        notes.push(
+          `觀察名單日線回補暫停於 ${pair.code} ${pair.month}（${err instanceof Error ? err.message : String(err)}），下次排程續補`,
+        );
+        break;
+      }
+      await twseSleep(1200);
+    }
+    const done = pairIdx >= pairs.length;
+    const nextPair = pairs[Math.min(pairIdx, pairs.length - 1)];
+    await setBackfillState(
+      ctx,
+      "bars_watchlist",
+      String(pairIdx),
+      done
+        ? `觀察名單 ${listedWatchlist.length} 檔上市日線已回補至 ${TWSE_HISTORY_TARGET_FROM}（STOCK_DAY 逐月）；上櫃 ${OTC_SYMBOLS.size} 檔無證交所日線來源，未納入。`
+        : `觀察名單日線回補中：已處理 ${pairIdx}/${pairs.length} 個股-月份，下一個 ${nextPair?.code ?? ""} ${nextPair?.month ?? ""}，目標回補至 ${TWSE_HISTORY_TARGET_FROM}。`,
+    );
+  }
+
+  // Phase B: whole-market dates walking backwards.
+  const marketStateRows = await db
+    .select()
+    .from(schema.twseBackfillState)
+    .where(eq(schema.twseBackfillState.key, "market"))
+    .limit(1);
+  let cursor = marketStateRows[0]?.cursor ?? "";
+  if (!cursor) {
+    const startBase = sync.valuationDate ?? prevWeekdayIso(today);
+    cursor =
+      isoWeekday(startBase) === 0 || isoWeekday(startBase) === 6
+        ? prevWeekdayIso(startBase)
+        : startBase;
+  }
+  if (cursor !== "done" && opts.maxMarketDates > 0) {
+    const [valDates, marDates, barDates] = await Promise.all([
+      db
+        .select({ date: schema.twseValuationDaily.date })
+        .from(schema.twseValuationDaily)
+        .groupBy(schema.twseValuationDaily.date),
+      db
+        .select({ date: schema.twseMarginDaily.date })
+        .from(schema.twseMarginDaily)
+        .groupBy(schema.twseMarginDaily.date),
+      db
+        .select({ date: schema.twseDailyBars.date })
+        .from(schema.twseDailyBars)
+        .groupBy(schema.twseDailyBars.date),
+    ]);
+    const hasVal = new Set(valDates.map((r) => r.date));
+    const hasMar = new Set(marDates.map((r) => r.date));
+    const hasBar = new Set(barDates.map((r) => r.date));
+    // A bars date stored only for the watchlist (phase A) is not a
+    // whole-market date; require a broad code count to skip.
+    const barCounts = await db
+      .select({
+        date: schema.twseDailyBars.date,
+        n: sql<number>`count(*)`,
+      })
+      .from(schema.twseDailyBars)
+      .groupBy(schema.twseDailyBars.date);
+    const broadBarDates = new Set(
+      barCounts.filter((r) => r.n >= 500).map((r) => r.date),
+    );
+    let doneThisRun = 0;
+    while (doneThisRun < opts.maxMarketDates && cursor >= TWSE_HISTORY_TARGET_FROM) {
+      const iso = cursor;
+      const yyyymmdd = iso.replaceAll("-", "");
+      try {
+        if (!hasVal.has(iso)) {
+          const payload = (await fetchJson(
+            TWSE_BWIBBU_DAY_URL(yyyymmdd),
+            30000,
+          )) as Parameters<typeof parseBwibbuDay>[0];
+          marketInserted += await insertChunked(
+            ctx,
+            schema.twseValuationDaily,
+            parseBwibbuDay(payload, iso),
+          );
+          await twseSleep(1200);
+        }
+        if (!hasMar.has(iso)) {
+          const payload = (await fetchJson(
+            TWSE_MI_MARGN_DAY_URL(yyyymmdd),
+            30000,
+          )) as Parameters<typeof parseMarginDay>[0];
+          marketInserted += await insertChunked(
+            ctx,
+            schema.twseMarginDaily,
+            parseMarginDay(payload, iso),
+          );
+          await twseSleep(1200);
+        }
+        if (!broadBarDates.has(iso)) {
+          const payload = (await fetchJson(
+            MI_INDEX_DAY_URL(yyyymmdd),
+            30000,
+          )) as Parameters<typeof parseMiIndexDay>[0];
+          marketInserted += await insertChunked(
+            ctx,
+            schema.twseDailyBars,
+            parseMiIndexDay(payload, iso),
+          );
+          await twseSleep(1200);
+        }
+      } catch (err) {
+        notes.push(
+          `全市場歷史回補暫停於 ${iso}（${err instanceof Error ? err.message : String(err)}），下次排程續補`,
+        );
+        break;
+      }
+      marketDatesDone.push(iso);
+      doneThisRun += 1;
+      cursor = prevWeekdayIso(iso);
+    }
+    const finished = cursor < TWSE_HISTORY_TARGET_FROM;
+    await setBackfillState(
+      ctx,
+      "market",
+      finished ? "done" : cursor,
+      finished
+        ? `全市場估值／融資融券／日線已回補至 ${TWSE_HISTORY_TARGET_FROM}。`
+        : `全市場歷史回補中：下一個待補交易日 ${cursor}，目標回補至 ${TWSE_HISTORY_TARGET_FROM}（已存交易日不重抓）。`,
+    );
+    void hasBar;
+  }
+
+  const progress = await loadTwseProgress(ctx);
+  return {
+    ok: true,
+    message:
+      notes.join("；") ||
+      `回補完成一步：觀察名單日線抓 ${watchlistFetched} 個股-月份（新增 ${watchlistInserted} 列），全市場日期 ${marketDatesDone.length} 天（新增 ${marketInserted} 列）。`,
+    syncNotes: sync.notes,
+    watchlistFetched,
+    watchlistInserted,
+    marketDatesDone,
+    marketInserted,
+    progress,
+  };
+}
+
+// --- Boards + focus extras ---------------------------------------------------
+
+const twseValuationRowOut = z.object({
+  code: z.string(),
+  name: z.string(),
+  close: z.number().nullable(),
+  pe: z.number().nullable(),
+  dividendYield: z.number().nullable(),
+  pb: z.number().nullable(),
+});
+
+const twseMarginRowOut = z.object({
+  code: z.string(),
+  name: z.string(),
+  marginBalance: z.number().nullable(),
+  marginDelta: z.number().nullable(),
+  shortBalance: z.number().nullable(),
+  shortDelta: z.number().nullable(),
+  shortMarginRatioPct: z.number().nullable(),
+});
+
+const twseRevenueRowOut = z.object({
+  code: z.string(),
+  name: z.string(),
+  industry: z.string(),
+  revenueYi: z.number().nullable(),
+  momPct: z.number().nullable(),
+  yoyPct: z.number().nullable(),
+  cumRevenueYi: z.number().nullable(),
+  cumYoyPct: z.number().nullable(),
+});
+
+const twseBoardsResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  syncNotes: z.array(z.string()),
+  valuationDate: z.string().nullable(),
+  valuationUniverse: z.number(),
+  lowPe: z.array(twseValuationRowOut),
+  highYield: z.array(twseValuationRowOut),
+  marginDate: z.string().nullable(),
+  marginUniverse: z.number(),
+  marginUp: z.array(twseMarginRowOut),
+  marginDown: z.array(twseMarginRowOut),
+  revenueYearMonth: z.string().nullable(),
+  revenueReportDate: z.string().nullable(),
+  revenueUniverse: z.number(),
+  revenueTop: z.array(twseRevenueRowOut),
+  progress: twseProgressOut,
+});
+
+type TwseBoards = z.infer<typeof twseBoardsResponse>;
+
+async function loadTwseBoards(ctx: Ctx): Promise<TwseBoards> {
+  const db = ctx.db<typeof schema>();
+  const sync = await syncLatestTwse(ctx);
+
+  const valAgg = await db
+    .select({ latest: sql<string | null>`max(${schema.twseValuationDaily.date})` })
+    .from(schema.twseValuationDaily);
+  const valuationDate = valAgg[0]?.latest ?? null;
+  const valRows = valuationDate
+    ? await db
+        .select()
+        .from(schema.twseValuationDaily)
+        .where(eq(schema.twseValuationDaily.date, valuationDate))
+    : [];
+  const toValOut = (r: (typeof valRows)[number]) => ({
+    code: r.code,
+    name: r.name,
+    close: r.close,
+    pe: r.pe,
+    dividendYield: r.dividendYield,
+    pb: r.pb,
+  });
+  const lowPe = valRows
+    .filter((r) => r.pe != null && r.pe > 0)
+    .sort((a, b) => (a.pe ?? 0) - (b.pe ?? 0))
+    .slice(0, 10)
+    .map(toValOut);
+  const highYield = valRows
+    .filter((r) => r.dividendYield != null && r.dividendYield > 0)
+    .sort((a, b) => (b.dividendYield ?? 0) - (a.dividendYield ?? 0))
+    .slice(0, 10)
+    .map(toValOut);
+
+  const marAgg = await db
+    .select({ latest: sql<string | null>`max(${schema.twseMarginDaily.date})` })
+    .from(schema.twseMarginDaily);
+  const marginDate = marAgg[0]?.latest ?? null;
+  const marRows = marginDate
+    ? await db
+        .select()
+        .from(schema.twseMarginDaily)
+        .where(eq(schema.twseMarginDaily.date, marginDate))
+    : [];
+  const toMarOut = (r: (typeof marRows)[number]) => ({
+    code: r.code,
+    name: r.name,
+    marginBalance: r.marginBalance,
+    marginDelta:
+      r.marginBalance != null && r.marginPrevBalance != null
+        ? r.marginBalance - r.marginPrevBalance
+        : null,
+    shortBalance: r.shortBalance,
+    shortDelta:
+      r.shortBalance != null && r.shortPrevBalance != null
+        ? r.shortBalance - r.shortPrevBalance
+        : null,
+    shortMarginRatioPct:
+      r.shortBalance != null && r.marginBalance != null && r.marginBalance > 0
+        ? Math.round((r.shortBalance / r.marginBalance) * 10000) / 100
+        : null,
+  });
+  const marOut = marRows.map(toMarOut);
+  const marginUp = marOut
+    .filter((r) => (r.marginDelta ?? 0) > 0)
+    .sort((a, b) => (b.marginDelta ?? 0) - (a.marginDelta ?? 0))
+    .slice(0, 10);
+  const marginDown = marOut
+    .filter((r) => (r.marginDelta ?? 0) < 0)
+    .sort((a, b) => (a.marginDelta ?? 0) - (b.marginDelta ?? 0))
+    .slice(0, 10);
+
+  const revAgg = await db
+    .select({
+      latest: sql<string | null>`max(${schema.twseRevenueMonthly.yearMonth})`,
+    })
+    .from(schema.twseRevenueMonthly);
+  const revenueYearMonth = revAgg[0]?.latest ?? null;
+  const revRows = revenueYearMonth
+    ? await db
+        .select()
+        .from(schema.twseRevenueMonthly)
+        .where(eq(schema.twseRevenueMonthly.yearMonth, revenueYearMonth))
+    : [];
+  const revenueTop = revRows
+    .filter((r) => r.yoyPct != null)
+    .sort((a, b) => (b.yoyPct ?? 0) - (a.yoyPct ?? 0))
+    .slice(0, 10)
+    .map((r) => ({
+      code: r.code,
+      name: r.name,
+      industry: r.industry,
+      revenueYi:
+        r.revenueThousand != null
+          ? Math.round((r.revenueThousand / 100000) * 100) / 100
+          : null,
+      momPct: r.momPct != null ? Math.round(r.momPct * 100) / 100 : null,
+      yoyPct: r.yoyPct != null ? Math.round(r.yoyPct * 100) / 100 : null,
+      cumRevenueYi:
+        r.cumRevenueThousand != null
+          ? Math.round((r.cumRevenueThousand / 100000) * 100) / 100
+          : null,
+      cumYoyPct:
+        r.cumYoyPct != null ? Math.round(r.cumYoyPct * 100) / 100 : null,
+    }));
+
+  const progress = await loadTwseProgress(ctx);
+  const ok = valuationDate != null || marginDate != null || revenueYearMonth != null;
+  return {
+    ok,
+    message: ok
+      ? "證交所估值／融資融券／月營收排行已載入（讀本站資料庫，最新快照自動同步）"
+      : "證交所資料尚未同步進資料庫，且目前連不上證交所；請稍後重新載入，背景排程也會自動補上。",
+    syncNotes: sync.notes,
+    valuationDate,
+    valuationUniverse: valRows.length,
+    lowPe,
+    highYield,
+    marginDate,
+    marginUniverse: marRows.length,
+    marginUp,
+    marginDown,
+    revenueYearMonth,
+    revenueReportDate: revRows[0]?.reportDate || null,
+    revenueUniverse: revRows.length,
+    revenueTop,
+    progress,
+  };
+}
+
+const focusTwseExtrasResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  market: z.enum(["listed", "otc"]),
+  valuation: z
+    .object({
+      date: z.string(),
+      pe: z.number().nullable(),
+      dividendYield: z.number().nullable(),
+      pb: z.number().nullable(),
+      storedDays: z.number(),
+      earliest: z.string().nullable(),
+    })
+    .nullable(),
+  valuationNote: z.string(),
+  margin: z
+    .object({
+      date: z.string(),
+      marginBalance: z.number().nullable(),
+      marginDelta: z.number().nullable(),
+      shortBalance: z.number().nullable(),
+      shortDelta: z.number().nullable(),
+      shortMarginRatioPct: z.number().nullable(),
+      storedDays: z.number(),
+      earliest: z.string().nullable(),
+    })
+    .nullable(),
+  marginNote: z.string(),
+  revenue: z
+    .object({
+      yearMonth: z.string(),
+      revenueYi: z.number().nullable(),
+      momPct: z.number().nullable(),
+      yoyPct: z.number().nullable(),
+      cumRevenueYi: z.number().nullable(),
+      cumYoyPct: z.number().nullable(),
+      reportDate: z.string(),
+      storedMonths: z.number(),
+    })
+    .nullable(),
+  revenueNote: z.string(),
+});
+
+type FocusTwseExtras = z.infer<typeof focusTwseExtrasResponse>;
+
+async function loadFocusTwseExtras(
+  ctx: Ctx,
+  symbol: string,
+): Promise<FocusTwseExtras> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const market: "listed" | "otc" = OTC_SYMBOLS.has(symbol) ? "otc" : "listed";
+  await syncLatestTwse(ctx);
+
+  const [valRows, marRows, revRows] = await Promise.all([
+    db
+      .select()
+      .from(schema.twseValuationDaily)
+      .where(eq(schema.twseValuationDaily.code, symbol))
+      .orderBy(desc(schema.twseValuationDaily.date))
+      .limit(1),
+    db
+      .select()
+      .from(schema.twseMarginDaily)
+      .where(eq(schema.twseMarginDaily.code, symbol))
+      .orderBy(desc(schema.twseMarginDaily.date))
+      .limit(1),
+    db
+      .select()
+      .from(schema.twseRevenueMonthly)
+      .where(eq(schema.twseRevenueMonthly.code, symbol))
+      .orderBy(desc(schema.twseRevenueMonthly.yearMonth))
+      .limit(1),
+  ]);
+  const [valCount, marCount, revCount] = await Promise.all([
+    db
+      .select({
+        n: sql<number>`count(*)`,
+        earliest: sql<string | null>`min(${schema.twseValuationDaily.date})`,
+      })
+      .from(schema.twseValuationDaily)
+      .where(eq(schema.twseValuationDaily.code, symbol)),
+    db
+      .select({
+        n: sql<number>`count(*)`,
+        earliest: sql<string | null>`min(${schema.twseMarginDaily.date})`,
+      })
+      .from(schema.twseMarginDaily)
+      .where(eq(schema.twseMarginDaily.code, symbol)),
+    db
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.twseRevenueMonthly)
+      .where(eq(schema.twseRevenueMonthly.code, symbol)),
+  ]);
+
+  const isEtf = /^00/.test(symbol);
+  const val = valRows[0];
+  const mar = marRows[0];
+  const rev = revRows[0];
+  return {
+    ok: true,
+    message: "證交所估值／融資融券／月營收已載入",
+    symbol,
+    name,
+    market,
+    valuation: val
+      ? {
+          date: val.date,
+          pe: val.pe,
+          dividendYield: val.dividendYield,
+          pb: val.pb,
+          storedDays: valCount[0]?.n ?? 0,
+          earliest: valCount[0]?.earliest ?? null,
+        }
+      : null,
+    valuationNote: val
+      ? "資料來源：證交所 BWIBBU（上市普通股）"
+      : market === "otc"
+        ? "上櫃標的未納入本批（櫃買中心資料待驗證雲端連線後再做），估值缺資料。"
+        : isEtf
+          ? "證交所 BWIBBU 只含上市普通股，ETF 不在內，估值缺資料（不以他欄冒充）。"
+          : "庫裡尚無此檔估值資料（背景回補中或來源暫時無法取得），缺資料。",
+    margin: mar
+      ? {
+          date: mar.date,
+          marginBalance: mar.marginBalance,
+          marginDelta:
+            mar.marginBalance != null && mar.marginPrevBalance != null
+              ? mar.marginBalance - mar.marginPrevBalance
+              : null,
+          shortBalance: mar.shortBalance,
+          shortDelta:
+            mar.shortBalance != null && mar.shortPrevBalance != null
+              ? mar.shortBalance - mar.shortPrevBalance
+              : null,
+          shortMarginRatioPct:
+            mar.shortBalance != null &&
+            mar.marginBalance != null &&
+            mar.marginBalance > 0
+              ? Math.round((mar.shortBalance / mar.marginBalance) * 10000) / 100
+              : null,
+          storedDays: marCount[0]?.n ?? 0,
+          earliest: marCount[0]?.earliest ?? null,
+        }
+      : null,
+    marginNote: mar
+      ? "資料來源：證交所 MI_MARGN 信用交易統計（單位：張）"
+      : market === "otc"
+        ? "上櫃標的未納入本批（櫃買中心資料待驗證雲端連線後再做），融資融券缺資料。"
+        : "庫裡尚無此檔融資融券資料（背景回補中或此檔無信用交易），缺資料。",
+    revenue: rev
+      ? {
+          yearMonth: rev.yearMonth,
+          revenueYi:
+            rev.revenueThousand != null
+              ? Math.round((rev.revenueThousand / 100000) * 100) / 100
+              : null,
+          momPct: rev.momPct != null ? Math.round(rev.momPct * 100) / 100 : null,
+          yoyPct: rev.yoyPct != null ? Math.round(rev.yoyPct * 100) / 100 : null,
+          cumRevenueYi:
+            rev.cumRevenueThousand != null
+              ? Math.round((rev.cumRevenueThousand / 100000) * 100) / 100
+              : null,
+          cumYoyPct:
+            rev.cumYoyPct != null ? Math.round(rev.cumYoyPct * 100) / 100 : null,
+          reportDate: rev.reportDate,
+          storedMonths: revCount[0]?.n ?? 0,
+        }
+      : null,
+    revenueNote: rev
+      ? "資料來源：證交所 t187ap05_L 月營收（每月 10 日前公告）"
+      : market === "otc"
+        ? "上櫃標的未納入本批（櫃買中心資料待驗證雲端連線後再做），月營收缺資料。"
+        : isEtf
+          ? "ETF 無月營收（t187ap05_L 為上市公司營收），缺資料。"
+          : "庫裡尚無此檔月營收資料（背景同步中），缺資料。",
+  };
+}
+
+/** Stored daily bars for one listed code (offline read for the
+ *  focus K-line): returns bars only when the store covers the
+ *  requested window through the latest completed session;
+ *  otherwise null and the caller fetches STOCK_DAY live (and
+ *  stores what it fetched). */
+async function loadStoredDailyBars(
+  ctx: Ctx,
+  symbol: string,
+  latestIso: string,
+): Promise<FocusBar[] | null> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const fromIso = isoAddDays(latestIso, -460);
+    const rows = await db
+      .select()
+      .from(schema.twseDailyBars)
+      .where(
+        and(
+          eq(schema.twseDailyBars.code, symbol),
+          gte(schema.twseDailyBars.date, fromIso),
+        ),
+      )
+      .orderBy(asc(schema.twseDailyBars.date));
+    if (rows.length < 200) return null;
+    const last = rows[rows.length - 1];
+    if (!last) return null;
+    // Latest completed session ≈ latestIso on a weekday after the
+    // close, else the previous weekday (holidays make this an
+    // approximation; a mismatch just falls back to the live fetch).
+    const expected =
+      isoWeekday(latestIso) === 0 || isoWeekday(latestIso) === 6
+        ? prevWeekdayIso(latestIso)
+        : latestIso;
+    if (last.date < prevWeekdayIso(expected)) return null;
+    return rows.map((r) => ({
+      date: r.date,
+      open: r.open,
+      high: r.high,
+      low: r.low,
+      close: r.close,
+      changePct: null,
+      volumeLots:
+        r.volumeShares != null ? Math.round(r.volumeShares / 1000) : null,
+      volumeShares: r.volumeShares,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+async function storeFetchedDailyBars(
+  ctx: Ctx,
+  symbol: string,
+  bars: FocusBar[],
+): Promise<void> {
+  try {
+    await insertChunked(
+      ctx,
+      schema.twseDailyBars,
+      bars.map((b) => ({
+        date: b.date,
+        code: symbol,
+        name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volumeShares: b.volumeShares ?? null,
+        source: "STOCK_DAY",
+      })),
+    );
+  } catch {
+    // Best-effort store; the live bars are served regardless.
+  }
+}
+
+
 export const Actions = {
   getLedger: defineAction({
     description:
@@ -24176,7 +25488,7 @@ export const Actions = {
         const settled = await Promise.all(
           chunk.map(async (code) => {
             try {
-              const bars = await fetchListedFocusBars(code, latestIso);
+              const bars = await fetchListedFocusBars(code, latestIso, ctx);
               return {
                 code,
                 days: toDays(bars.map((b) => ({ date: b.date, close: b.close }))),
@@ -25176,6 +26488,58 @@ export const Actions = {
       return result;
     },
   }),
+
+  getTwseBoards: defineAction({
+    description:
+      "Returns the 證交所 official-data boards for the 排行 page, read from the local twse_* history store (latest OpenAPI snapshot auto-synced when the store is behind; stored rows served offline when TWSE is unreachable): 估值榜 low-PE top 10 and high-dividend-yield top 10 (BWIBBU, listed ordinary shares only — ETFs are not in BWIBBU and the payload carries the universe count so the page can say so), 融資增減排行 margin-balance increase top 10 and decrease top 10 in lots with short balance and 券資比 (MI_MARGN), and 月營收年增排行 revenue YoY top 10 with MoM and cumulative YoY (t187ap05_L, revenue month labeled). Every section carries its data date; progress reports how much history the background backfill has stored per dataset (sessions/months, earliest–latest, codes, cursor, target). Listed market only; TPEx is not covered in this batch.",
+    request: z.object({}),
+    response: twseBoardsResponse,
+    async handler(ctx): Promise<TwseBoards> {
+      return loadTwseBoards(ctx);
+    },
+  }),
+
+  getFocusTwseExtras: defineAction({
+    description:
+      "Returns the 證交所 official-data extras for one watchlist stock on the 專注 page, read from the local twse_* history store (latest snapshot auto-synced when behind): valuation line (PE / dividend yield / PB from BWIBBU with data date and how many stored days of history this code has), the 融資融券 chips card numbers (margin balance, day change in lots, short balance, 券資比 from MI_MARGN), and the latest monthly revenue line (revenue in NT$ 億， YoY/MoM/cumulative YoY from t187ap05_L with the revenue month). ETFs have no BWIBBU valuation or monthly revenue and TPEx names are not covered in this batch — those return null with an explicit 缺資料 note, never a substitute column.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: focusTwseExtrasResponse,
+    async handler(ctx, args): Promise<FocusTwseExtras> {
+      return loadFocusTwseExtras(ctx, args.symbol);
+    },
+  }),
+
+  backfillTwseHistory: defineAction({
+    description:
+      "One throttled step of the 證交所 history backfill into the local twse_* tables (run by the interval cron; also safe to run manually): first syncs the newest OpenAPI snapshots (BWIBBU_ALL valuation, MI_MARGN margin, t187ap05_L monthly revenue, MI_INDEX whole-market daily bars), then backfills watchlist STOCK_DAY stock-months (priority), then whole-market session dates walking backwards (BWIBBU_d + MI_MARGN + MI_INDEX by date) toward 2023-01-01, a few units per run with ~1.2s between requests so the exchange is never burst. Stored sessions are never refetched; holidays advance the cursor; network failures stop the step and retry next run. Returns what was fetched/inserted plus per-dataset progress (stored sessions, earliest–latest, codes, cursor) for the UI.",
+    request: z.object({
+      maxWatchlistMonths: z.number().int().min(0).max(40).default(10),
+      maxMarketDates: z.number().int().min(0).max(20).default(4),
+      forceSync: z.boolean().default(false),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      syncNotes: z.array(z.string()),
+      watchlistFetched: z.number(),
+      watchlistInserted: z.number(),
+      marketDatesDone: z.array(z.string()),
+      marketInserted: z.number(),
+      progress: twseProgressOut,
+    }),
+    async handler(ctx, args) {
+      const result = await backfillTwseHistoryStep(ctx, args);
+      if (
+        result.watchlistInserted > 0 ||
+        result.marketInserted > 0 ||
+        result.syncNotes.length > 0
+      ) {
+        ctx.invalidateQueries();
+      }
+      return result;
+    },
+  }),
+
 
   getIndexChart: defineAction({
     description:
