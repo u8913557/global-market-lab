@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -321,7 +322,255 @@ fun FocusDetailContent(activity: MainActivity, symbol: WatchSymbol) {
                 )
             }
         }
+        // 基本面三圖（a73，第 16 項）：月營收／毛利率／EPS，技術指標卡下方。
+        // Android 深入區沒有 Space 的「估值・融資融券・月營收」卡，三圖直接
+        // 列在技術指標之後；與日線無關，即使 bars 為空也顯示。
+        FundamentalsSection(activity, symbol)
     }
+}
+
+/**
+ * 基本面三圖（a73，第 16 項，對照 Space fundamentals.tsx）：
+ * 近三年月營收走勢圖、近三年毛利率走勢圖、近三年 EPS 走勢圖。
+ * 資料來源：證交所 t187ap05_L／t187ap06_L_*（上市）與櫃買中心
+ * mopsfin_t187ap05_O／mopsfin_t187ap06_O_*（上櫃）；官方只給最新一月／
+ * 一季，歷史由同步逐期累積進庫，圖上只畫已存期間，不補造。
+ * 美股無此資料；ETF（代號 00 開頭）沒有公司財報與月營收。
+ */
+@Composable
+private fun FundamentalsSection(activity: MainActivity, symbol: WatchSymbol) {
+    val store = activity.store
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val isUs = StockHistory.US_WATCH.any { it.first == symbol.code }
+    val isEtfCode = Fundamentals.isEtf(symbol.code)
+    var fundTick by remember(symbol.code) { mutableStateOf(0) }
+    var fundStatus by remember(symbol.code) { mutableStateOf<String?>(null) }
+    // 市場判斷沿用 downloadStockBars 的做法：報價表有市場就用它，否則當上市。
+    val market = remember(symbol.code) { store.quote(symbol.code)?.market ?: StockMarket.LISTED }
+    val marketKey = if (market == StockMarket.OTC) "otc" else "listed"
+
+    // 深入區開啟時按需同步（節流內不發請求）；手動按鈕可強制同步。
+    // LaunchedEffect 必須在所有早期 return 之前呼叫（hook 順序固定），
+    // 美股／ETF 在效果內跳過同步。
+    LaunchedEffect(symbol.code) {
+        if (!isUs && !isEtfCode) {
+            activity.runTask(
+                "正在同步基本面資料…",
+                { message: String ->
+                    fundStatus = message
+                    fundTick++
+                },
+                { Fundamentals.sync(store, market, force = false) },
+            )
+        }
+    }
+    val revenue = remember(symbol.code, fundTick) {
+        if (isUs || isEtfCode) emptyList() else store.revenueFor(symbol.code)
+    }
+    val income = remember(symbol.code, fundTick) {
+        if (isUs || isEtfCode) emptyList() else store.incomeFor(symbol.code)
+    }
+
+    if (isUs) {
+        AppCard("基本面") {
+            Text(
+                "美股無證交所／櫃買中心基本面資料。",
+                fontSize = 14.sp,
+                color = muted,
+            )
+        }
+        return
+    }
+    if (isEtfCode) {
+        AppCard("基本面") {
+            Text(
+                "ETF 為受益憑證，沒有公司財報與月營收，基本面資料缺資料（不以成分股或他欄冒充）。",
+                fontSize = 14.sp,
+                color = muted,
+            )
+        }
+        return
+    }
+
+    val (years, points, compareMonth) = Fundamentals.revenuePoints(revenue)
+    val quarters = Fundamentals.deriveQuarters(income)
+    val latestInc = income.lastOrNull()
+    val industryType = latestInc?.industryType.orEmpty()
+    val industryLabel = Fundamentals.INCOME_VARIANT_LABEL[industryType].orEmpty()
+
+    PrimaryButton(
+        "下載／更新基本面資料",
+        onClick = {
+            if (!activity.busy) {
+                activity.runTask(
+                    "正在同步基本面資料…",
+                    { message: String ->
+                        fundStatus = message
+                        fundTick++
+                    },
+                    { Fundamentals.sync(store, market, force = true) },
+                )
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    fundStatus?.let {
+        Text(it, fontSize = 13.sp, color = muted)
+    }
+
+    // --- 近三年月營收走勢圖 ---
+    val revValues = points.mapNotNull { it.revenueYi }
+    if (points.isEmpty()) {
+        AppCard("近三年月營收走勢圖") {
+            Text(
+                if (industryType == "fh" || industryType == "basi") {
+                    "$industryLabel 未列入月營收彙總表（${if (marketKey == "otc") "mopsfin_t187ap05_O" else "t187ap05_L"}），月營收缺資料。"
+                } else {
+                    "庫裡尚無此檔月營收資料（同步後才有；官方只給最新一月，歷史逐月累積）。"
+                },
+                fontSize = 14.sp,
+                color = muted,
+            )
+        }
+    } else {
+        AppCard("近三年月營收走勢圖") {
+            Text(
+                "最新 ${revenue.last().yearMonth} · 已存 ${revenue.size} 個月（${revenue.first().yearMonth} 起）",
+                fontSize = 14.sp,
+                color = muted,
+            )
+            if (revValues.size >= 2) {
+                TrendChart(
+                    series = listOf(ChartSeries("營收（億元）", revValues, Color(0xFF1565C0))),
+                    xStartLabel = points.firstOrNull()?.let { "${it.year}-${it.month.toString().padStart(2, "0")}" },
+                    xEndLabel = points.lastOrNull()?.let { "${it.year}-${it.month.toString().padStart(2, "0")}" },
+                )
+            }
+            if (compareMonth != null) {
+                Text(
+                    "${compareMonth}月營收比較",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(0.dp, 8.dp, 0.dp, 0.dp),
+                )
+                years.forEach { y ->
+                    val v = points.find { it.year == y && it.month == compareMonth }?.revenueYi
+                    Text(
+                        "$y 年 ${v?.let { fmtYi(it) } ?: "—"}",
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            Text(
+                "${Fundamentals.revenueSourceNote(marketKey)}・圖上只畫已存期間，不補造；Android 以單一時間序列呈現（Space 為三年疊線）。",
+                fontSize = 12.sp,
+                color = muted,
+            )
+        }
+    }
+
+    // --- 近三年毛利率走勢圖（逐季單季毛利率） ---
+    val marginPoints = quarters.mapNotNull { q -> q.grossMarginPct?.let { q to it } }
+    if (marginPoints.isEmpty()) {
+        AppCard("近三年毛利率走勢圖") {
+            Text(
+                if (industryType.isNotEmpty() && industryType != "ci") {
+                    "此業別（$industryLabel）綜合損益表無營業毛利（毛損）淨額，單季毛利率缺資料。"
+                } else {
+                    "尚無可推導的單季毛利率（需連續兩季累計數；上季未存時該季不畫）。"
+                },
+                fontSize = 14.sp,
+                color = muted,
+            )
+        }
+    } else {
+        AppCard("近三年毛利率走勢圖（%）") {
+            Text("逐季單季毛利率", fontSize = 14.sp, color = muted)
+            val latestQ = marginPoints.last()
+            Text(
+                "最新 ${latestQ.first.label} 單季毛利率 ${fmt1(latestQ.second)}%",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            TrendChart(
+                series = listOf(ChartSeries("毛利率（%）", marginPoints.map { it.second }, Color(0xFF0E7C6B))),
+                xStartLabel = marginPoints.first().first.label,
+                xEndLabel = marginPoints.last().first.label,
+            )
+            Fundamentals.latestCumGrossMarginPct(latestInc)?.let { cum ->
+                Text(
+                    "最新一季累計毛利率（年初至該季底）為 ${fmt1(cum)}%，僅供對照、不是單季毛利率。",
+                    fontSize = 13.sp,
+                    color = muted,
+                )
+            }
+            Text(
+                "毛利率＝營業毛利（毛損）淨額÷營業收入，單季口徑（本季累計減上季累計）・" +
+                    "最新季別 ${latestInc?.let { "${it.year % 100}Q${it.quarter}" } ?: "—"}" +
+                    (latestInc?.reportDate?.takeIf { it.isNotEmpty() }?.let { "・出表日期 $it" } ?: "") +
+                    "・本站已存 ${income.size} 季" +
+                    (income.firstOrNull()?.let { "（${it.year % 100}Q${it.quarter} 起）" } ?: "") +
+                    "；官方只給最新一季，歷史由同步逐季累積，圖上只畫已存季別。",
+                fontSize = 12.sp,
+                color = muted,
+            )
+            Text(
+                Fundamentals.incomeSourceNote(marketKey, industryType),
+                fontSize = 12.sp,
+                color = muted,
+            )
+        }
+    }
+
+    // --- 近三年 EPS 走勢圖（逐季單季 EPS） ---
+    val epsPoints = quarters.mapNotNull { q -> q.epsSingle?.let { q to it } }
+    if (epsPoints.isEmpty()) {
+        AppCard("近三年 EPS 走勢圖") {
+            Text(
+                "尚無可推導的單季 EPS（需連續兩季累計數；上季未存時該季不畫）。",
+                fontSize = 14.sp,
+                color = muted,
+            )
+        }
+    } else {
+        AppCard("近三年 EPS 走勢圖（元）") {
+            Text("逐季單季 EPS", fontSize = 14.sp, color = muted)
+            val latestQ = epsPoints.last()
+            Text(
+                "最新 ${latestQ.first.label} 單季 EPS ${fmt2(latestQ.second)} 元" +
+                    (latestQ.first.epsCum?.let { "（累計 ${fmt2(it)} 元）" } ?: ""),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            TrendChart(
+                series = listOf(ChartSeries("EPS（元）", epsPoints.map { it.second }, Color(0xFF1565C0))),
+                xStartLabel = epsPoints.first().first.label,
+                xEndLabel = epsPoints.last().first.label,
+            )
+            Text(
+                "單季 EPS＝本季累計 EPS 減上季累計 EPS；Space 以長條＋折線呈現，Android 以折線呈現。",
+                fontSize = 12.sp,
+                color = muted,
+            )
+            Text(
+                Fundamentals.incomeSourceNote(marketKey, industryType),
+                fontSize = 12.sp,
+                color = muted,
+            )
+        }
+    }
+}
+
+/** 億元格式化（對照 Space fmtYi）：≥100 億取整數億，≥1 億 1 位小數，否則 2 位小數。 */
+private fun fmtYi(v: Double): String = when {
+    v.isNaN() -> "—"
+    kotlin.math.abs(v) >= 100 -> "${v.toLong()}億"
+    kotlin.math.abs(v) >= 1 -> "${fmt1(v)}億"
+    else -> "${fmt2(v)}億"
 }
 
 /** 與舊版 focus() 內下載按鈕相同的邏輯：美股走 loadUs，台股走 downloadStockBars。 */

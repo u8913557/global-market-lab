@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 23) {
+    SQLiteOpenHelper(context, name, null, 24) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -35,6 +35,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createSignalTables(db)
         createPatternTables(db)
         createUsCalendarTable(db)
+        createFundamentalsTables(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
         db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
@@ -141,6 +142,150 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             },
             SQLiteDatabase.CONFLICT_IGNORE,
         ) > 0
+
+    /**
+     * 基本面表（v24 新增，a73；對照 Space migration 0035
+     * fund_income_quarterly 與 twse_revenue_monthly）：
+     * - fund_revenue_monthly：月營收（證交所 t187ap05_L／櫃買中心
+     *   mopsfin_t187ap05_O），金額為千元；官方只給最新一月，歷史逐月累積。
+     * - fund_income_quarterly：綜合損益表（t187ap06_L_*／mopsfin_t187ap06_O_*），
+     *   金額為年初至該季底累計（千元），EPS 為累計 EPS；單季數值由讀取端推導。
+     * 寫入一律 INSERT OR IGNORE（同年月／季＋代號＋市場已存在就不寫），
+     * 已存期間就是官方資料，不覆寫、不補造。
+     */
+    private fun createFundamentalsTables(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fund_revenue_monthly (year_month TEXT NOT NULL,
+            code TEXT NOT NULL, market TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+            industry TEXT NOT NULL DEFAULT '', revenue_thousand REAL, mom_pct REAL,
+            yoy_pct REAL, cum_revenue_thousand REAL, cum_yoy_pct REAL,
+            report_date TEXT NOT NULL DEFAULT '', fetched_at INTEGER NOT NULL,
+            PRIMARY KEY(year_month,code,market))""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS fund_income_quarterly (year INTEGER NOT NULL,
+            quarter INTEGER NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+            market TEXT NOT NULL, industry_type TEXT NOT NULL, revenue_thousand REAL,
+            gross_profit_thousand REAL, eps_cum REAL, report_date TEXT NOT NULL DEFAULT '',
+            fetched_at INTEGER NOT NULL, PRIMARY KEY(year,quarter,code))""")
+    }
+
+    /** 寫入月營收列（同年月＋代號＋市場已存在就不寫）；回傳新寫入筆數。 */
+    fun putRevenueRowsIfMissing(rows: List<FundRevenueRow>): Int = transaction { db ->
+        var inserted = 0
+        for (row in rows) {
+            val rowId = db.insertWithOnConflict(
+                "fund_revenue_monthly",
+                null,
+                ContentValues().apply {
+                    put("year_month", row.yearMonth)
+                    put("code", row.code)
+                    put("market", row.market)
+                    put("name", row.name)
+                    put("industry", row.industry)
+                    put("revenue_thousand", row.revenueThousand)
+                    put("mom_pct", row.momPct)
+                    put("yoy_pct", row.yoyPct)
+                    put("cum_revenue_thousand", row.cumRevenueThousand)
+                    put("cum_yoy_pct", row.cumYoyPct)
+                    put("report_date", row.reportDate)
+                    put("fetched_at", row.fetchedAt)
+                },
+                SQLiteDatabase.CONFLICT_IGNORE,
+            )
+            if (rowId > 0) inserted++
+        }
+        inserted
+    }
+
+    /** 寫入綜合損益表列（同年＋季＋代號已存在就不寫）；回傳新寫入筆數。 */
+    fun putIncomeRowsIfMissing(rows: List<FundIncomeRow>): Int = transaction { db ->
+        var inserted = 0
+        for (row in rows) {
+            val rowId = db.insertWithOnConflict(
+                "fund_income_quarterly",
+                null,
+                ContentValues().apply {
+                    put("year", row.year)
+                    put("quarter", row.quarter)
+                    put("code", row.code)
+                    put("name", row.name)
+                    put("market", row.market)
+                    put("industry_type", row.industryType)
+                    put("revenue_thousand", row.revenueThousand)
+                    put("gross_profit_thousand", row.grossProfitThousand)
+                    put("eps_cum", row.epsCum)
+                    put("report_date", row.reportDate)
+                    put("fetched_at", row.fetchedAt)
+                },
+                SQLiteDatabase.CONFLICT_IGNORE,
+            )
+            if (rowId > 0) inserted++
+        }
+        inserted
+    }
+
+    /** 某一檔的全部已存月營收（依年月遞增）。 */
+    fun revenueFor(code: String): List<FundRevenueRow> = readableDatabase.rawQuery(
+        """SELECT year_month, code, market, name, industry, revenue_thousand, mom_pct,
+            yoy_pct, cum_revenue_thousand, cum_yoy_pct, report_date, fetched_at
+            FROM fund_revenue_monthly WHERE code=? ORDER BY year_month""",
+        arrayOf(code),
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    FundRevenueRow(
+                        yearMonth = cursor.getString(0),
+                        code = cursor.getString(1),
+                        market = cursor.getString(2),
+                        name = cursor.getString(3),
+                        industry = cursor.getString(4),
+                        revenueThousand = if (cursor.isNull(5)) null else cursor.getDouble(5),
+                        momPct = if (cursor.isNull(6)) null else cursor.getDouble(6),
+                        yoyPct = if (cursor.isNull(7)) null else cursor.getDouble(7),
+                        cumRevenueThousand = if (cursor.isNull(8)) null else cursor.getDouble(8),
+                        cumYoyPct = if (cursor.isNull(9)) null else cursor.getDouble(9),
+                        reportDate = cursor.getString(10),
+                        fetchedAt = cursor.getLong(11),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 某一檔的全部已存綜合損益表（依年季遞增）。 */
+    fun incomeFor(code: String): List<FundIncomeRow> = readableDatabase.rawQuery(
+        """SELECT year, quarter, code, name, market, industry_type, revenue_thousand,
+            gross_profit_thousand, eps_cum, report_date, fetched_at
+            FROM fund_income_quarterly WHERE code=? ORDER BY year, quarter""",
+        arrayOf(code),
+    ).use { cursor ->
+        buildList {
+            while (cursor.moveToNext()) {
+                add(
+                    FundIncomeRow(
+                        year = cursor.getInt(0),
+                        quarter = cursor.getInt(1),
+                        code = cursor.getString(2),
+                        name = cursor.getString(3),
+                        market = cursor.getString(4),
+                        industryType = cursor.getString(5),
+                        revenueThousand = if (cursor.isNull(6)) null else cursor.getDouble(6),
+                        grossProfitThousand = if (cursor.isNull(7)) null else cursor.getDouble(7),
+                        epsCum = if (cursor.isNull(8)) null else cursor.getDouble(8),
+                        reportDate = cursor.getString(9),
+                        fetchedAt = cursor.getLong(10),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** 某基本面資料集最近一次抓取時間（毫秒 epoch），供節流判斷；沒有紀錄時為 null。 */
+    fun fundLastFetched(table: String, market: String): Long? = readableDatabase.rawQuery(
+        "SELECT max(fetched_at) FROM $table WHERE market=?",
+        arrayOf(market),
+    ).use { cursor ->
+        if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
+    }
 
     /**
      * 美股行事曆事件表（v20 新增，a45）：
@@ -467,6 +612,9 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             }
             createPatternTables(db)
         }
+        // a73：基本面三圖（月營收＋綜合損益表，對照 Space migration 0035
+        // fund_income_quarterly 與 twse_revenue_monthly）。
+        if (oldVersion < 24) createFundamentalsTables(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
