@@ -1,6 +1,7 @@
 package app.globalmarketlab.mobile
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -308,6 +310,49 @@ fun SegmentedToggle(
         } else {
             OutlineButton(first, onClick = { onSelect(true) }, modifier = Modifier.weight(1f))
             PrimaryButton(second, onClick = { onSelect(false) }, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+/**
+ * 分類按鈕列（2026-12-12 各頁分組切換共用，對照 Space 各頁的
+ * groupbar：選中為填滿按鈕、未選為外框按鈕，手機橫向捲動）。
+ * 放在頁首下方固定不捲動，下方內容依所選分組切換；切換時呼叫端
+ * 捲回內容頂部（共用 activity.appState.scrollToTop() 或
+ * LazyColumn 的 scrollToItem(0)）。
+ */
+@Composable
+fun GroupBar(
+    labels: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(0.dp, 2.dp, 0.dp, 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        labels.forEachIndexed { index, label ->
+            if (index == selected) {
+                Button(
+                    onClick = { if (index != selected) onSelect(index) },
+                    modifier = Modifier.height(40.dp),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) { Text(label, fontSize = 14.sp) }
+            } else {
+                OutlinedButton(
+                    onClick = { if (index != selected) onSelect(index) },
+                    modifier = Modifier.height(40.dp),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                ) { Text(label, fontSize = 14.sp) }
+            }
         }
     }
 }

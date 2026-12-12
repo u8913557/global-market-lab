@@ -53,6 +53,17 @@ class MainActivity : ComponentActivity() {
     internal val appState by lazy { AppState(this) }
     internal var page by mutableStateOf(Page.TODAY)
     internal var focused: WatchSymbol? by mutableStateOf(null)
+    /**
+     * 觀察名單深入區（a59，對照 Space 觀察名單頁的 selectedCode）：
+     * 選中的台股才在摘要下方展開專注卡片；null 時只顯示摘要。
+     * 美股只有摘要，不進深入區。外部跳轉（搜尋／持股／排行／行事曆）
+     * 帶指定標的時直接展開該檔深入區。
+     */
+    internal var deepSymbol: WatchSymbol? by mutableStateOf(null)
+    /** 深入區捲動 nonce：重選已展開的同一檔時仍捲到深入區。 */
+    internal var watchlistDeepNonce by mutableStateOf(0)
+    /** 觀察名單摘要分組（a59）：0 台股摘要、1 美股摘要。 */
+    internal var watchlistGroup by mutableStateOf(0)
     /** 行事曆美股事件「看行情」跳轉用：true 時觀察名單頁捲動至美股觀察區塊，用後即清。 */
     internal var watchlistJumpToUs by mutableStateOf(false)
     internal var rankLosers by mutableStateOf(false)
@@ -82,6 +93,7 @@ class MainActivity : ComponentActivity() {
         focused = savedInstanceState?.getString("focusCode")?.let { code ->
             WatchSymbol(code, savedInstanceState.getString("focusName") ?: code)
         }
+        watchlistGroup = savedInstanceState?.getInt("watchlistGroup") ?: 0
         rankLosers = savedInstanceState?.getBoolean("rankLosers") ?: false
         rankMarket = StockMarket.entries.find { it.name == savedInstanceState?.getString("rankMarket") }
             ?: StockMarket.LISTED
@@ -107,6 +119,7 @@ class MainActivity : ComponentActivity() {
         outState.putString("pageName", page.name)
         outState.putString("focusCode", focused?.code)
         outState.putString("focusName", focused?.name)
+        outState.putInt("watchlistGroup", watchlistGroup)
         outState.putBoolean("rankLosers", rankLosers)
         outState.putString("rankMarket", rankMarket.name)
         outState.putBoolean("calendarPersonal", calendarPersonal)
@@ -276,12 +289,33 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun openFocus(symbol: WatchSymbol) {
+        // a59：專注頁已併入觀察名單頁的深入區（Space 同款合併）。
+        // 外部跳轉帶指定標的：到觀察名單頁台股摘要並直接展開該檔深入區。
         focused = symbol
-        open(Page.FOCUS)
+        deepSymbol = symbol
+        watchlistDeepNonce++
+        watchlistGroup = 0
+        open(Page.WATCH)
+    }
+
+    /** 觀察名單列／燈號／型態項目點選：選取展開深入區，再點同一檔收起。 */
+    internal fun selectDeep(symbol: WatchSymbol) {
+        if (deepSymbol?.code == symbol.code) {
+            deepSymbol = null
+        } else {
+            deepSymbol = symbol
+            watchlistDeepNonce++
+        }
+    }
+
+    /** 收起深入區，回到摘要。 */
+    internal fun closeDeep() {
+        deepSymbol = null
     }
 
     /** 美股事件「看行情」：到觀察名單頁並捲動至美股觀察區塊（美股不在專注頁範圍內）。 */
     internal fun openUsWatchlist() {
+        watchlistGroup = 1
         watchlistJumpToUs = true
         open(Page.WATCH)
     }

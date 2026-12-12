@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +39,8 @@ import androidx.compose.ui.unit.sp
  *
  * 內容：台股觀察名單（每檔代碼、名稱、現價、漲跌幅、方法六下週預測、
  * 目標價）與美股觀察 13 檔（美元計價、方法六下週預測、目標價）。
- * 點檔名進專注頁；目標價用 Compose AlertDialog 設定／清除。
+ * 點台股列展開下方深入區（專注卡片）；美股只有摘要，不進深入區。
+ * 目標價用 Compose AlertDialog 設定／清除。
  * 舊版 watchlist() 本身沒有移除觀察股的操作（移除在專注頁），
  * 所以本頁也不提供移除。
  *
@@ -59,9 +61,20 @@ import androidx.compose.ui.unit.sp
  * 只標示事實，不提供買賣建議；17 種定義列在本區下方。
  *
  * 行事曆美股事件「看行情」跳轉（a45）：MainActivity.watchlistJumpToUs
- * 為 true 時，本頁捲動至美股觀察卡片（下方 US_CARD_INDEX），用後即清。
+ * 為 true 時，本頁切到美股摘要、捲動至美股觀察卡片（下方 US_CARD_INDEX），用後即清。
+ *
+ * 深入區（a59，對照 Space 觀察名單頁合併專注頁）：專注頁不再是獨立
+ * 分頁，導覽只剩「觀察名單」。開頁只顯示摘要；點台股列／燈號／
+ * 型態項目選取一檔後，下方展開深入區（FocusDetailContent）並自動
+ * 捲到它，再點同一檔收起；「回到摘要」收起並捲回頂部。美股只有
+ * 摘要，不進深入區。外部跳轉帶指定標的（搜尋／持股／排行／行事曆）
+ * 時直接展開該檔深入區。
  */
-private const val US_CARD_INDEX = 11 // LazyColumn 項目順序：標題／說明／搜尋／下載台股日線／下載美股日線／更新燈號／更新型態與背離／回放驗證／觀察股／台股燈號／型態與背離／美股觀察
+// 台股摘要 LazyColumn 項目順序：說明／搜尋／下載台股日線／更新燈號／
+// 更新型態與背離／回放驗證／觀察股／台股燈號／型態與背離／深入區。
+private const val TW_DEEP_INDEX = 9
+// 美股摘要 LazyColumn 項目順序：說明／下載美股日線／美股觀察。
+private const val US_CARD_INDEX = 2
 
 @Composable
 fun WatchlistPage(activity: MainActivity) {
@@ -73,12 +86,23 @@ fun WatchlistPage(activity: MainActivity) {
     var lightDetail by remember { mutableStateOf<SignalLights.LightRow?>(null) }
     var replayText by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val group = activity.watchlistGroup
+    val deep = activity.deepSymbol
 
-    // 行事曆美股事件跳轉：捲動至美股觀察卡片後清除旗標（下次進頁不再跳）。
+    // 行事曆美股事件跳轉：切到美股摘要、捲動至美股觀察卡片後清除旗標（下次進頁不再跳）。
     LaunchedEffect(activity.watchlistJumpToUs) {
         if (activity.watchlistJumpToUs) {
             activity.watchlistJumpToUs = false
             runCatching { listState.scrollToItem(US_CARD_INDEX) }
+        }
+    }
+
+    // 選取台股（本頁點列／燈號／型態項目，或外部跳轉帶指定標的）後
+    // 展開深入區並捲到它；重選已展開的同一檔（nonce 遞增）同樣捲到深入區。
+    LaunchedEffect(deep, activity.watchlistDeepNonce, group) {
+        if (deep != null && group == 0) {
+            runCatching { listState.scrollToItem(TW_DEEP_INDEX) }
         }
     }
 
@@ -104,189 +128,215 @@ fun WatchlistPage(activity: MainActivity) {
         PatternScan.cachedScan(store)
     }
 
-    key(activity.appState.tick) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                SectionTitle("觀察名單")
-            }
-            item {
-                Text(
-                    "目標價為自行設定的研究紀錄，非投資建議。燈號不是買賣建議；抄底觀察只是觀察旗標，不是買進訊號。",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            item {
-                PrimaryButton(
-                    "搜尋並新增觀察股",
-                    onClick = { if (!activity.busy) activity.searchStock(addToWatch = true) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            item {
-                PrimaryButton(
-                    "下載個股週預測日線",
-                    onClick = {
-                        activity.runTask("正在下載觀察股日線…") {
-                            activity.downloadStockBars(store.watchlist().map { it.code })
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            item {
-                PrimaryButton(
-                    "下載美股週預測日線",
-                    onClick = {
-                        activity.runTask("正在下載美股日線…") {
-                            activity.downloadUsBars()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            item {
-                PrimaryButton(
-                    "更新燈號（美股＋台股）",
-                    onClick = {
-                        activity.runTask("正在更新燈號…") {
-                            SignalLights.refreshBothMarkets(activity.store)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            item {
-                PrimaryButton(
-                    "更新型態與背離",
-                    onClick = {
-                        activity.runTask("正在更新型態與背離…") {
-                            PatternScan.refresh(activity.store)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            item {
-                PrimaryButton(
-                    "燈號回放驗證（美股＋台股）",
-                    onClick = {
-                        activity.runTask(
-                            "正在跑燈號回放驗證…",
-                            { text: String -> replayText = text },
-                            { SignalLightReplay.runBoth() },
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(16.dp, 12.dp, 16.dp, 0.dp),
+    ) {
+        SectionTitle("觀察名單")
+        GroupBar(
+            labels = listOf("台股摘要", "美股摘要"),
+            selected = group,
+            onSelect = { activity.watchlistGroup = it },
+        )
+        key(activity.appState.tick) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(0.dp, 4.dp, 0.dp, 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (group == 0) {
+                    item {
+                        Text(
+                            "目標價為自行設定的研究紀錄，非投資建議。燈號不是買賣建議；抄底觀察只是觀察旗標，不是買進訊號。",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            item {
-                if (watched.isEmpty()) {
-                    AppCard("尚無觀察股") {
-                        EmptyHint("下載行情後，可用上市及上櫃股票代號或名稱搜尋。")
+                    }
+                    item {
+                        PrimaryButton(
+                            "搜尋並新增觀察股",
+                            onClick = { if (!activity.busy) activity.searchStock(addToWatch = true) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    item {
+                        PrimaryButton(
+                            "下載個股週預測日線",
+                            onClick = {
+                                activity.runTask("正在下載觀察股日線…") {
+                                    activity.downloadStockBars(store.watchlist().map { it.code })
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    item {
+                        PrimaryButton(
+                            "更新燈號（美股＋台股）",
+                            onClick = {
+                                activity.runTask("正在更新燈號…") {
+                                    SignalLights.refreshBothMarkets(activity.store)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    item {
+                        PrimaryButton(
+                            "更新型態與背離",
+                            onClick = {
+                                activity.runTask("正在更新型態與背離…") {
+                                    PatternScan.refresh(activity.store)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    item {
+                        PrimaryButton(
+                            "燈號回放驗證（美股＋台股）",
+                            onClick = {
+                                activity.runTask(
+                                    "正在跑燈號回放驗證…",
+                                    { text: String -> replayText = text },
+                                    { SignalLightReplay.runBoth() },
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    item {
+                        if (watched.isEmpty()) {
+                            AppCard("尚無觀察股") {
+                                EmptyHint("下載行情後，可用上市及上櫃股票代號或名稱搜尋。")
+                            }
+                        } else {
+                            AppCard("觀察股 · ${watched.size} 檔") {
+                                watched.forEach { symbol ->
+                                    val quote = store.quote(symbol.code)
+                                    val weekly = activity.weeklyCallText(symbol.code)
+                                    val detail = quote?.let { "${it.market.label} · ${it.date}" }
+                                    val lightRow = twBySymbol[symbol.code]
+                                    val lines = listOfNotNull(
+                                        detail,
+                                        lightRow?.let { lightLine(it) },
+                                        weekly,
+                                        activity.targetPriceLine(symbol.code, quote?.close, targets),
+                                    )
+                                    WatchRow(
+                                        symbol = symbol,
+                                        value = quote?.let { activity.fmt(it.close) } ?: "—",
+                                        change = quote?.changePct?.let { activity.pct(it) },
+                                        changePct = quote?.changePct,
+                                        lines = lines,
+                                        onClick = { if (!activity.busy) activity.selectDeep(symbol) },
+                                        onTargetPrice = {
+                                            targetSymbol = symbol
+                                            targetClose = quote?.close
+                                        },
+                                        onLightClick = lightRow?.let { row -> { lightDetail = row } },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        AppCard("台股燈號 · ${twPool.size} 檔") {
+                            EmptyHint("燈號來自 Yahoo Finance 日線（台幣計價，基準日為台灣交易日）。點「燈號」看逐條條件。")
+                            Spacer(Modifier.height(4.dp))
+                            twPool.forEach { (symbol, name) ->
+                                val row = twBySymbol[symbol]
+                                val close = row?.result?.indicators?.close
+                                val lines = listOfNotNull(
+                                    row?.let { lightLine(it) },
+                                    "台股 · ${row?.result?.date?.toString() ?: "尚未取得日線"}",
+                                    activity.targetPriceLine(symbol, close, targets),
+                                )
+                                WatchRow(
+                                    symbol = WatchSymbol(symbol, name),
+                                    value = close?.let { activity.fmt(it) } ?: "—",
+                                    change = null,
+                                    changePct = null,
+                                    lines = lines,
+                                    onClick = { if (!activity.busy) activity.selectDeep(WatchSymbol(symbol, name)) },
+                                    onTargetPrice = {
+                                        targetSymbol = WatchSymbol(symbol, name)
+                                        targetClose = close
+                                    },
+                                    onLightClick = row?.let { lightRow -> { lightDetail = lightRow } },
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        AppCard("型態與背離 · ${twPool.size} 檔") {
+                            PatternScanSection(activity, patternScan)
+                        }
+                    }
+                    val deepSymbol = deep
+                    if (deepSymbol != null) {
+                        item {
+                            DeepZone(activity, deepSymbol, listState, scope)
+                        }
                     }
                 } else {
-                    AppCard("觀察股 · ${watched.size} 檔") {
-                        watched.forEach { symbol ->
-                            val quote = store.quote(symbol.code)
-                            val weekly = activity.weeklyCallText(symbol.code)
-                            val detail = quote?.let { "${it.market.label} · ${it.date}" }
-                            val lightRow = twBySymbol[symbol.code]
-                            val lines = listOfNotNull(
-                                detail,
-                                lightRow?.let { lightLine(it) },
-                                weekly,
-                                activity.targetPriceLine(symbol.code, quote?.close, targets),
-                            )
-                            WatchRow(
-                                symbol = symbol,
-                                value = quote?.let { activity.fmt(it.close) } ?: "—",
-                                change = quote?.changePct?.let { activity.pct(it) },
-                                changePct = quote?.changePct,
-                                lines = lines,
-                                onClick = { if (!activity.busy) activity.openFocus(symbol) },
-                                onTargetPrice = {
-                                    targetSymbol = symbol
-                                    targetClose = quote?.close
-                                },
-                                onLightClick = lightRow?.let { row -> { lightDetail = row } },
-                            )
-                        }
-                    }
-                }
-            }
-            item {
-                AppCard("台股燈號 · ${twPool.size} 檔") {
-                    EmptyHint("燈號來自 Yahoo Finance 日線（台幣計價，基準日為台灣交易日）。點「燈號」看逐條條件。")
-                    Spacer(Modifier.height(4.dp))
-                    twPool.forEach { (symbol, name) ->
-                        val row = twBySymbol[symbol]
-                        val close = row?.result?.indicators?.close
-                        val lines = listOfNotNull(
-                            row?.let { lightLine(it) },
-                            "台股 · ${row?.result?.date?.toString() ?: "尚未取得日線"}",
-                            activity.targetPriceLine(symbol, close, targets),
-                        )
-                        WatchRow(
-                            symbol = WatchSymbol(symbol, name),
-                            value = close?.let { activity.fmt(it) } ?: "—",
-                            change = null,
-                            changePct = null,
-                            lines = lines,
-                            onClick = { if (!activity.busy) activity.openFocus(WatchSymbol(symbol, name)) },
-                            onTargetPrice = {
-                                targetSymbol = WatchSymbol(symbol, name)
-                                targetClose = close
-                            },
-                            onLightClick = row?.let { lightRow -> { lightDetail = lightRow } },
+                    item {
+                        Text(
+                            "美股報價與週預測來自 Yahoo Finance（美元計價）。燈號基準日為美東交易日。美股只有摘要，不進深入區。",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                }
-            }
-            item {
-                AppCard("型態與背離 · ${twPool.size} 檔") {
-                    PatternScanSection(activity, patternScan)
-                }
-            }
-            item {
-                AppCard("美股觀察 · ${usPool.size} 檔") {
-                    EmptyHint("美股報價與週預測來自 Yahoo Finance（美元計價）。燈號基準日為美東交易日。")
-                    Spacer(Modifier.height(4.dp))
-                    usPool.forEach { (symbol, name) ->
-                        val bars = store.stockBars(symbol)
-                        val last = bars.lastOrNull()
-                        val prev = bars.getOrNull(bars.size - 2)
-                        val changePct = if (last != null && prev != null && prev.close > 0) {
-                            (last.close / prev.close - 1) * 100
-                        } else {
-                            null
-                        }
-                        val weekly = activity.weeklyCallText(symbol)
-                        val detail = when {
-                            last == null -> "尚未下載日線，請先下載美股週預測日線"
-                            weekly == null -> "${last.date} · 美元"
-                            else -> "${last.date} · 美元\n$weekly"
-                        }
-                        val lightRow = usBySymbol[symbol]
-                        val lines = (listOfNotNull(lightRow?.let { lightLine(it) }) + "$detail\n${activity.targetPriceLine(symbol, last?.close, targets)}".split("\n"))
-                        WatchRow(
-                            symbol = WatchSymbol(symbol, name),
-                            value = last?.let { activity.fmt(it.close) } ?: "—",
-                            change = changePct?.let { activity.pct(it) },
-                            changePct = changePct,
-                            lines = lines,
-                            onClick = { if (!activity.busy) activity.openFocus(WatchSymbol(symbol, name)) },
-                            onTargetPrice = {
-                                targetSymbol = WatchSymbol(symbol, name)
-                                targetClose = last?.close
+                    item {
+                        PrimaryButton(
+                            "下載美股週預測日線",
+                            onClick = {
+                                activity.runTask("正在下載美股日線…") {
+                                    activity.downloadUsBars()
+                                }
                             },
-                            onLightClick = lightRow?.let { row -> { lightDetail = row } },
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                    item {
+                        AppCard("美股觀察 · ${usPool.size} 檔") {
+                            EmptyHint("美股報價與週預測來自 Yahoo Finance（美元計價）。燈號基準日為美東交易日。")
+                            Spacer(Modifier.height(4.dp))
+                            usPool.forEach { (symbol, name) ->
+                                val bars = store.stockBars(symbol)
+                                val last = bars.lastOrNull()
+                                val prev = bars.getOrNull(bars.size - 2)
+                                val changePct = if (last != null && prev != null && prev.close > 0) {
+                                    (last.close / prev.close - 1) * 100
+                                } else {
+                                    null
+                                }
+                                val weekly = activity.weeklyCallText(symbol)
+                                val detail = when {
+                                    last == null -> "尚未下載日線，請先下載美股週預測日線"
+                                    weekly == null -> "${last.date} · 美元"
+                                    else -> "${last.date} · 美元\n$weekly"
+                                }
+                                val lightRow = usBySymbol[symbol]
+                                val lines = (listOfNotNull(lightRow?.let { lightLine(it) }) + "$detail\n${activity.targetPriceLine(symbol, last?.close, targets)}".split("\n"))
+                                WatchRow(
+                                    symbol = WatchSymbol(symbol, name),
+                                    value = last?.let { activity.fmt(it.close) } ?: "—",
+                                    change = changePct?.let { activity.pct(it) },
+                                    changePct = changePct,
+                                    lines = lines,
+                                    // 美股只有摘要，不進深入區。
+                                    onClick = { },
+                                    onTargetPrice = {
+                                        targetSymbol = WatchSymbol(symbol, name)
+                                        targetClose = last?.close
+                                    },
+                                    onLightClick = lightRow?.let { row -> { lightDetail = row } },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -323,6 +373,43 @@ fun WatchlistPage(activity: MainActivity) {
                 TextButton(onClick = { replayText = null }) { Text("關閉") }
             },
         )
+    }
+}
+
+/**
+ * 深入區（a59）：選中台股的專注卡片，置於台股摘要最下方。
+ * 「收起」只收起深入區；「回到摘要」收起並捲回摘要頂部。
+ */
+@Composable
+private fun DeepZone(
+    activity: MainActivity,
+    symbol: WatchSymbol,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    scope: kotlinx.coroutines.CoroutineScope,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "深入區 · ${symbol.code}  ${symbol.name}",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            OutlineButton("收起", onClick = { activity.closeDeep() })
+            OutlineButton(
+                "回到摘要",
+                onClick = {
+                    activity.closeDeep()
+                    scope.launch { runCatching { listState.scrollToItem(0) } }
+                },
+            )
+        }
+        FocusDetailContent(activity, symbol)
     }
 }
 
@@ -383,7 +470,7 @@ private fun PatternScanSection(activity: MainActivity, scan: PatternScanData) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { if (!activity.busy) activity.openFocus(WatchSymbol(signal.symbol, signal.name)) }
+                        .clickable { if (!activity.busy) activity.selectDeep(WatchSymbol(signal.symbol, signal.name)) }
                         .padding(3.dp, 10.dp, 4.dp, 10.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

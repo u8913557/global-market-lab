@@ -29,6 +29,12 @@ import java.util.Locale
 /**
  * 專注頁（Compose 重寫，對照 MainActivity.focus()）。
  *
+ * a59：本頁已併入觀察名單頁的深入區（FocusDetailContent），導覽不再
+ * 列出「專注」；外部跳轉（openFocus）改到觀察名單頁展開深入區。
+ * 本函式僅保留獨立頁殼（由 ComposeApp 的 Page.FOCUS 分支呼叫，
+ * 例如從已儲存狀態恢復時），內容與深入區共用同一份
+ * FocusDetailContent。
+ *
  * 內容：目前聚焦的股票（activity.focused，為空時顯示搜尋提示）、
  * 加入／移除觀察名單、我的持股（同代號部位）、方法六下週預測、
  * K 線技術圖（Yahoo 年線 OHLC，見下方；MA5／10／20／60＋KD／MACD／RSI）、
@@ -58,6 +64,18 @@ fun FocusPage(activity: MainActivity) {
             )
             return@Column
         }
+        FocusDetailContent(activity, symbol)
+    }
+}
+
+/**
+ * 深入區內容（a59）：專注頁本體抽出為獨立 composable，觀察名單頁
+ * 深入區與獨立專注頁共用。深入區只展開台股（美股只有摘要），
+ * 資料在選取後才載入（LaunchedEffect 抓 Yahoo 年線），開頁不載入。
+ */
+@Composable
+fun FocusDetailContent(activity: MainActivity, symbol: WatchSymbol) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val store = activity.store
         val quote = store.quote(symbol.code)
         AppCard("${symbol.code}  ${symbol.name}") {

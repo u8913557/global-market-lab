@@ -22,5 +22,8 @@ internal enum class Page(val title: String) {
     SETTINGS("設定"),
 }
 
-/** 上方分頁列顯示的分頁（股息掛在持股下、同步／備份／設定走「更多」選單）。 */
-internal val pageSections: List<Page> = Page.entries.takeWhile { it != Page.DIVIDENDS }
+/** 上方分頁列顯示的分頁（股息掛在持股下、同步／備份／設定走「更多」選單）。
+ * 專注頁已併入觀察名單頁的深入區（a59），導覽只剩「觀察名單」。 */
+internal val pageSections: List<Page> = Page.entries
+    .takeWhile { it != Page.DIVIDENDS }
+    .filter { it != Page.FOCUS }
