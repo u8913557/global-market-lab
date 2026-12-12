@@ -1,5 +1,10 @@
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
 PageLink,
@@ -263,13 +268,33 @@ function SectorGroup({
   );
 }
 
+/** Functional groups of the 日報 page (same button-switch pattern
+ *  as 今日／持股／觀察名單／板塊／行事曆／成績）: one group's
+ *  blocks show at a time, default 總結. The dateline, 重新產生
+ *  button and 歷史日報 date switch stay resident around the
+ *  sticky button bar; the footer never switches. Grouping only
+ *  changes presentation — every block below keeps its content,
+ *  and all of it comes from the one getDailyReports payload, so
+ *  switching groups fetches nothing extra. */
+const REPORT_GROUPS = [
+  { key: "summary", label: "總結" },
+  { key: "market", label: "市場國際" },
+  { key: "predictions", label: "預測驗收" },
+  { key: "sectors", label: "板塊新聞" },
+  { key: "mantra", label: "口訣紀錄" },
+] as const;
+
+type ReportGroupKey = (typeof REPORT_GROUPS)[number]["key"];
+
 function ReportBody({
   report,
   failures,
+  group,
   onGoToday,
 }: {
   report: Report;
   failures: ReportsData["failures"];
+  group: ReportGroupKey;
   onGoToday?: () => void;
 }) {
   const m = report.market;
@@ -291,43 +316,12 @@ function ReportBody({
   const hasAllSectorLists =
     sectors != null && sectors.turningUp != null && sectors.weak != null;
 
-  const anchors: [string, string][] = [
-    ["report-summary", "總結"],
-    ["report-market", "市場"],
-    ...(m.intl && m.intl.length > 0
-      ? ([["report-intl", "國際"]] as [string, string][])
-      : []),
-    ["report-predictions", "預測"],
-    ["report-yesterday", "驗收"],
-    ["report-sectors", "板塊"],
-    ["report-news", "新聞"],
-    ["report-mantra", "口訣"],
-    ...(failures.length > 0
-      ? ([["report-failures", "失敗紀錄"]] as [string, string][])
-      : []),
-  ];
-
   return (
     <>
-      <nav className="subnav report-anchors" aria-label="日報章節">
-        {anchors.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className="anchor-chip"
-            onClick={() =>
-              document
-                .getElementById(id)
-                ?.scrollIntoView({ behavior: "smooth", block: "start" })
-            }
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
-
-      {/* ======= Headline + AI summary (conclusion first, full text
-          collapsed — it restates the sections below) ======= */}
+      {/* ======= 總結 group: headline + AI summary (conclusion
+          first, full text collapsed — it restates the sections in
+          the other groups) ======= */}
+      {group === "summary" && (
       <section
         className="card report-summary-card report-anchor"
         id="report-summary"
@@ -413,17 +407,21 @@ function ReportBody({
           <div className="report-summary-body">
             <div className="summary-block">
               <p>
-                本次產生時 AI 總結未取得（AI 服務暫時無回應），下方各節數據照常呈現；可按上方「重新產生今日日報」再試一次。
+                本次產生時 AI 總結未取得（AI 服務暫時無回應），其他分類的數據照常呈現；可按上方「重新產生今日日報」再試一次。
               </p>
             </div>
           </div>
         )}
       </section>
+      )}
 
-      {/* ======= Market overview — futures only. The TAIEX close /
-          change / trade value tiles duplicated the 今日 page's live
-          numbers, so they were removed; the stored snapshot keeps
-          them server-side (the AI prompt still reads them). ======= */}
+      {/* ======= 市場國際 group: market overview (futures only —
+          the TAIEX close / change / trade value tiles duplicated
+          the 今日 page's live numbers, so they were removed; the
+          stored snapshot keeps them server-side, the AI prompt
+          still reads them) + international indices below ======= */}
+      {group === "market" && (
+      <>
       <section className="card report-anchor" id="report-market" aria-label="市場總覽">
         <h3>市場總覽</h3>
         <p className="sub">
@@ -531,9 +529,13 @@ function ReportBody({
           )}
         </section>
       )}
+      </>
+      )}
 
-      {/* ======= Methods + yesterday verification — the shared
-          read-only prediction snapshot component ======= */}
+      {/* ======= 預測驗收 group: methods + yesterday verification
+          — the shared read-only prediction snapshot component
+          (今日預測 with each method's basis, then 昨日驗收） ======= */}
+      {group === "predictions" && (
       <PredictionSnapshot
         targetDate={report.date}
         predictions={report.predictions.map((p) => ({
@@ -552,11 +554,15 @@ function ReportBody({
         }))}
         yesterdayDate={report.yesterday[0]?.targetDate}
       />
+      )}
 
-      {/* ======= Sector highlights — all four categories when the
-          stored payload has them; older payloads only saved
-          強勢／轉弱 lists, so say so instead of implying the
-          轉強／弱勢 counts have lists below. ======= */}
+      {/* ======= 板塊新聞 group: sector highlights (all four
+          categories when the stored payload has them; older
+          payloads only saved 強勢／轉弱 lists, so say so instead
+          of implying the 轉強／弱勢 counts have lists below) +
+          news sentiment below ======= */}
+      {group === "sectors" && (
+      <>
       <section className="card report-anchor" id="report-sectors" aria-label="板塊輪動亮點">
         <h3>板塊輪動亮點</h3>
         {sectors ? (
@@ -662,8 +668,14 @@ function ReportBody({
           </p>
         )}
       </section>
+      </>
+      )}
 
-      {/* ======= Mantra summary (duplicate sentences shown once) ======= */}
+      {/* ======= 口訣紀錄 group: mantra summary (duplicate
+          sentences shown once) + AI inference failure log
+          below ======= */}
+      {group === "mantra" && (
+      <>
       <section className="card report-anchor" id="report-mantra" aria-label="口訣觀察摘要">
         <h3>口訣觀察摘要</h3>
         {report.mantra && mantra ? (
@@ -715,6 +727,8 @@ function ReportBody({
           </ul>
         </section>
       )}
+      </>
+      )}
     </>
   );
 }
@@ -729,9 +743,33 @@ export function ReportPage({
     undefined,
   );
   const [genError, setGenError] = useState("");
+  // Selected functional group (see REPORT_GROUPS). Starts on 總結
+  // every time the page opens and survives history-date switches,
+  // so a historical report opens in the group being read.
+  const [group, setGroup] = useState<ReportGroupKey>("summary");
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const alignToToolbar = () => {
+    // If the toolbar is already stuck to the top (the reader
+    // scrolled deep into the previous group / date), align the
+    // new content's top under it instead of leaving the viewport
+    // stranded mid-page; near the top, leave the scroll untouched.
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (window.scrollY > target) window.scrollTo({ top: target });
+  };
+  const selectGroup = (key: ReportGroupKey) => {
+    setGroup(key);
+    alignToToolbar();
+  };
   const query = useQuery({
     queryKey: ["daily-reports", selectedDate ?? "latest"],
     queryFn: () => api.getDailyReports({ date: selectedDate }),
+    // Keep the current report (and its group) on screen while a
+    // history date loads instead of collapsing to the loading card.
+    placeholderData: keepPreviousData,
   });
   const generate = useMutation({
     mutationFn: async () => await api.generateDailyReport({}),
@@ -799,25 +837,43 @@ export function ReportPage({
       </div>
 
       {list.length > 0 && (
-        <div
-          className="datebar"
-          role="group"
-          aria-label="歷史日報"
-          style={{ marginBottom: 14 }}
-        >
-          {list.map((r, i) => (
-            <button
-              key={r.date}
-              type="button"
-              className={`date-chip ${report?.date === r.date ? "on" : ""}`}
-              aria-pressed={report?.date === r.date}
-              onClick={() => setSelectedDate(r.date)}
-              title={r.headline || r.date}
-            >
-              {r.date.slice(5).replace("-", "/")}（{weekdayText(r.date)}）
-              {i === 0 ? "・最新" : ""}
-            </button>
-          ))}
+        <div className="report-toolbar" ref={toolbarRef}>
+          {/* Functional group switcher: sticky under the top bar so
+              it stays reachable while scrolling; horizontally
+              scrollable on phones. The 歷史日報 date switch stays
+              resident right under it; the footer below never
+              switches. */}
+          <nav className="report-groupbar" aria-label="日報頁分類">
+            {REPORT_GROUPS.map((g) => (
+              <button
+                key={g.key}
+                type="button"
+                className={group === g.key ? "on" : ""}
+                aria-pressed={group === g.key}
+                onClick={() => selectGroup(g.key)}
+              >
+                {g.label}
+              </button>
+            ))}
+          </nav>
+          <div className="datebar" role="group" aria-label="歷史日報">
+            {list.map((r, i) => (
+              <button
+                key={r.date}
+                type="button"
+                className={`date-chip ${report?.date === r.date ? "on" : ""}`}
+                aria-pressed={report?.date === r.date}
+                onClick={() => {
+                  setSelectedDate(r.date);
+                  alignToToolbar();
+                }}
+                title={r.headline || r.date}
+              >
+                {r.date.slice(5).replace("-", "/")}（{weekdayText(r.date)}）
+                {i === 0 ? "・最新" : ""}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -839,6 +895,7 @@ export function ReportPage({
           key={report.date}
           report={report}
           failures={data?.failures ?? []}
+          group={group}
           onGoToday={onGoToday}
         />
       )}

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 
@@ -13,12 +13,17 @@ export function fmtInt(n: number): string {
   return Math.round(n).toLocaleString("en-US");
 }
 
-function numberedMethodLabel(label: string): string {
-  return label.replace(/方法([一二三四五六七八])/g, (_, number: string) =>
-    `方法 ${"一二三四五六七八".indexOf(number) + 1}`,
+/** Stored labels drifted over time （方法一 vs 方法 1 vs 方法1）;
+ *  normalize to 方法N so the same method reads the same everywhere. */
+function normalizeMethodLabel(label: string): string {
+  const cn: Record<string, string> = {
+    一: "1", 二: "2", 三: "3", 四: "4",
+    五: "5", 六: "6", 七: "7", 八: "8",
+  };
+  return label.replace(/方法\s*([一二三四五六七八0-9])/, (_m, d: string) =>
+    `方法${cn[d] ?? d}`,
   );
 }
-
 export function fmtSigned(n: number): string {
   return (n > 0 ? "+" : n < 0 ? "−" : "") + fmtInt(Math.abs(n));
 }
@@ -983,12 +988,53 @@ export function PredictionSnapshot({
   yesterday: VerifySnapshotRow[];
   yesterdayDate?: string;
 }) {
+  const [showBasis, setShowBasis] = useState(false);
+  const hasBasis = predictions.some((p) => p.basis);
+  // Yesterday: one row per method — 初估 and 定案 of the same method
+  // used to be separate rows repeating the full method name and the
+  // actual change. Group them; the 定案 outcome is the headline,
+  // the 初估 outcome only shows when it differs.
+  type VerifyGroup = {
+    label: string;
+    prelim: VerifySnapshotRow | null;
+    final: VerifySnapshotRow | null;
+    other: VerifySnapshotRow[];
+  };
+  const groups: VerifyGroup[] = [];
+  for (const v of yesterday) {
+    const kind = /（定案）/.test(v.label)
+      ? "final"
+      : /（初估）/.test(v.label)
+        ? "prelim"
+        : "other";
+    const label = normalizeMethodLabel(
+      v.label.replace(/（(?:定案|初估)）\s*$/, ""),
+    );
+    let g = groups.find((x) => x.label === label);
+    if (!g) {
+      g = { label, prelim: null, final: null, other: [] };
+      groups.push(g);
+    }
+    if (kind === "final" && !g.final) g.final = v;
+    else if (kind === "prelim" && !g.prelim) g.prelim = v;
+    else g.other.push(v);
+  }
+  groups.sort((a, b) => {
+    const n = (label: string) =>
+      Number(/方法(\d)/.exec(label)?.[1] ?? 99);
+    return n(a.label) - n(b.label);
+  });
+  const callText = (v: VerifySnapshotRow) =>
+    `${snapDirLabel(v.direction)}${v.probability != null ? ` ${v.probability.toFixed(1)}%` : ""}`;
+  const callCls = (v: VerifySnapshotRow) =>
+    `num ${v.direction === "up" ? "up" : v.direction === "down" ? "down" : "flat"}`;
   return (
     <>
-      <section className="card" aria-label="今日預測">
-        <h3>預測與情境紀錄</h3>
+      <section className="card report-anchor" id="report-predictions" aria-label="今日預測">
+        <h3>今日預測・各方法</h3>
         <p className="sub">
-          日頻預測目標日 {targetDate}・定案於開盤前 07:30 鎖定。週期望值以列出的目標週為準。本區為日報產生時的快照。
+          目標日 {targetDate}・本日報收錄 {predictions.length} 種方法・定案於開盤前
+          07:30 鎖定（成績頁為即時中樞，本區為產生當下的唯讀快照）
         </p>
         <table className="hold">
           <thead>
@@ -1000,44 +1046,61 @@ export function PredictionSnapshot({
           </thead>
           <tbody>
             {predictions.map((p) => (
-              <tr key={p.label}>
-                <td>
-                  <span className="stk-name">{numberedMethodLabel(p.label)}</span>
-                  <span
-                    className="lead-note"
-                    style={{ display: "block", fontSize: 12, color: "var(--dim)" }}
-                  >
-                    {p.status}
-                    {p.basis ? `・${p.basis}` : ""}
-                  </span>
-                </td>
-                <td>
-                  {p.probability != null ? (
-                    <span
-                      className={`num ${p.direction === "up" ? "up" : p.direction === "down" ? "down" : "flat"}`}
-                      style={{ fontWeight: 900 }}
-                    >
-                      {snapDirLabel(p.direction)}・{p.probability.toFixed(1)}%
+              <Fragment key={p.label}>
+                <tr>
+                  <td>
+                    <span className="stk-name">
+                      {normalizeMethodLabel(p.label)}
                     </span>
-                  ) : (
-                    <span style={{ color: "var(--dim)" }}>{p.status}</span>
-                  )}
-                </td>
-                <td className="hide-m">
-                  <span className="tag">{p.status}</span>
-                </td>
-              </tr>
+                    <span className="lead-note only-m">{p.status}</span>
+                  </td>
+                  <td>
+                    {p.probability != null ? (
+                      <span
+                        className={`num ${p.direction === "up" ? "up" : p.direction === "down" ? "down" : "flat"}`}
+                        style={{ fontWeight: 900 }}
+                      >
+                        {snapDirLabel(p.direction)}・{p.probability.toFixed(1)}%
+                      </span>
+                    ) : (
+                      <span style={{ color: "var(--dim)" }}>—</span>
+                    )}
+                  </td>
+                  <td className="hide-m">
+                    <span className="tag">{p.status}</span>
+                  </td>
+                </tr>
+                {showBasis && p.basis && (
+                  <tr key={`${p.label}-basis`} className="basis-row">
+                    <td colSpan={3}>
+                      <span className="basis-lab">依據</span>
+                      {p.basis}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>
+        {hasBasis && (
+          <button
+            type="button"
+            className="report-toggle"
+            aria-expanded={showBasis}
+            onClick={() => setShowBasis((o) => !o)}
+          >
+            {showBasis ? "收合各方法依據 ▴" : "展開各方法依據 ▾"}
+          </button>
+        )}
       </section>
 
-      <section className="card" aria-label="昨日驗收">
+      <section className="card report-anchor" id="report-yesterday" aria-label="昨日驗收">
         <h3>昨日驗收</h3>
         <p className="sub">
-          最近一個已收盤驗收的目標日，各方法鎖定預測對照實際收盤（±0.3% 為持平帶）
+          目標日 {yesterdayDate ?? "—"}・每法一列（初估／定案併列）・±0.3%
+          為持平帶
         </p>
-        {yesterday.length === 0 ? (
+        {groups.length === 0 ? (
           <p style={{ fontSize: 14 }}>
             尚無已驗收的鎖定紀錄；第一個目標日收盤後，這裡會出現驗收結果。
           </p>
@@ -1045,33 +1108,66 @@ export function PredictionSnapshot({
           <table className="hold">
             <thead>
               <tr>
-                <th>方法（目標日 {yesterdayDate ?? ""}）</th>
+                <th>方法</th>
                 <th>預測</th>
                 <th className="r">實際漲跌</th>
                 <th className="r">驗收</th>
               </tr>
             </thead>
             <tbody>
-              {yesterday.map((v, i) => (
-                <tr key={`${v.label}-${i}`}>
-                  <td>{numberedMethodLabel(v.label)}</td>
-                  <td>
-                    <span
-                      className={`num ${v.direction === "up" ? "up" : v.direction === "down" ? "down" : "flat"}`}
-                      style={{ fontWeight: 700 }}
-                    >
-                      {snapDirLabel(v.direction)}
-                      {v.probability != null ? ` ${v.probability.toFixed(1)}%` : ""}
-                    </span>
-                  </td>
-                  <td className={`r num ${chgCls(v.actualChangePct)}`}>
-                    {fmtPct(v.actualChangePct)}
-                  </td>
-                  <td className="r">
-                    {v.outcome ? <OutcomeTag outcome={v.outcome} /> : "—"}
-                  </td>
-                </tr>
-              ))}
+              {groups.map((g) => {
+                const main = g.final ?? g.prelim ?? g.other[0];
+                if (!main) return null;
+                const prelimDiffers =
+                  g.prelim != null &&
+                  g.final != null &&
+                  g.prelim.outcome !== g.final.outcome;
+                return (
+                  <tr key={g.label}>
+                    <td>{g.label}</td>
+                    <td>
+                      {g.prelim && g.final ? (
+                        <>
+                          <span className={callCls(g.prelim)} style={{ fontWeight: 700 }}>
+                            初估 {callText(g.prelim)}
+                          </span>
+                          <span className="lead-note">
+                            定案{" "}
+                            <span className={callCls(g.final)} style={{ fontWeight: 700 }}>
+                              {callText(g.final)}
+                            </span>
+                          </span>
+                        </>
+                      ) : (
+                        <span className={callCls(main)} style={{ fontWeight: 700 }}>
+                          {g.final ? "定案 " : g.prelim ? "初估 " : ""}
+                          {callText(main)}
+                        </span>
+                      )}
+                      {g.other.map((v, i) => (
+                        <span key={i} className="lead-note">
+                          <span className={callCls(v)}>{callText(v)}</span>
+                        </span>
+                      ))}
+                    </td>
+                    <td className={`r num ${chgCls(main.actualChangePct)}`}>
+                      {fmtPct(main.actualChangePct)}
+                    </td>
+                    <td className="r">
+                      {main.outcome ? (
+                        <OutcomeTag outcome={main.outcome} />
+                      ) : (
+                        "—"
+                      )}
+                      {prelimDiffers && g.prelim?.outcome && (
+                        <span className="lead-note">
+                          初估 <OutcomeTag outcome={g.prelim.outcome} />
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
@@ -1079,7 +1175,6 @@ export function PredictionSnapshot({
     </>
   );
 }
-
 /** Placeholder body for pages whose feature list has not landed yet. */
 export function PendingPage({
   title,

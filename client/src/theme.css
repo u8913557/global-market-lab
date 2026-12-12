@@ -1706,11 +1706,9 @@ table.mini tr.sim-trade-sub td {
 .ask-pending { color: var(--dim); font-size: 13.5px; margin: 10px 0 0; }
 
 /* ---------- Self-hosted retained (not in Space) ----------
-   .report-anchors goes away with the report group port (c72);
    the dividend notice rules belong to the self-hosted
-   dividends.tsx form. */
+   dividends.tsx form (.report-anchors went away with the
+   report group port, c72). */
 
 .dividend-notice-details { margin-top: 12px; }
 .dividend-notice-details > summary { cursor: pointer; width: fit-content; }
-
-.report-anchors { margin-bottom: 10px; }
