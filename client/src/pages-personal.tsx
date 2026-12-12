@@ -34,6 +34,7 @@ import { api, type ApiResponse } from "./api";
 import { KIND_INFO as PATTERN_KIND_INFO, PatternDefsDisclosure } from "./pattern-scan";
 import { KIND_LABEL as SR_VOL_KIND_LABEL, SrVolDefsDisclosure } from "./sr-vol-scan";
 import { DividendRecordsCard } from "./dividends";
+import { HoldingsHealthCard } from "./holdings-health";
 import {
 REAL_HOLDINGS_1,
 REAL_HOLDINGS_2,
@@ -719,6 +720,8 @@ type PnlContribRow = {
   cost: number;
   mv: number;
   shares: number;
+  // Latest quote date behind mv (the 持股健檢 card states it).
+  quoteDate: string;
 };
 
 function PnlContributionCard({
@@ -1751,6 +1754,7 @@ export function HoldingsPage({
     shares: number;
     avgCost: number;
     mv: number | null;
+    quoteDate: string;
   }) => {
     if (h.shares <= 0) return;
     if (h.mv == null) {
@@ -1765,6 +1769,7 @@ export function HoldingsPage({
       cur.cost += cost;
       cur.mv += h.mv;
       cur.shares += h.shares;
+      if (h.quoteDate > cur.quoteDate) cur.quoteDate = h.quoteDate;
     } else {
       contribMap.set(h.code, {
         code: h.code,
@@ -1773,6 +1778,7 @@ export function HoldingsPage({
         cost,
         mv: h.mv,
         shares: h.shares,
+        quoteDate: h.quoteDate,
       });
     }
   };
@@ -2212,8 +2218,17 @@ export function HoldingsPage({
 
       {group === "analysis" && (
       <>
-      {/* 持股健檢卡（item 17）lands in c77 — this group holds
-          the PnlContributionCard until then. */}
+      {/* 持股健檢 — concentration, category mix and ETF overlap
+          over both accounts combined, on the overview's own
+          market values (contribRows), so totals reconcile. */}
+      <HoldingsHealthCard
+        rows={contribRows}
+        missingCount={contribMissing}
+        account1TotalMV={totalMV}
+        account2TotalMV={account2TotalMV}
+        onGoDetail={onGoDetail}
+      />
+
       {/* 損益貢獻分解 — per-stock decomposition of the current
           unrealised P/L (both accounts combined), with the
           top-3 concentration share and the P/L trend's maximum

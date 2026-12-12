@@ -67,6 +67,11 @@ export function startScheduler(invoke: Invoke) {
   // backwards to 2023-01-01) into the twse_* tables; stored
   // sessions are never refetched, holidays advance the cursor.
   schedule("*/15 * * * *", [["backfillTwseHistory", {}]]);
+  // ETF 成分股每月更新 (etf-constituents-monthly-update): on the
+  // 2nd of each month, after the morning report — refreshes each
+  // held ETF's constituent snapshot from its issuer's official
+  // site (CMoney fallback for 00878 / 00687B / 00918 only).
+  schedule("30 8 2 * *", [["refreshEtfConstituents", {}]]);
   // Batched background refresh (data-batch-*): quotes every
   // 30 minutes (off-hours runs are no-ops via local reuse),
   // closing on weekday afternoons, boards later in the

@@ -1,0 +1,1 @@
+ALTER TABLE etf_constituents ADD COLUMN source TEXT NOT NULL DEFAULT '';

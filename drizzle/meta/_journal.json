@@ -267,6 +267,20 @@
       "when": 1797075995210,
       "tag": "0037_add_fundamentals_income_quarterly_and_revenue_market",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1797077980521,
+      "tag": "0038_add_etf_constituents",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1797077980521,
+      "tag": "0039_add_source_to_etf_constituents",
+      "breakpoints": true
     }
   ]
 }

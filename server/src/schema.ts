@@ -1400,3 +1400,48 @@ export const fundIncomeQuarterly = sqliteTable("fund_income_quarterly", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// ---------------------------------------------------------------------------
+// ETF 成分股 store (added 2026-12-12, 持股健檢 card on the 持股
+// page). One row per (etf_code, data_date, constituent_code): the
+// constituent list each issuer publishes on its official site
+// (元大 / 富邦 / 國泰 / 群益 / 大華 / 中信投信）, refreshed monthly
+// by refreshEtfConstituents (plus a manual button on the card).
+// weight is the issuer-published percentage of fund net assets,
+// stored verbatim — never derived from basket shares. Futures,
+// cash and margin rows are excluded at fetch time; only stock and
+// bond constituents are stored. Constituent codes are normalised
+// across issuers at fetch time (US tickers lose their exchange
+// suffix, e.g. "AAPL UQ" / "AAPL US" -> "AAPL"; a US ISIN becomes
+// its CUSIP so 元大's CUSIP and 國泰's ISIN for the same treasury
+// bond match). Old snapshots are kept; the card reads the newest
+// data_date per ETF. A failed issuer fetch writes nothing — the
+// previous snapshot stays and the card says which ETFs are stale
+// or missing, never silently mixing dates.
+// ---------------------------------------------------------------------------
+
+export const etfConstituents = sqliteTable("etf_constituents", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // The held ETF's Taiwan stock code, e.g. "0050", "00679B".
+  etfCode: text("etf_code").notNull(),
+  // Issuer that published the list: 元大投信 / 富邦投信 / 國泰投信 /
+  // 群益投信 / 大華銀投信 / 中國信託投信.
+  issuer: text("issuer").notNull().default(""),
+  // Actual source the snapshot was fetched from, shown on the
+  // card per ETF: "<issuer>官網" normally, or "CMoney 持股明細"
+  // for 00878 / 00687B / 00918 when the issuer site is
+  // unreachable (added 2026-12-12, migration 0037). Rows stored
+  // before 0037 have "" and read as the issuer's official site.
+  source: text("source").notNull().default(""),
+  // Constituent code, normalised (see above): TW codes as-is,
+  // US tickers bare, bonds by CUSIP / ISIN.
+  constituentCode: text("constituent_code").notNull(),
+  constituentName: text("constituent_name").notNull().default(""),
+  // Issuer-published weight, % of fund net assets.
+  weight: real("weight").notNull(),
+  // The issuer's own data date for this snapshot, YYYY-MM-DD.
+  dataDate: text("data_date").notNull(),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

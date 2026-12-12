@@ -53,6 +53,7 @@ sql,
 type SQL,
 } from "drizzle-orm";
 import * as schema from "./schema";
+import { ETF_ISSUERS, fetchEtfConstituents } from "./etf-constituents";
 import {
 DEFAULT_STRATEGY_PARAMS,
 IndicatorFactory,
@@ -31964,5 +31965,193 @@ export const Actions = {
       ctx.invalidateQueries();
       return { ok: true, message: `補登完成：${line}`, actions: [line] };
     }),
+  }),
+  // -----------------------------------------------------------------
+  // 持股健檢 — ETF 成分股 (added 2026-12-12). The card computes
+  // concentration / category / overlap on the client from the same
+  // combined-account market values as the holdings overview; these
+  // two actions only serve and refresh the stored constituent
+  // snapshots (etf_constituents), fetched from each issuer's
+  // official site monthly by schedule or by the card's button —
+  // never on page open.
+  // -----------------------------------------------------------------
+
+  getEtfConstituents: defineAction({
+    description:
+      "Returns the newest stored constituent snapshot for each of the 14 held ETFs (issuer, actual source — the issuer's official site, or CMoney 持股明細 for 00878/00687B/00918 when the official site was unreachable — data date, fetch time, and constituent code/name/weight % rows from etf_constituents) for the 持股健檢 overlap analysis; ETFs with no stored snapshot return an empty list and a null data date.",
+    request: z.object({}),
+    response: z.object({
+      etfs: z.array(
+        z.object({
+          etfCode: z.string(),
+          issuer: z.string(),
+          source: z.string(),
+          dataDate: z.string().nullable(),
+          fetchedAt: z.string().nullable(),
+          constituents: z.array(
+            z.object({
+              code: z.string(),
+              name: z.string(),
+              weight: z.number(),
+            }),
+          ),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.etfConstituents)
+        .orderBy(desc(schema.etfConstituents.dataDate));
+      const latestDate = new Map<string, string>();
+      for (const r of rows) {
+        if (!latestDate.has(r.etfCode)) latestDate.set(r.etfCode, r.dataDate);
+      }
+      return {
+        etfs: ETF_ISSUERS.map(({ etfCode, issuer }) => {
+          const dataDate = latestDate.get(etfCode) ?? null;
+          const mine =
+            dataDate == null
+              ? []
+              : rows.filter(
+                  (r) => r.etfCode === etfCode && r.dataDate === dataDate,
+                );
+          const fetchedAt =
+            mine.length > 0
+              ? new Date(
+                  Math.max(...mine.map((r) => r.fetchedAt.getTime())),
+                ).toISOString()
+              : null;
+          return {
+            etfCode,
+            issuer: mine[0]?.issuer || issuer,
+            // Rows stored before migration 0037 have no source;
+            // they all came from the issuer's official site.
+            source: mine[0]?.source || `${issuer}官網`,
+            dataDate,
+            fetchedAt,
+            constituents: mine
+              .map((r) => ({
+                code: r.constituentCode,
+                name: r.constituentName,
+                weight: r.weight,
+              }))
+              .sort((a, b) => b.weight - a.weight),
+          };
+        }),
+      };
+    },
+  }),
+
+  refreshEtfConstituents: defineAction({
+    description:
+      "Fetches the current constituent list of each of the 14 held ETFs from its issuer's official site （元大／富邦／國泰／群益／大華銀／中國信託投信） — for 00878, 00687B and 00918 only, falling back to CMoney's ETF 持股明細 when the official site is unreachable, with the actual source recorded per snapshot — validates the published weights, and stores the snapshot in etf_constituents keyed by the source's data date (replacing any same-date snapshot, keeping older dates); runs monthly on schedule and from the 持股健檢 card's button, and returns a per-ETF ok/failure result so a blocked source stays visibly missing instead of being silently skipped.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      results: z.array(
+        z.object({
+          etfCode: z.string(),
+          issuer: z.string(),
+          source: z.string().nullable(),
+          ok: z.boolean(),
+          dataDate: z.string().nullable(),
+          count: z.number(),
+          error: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const settled = await Promise.allSettled(
+        ETF_ISSUERS.map(({ etfCode }) => fetchEtfConstituents(etfCode)),
+      );
+      const results: Array<{
+        etfCode: string;
+        issuer: string;
+        source: string | null;
+        ok: boolean;
+        dataDate: string | null;
+        count: number;
+        error: string | null;
+      }> = [];
+      let stored = 0;
+      for (let i = 0; i < ETF_ISSUERS.length; i++) {
+        const meta = ETF_ISSUERS[i];
+        const outcome = settled[i];
+        if (!meta || !outcome) continue;
+        if (outcome.status === "rejected") {
+          const reason =
+            outcome.reason instanceof Error
+              ? outcome.reason.message
+              : String(outcome.reason);
+          results.push({
+            etfCode: meta.etfCode,
+            issuer: meta.issuer,
+            source: null,
+            ok: false,
+            dataDate: null,
+            count: 0,
+            error: reason.slice(0, 160),
+          });
+          continue;
+        }
+        const snap = outcome.value;
+        await db
+          .delete(schema.etfConstituents)
+          .where(
+            and(
+              eq(schema.etfConstituents.etfCode, snap.etfCode),
+              eq(schema.etfConstituents.dataDate, snap.dataDate),
+            ),
+          );
+        const now = new Date();
+        for (let j = 0; j < snap.rows.length; j += 100) {
+          await db.insert(schema.etfConstituents).values(
+            snap.rows.slice(j, j + 100).map((r) => ({
+              etfCode: snap.etfCode,
+              issuer: snap.issuer,
+              source: snap.source,
+              constituentCode: r.code,
+              constituentName: r.name,
+              weight: r.weight,
+              dataDate: snap.dataDate,
+              fetchedAt: now,
+            })),
+          );
+        }
+        stored += 1;
+        results.push({
+          etfCode: snap.etfCode,
+          issuer: snap.issuer,
+          source: snap.source,
+          ok: true,
+          dataDate: snap.dataDate,
+          count: snap.rows.length,
+          error: null,
+        });
+      }
+      if (stored > 0) ctx.invalidateQueries();
+      const failed = results.filter((r) => !r.ok);
+      const viaCmoney = results.filter(
+        (r) => r.ok && r.source === "CMoney 持股明細",
+      );
+      const cmoneyNote =
+        viaCmoney.length > 0
+          ? `其中 ${viaCmoney.map((r) => r.etfCode).join("、")} 官網無法取得，以 CMoney 持股明細補齊。`
+          : "";
+      return {
+        ok: stored > 0,
+        message:
+          (failed.length === 0
+            ? `ETF 成分股已更新：${stored} 檔全數取得。`
+            : `ETF 成分股已更新 ${stored} 檔；${failed
+                .map((r) => r.etfCode)
+                .join("、")} 未取得，卡片上會顯示待更新。`) + cmoneyNote,
+        results,
+      };
+    },
   }),
 } satisfies ActionsModule;
