@@ -77,6 +77,8 @@ class MainActivity : ComponentActivity() {
     /** 行事曆搜尋關鍵字（a65）：代號／名稱／主旨。 */
     internal var calendarQuery by mutableStateOf("")
     internal var scoreMethod by mutableStateOf(0)
+    /** 成績頁功能分組（a68）：0 方法成績、1 八法共識、2 個股驗證、3 參數優化、4 鎖定快照。 */
+    internal var scoresGroup by mutableStateOf(0)
     internal var todayMethod by mutableStateOf(0)
     /** 今日頁功能分組（a60）：0 大盤、1 預測、2 排行、3 事件、4 來源。 */
     internal var todayGroup by mutableStateOf(0)
@@ -115,6 +117,7 @@ class MainActivity : ComponentActivity() {
         calendarGroup = savedInstanceState?.getInt("calendarGroup") ?: 0
         calendarQuery = savedInstanceState?.getString("calendarQuery") ?: ""
         scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
+        scoresGroup = savedInstanceState?.getInt("scoresGroup") ?: 0
         todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
         todayGroup = savedInstanceState?.getInt("todayGroup") ?: 0
         holdingsGroup = savedInstanceState?.getInt("holdingsGroup") ?: 0
@@ -148,6 +151,7 @@ class MainActivity : ComponentActivity() {
         outState.putInt("calendarGroup", calendarGroup)
         outState.putString("calendarQuery", calendarQuery)
         outState.putInt("scoreMethod", scoreMethod)
+        outState.putInt("scoresGroup", scoresGroup)
         outState.putInt("todayMethod", todayMethod)
         outState.putInt("todayGroup", todayGroup)
         outState.putInt("holdingsGroup", holdingsGroup)

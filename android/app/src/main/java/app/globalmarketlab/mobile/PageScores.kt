@@ -92,13 +92,12 @@ fun ScoresPage(activity: MainActivity) {
     var aiError by remember { mutableStateOf<String?>(null) }
 
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .verticalScroll(activity.appState.scrollState)
-            .padding(16.dp, 12.dp, 16.dp, 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(16.dp, 12.dp, 16.dp, 0.dp),
     ) {
         SectionTitle("成績")
+        // 方法選擇常駐按鈕列上方：參數區與鎖定快照跟著它走。
         AppDropdown(
             label = "",
             options = choices,
@@ -106,94 +105,23 @@ fun ScoresPage(activity: MainActivity) {
             onSelected = { if (!busy && it != scoreMethod) activity.scoreMethod = it },
             modifier = Modifier.fillMaxWidth(),
         )
-
-        // 參數自動優化區（舊版 autoOptimizationSection()）。
-        val optNotes = ParamOptimizer.lastRunNotes(activity)
-        val proposals = ParamOptimizer.pendingProposals(activity)
-        AppCard("參數自動優化") {
-            Text(
-                "每週一早上自動跑一次 walk-forward；鎖定資料未滿 20 個交易日的方法不調整，大幅變動列待確認提案、小幅自動套用。方法五 LSTM 無法回放歷史，自動優化不適用。",
-                fontSize = 14.sp,
-                color = muted,
-            )
-            optNotes.forEach { (_, note) ->
-                Text(note, fontSize = 14.sp, color = primary)
-            }
-            if (proposals.isEmpty()) {
-                Text("目前沒有待確認提案。", fontSize = 14.sp, color = muted)
-            }
-        }
-        PrimaryButton(
-            text = "手動執行參數自動優化",
-            onClick = {
-                if (!busy) {
-                    activity.runTask("正在執行參數自動優化（walk-forward）…") {
-                        val results = ParamOptimizer.runAutoOptimization(activity.applicationContext)
-                        val applied = results.count { it.status == ParamOptimizer.OptimizeStatus.APPLIED }
-                        val pending = results.count { it.status == ParamOptimizer.OptimizeStatus.PENDING }
-                        val changed = results.filter { it.status != ParamOptimizer.OptimizeStatus.NOCHANGE }
-                        "自動優化完成：${applied} 法已套用、${pending} 法待確認。" +
-                            if (changed.isNotEmpty()) changed.joinToString("；") { it.note } else "各方法皆無變動。"
-                    }
-                }
+        GroupBar(
+            labels = listOf("方法成績", "八法共識", "個股驗證", "參數優化", "鎖定快照"),
+            selected = activity.scoresGroup,
+            onSelect = {
+                activity.scoresGroup = it
+                activity.appState.scrollToTop()
             },
-            modifier = Modifier.fillMaxWidth(),
         )
-        proposals.forEach { (method, proposal) ->
-            val current = store.methodParams()[method] ?: MethodParams.defaults(method)
-            val diffs = MethodParams.diffLines(method, current, proposal.params)
-            AppCard("${method.label} · 待確認提案") {
-                Text("提出時間 ${proposal.at.take(10)}", fontSize = 14.sp, color = muted)
-                if (diffs.isNotEmpty()) {
-                    Text(diffs.joinToString("；"), fontSize = 15.sp, color = primary)
-                }
-                if (proposal.note.isNotEmpty()) {
-                    Text(proposal.note, fontSize = 14.sp, color = primary)
-                }
-            }
-            PrimaryButton(
-                text = "核准${method.label}提案",
-                onClick = {
-                    if (!busy) {
-                        activity.confirm(
-                            "核准提案？",
-                            "將套用${method.label}的新參數" +
-                                (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "") +
-                                "，並寫入調整紀錄。",
-                        ) {
-                            activity.runTask("正在套用提案…") {
-                                if (ParamOptimizer.applyPendingProposal(activity.applicationContext, method)) {
-                                    "已核准並套用${method.label}提案。"
-                                } else {
-                                    "提案已不存在。"
-                                }
-                            }
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            PrimaryButton(
-                text = "拒絕${method.label}提案",
-                onClick = {
-                    if (!busy) {
-                        activity.confirm(
-                            "拒絕提案？",
-                            "保留${method.label}現行參數，不套用提案，拒絕會寫入調整紀錄。",
-                        ) {
-                            activity.runTask("正在拒絕提案…") {
-                                if (ParamOptimizer.discardPendingProposal(activity.applicationContext, method)) {
-                                    "已拒絕${method.label}提案，保留現行參數。"
-                                } else {
-                                    "提案已不存在。"
-                                }
-                            }
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(activity.appState.scrollState)
+                .padding(0.dp, 0.dp, 0.dp, 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            when (activity.scoresGroup) {
+                0 -> {
 
         when (scoreMethod) {
             1 -> {
@@ -284,140 +212,11 @@ fun ScoresPage(activity: MainActivity) {
                         }
                     }
                 }
-                val methodKey = when (method) {
-                    ForecastMethod.GP -> MethodParams.MethodKey.GP
-                    ForecastMethod.TECH -> MethodParams.MethodKey.TECH
-                    ForecastMethod.ARIMA -> MethodParams.MethodKey.ARIMA
-                    ForecastMethod.LSTM -> MethodParams.MethodKey.LSTM
-                    ForecastMethod.HHT -> MethodParams.MethodKey.HHT
-                }
-                // 七法方法參數面板（舊版 methodParamsPanel()；與下方口訣／方法六共用同一份 paramTexts 狀態）。
                 if (panelMethod != null) {
-                    AppCard("${panelMethod.label} · 參數") {
-                        Text(panelMethod.note, fontSize = 14.sp, color = muted)
-                        panelDefs.forEach { def ->
-                            Text(
-                                "${def.label}（${MethodParams.formatParam(def.min, def.decimals)}–${MethodParams.formatParam(def.max, def.decimals)}）",
-                                fontSize = 14.sp,
-                                color = muted,
-                            )
-                            AppTextField(
-                                value = paramTexts[def.key].orEmpty(),
-                                onValueChange = { paramTexts = paramTexts + (def.key to it) },
-                                label = def.label,
-                                keyboardType = KeyboardType.Decimal,
-                            )
-                        }
-                        Text("新參數只影響之後的預測、試算與鎖定，已鎖定的成績紀錄不重算。", fontSize = 14.sp, color = muted)
-                    }
-                    PrimaryButton(
-                        text = "儲存${panelMethod.label}參數",
-                        onClick = {
-                            if (!busy) {
-                                val texts = panelDefs.associate { it.key to paramTexts[it.key].orEmpty() }
-                                val (parsed, error) = MethodParams.tryParse(panelMethod, texts)
-                                if (error != null) {
-                                    activity.showStatus(error)
-                                } else {
-                                    val input = panelDefs.associate {
-                                        it.key to (texts.getValue(it.key).trim().toDoubleOrNull() ?: it.def)
-                                    }
-                                    val saved = store.saveMethodParams(panelMethod, requireNotNull(parsed))
-                                    val diffs = MethodParams.diffLines(panelMethod, panelCurrent, saved)
-                                    val clamped = MethodParams.clampedNotes(panelMethod, input, saved)
-                                    activity.showStatus(
-                                        "已儲存${panelMethod.label}參數" +
-                                            (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "（無變動）") +
-                                            (if (clamped.isNotEmpty()) "；" + clamped.joinToString("；") else "") +
-                                            "，之後的預測用新參數計算。",
-                                    )
-                                    activity.appState.refresh()
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    PrimaryButton(
-                        text = "恢復${panelMethod.label}預設參數",
-                        onClick = {
-                            if (!busy) {
-                                store.saveMethodParams(panelMethod, MethodParams.defaults(panelMethod), note = "恢復預設")
-                                activity.showStatus("已恢復${panelMethod.label}預設參數。")
-                                activity.appState.refresh()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    val log = store.methodParamLog(panelMethod, 5)
-                    if (log.isNotEmpty()) {
-                        AppCard("${panelMethod.label} · 調整紀錄") {
-                            log.forEach { entry ->
-                                val diffs = MethodParams.diffLines(panelMethod, entry.before, entry.after)
-                                Text(
-                                    "${entry.changedAt.take(10)} · ${entry.source}" +
-                                        (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "：無變動") +
-                                        (if (entry.note.isNotEmpty()) "（${entry.note}）" else ""),
-                                    fontSize = 14.sp,
-                                    color = primary,
-                                )
-                            }
-                        }
-                    }
+                    MethodParamPanel(activity, panelMethod, panelDefs, panelCurrent, paramTexts) { paramTexts = it }
                 }
-                PrimaryButton(
-                    text = "檢查本機鎖定",
-                    onClick = {
-                        if (!busy) {
-                            activity.runTask("正在檢查交易日和公開訊號…") {
-                                ForecastRuns.run(activity.applicationContext)
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                records.take(20).forEach { record ->
-                    val thresholds = store.methodParams()[methodKey]
-                    val call = ForecastEngine.call(
-                        record.probability,
-                        thresholds?.get("upThreshold") ?: 55.0,
-                        thresholds?.get("downThreshold") ?: 45.0,
-                    )
-                    val recordKey = "${record.target}|${record.stage}"
-                    val detailsExpanded = recordKey in expandedDetails
-                    AppCard("${record.target} · ${record.stage.title}") {
-                        Text(
-                            "${call.label} · 上漲機率 ${activity.fmt(record.probability)}%",
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = trendColor(if (call == MarketCall.FLAT) 0.0 else record.probability - 50),
-                        )
-                        Text(
-                            "基準日 ${record.asOf} · ${record.recordedAt.toLocalTime().toString().take(5)} 寫入",
-                            fontSize = 13.sp,
-                            color = muted,
-                        )
-                        if (record.actual != null) {
-                            Text(
-                                "實際 ${activity.pct(record.actual)} · ${record.grade}",
-                                fontSize = 14.sp,
-                                color = muted,
-                            )
-                        }
-                        OutlineButton(
-                            text = "訊號明細",
-                            onClick = {
-                                expandedDetails = if (detailsExpanded) {
-                                    expandedDetails - recordKey
-                                } else {
-                                    expandedDetails + recordKey
-                                }
-                            },
-                        )
-                        if (detailsExpanded) {
-                            Text(record.details, fontSize = 13.sp, color = muted)
-                        }
-                    }
-                }
+
+
             }
 
             7 -> {
@@ -505,166 +304,106 @@ fun ScoresPage(activity: MainActivity) {
                     }
                 }
 
-                // 個股方法六成績（舊版 stockWeeklyScoresSection()）。
-                val names = mutableMapOf<String, String>()
-                store.holdings().forEach { names[it.code] = it.name }
-                store.watchlist().forEach { names[it.code] = it.name }
-                StockHistory.US_WATCH.forEach { (symbol, name) -> names[symbol] = name }
-                val codes = names.keys.sorted()
-                PrimaryButton(
-                    text = "記錄本週個股週預測並驗收",
-                    onClick = {
-                        if (!busy) {
-                            activity.runTask("正在記錄本週預測並驗收上週…") {
-                                var recorded = 0
-                                val barsByCode = mutableMapOf<String, List<Bar>>()
-                                for (code in codes) {
-                                    val bars = store.stockBars(code)
-                                    barsByCode[code] = bars
-                                    recorded += store.recordStockWeeklyPredictions(
-                                        StockWeeklyScores.predictBothWindows(code, bars, weeklyParams),
-                                    )
-                                }
-                                val graded = store.gradeStockWeeklyPredictions(
-                                    barsByCode,
-                                    weeklyParams["flatBand"] ?: 0.3,
-                                )
-                                "已記錄 $recorded 筆本週個股週預測，驗收 $graded 筆上週預測。"
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (codes.isEmpty()) {
-                    AppCard("個股方法六成績") {
-                        Text("尚無持股與觀察股。", fontSize = 15.sp, color = muted)
-                    }
-                } else {
-                    var shown = 0
-                    var lacking = 0
-                    codes.forEach { code ->
-                        val bars = store.stockBars(code)
-                        val grades = StockWeeklyScores.gradeBothWindows(code, names.getValue(code), bars, weeklyParams)
-                        if (grades.isEmpty()) {
-                            lacking++
-                            return@forEach
-                        }
-                        shown++
-                        grades.forEach { grade ->
-                            AppCard("${grade.code} ${grade.name} · ${grade.windowDays} 日窗口") {
-                                MetricRow(
-                                    left = {
-                                        MetricCard(
-                                            title = "三向命中率",
-                                            value = grade.hitRate?.let { "${activity.fmt(it)}%" },
-                                            detail = "已驗收 ${grade.weeksTested} 週 · 對 ${grade.correct} · 錯 ${grade.wrong} · 未明確 ${grade.unclear}",
-                                        )
-                                    },
-                                    right = {
-                                        MetricCard(
-                                            title = "方向命中率",
-                                            value = grade.directionHitRate?.let { "${activity.fmt(it)}%" },
-                                            detail = StockWeeklyScores.streakText(grade.currentStreak),
-                                        )
-                                    },
-                                )
-                                Text(
-                                    "最長連對 ${grade.longestWinStreak} 週 · 最長連錯 ${grade.longestLoseStreak} 週",
-                                    fontSize = 13.sp,
-                                    color = muted,
-                                )
-                            }
-                        }
-                    }
-                    if (lacking > 0) {
-                        AppCard("個股方法六成績 · 資料不足") {
-                            Text(
-                                "$lacking 檔日線不足 130 筆或可回放週數為 0，暫不計分。請先到「觀察名單」下載個股週預測日線（持股在「持股」頁下載）。",
-                                fontSize = 14.sp,
-                                color = muted,
-                            )
-                        }
-                    }
-                    if (shown == 0) {
-                        AppCard("個股方法六成績") {
-                            Text("尚無可計分的個股：日線不足或可回放週數為 0。", fontSize = 15.sp, color = muted)
-                        }
-                    }
-                }
             }
         }
-
-        // 方法參數面板（舊版 methodParamsPanel()）：口訣與方法六放在分支尾端，
-        // 鎖定成績頁放在「檢查本機鎖定」之前（見上方分支內同一份面板）。
-        if ((scoreMethod == 1 || scoreMethod == 5) && panelMethod != null) {
-            AppCard("${panelMethod.label} · 參數") {
-                Text(panelMethod.note, fontSize = 14.sp, color = muted)
-                panelDefs.forEach { def ->
-                    Text(
-                        "${def.label}（${MethodParams.formatParam(def.min, def.decimals)}–${MethodParams.formatParam(def.max, def.decimals)}）",
-                        fontSize = 14.sp,
-                        color = muted,
-                    )
-                    AppTextField(
-                        value = paramTexts[def.key].orEmpty(),
-                        onValueChange = { paramTexts = paramTexts + (def.key to it) },
-                        label = def.label,
-                        keyboardType = KeyboardType.Decimal,
-                    )
                 }
-                Text("新參數只影響之後的預測、試算與鎖定，已鎖定的成績紀錄不重算。", fontSize = 14.sp, color = muted)
-            }
-            PrimaryButton(
-                text = "儲存${panelMethod.label}參數",
-                onClick = {
-                    if (!busy) {
-                        val texts = panelDefs.associate { it.key to paramTexts[it.key].orEmpty() }
-                        val (parsed, error) = MethodParams.tryParse(panelMethod, texts)
-                        if (error != null) {
-                            activity.showStatus(error)
-                        } else {
-                            val input = panelDefs.associate {
-                                it.key to (texts.getValue(it.key).trim().toDoubleOrNull() ?: it.def)
-                            }
-                            val saved = store.saveMethodParams(panelMethod, requireNotNull(parsed))
-                            val diffs = MethodParams.diffLines(panelMethod, panelCurrent, saved)
-                            val clamped = MethodParams.clampedNotes(panelMethod, input, saved)
-                            activity.showStatus(
-                                "已儲存${panelMethod.label}參數" +
-                                    (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "（無變動）") +
-                                    (if (clamped.isNotEmpty()) "；" + clamped.joinToString("；") else "") +
-                                    "，之後的預測用新參數計算。",
-                            )
-                            activity.appState.refresh()
+                // 八法共識組的內容是第 18 項（a76），本項先留組殼。
+                1 -> ConsensusShellCard()
+                2 -> StockWeeklyScoresSection(activity)
+                3 -> {
+                    // 參數自動優化區（舊版 autoOptimizationSection()）。
+                    val optNotes = ParamOptimizer.lastRunNotes(activity)
+                    val proposals = ParamOptimizer.pendingProposals(activity)
+                    AppCard("參數自動優化") {
+                        Text(
+                            "每週一早上自動跑一次 walk-forward；鎖定資料未滿 20 個交易日的方法不調整，大幅變動列待確認提案、小幅自動套用。方法五 LSTM 無法回放歷史，自動優化不適用。",
+                            fontSize = 14.sp,
+                            color = muted,
+                        )
+                        optNotes.forEach { (_, note) ->
+                            Text(note, fontSize = 14.sp, color = primary)
+                        }
+                        if (proposals.isEmpty()) {
+                            Text("目前沒有待確認提案。", fontSize = 14.sp, color = muted)
                         }
                     }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            PrimaryButton(
-                text = "恢復${panelMethod.label}預設參數",
-                onClick = {
-                    if (!busy) {
-                        store.saveMethodParams(panelMethod, MethodParams.defaults(panelMethod), note = "恢復預設")
-                        activity.showStatus("已恢復${panelMethod.label}預設參數。")
-                        activity.appState.refresh()
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val log = store.methodParamLog(panelMethod, 5)
-            if (log.isNotEmpty()) {
-                AppCard("${panelMethod.label} · 調整紀錄") {
-                    log.forEach { entry ->
-                        val diffs = MethodParams.diffLines(panelMethod, entry.before, entry.after)
-                        Text(
-                            "${entry.changedAt.take(10)} · ${entry.source}" +
-                                (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "：無變動") +
-                                (if (entry.note.isNotEmpty()) "（${entry.note}）" else ""),
-                            fontSize = 14.sp,
-                            color = primary,
+                    PrimaryButton(
+                        text = "手動執行參數自動優化",
+                        onClick = {
+                            if (!busy) {
+                                activity.runTask("正在執行參數自動優化（walk-forward）…") {
+                                    val results = ParamOptimizer.runAutoOptimization(activity.applicationContext)
+                                    val applied = results.count { it.status == ParamOptimizer.OptimizeStatus.APPLIED }
+                                    val pending = results.count { it.status == ParamOptimizer.OptimizeStatus.PENDING }
+                                    val changed = results.filter { it.status != ParamOptimizer.OptimizeStatus.NOCHANGE }
+                                    "自動優化完成：${applied} 法已套用、${pending} 法待確認。" +
+                                        if (changed.isNotEmpty()) changed.joinToString("；") { it.note } else "各方法皆無變動。"
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    proposals.forEach { (method, proposal) ->
+                        val current = store.methodParams()[method] ?: MethodParams.defaults(method)
+                        val diffs = MethodParams.diffLines(method, current, proposal.params)
+                        AppCard("${method.label} · 待確認提案") {
+                            Text("提出時間 ${proposal.at.take(10)}", fontSize = 14.sp, color = muted)
+                            if (diffs.isNotEmpty()) {
+                                Text(diffs.joinToString("；"), fontSize = 15.sp, color = primary)
+                            }
+                            if (proposal.note.isNotEmpty()) {
+                                Text(proposal.note, fontSize = 14.sp, color = primary)
+                            }
+                        }
+                        PrimaryButton(
+                            text = "核准${method.label}提案",
+                            onClick = {
+                                if (!busy) {
+                                    activity.confirm(
+                                        "核准提案？",
+                                        "將套用${method.label}的新參數" +
+                                            (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "") +
+                                            "，並寫入調整紀錄。",
+                                    ) {
+                                        activity.runTask("正在套用提案…") {
+                                            if (ParamOptimizer.applyPendingProposal(activity.applicationContext, method)) {
+                                                "已核准並套用${method.label}提案。"
+                                            } else {
+                                                "提案已不存在。"
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        PrimaryButton(
+                            text = "拒絕${method.label}提案",
+                            onClick = {
+                                if (!busy) {
+                                    activity.confirm(
+                                        "拒絕提案？",
+                                        "保留${method.label}現行參數，不套用提案，拒絕會寫入調整紀錄。",
+                                    ) {
+                                        activity.runTask("正在拒絕提案…") {
+                                            if (ParamOptimizer.discardPendingProposal(activity.applicationContext, method)) {
+                                                "已拒絕${method.label}提案，保留現行參數。"
+                                            } else {
+                                                "提案已不存在。"
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    if (panelMethod != null) {
+                        MethodParamPanel(activity, panelMethod, panelDefs, panelCurrent, paramTexts) { paramTexts = it }
+                    }
+                }
+                else -> {
+                    LockSnapshotsSection(activity, lockedMethod, expandedDetails) { expandedDetails = it }
                 }
             }
         }
@@ -724,6 +463,303 @@ fun ScoresPage(activity: MainActivity) {
             dismissButton = {
                 TextButton(onClick = { aiDialog = false }) { Text("取消") }
             },
+        )
+    }
+}
+
+/**
+ * 方法參數面板（a68：由 ScoresPage 的兩處相同面板抽出，供方法成績組
+ * 內的舊位置與參數優化組共用；參數跟著方法選擇走）。
+ */
+@Composable
+private fun MethodParamPanel(
+    activity: MainActivity,
+    panelMethod: MethodParams.MethodKey,
+    panelDefs: List<MethodParams.ParamDef>,
+    panelCurrent: Map<String, Double>,
+    paramTexts: Map<String, String>,
+    onParamTextsChange: (Map<String, String>) -> Unit,
+) {
+    val store = activity.store
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val primary = MaterialTheme.colorScheme.onSurface
+    AppCard("${panelMethod.label} · 參數") {
+        Text(panelMethod.note, fontSize = 14.sp, color = muted)
+        panelDefs.forEach { def ->
+            Text(
+                "${def.label}（${MethodParams.formatParam(def.min, def.decimals)}–${MethodParams.formatParam(def.max, def.decimals)}）",
+                fontSize = 14.sp,
+                color = muted,
+            )
+            AppTextField(
+                value = paramTexts[def.key].orEmpty(),
+                onValueChange = { onParamTextsChange(paramTexts + (def.key to it)) },
+                label = def.label,
+                keyboardType = KeyboardType.Decimal,
+            )
+        }
+        Text("新參數只影響之後的預測、試算與鎖定，已鎖定的成績紀錄不重算。", fontSize = 14.sp, color = muted)
+    }
+    PrimaryButton(
+        text = "儲存${panelMethod.label}參數",
+        onClick = {
+            if (!activity.busy) {
+                val texts = panelDefs.associate { it.key to paramTexts[it.key].orEmpty() }
+                val (parsed, error) = MethodParams.tryParse(panelMethod, texts)
+                if (error != null) {
+                    activity.showStatus(error)
+                } else {
+                    val input = panelDefs.associate {
+                        it.key to (texts.getValue(it.key).trim().toDoubleOrNull() ?: it.def)
+                    }
+                    val saved = store.saveMethodParams(panelMethod, requireNotNull(parsed))
+                    val diffs = MethodParams.diffLines(panelMethod, panelCurrent, saved)
+                    val clamped = MethodParams.clampedNotes(panelMethod, input, saved)
+                    activity.showStatus(
+                        "已儲存${panelMethod.label}參數" +
+                            (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "（無變動）") +
+                            (if (clamped.isNotEmpty()) "；" + clamped.joinToString("；") else "") +
+                            "，之後的預測用新參數計算。",
+                    )
+                    activity.appState.refresh()
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    PrimaryButton(
+        text = "恢復${panelMethod.label}預設參數",
+        onClick = {
+            if (!activity.busy) {
+                store.saveMethodParams(panelMethod, MethodParams.defaults(panelMethod), note = "恢復預設")
+                activity.showStatus("已恢復${panelMethod.label}預設參數。")
+                activity.appState.refresh()
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    val log = store.methodParamLog(panelMethod, 5)
+    if (log.isNotEmpty()) {
+        AppCard("${panelMethod.label} · 調整紀錄") {
+            log.forEach { entry ->
+                val diffs = MethodParams.diffLines(panelMethod, entry.before, entry.after)
+                Text(
+                    "${entry.changedAt.take(10)} · ${entry.source}" +
+                        (if (diffs.isNotEmpty()) "：" + diffs.joinToString("；") else "：無變動") +
+                        (if (entry.note.isNotEmpty()) "（${entry.note}）" else ""),
+                    fontSize = 14.sp,
+                    color = primary,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 鎖定快照組（a68）：所選方法的 forecast_locks 紀錄（近 20 筆）＋
+ * 檢查本機鎖定；跟著方法選擇走。口訣／方法六／布林沒有鎖定快照，
+ * 顯示說明（口訣是歷史回測、方法六是週頻率、布林帶成績見方法成績組）。
+ */
+@Composable
+private fun LockSnapshotsSection(
+    activity: MainActivity,
+    method: ForecastMethod?,
+    expandedDetails: Set<String>,
+    onExpandedDetailsChange: (Set<String>) -> Unit,
+) {
+    val store = activity.store
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    if (method == null) {
+        AppCard("鎖定快照") {
+            EmptyHint("目前選擇的方法沒有鎖定快照：口訣是歷史回測、方法六是週頻率、布林帶成績見方法成績組。")
+        }
+        return
+    }
+    val methodKey = when (method) {
+        ForecastMethod.GP -> MethodParams.MethodKey.GP
+        ForecastMethod.TECH -> MethodParams.MethodKey.TECH
+        ForecastMethod.ARIMA -> MethodParams.MethodKey.ARIMA
+        ForecastMethod.LSTM -> MethodParams.MethodKey.LSTM
+        ForecastMethod.HHT -> MethodParams.MethodKey.HHT
+    }
+    val records = store.forecasts().filter { it.method == method }
+    AppCard("${method.title} · 鎖定快照") {
+        Text("台北時間 21:30 初估 · 07:30 定案", fontSize = 15.sp, color = muted)
+        Text("Android 排程可能延後。若超過鎖定時段，該次保持空白。", fontSize = 13.sp, color = muted)
+        val graded = records.filter { it.grade != null }
+        if (graded.isNotEmpty()) {
+            Text(
+                "已驗收 ${graded.size} 筆 · 方向對 ${graded.count { it.grade == "方向對" }} 筆",
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
+    PrimaryButton(
+        text = "檢查本機鎖定",
+        onClick = {
+            if (!activity.busy) {
+                activity.runTask("正在檢查交易日和公開訊號…") {
+                    ForecastRuns.run(activity.applicationContext)
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    records.take(20).forEach { record ->
+        val thresholds = store.methodParams()[methodKey]
+        val call = ForecastEngine.call(
+            record.probability,
+            thresholds?.get("upThreshold") ?: 55.0,
+            thresholds?.get("downThreshold") ?: 45.0,
+        )
+        val recordKey = "${record.target}|${record.stage}"
+        val detailsExpanded = recordKey in expandedDetails
+        AppCard("${record.target} · ${record.stage.title}") {
+            Text(
+                "${call.label} · 上漲機率 ${activity.fmt(record.probability)}%",
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                color = trendColor(if (call == MarketCall.FLAT) 0.0 else record.probability - 50),
+            )
+            Text(
+                "基準日 ${record.asOf} · ${record.recordedAt.toLocalTime().toString().take(5)} 寫入",
+                fontSize = 13.sp,
+                color = muted,
+            )
+            if (record.actual != null) {
+                Text(
+                    "實際 ${activity.pct(record.actual)} · ${record.grade}",
+                    fontSize = 14.sp,
+                    color = muted,
+                )
+            }
+            OutlineButton(
+                text = "訊號明細",
+                onClick = {
+                    onExpandedDetailsChange(
+                        if (detailsExpanded) expandedDetails - recordKey
+                        else expandedDetails + recordKey,
+                    )
+                },
+            )
+            if (detailsExpanded) {
+                Text(record.details, fontSize = 13.sp, color = muted)
+            }
+        }
+    }
+}
+
+/**
+ * 個股驗證組（a68）：個股方法六成績（舊版 stockWeeklyScoresSection()，
+ * 由方法六分支抽出，獨立於方法選擇）。
+ */
+@Composable
+private fun StockWeeklyScoresSection(activity: MainActivity) {
+    val store = activity.store
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val primary = MaterialTheme.colorScheme.onSurface
+    val busy = activity.busy
+    val weeklyParams = store.methodParams()[MethodParams.MethodKey.WEEKLY]
+        ?: MethodParams.defaults(MethodParams.MethodKey.WEEKLY)
+    val names = mutableMapOf<String, String>()
+    store.holdings().forEach { names[it.code] = it.name }
+    store.watchlist().forEach { names[it.code] = it.name }
+    StockHistory.US_WATCH.forEach { (symbol, name) -> names[symbol] = name }
+    val codes = names.keys.sorted()
+    PrimaryButton(
+        text = "記錄本週個股週預測並驗收",
+        onClick = {
+            if (!busy) {
+                activity.runTask("正在記錄本週預測並驗收上週…") {
+                    var recorded = 0
+                    val barsByCode = mutableMapOf<String, List<Bar>>()
+                    for (code in codes) {
+                        val bars = store.stockBars(code)
+                        barsByCode[code] = bars
+                        recorded += store.recordStockWeeklyPredictions(
+                            StockWeeklyScores.predictBothWindows(code, bars, weeklyParams),
+                        )
+                    }
+                    val graded = store.gradeStockWeeklyPredictions(
+                        barsByCode,
+                        weeklyParams["flatBand"] ?: 0.3,
+                    )
+                    "已記錄 $recorded 筆本週個股週預測，驗收 $graded 筆上週預測。"
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    if (codes.isEmpty()) {
+        AppCard("個股方法六成績") {
+            Text("尚無持股與觀察股。", fontSize = 15.sp, color = muted)
+        }
+        return
+    }
+    var shown = 0
+    var lacking = 0
+    codes.forEach { code ->
+        val bars = store.stockBars(code)
+        val grades = StockWeeklyScores.gradeBothWindows(code, names.getValue(code), bars, weeklyParams)
+        if (grades.isEmpty()) {
+            lacking++
+            return@forEach
+        }
+        shown++
+        grades.forEach { grade ->
+            AppCard("${grade.code} ${grade.name} · ${grade.windowDays} 日窗口") {
+                MetricRow(
+                    left = {
+                        MetricCard(
+                            title = "三向命中率",
+                            value = grade.hitRate?.let { "${activity.fmt(it)}%" },
+                            detail = "已驗收 ${grade.weeksTested} 週 · 對 ${grade.correct} · 錯 ${grade.wrong} · 未明確 ${grade.unclear}",
+                        )
+                    },
+                    right = {
+                        MetricCard(
+                            title = "方向命中率",
+                            value = grade.directionHitRate?.let { "${activity.fmt(it)}%" },
+                            detail = StockWeeklyScores.streakText(grade.currentStreak),
+                        )
+                    },
+                )
+                Text(
+                    "最長連對 ${grade.longestWinStreak} 週 · 最長連錯 ${grade.longestLoseStreak} 週",
+                    fontSize = 13.sp,
+                    color = muted,
+                )
+            }
+        }
+    }
+    if (lacking > 0) {
+        AppCard("個股方法六成績 · 資料不足") {
+            Text(
+                "$lacking 檔日線不足 130 筆或可回放週數為 0，暫不計分。請先到「觀察名單」下載個股週預測日線（持股在「持股」頁下載）。",
+                fontSize = 14.sp,
+                color = muted,
+            )
+        }
+    }
+    if (shown == 0) {
+        AppCard("個股方法六成績") {
+            Text("尚無可計分的個股：日線不足或可回放週數為 0。", fontSize = 15.sp, color = muted)
+        }
+    }
+}
+
+/**
+ * 八法共識組殼（a68）：內容是第 18 項（a76），本項先留組殼。
+ */
+@Composable
+private fun ConsensusShellCard() {
+    AppCard("八法共識") {
+        Text(
+            "八法共識分析即將推出：日共識由方法1／3／4／5／7／8 定案鎖定投票（方法2 口訣排除、方法6 週頻另列），附共識強度分組統計、每日共識時間軸與市況各法命中率。",
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
