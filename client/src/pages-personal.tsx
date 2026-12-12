@@ -2382,11 +2382,32 @@ function AnnoTagsCell({
   );
 }
 
+// 觀察名單 page functional groups (2026-12-12, same treatment as
+// the Today / 持股 pages): the summary blocks below the resident
+// quote bar are split into two groups behind a sticky button bar
+// so the page no longer grows block after block. One group shows
+// at a time (default: the first, 台股摘要）; the 深入區 below the
+// summary is NOT part of either group — switching groups never
+// closes or reopens it. Grouping is presentation only — every
+// block keeps its content, numbers and data source, and each
+// group's queries only run once that group is opened (same
+// actions, same query keys / cache).
+//   台股摘要：台股觀察名單摘要表＋型態／支撐壓力定義說明（摺疊，
+//             收在台股組底部）
+//   美股摘要：美股觀察摘要表（13 檔，沒有深入區）
+const WATCHLIST_GROUPS = [
+  { key: "tw", label: "台股摘要" },
+  { key: "us", label: "美股摘要" },
+] as const;
+export type WatchlistGroupKey = (typeof WATCHLIST_GROUPS)[number]["key"];
+
 export function WatchlistPage({
   ledger,
   refreshing,
   quoteFetchedAt,
   nowMs,
+  group,
+  onSelectGroup,
   selectedCode,
   detailScrollNonce,
   onToggleDetail,
@@ -2399,6 +2420,13 @@ export function WatchlistPage({
   quoteFetchedAt: string | null;
   /** Ticking clock from App, for the 上次更新 relative label. */
   nowMs: number;
+  /** Selected summary group (see WATCHLIST_GROUPS). Owned by App
+   *  so external jumps land on the right group: a designated
+   *  Taiwan stock （搜尋／持股／排行） opens 台股摘要 with its 深入區
+   *  expanded; the calendar's US event jump opens 美股摘要； opening
+   *  from the nav resets to 台股摘要. */
+  group: WatchlistGroupKey;
+  onSelectGroup: (group: WatchlistGroupKey) => void;
   /** The Taiwan stock whose 深入區 is expanded below the summary,
    *  or null for summary-only. The page always opens null (App
    *  owns the state and never seeds it from focus_state); only a
@@ -2435,9 +2463,34 @@ export function WatchlistPage({
       block: "start",
     });
   };
-  // 回到摘要 scrolls to the Taiwan summary (where the selected
-  // row lives).
+  const groupBarRef = useRef<HTMLElement | null>(null);
+  const selectGroup = (key: WatchlistGroupKey) => {
+    onSelectGroup(key);
+    // Same scroll handling as the Today / 持股 pages: if the
+    // button bar is already stuck to the top (the user scrolled
+    // deep into the previous group), align the new group's top
+    // under the bar; near the top, leave the scroll untouched.
+    // Switching groups never touches the 深入區 selection below.
+    const bar = groupBarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (window.scrollY > target) window.scrollTo({ top: target });
+  };
+  // 回到摘要 always lands on the Taiwan summary (where the
+  // selected row lives): from the 美股摘要 group, switch back
+  // first, then scroll once the Taiwan table has rendered (the
+  // delayed re-aim covers its async rows settling, same as the
+  // scroll-to-detail effect below).
   const backToSummary = () => {
+    if (group !== "tw") {
+      onSelectGroup("tw");
+      const scroll = () => scrollToEl(summaryRef.current);
+      window.requestAnimationFrame(scroll);
+      window.setTimeout(scroll, 350);
+      return;
+    }
     scrollToEl(summaryRef.current);
   };
   const closeDetail = () => {
@@ -2490,6 +2543,9 @@ export function WatchlistPage({
     queryFn: () => api.getUsWatchlist({}),
     // 美股摘要 group only: fetched when that group is first
     // opened, then reused from cache (same key as before).
+    enabled: group === "us",
+    // 美股摘要 group only: fetched when that group is first
+    // opened, then reused from cache (same key as before).
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
@@ -2508,6 +2564,9 @@ export function WatchlistPage({
   const weeklyQ = useQuery({
     queryKey: ["stockWeeklyExpectations"],
     queryFn: () => api.getStockWeeklyExpectations({ codes: weeklyCodes }),
+    // 台股摘要 group (the default): runs on open as before and
+    // pauses while the 美股摘要 group shows.
+    enabled: group === "tw",
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
     // Refetch while any window is still 資料不足, then stop.
@@ -2539,6 +2598,7 @@ export function WatchlistPage({
   const usWeeklyQ = useQuery({
     queryKey: ["usWeeklyExpectations"],
     queryFn: () => api.getUsWeeklyExpectations({}),
+    enabled: group === "us",
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
@@ -2556,6 +2616,7 @@ export function WatchlistPage({
   const signalQ = useQuery({
     queryKey: ["signalLights"],
     queryFn: () => api.getSignalLights({}),
+    enabled: group === "us",
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
@@ -2738,22 +2799,44 @@ export function WatchlistPage({
         }
       >
         <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
-        <section
-          className="card wl-section"
-          id="watchlist-summary"
-          ref={summaryRef}
-          aria-label="觀察名單"
+        {/* Functional group switcher: sticky under the top bar so
+            it stays reachable while scrolling; horizontally
+            scrollable on phones. The quote bar above it and the
+            深入區 below the summary never switch. */}
+        <nav
+          className="watchlist-groupbar"
+          aria-label="觀察名單分類"
+          ref={groupBarRef}
         >
-          <div className="wl-head">
-          <h2>
-            觀察名單{" "}
-            <span className="mode-badge real">{WATCHLIST.length} 檔觀察股</span>
-            <InfoTip text={`${WATCHLIST.length} 檔觀察股：${SNAPSHOT_HOLDINGS.length} 檔持有（帳號一＋帳號二兩帳戶，明細見持股頁）加上 ${WATCHLIST.length - SNAPSHOT_HOLDINGS.length} 檔自選觀察股（${WATCHLIST.filter((w) => !SNAPSHOT_HOLDINGS.some((h) => h.code === w.code)).map((w) => w.name).join("、")}，未持有真實部位）。觀察名單主要用於看行情與研究；口訣模擬帳戶的自選股池子即為觀察名單（${SNAPSHOT_HOLDINGS.length} 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。最新價與漲跌幅為證交所即時行情，隨行情更新；點任一檔（整列、標籤或支撐壓力價位）在本頁下方展開該檔深入區深度追蹤，再點一次收起；開啟本頁只顯示摘要、不自動展開，全站搜尋、持股與排行頁帶著指定標的跳轉過來則直接展開該檔深入區。下週預測欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，不鎖定；結果存入資料庫快照，最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；樣本不足的窗口顯示「資料不足」。燈號欄與美股同一套燈號引擎 v1（日線來源：上市標的證交所 STOCK_DAY 官方日線，上櫃標的 Yahoo Finance）：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。標注欄是同一批每日掃描（型態與背離、支撐壓力與波動提醒）在該檔的目前結果：型態／背離／波動小標籤，點任一標籤展開下方深入區，在該檔 K 線圖上看同樣的標注畫在圖上；最近支撐、壓力價位列在最新價右邊同一行，同樣可點展開深入區；只標示事實，不提供買賣建議。`} />
-          </h2>
+          {WATCHLIST_GROUPS.map((g) => (
+            <button
+              key={g.key}
+              type="button"
+              className={group === g.key ? "on" : ""}
+              aria-pressed={group === g.key}
+              onClick={() => selectGroup(g.key)}
+            >
+              {g.label}
+            </button>
+          ))}
+        </nav>
+        {/* The 漲跌幅 sort applies to both summary groups, so it
+            sits resident under the group bar instead of inside
+            the Taiwan card's head. */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            flexWrap: "wrap",
+            marginBottom: 12,
+          }}
+        >
           <div
             className="seg segwrap compact wl-sort"
             role="group"
             aria-label="觀察名單排序"
+            style={{ marginBottom: 0 }}
           >
             <button
               type="button"
@@ -2783,6 +2866,20 @@ export function WatchlistPage({
           <span className="sub" style={{ margin: 0 }}>
             美股觀察跟隨同一排序
           </span>
+        </div>
+        {group === "tw" && (
+        <section
+          className="card wl-section"
+          id="watchlist-summary"
+          ref={summaryRef}
+          aria-label="觀察名單"
+        >
+          <div className="wl-head">
+          <h2>
+            觀察名單{" "}
+            <span className="mode-badge real">{WATCHLIST.length} 檔觀察股</span>
+            <InfoTip text={`${WATCHLIST.length} 檔觀察股：${SNAPSHOT_HOLDINGS.length} 檔持有（帳號一＋帳號二兩帳戶，明細見持股頁）加上 ${WATCHLIST.length - SNAPSHOT_HOLDINGS.length} 檔自選觀察股（${WATCHLIST.filter((w) => !SNAPSHOT_HOLDINGS.some((h) => h.code === w.code)).map((w) => w.name).join("、")}，未持有真實部位）。觀察名單主要用於看行情與研究；口訣模擬帳戶的自選股池子即為觀察名單（${SNAPSHOT_HOLDINGS.length} 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。最新價與漲跌幅為證交所即時行情，隨行情更新；點任一檔（整列、標籤或支撐壓力價位）在本頁下方展開該檔深入區深度追蹤，再點一次收起；開啟本頁只顯示摘要、不自動展開，全站搜尋、持股與排行頁帶著指定標的跳轉過來則直接展開該檔深入區。下週預測欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，不鎖定；結果存入資料庫快照，最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；樣本不足的窗口顯示「資料不足」。燈號欄與美股同一套燈號引擎 v1（日線來源：上市標的證交所 STOCK_DAY 官方日線，上櫃標的 Yahoo Finance）：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。標注欄是同一批每日掃描（型態與背離、支撐壓力與波動提醒）在該檔的目前結果：型態／背離／波動小標籤，點任一標籤展開下方深入區，在該檔 K 線圖上看同樣的標注畫在圖上；最近支撐、壓力價位列在最新價右邊同一行，同樣可點展開深入區；只標示事實，不提供買賣建議。`} />
+          </h2>
           </div>
           <p className="sub wl-sub">
             {SNAPSHOT_HOLDINGS.length} 檔持有＋
@@ -3026,6 +3123,7 @@ export function WatchlistPage({
               the bottom of the stock block. */}
           <SrVolDefsDisclosure />
         </section>
+        )}
 
         {/* US watchlist (added 2026-12-08; BIIB / FTNT added
             2026-12-09): 13 US-listed names — Yahoo Finance daily
@@ -3036,6 +3134,7 @@ export function WatchlistPage({
             燈號 column (Phase 1, 2026-12-09) is the signal-light
             engine's per-stock light; the Taiwan table above has
             its own 燈號 column since Phase 3 (2026-12-10). */}
+        {group === "us" && (
         <section className="card wl-section" id="us-watchlist" aria-label="美股觀察名單">
           <div className="wl-head">
           <h2>
@@ -3201,6 +3300,7 @@ export function WatchlistPage({
             </p>
           ) : null}
         </section>
+        )}
       </div>
 
       {/* 深入區 (merged from the old 專注 page, 2026-12-12): below

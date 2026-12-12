@@ -25,7 +25,11 @@ fmtPrice,
 isTwMarketOpen,
 useFavorites
 } from "./shared";
-import { HoldingsPage, WatchlistPage } from "./pages-personal";
+import {
+  HoldingsPage,
+  WatchlistPage,
+  type WatchlistGroupKey,
+} from "./pages-personal";
 import {
 BoardsPage,
 CalendarPage,
@@ -1565,10 +1569,18 @@ export function App() {
     nonce: number;
   } | null>(null);
 
+  // 觀察名單 summary group （台股摘要／美股摘要 button switcher,
+  // 2026-12-12, same treatment as Today / 持股）. Owned here so
+  // external jumps land on the right group; switching groups
+  // never touches the 深入區 selection above.
+  const [watchlistGroup, setWatchlistGroup] =
+    useState<WatchlistGroupKey>("tw");
+
   // External jump carrying a designated stock (global search, 持股，
   // 排行…): counts as selected — land on the merged page with the
   // 深入區 already expanded and scrolled into view.
   const goWatchlistDetail = (code: string) => {
+    setWatchlistGroup("tw");
     focusMut.mutate(code);
     setDetailSel((prev) => ({ code, nonce: (prev?.nonce ?? 0) + 1 }));
     setPage("watchlist");
@@ -1591,6 +1603,7 @@ export function App() {
   const goPage = (key: PageKey) => {
     if (key === "watchlist") {
       setDetailSel(null);
+      setWatchlistGroup("tw");
     }
     setPage(key);
     window.scrollTo({ top: 0 });
@@ -1856,6 +1869,8 @@ export function App() {
             refreshing={refreshing}
             quoteFetchedAt={dataStatus.data?.quote.fetchedAt ?? null}
             nowMs={nowTick}
+            group={watchlistGroup}
+            onSelectGroup={setWatchlistGroup}
             selectedCode={detailSel?.code ?? null}
             detailScrollNonce={detailSel?.nonce ?? 0}
             onToggleDetail={toggleWatchlistDetail}
@@ -1903,6 +1918,8 @@ export function App() {
           <CalendarPage
             onGoStock={(code) => goStock(code, "listed")}
             onGoUsStock={() => {
+              setDetailSel(null);
+              setWatchlistGroup("us");
               setPage("watchlist");
               window.setTimeout(() => {
                 document
