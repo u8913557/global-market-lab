@@ -374,9 +374,9 @@ private fun TodayForecast(activity: MainActivity) {
     }
 }
 
-/** 國際指數（舊版 todayInternational()）。 */
+/** 國際指數（舊版 todayInternational()；日報市場國際組共用同一份本機快取）。 */
 @Composable
-private fun TodayInternational(activity: MainActivity) {
+internal fun TodayInternational(activity: MainActivity) {
     val references = activity.store.indexReferences().associateBy { it.id }
     AppCard("國際指數") {
         for ((group, indices) in listOf(
