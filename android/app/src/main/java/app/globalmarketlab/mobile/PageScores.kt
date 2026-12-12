@@ -307,8 +307,8 @@ fun ScoresPage(activity: MainActivity) {
             }
         }
                 }
-                // 八法共識組的內容是第 18 項（a76），本項先留組殼。
-                1 -> ConsensusShellCard()
+                // 八法共識組（a75，第 18 項）。
+                1 -> ConsensusSection(activity)
                 2 -> StockWeeklyScoresSection(activity)
                 3 -> {
                     // 參數自動優化區（舊版 autoOptimizationSection()）。
@@ -747,19 +747,5 @@ private fun StockWeeklyScoresSection(activity: MainActivity) {
         AppCard("個股方法六成績") {
             Text("尚無可計分的個股：日線不足或可回放週數為 0。", fontSize = 15.sp, color = muted)
         }
-    }
-}
-
-/**
- * 八法共識組殼（a68）：內容是第 18 項（a76），本項先留組殼。
- */
-@Composable
-private fun ConsensusShellCard() {
-    AppCard("八法共識") {
-        Text(
-            "八法共識分析即將推出：日共識由方法1／3／4／5／7／8 定案鎖定投票（方法2 口訣排除、方法6 週頻另列），附共識強度分組統計、每日共識時間軸與市況各法命中率。",
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }

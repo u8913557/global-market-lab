@@ -998,10 +998,21 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         )
     }
 
-    internal fun forecasts(): List<ForecastLock> = readableDatabase.rawQuery(
+    internal fun forecasts(): List<ForecastLock> = forecastLocks(
         """SELECT method,target,stage,as_of,locked_at,probability,details,actual,grade FROM forecast_locks
-            ORDER BY target DESC,locked_at DESC LIMIT 100""", null,
-    ).use { cursor ->
+            ORDER BY target DESC,locked_at DESC LIMIT 100""",
+    )
+
+    /**
+     * 全量鎖定（a75）：八法共識的時間軸與統計要走全部已驗收定案日，
+     * forecasts() 的 100 筆上限不夠用；共用同一列對映。
+     */
+    internal fun forecastLocksAll(): List<ForecastLock> = forecastLocks(
+        """SELECT method,target,stage,as_of,locked_at,probability,details,actual,grade FROM forecast_locks
+            ORDER BY target DESC,locked_at DESC""",
+    )
+
+    private fun forecastLocks(sql: String): List<ForecastLock> = readableDatabase.rawQuery(sql, null).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(ForecastLock(
                 ForecastMethod.valueOf(cursor.getString(0)), LocalDate.parse(cursor.getString(1)),
