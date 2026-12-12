@@ -14,7 +14,21 @@
 // the tools sit above the fold, and the settings the four tools used
 // to copy （標的／資金／手續費／零股與還原價／真實模式／獎勵權重）
 // live once in the shell's 共用設定 card, shared by all four tools.
-import { useState } from "react";
+//
+// 2026-12-12 功能分類按鈕切換 (same pattern as 今日／持股／觀察名單／
+// 板塊／行事曆／成績／日報）: the nine tool tabs group into five
+// functional groups — 回測工具 (single/grid/Walk-Forward/compare,
+// the four sharing 共用設定）, 訂單部位 (orders/positions), 季節性，
+// 燈號回放 (US + Taiwan replays) and 說明規則 (the four explainer
+// folds). The sticky toolbar under the top bar holds the group
+// buttons, the resident 範本 selector and the current group's own
+// tab switch, so the nine tabs stay a within-group switch and never
+// fight the group buttons. One group shows at a time (default
+// 回測工具）; a tool mounts on first visit only (its queries load
+// then, not on page open) and stays mounted hidden afterwards, so
+// form state, run results and the query cache survive switching —
+// grouping changes presentation only, never numbers or content.
+import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
 DEFAULT_SHARED_SETTINGS,
@@ -61,9 +75,50 @@ const TABS: Array<{ key: BacktestTab; label: string }> = [
 /** Tabs that run on the shell's shared settings. */
 const SHARED_TABS = new Set<BacktestTab>(["single", "grid", "wf", "compare"]);
 
+type BacktestGroup = "tools" | "orders" | "seasonality" | "lights" | "guide";
+
+const GROUPS: Array<{ key: BacktestGroup; label: string; tabs: BacktestTab[] }> = [
+  { key: "tools", label: "回測工具", tabs: ["single", "grid", "wf", "compare"] },
+  { key: "orders", label: "訂單部位", tabs: ["orders", "positions"] },
+  { key: "seasonality", label: "季節性", tabs: ["seasonality"] },
+  { key: "lights", label: "燈號回放", tabs: ["lights", "twlights"] },
+  { key: "guide", label: "說明規則", tabs: [] },
+];
+
 export function BacktestPage() {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<BacktestTab>("single");
+  // Selected functional group (see GROUPS); each group remembers
+  // the tab last open in it, so returning to a group lands where
+  // the reader left it.
+  const [group, setGroup] = useState<BacktestGroup>("tools");
+  const [tabByGroup, setTabByGroup] = useState<
+    Partial<Record<BacktestGroup, BacktestTab>>
+  >({ tools: "single", orders: "orders", seasonality: "seasonality", lights: "lights" });
+  const groupTabs = GROUPS.find((g) => g.key === group)?.tabs ?? [];
+  const tab: BacktestTab | null =
+    groupTabs.length > 0 ? (tabByGroup[group] ?? groupTabs[0] ?? null) : null;
+  // Tools mount on first visit only, then stay mounted hidden:
+  // their data loads when their group/tab is first opened, and
+  // switching back neither refetches nor loses state/results.
+  const [visited, setVisited] = useState<ReadonlySet<BacktestTab>>(
+    () => new Set<BacktestTab>(["single"]),
+  );
+  const [guideVisited, setGuideVisited] = useState(false);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const alignToToolbar = () => {
+    // If the toolbar is already stuck to the top (the reader
+    // scrolled deep into the previous group), align the new
+    // group's top under it instead of leaving the viewport
+    // stranded mid-page; near the top, leave the scroll untouched.
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (window.scrollY > target) window.scrollTo({ top: target });
+  };
+  const markVisited = (t: BacktestTab) =>
+    setVisited((v) => (v.has(t) ? v : new Set(v).add(t)));
   const [applied, setApplied] = useState<AppliedParams | null>(null);
   const [shared, setShared] =
     useState<SharedBacktestSettings>(DEFAULT_SHARED_SETTINGS);
@@ -98,9 +153,25 @@ export function BacktestPage() {
     });
   };
   const switchTab = (t: BacktestTab) => {
-    setTab(t);
+    setTabByGroup((m) => ({ ...m, [group]: t }));
+    markVisited(t);
     if (t === "orders") void queryClient.invalidateQueries({ queryKey: ["strategyOrders"] });
     if (t === "positions") void queryClient.invalidateQueries({ queryKey: ["strategyPositions"] });
+  };
+  const selectGroup = (g: BacktestGroup) => {
+    setGroup(g);
+    alignToToolbar();
+    if (g === "guide") {
+      setGuideVisited(true);
+      return;
+    }
+    const tabs = GROUPS.find((x) => x.key === g)?.tabs ?? [];
+    const t = tabByGroup[g] ?? tabs[0];
+    if (t) {
+      markVisited(t);
+      if (t === "orders") void queryClient.invalidateQueries({ queryKey: ["strategyOrders"] });
+      if (t === "positions") void queryClient.invalidateQueries({ queryKey: ["strategyPositions"] });
+    }
   };
   // 「套用最佳參數」(grid) / a row drill-in (comparison): the shared
   // settings follow the applied configuration, then the single
@@ -119,101 +190,80 @@ export function BacktestPage() {
       reward: a.reward ?? s.reward,
     }));
     setApplied({ ...a, nonce: Date.now() });
-    setTab("single");
+    setGroup("tools");
+    setTabByGroup((m) => ({ ...m, tools: "single" }));
+    markVisited("single");
   };
   return (
     <div className="wrap">
-      <section className="card" aria-label="回測說明與規則">
-        <details className="bt-fold">
-          <summary>
-            回測・歷史實驗室
-            <span className="bt-fold-note">
-              先選範本與標的、選期間，跑一次看報酬、回撤、命中率
-            </span>
-          </summary>
-          <div className="bt-fold-body">
-            <p className="sub" style={{ marginBottom: 0 }}>
-              回測是<b>事前實驗</b>：用歷史驗一個策略行不行，跑完歸檔成一筆紀錄就結束——
-              <b>不產生持續的部位，也不寫進任何帳戶</b>。覺得可以，再到「模擬交易」頁開一本帳，
-              用未來的真實走勢繼續跑。預測準不準看「成績」頁；三邊的數字分開計算、永不混算。
-            </p>
-          </div>
-        </details>
-        <details className="bt-fold">
-          <summary>
-            交易規則
-            <span className="bt-fold-note">漲跌停、升降單位、整股／零股、還原價、真實模式</span>
-          </summary>
-          <div className="bt-fold-body">
-            <TradingRulesCard embedded />
-          </div>
-        </details>
-        <details className="bt-fold">
-          <summary>
-            獎勵函數
-            <span className="bt-fold-note">FinRL 風格多目標評分，公式與權重</span>
-          </summary>
-          <div className="bt-fold-body">
-            <RewardExplainerCard embedded />
-          </div>
-        </details>
-        <details className="bt-fold">
-          <summary>
-            定時執行排程
-            <span className="bt-fold-note">策略引擎的定期執行與下一次日期</span>
-          </summary>
-          <div className="bt-fold-body">
-            <StrategyScheduleCard embedded />
-          </div>
-        </details>
-      </section>
-      <div className="subnav">
-        <label
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 8,
-            fontSize: 13.5,
-            fontWeight: 700,
-          }}
-        >
-          範本
-          <select
-            className="strat-select"
-            aria-label="選擇回測範本"
-            value={tplSel}
-            onChange={(e) => pickTemplate(e.target.value)}
-          >
-            <option value="all">全部範本</option>
-            {STRATEGY_GROUPS.map((g) => (
-              <optgroup key={g} label={g}>
-                {STRATEGIES.filter((s) => s.group === g).map((s) => (
-                  <option key={s.key} value={s.key}>
-                    {s.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </label>
-        <div
-          className="seg seg-scroll"
-          role="tablist"
-          aria-label="回測工具"
-          style={{ marginBottom: 0 }}
-        >
-          {TABS.map((t) => (
+      <div className="backtest-toolbar" ref={toolbarRef}>
+        {/* Functional group switcher: sticky under the top bar so
+            it stays reachable while scrolling; horizontally
+            scrollable on phones. The 範本 selector and the current
+            group's tab switch stay resident under it. */}
+        <nav className="backtest-groupbar" aria-label="回測頁分類">
+          {GROUPS.map((g) => (
             <button
-              key={t.key}
+              key={g.key}
               type="button"
-              role="tab"
-              aria-selected={tab === t.key}
-              className={tab === t.key ? "on" : ""}
-              onClick={() => switchTab(t.key)}
+              className={group === g.key ? "on" : ""}
+              aria-pressed={group === g.key}
+              onClick={() => selectGroup(g.key)}
             >
-              {t.label}
+              {g.label}
             </button>
           ))}
+        </nav>
+        <div className="backtest-controls">
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 8,
+              fontSize: 13.5,
+              fontWeight: 700,
+            }}
+          >
+            範本
+            <select
+              className="strat-select"
+              aria-label="選擇回測範本"
+              value={tplSel}
+              onChange={(e) => pickTemplate(e.target.value)}
+            >
+              <option value="all">全部範本</option>
+              {STRATEGY_GROUPS.map((g) => (
+                <optgroup key={g} label={g}>
+                  {STRATEGIES.filter((s) => s.group === g).map((s) => (
+                    <option key={s.key} value={s.key}>
+                      {s.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          {groupTabs.length > 1 && (
+            <div
+              className="seg seg-scroll"
+              role="tablist"
+              aria-label="回測工具"
+              style={{ marginBottom: 0 }}
+            >
+              {TABS.filter((t) => groupTabs.includes(t.key)).map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === t.key}
+                  className={tab === t.key ? "on" : ""}
+                  onClick={() => switchTab(t.key)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
       {lockedLabel && (
@@ -222,7 +272,7 @@ export function BacktestPage() {
           ——各工具只顯示這個範本，選「全部範本」解除。季節性與燈號回放不受範本過濾影響。
         </p>
       )}
-      {SHARED_TABS.has(tab) && (
+      {tab != null && SHARED_TABS.has(tab) && (
         <SharedSettingsCard
           value={shared}
           onChange={setShared}
@@ -230,45 +280,111 @@ export function BacktestPage() {
           showRules={tab !== "compare"}
         />
       )}
-      <div style={{ display: tab === "single" ? undefined : "none" }}>
+      {visited.has("single") && (
+        <div style={{ display: tab === "single" ? undefined : "none" }}>
         <SingleBacktest
           applied={applied}
           lockedStrategy={lockedStrategy}
           shared={shared}
         />
-      </div>
-      <div style={{ display: tab === "grid" ? undefined : "none" }}>
+        </div>
+      )}
+      {visited.has("grid") && (
+        <div style={{ display: tab === "grid" ? undefined : "none" }}>
         <GridSearch
           lockedStrategy={lockedStrategy}
           shared={shared}
           onApply={applyToSingle}
         />
-      </div>
-      <div style={{ display: tab === "wf" ? undefined : "none" }}>
+        </div>
+      )}
+      {visited.has("wf") && (
+        <div style={{ display: tab === "wf" ? undefined : "none" }}>
         <WalkForward lockedStrategy={lockedStrategy} shared={shared} />
-      </div>
-      <div style={{ display: tab === "compare" ? undefined : "none" }}>
+        </div>
+      )}
+      {visited.has("compare") && (
+        <div style={{ display: tab === "compare" ? undefined : "none" }}>
         <StrategyComparison
           lockedStrategy={lockedStrategy}
           shared={shared}
           onDrill={applyToSingle}
         />
-      </div>
-      <div style={{ display: tab === "orders" ? undefined : "none" }}>
+        </div>
+      )}
+      {visited.has("orders") && (
+        <div style={{ display: tab === "orders" ? undefined : "none" }}>
         <OrderBookTab lockedStrategy={lockedStrategy} />
-      </div>
-      <div style={{ display: tab === "positions" ? undefined : "none" }}>
+        </div>
+      )}
+      {visited.has("positions") && (
+        <div style={{ display: tab === "positions" ? undefined : "none" }}>
         <PositionsTab lockedStrategy={lockedStrategy} />
-      </div>
-      <div style={{ display: tab === "seasonality" ? undefined : "none" }}>
+        </div>
+      )}
+      {visited.has("seasonality") && (
+        <div style={{ display: tab === "seasonality" ? undefined : "none" }}>
         <SeasonalityTab />
-      </div>
-      <div style={{ display: tab === "lights" ? undefined : "none" }}>
+        </div>
+      )}
+      {visited.has("lights") && (
+        <div style={{ display: tab === "lights" ? undefined : "none" }}>
         <SignalLightReplay />
-      </div>
-      <div style={{ display: tab === "twlights" ? undefined : "none" }}>
+        </div>
+      )}
+      {visited.has("twlights") && (
+        <div style={{ display: tab === "twlights" ? undefined : "none" }}>
         <TwSignalLightReplay />
-      </div>
+        </div>
+      )}
+      {guideVisited && (
+        <div style={{ display: group === "guide" ? undefined : "none" }}>
+        <section className="card" aria-label="回測說明與規則">
+          <details className="bt-fold">
+            <summary>
+              回測・歷史實驗室
+              <span className="bt-fold-note">
+                先選範本與標的、選期間，跑一次看報酬、回撤、命中率
+              </span>
+            </summary>
+            <div className="bt-fold-body">
+              <p className="sub" style={{ marginBottom: 0 }}>
+                回測是<b>事前實驗</b>：用歷史驗一個策略行不行，跑完歸檔成一筆紀錄就結束——
+                <b>不產生持續的部位，也不寫進任何帳戶</b>。覺得可以，再到「模擬交易」頁開一本帳，
+                用未來的真實走勢繼續跑。預測準不準看「成績」頁；三邊的數字分開計算、永不混算。
+              </p>
+            </div>
+          </details>
+          <details className="bt-fold">
+            <summary>
+              交易規則
+              <span className="bt-fold-note">漲跌停、升降單位、整股／零股、還原價、真實模式</span>
+            </summary>
+            <div className="bt-fold-body">
+              <TradingRulesCard embedded />
+            </div>
+          </details>
+          <details className="bt-fold">
+            <summary>
+              獎勵函數
+              <span className="bt-fold-note">FinRL 風格多目標評分，公式與權重</span>
+            </summary>
+            <div className="bt-fold-body">
+              <RewardExplainerCard embedded />
+            </div>
+          </details>
+          <details className="bt-fold">
+            <summary>
+              定時執行排程
+              <span className="bt-fold-note">策略引擎的定期執行與下一次日期</span>
+            </summary>
+            <div className="bt-fold-body">
+              <StrategyScheduleCard embedded />
+            </div>
+          </details>
+        </section>
+        </div>
+      )}
     </div>
   );
 }
