@@ -72,6 +72,8 @@ class MainActivity : ComponentActivity() {
     internal var calendarLimit by mutableStateOf(30)
     internal var scoreMethod by mutableStateOf(0)
     internal var todayMethod by mutableStateOf(0)
+    /** 今日頁功能分組（a60）：0 大盤、1 預測、2 排行、3 事件、4 來源。 */
+    internal var todayGroup by mutableStateOf(0)
     internal var expandedSim: String? by mutableStateOf(null)
     internal var multiTargetCode: String by mutableStateOf(BacktestMulti.INDEX_CODE)
     internal var multiCompare: List<BacktestMulti.BtOutcome> by mutableStateOf(emptyList())
@@ -101,6 +103,7 @@ class MainActivity : ComponentActivity() {
         calendarLimit = savedInstanceState?.getInt("calendarLimit") ?: 30
         scoreMethod = savedInstanceState?.getInt("scoreMethod") ?: 0
         todayMethod = savedInstanceState?.getInt("todayMethod") ?: 0
+        todayGroup = savedInstanceState?.getInt("todayGroup") ?: 0
         expandedSim = savedInstanceState?.getString("expandedSim")
         BoardsEnhance.restoreState(savedInstanceState)
         certificateAddress = savedInstanceState?.getString("certificateAddress")
@@ -126,6 +129,7 @@ class MainActivity : ComponentActivity() {
         outState.putInt("calendarLimit", calendarLimit)
         outState.putInt("scoreMethod", scoreMethod)
         outState.putInt("todayMethod", todayMethod)
+        outState.putInt("todayGroup", todayGroup)
         outState.putString("expandedSim", expandedSim)
         BoardsEnhance.saveState(outState)
         outState.putString("certificateAddress", certificateAddress)

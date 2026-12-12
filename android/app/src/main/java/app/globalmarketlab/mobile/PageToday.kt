@@ -27,6 +27,16 @@ import java.time.temporal.TemporalAdjusters
  * todayInternational()／todayCalendar()／todaySectors()／todayAnnouncements()／
  * overviewRow()）。
  *
+ * 分組切換（a60，對照 Space 今日頁 TODAY_GROUPS）：9 個區塊分 5 組
+ * （大盤／預測／排行／事件／來源），按鈕列固定在頁首下方、手機橫向
+ * 捲動，預設大盤組；問一問卡與日期列常駐按鈕列上方、永不切換。
+ * 分組只影響呈現，各區塊內容、數字與資料來源不變；切換分組捲回頂部。
+ *   大盤：大盤總覽、大盤走勢
+ *   預測：大盤預測、國際指數、收盤日報導覽
+ *   排行：類股強弱
+ *   事件：近期大事、持股公告
+ *   來源：資料來源
+ *
  * 盤中即時行情（activity.liveQuotes）由 MainActivity.refreshLive() 每 60 秒
  * 更新，讀寫 mutableStateOf 即觸發重組；其餘資料在 composable 內直接讀 store，
  * 由 AppState.tick（runTask／refresh 後遞增）驅動重組，不自行快取。
@@ -36,30 +46,108 @@ fun TodayPage(activity: MainActivity) {
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(activity.appState.scrollState)
-            .padding(16.dp, 8.dp, 16.dp, 8.dp),
+            .padding(16.dp, 8.dp, 16.dp, 0.dp),
     ) {
-        TodayOverview(activity)
+        TodayHeader(activity)
         Spacer(Modifier.height(10.dp))
-        IndexTechChartCard(activity)
+        AskShellCard()
         Spacer(Modifier.height(10.dp))
-        TodayForecast(activity)
-        Spacer(Modifier.height(10.dp))
-        TodayInternational(activity)
-        Spacer(Modifier.height(10.dp))
-        TodayCalendar(activity)
-        Spacer(Modifier.height(10.dp))
-        TodaySectors(activity)
-        Spacer(Modifier.height(10.dp))
-        TodayAnnouncements(activity)
-        Spacer(Modifier.height(10.dp))
-        TodayDailyReport(activity)
+        GroupBar(
+            labels = listOf("大盤", "預測", "排行", "事件", "來源"),
+            selected = activity.todayGroup,
+            onSelect = {
+                activity.todayGroup = it
+                activity.appState.scrollToTop()
+            },
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(activity.appState.scrollState)
+                .padding(0.dp, 0.dp, 0.dp, 8.dp),
+        ) {
+            when (activity.todayGroup) {
+                0 -> {
+                    TodayMarketOverview(activity)
+                    Spacer(Modifier.height(10.dp))
+                    IndexTechChartCard(activity)
+                }
+                1 -> {
+                    TodayForecast(activity)
+                    Spacer(Modifier.height(10.dp))
+                    TodayInternational(activity)
+                    Spacer(Modifier.height(10.dp))
+                    TodayDailyReport(activity)
+                }
+                2 -> {
+                    TodaySectors(activity)
+                }
+                3 -> {
+                    TodayCalendar(activity)
+                    Spacer(Modifier.height(10.dp))
+                    TodayAnnouncements(activity)
+                }
+                else -> {
+                    TodaySourcesCard()
+                }
+            }
+        }
     }
+}
+
+/**
+ * 問一問卡位置／殼（a60）：卡本身的內容是第 19 項（自然語言問答），
+ * 本項先留位置與殼，第 19 項再補輸入框、建議問題與問答紀錄。
+ */
+@Composable
+private fun AskShellCard() {
+    AppCard("問一問") {
+        Text(
+            "自然語言問答即將推出：在這裡輸入問題，查本機行情、預測與日報資料回答。",
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 資料來源（a60，對照 Space 今日頁 來源組：各區塊的資料來源彙整）。 */
+@Composable
+private fun TodaySourcesCard() {
+    AppCard("資料來源") {
+        Text(
+            "大盤與個股行情：證交所 MIS 即時行情、FMTQIK 收盤、Yahoo Finance 日線；" +
+                "類股強弱：證交所類股收盤；國際指數：Yahoo Finance；近期大事：證交所／" +
+                "櫃買中心除權息預告、公開資訊觀測站公告；預測、燈號與型態為本機計算。",
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** 今日頁首（標題＋更新行情）：常駐按鈕列上方，永不切換。 */
+@Composable
+private fun TodayHeader(activity: MainActivity) {
+    val store = activity.store
+    val bars = store.bars()
+    val latest = bars.lastOrNull()
+    val now = taipeiNow()
+    val liveTaiex = LiveQuotes.sameDaySnapshot(activity.liveQuotes["t00"], now)
+    SectionTitle(
+        "今日",
+        liveTaiex?.let { "${it.at.toLocalDate()} · ${LiveQuotes.label(it)} · 證交所" }
+            ?: latest?.let { "${it.date} · 證交所收盤" }
+            ?: "下載後可離線查看",
+    )
+    PrimaryButton(
+        "更新行情",
+        onClick = { if (!activity.busy) activity.refresh() },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 /** 大盤總覽（舊版 today() 的前半段：標題、更新行情、大盤總覽卡）。 */
 @Composable
-private fun TodayOverview(activity: MainActivity) {
+private fun TodayMarketOverview(activity: MainActivity) {
     val store = activity.store
     val bars = store.bars()
     val latest = bars.lastOrNull()
@@ -87,18 +175,6 @@ private fun TodayOverview(activity: MainActivity) {
     val changePct = liveTaiex?.changePct
         ?: if (delta != null && prior != null) delta / prior.close * 100 else null
 
-    SectionTitle(
-        "今日",
-        liveTaiex?.let { "${it.at.toLocalDate()} · ${LiveQuotes.label(it)} · 證交所" }
-            ?: latest?.let { "${it.date} · 證交所收盤" }
-            ?: "下載後可離線查看",
-    )
-    PrimaryButton(
-        "更新行情",
-        onClick = { if (!activity.busy) activity.refresh() },
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(8.dp))
     AppCard("大盤總覽") {
         MetricRow(
             left = {
