@@ -246,6 +246,13 @@
       "when": 1797040278549,
       "tag": "0035_add_order_book_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1797046147419,
+      "tag": "0036_add_twse_history_tables",
+      "breakpoints": true
     }
   ]
 }

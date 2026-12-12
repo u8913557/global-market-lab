@@ -1236,3 +1236,119 @@ export const orderBookSnapshots = sqliteTable("order_book_snapshots", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// ---------------------------------------------------------------------------
+// TWSE official history store (added 2026-12-12, user request:
+// 「三批都做，再加月營收排行」估值 BWIBBU／融資融券 MI_MARGN／
+// 月營收 t187ap05_L，＋追加「歷史資料背景慢慢下載、之後離線用」).
+// One row per (session date, code) for the daily datasets and per
+// (year-month, code) for monthly revenue. Rows are final exchange
+// data once stored: inserts use onConflictDoNothing and a stored
+// (date, code) is never rewritten or refetched. The background
+// backfill (backfillTwseHistory, interval cron) walks backwards
+// from the latest session with throttled requests — watchlist
+// STOCK_DAY months first, then whole-market daily reports
+// (BWIBBU_d / MI_MARGN / MI_INDEX by date) — and the boards /
+// focus extras read these tables first, fetching only the newest
+// snapshot from TWSE OpenAPI when the store is behind.
+// twse_backfill_state holds one cursor row per dataset so the
+// progress (how far back, how many codes) is visible in the UI.
+// ---------------------------------------------------------------------------
+
+export const twseValuationDaily = sqliteTable("twse_valuation_daily", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Session date, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  code: text("code").notNull(),
+  name: text("name").notNull().default(""),
+  close: real("close"),
+  // 本益比； null when TWSE publishes none (loss-making names).
+  pe: real("pe"),
+  // 殖利率 (%).
+  dividendYield: real("dividend_yield"),
+  // 股價淨值比.
+  pb: real("pb"),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const twseMarginDaily = sqliteTable("twse_margin_daily", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  date: text("date").notNull(),
+  code: text("code").notNull(),
+  name: text("name").notNull().default(""),
+  // All quantities in lots （張）, as TWSE publishes them.
+  marginBuy: real("margin_buy"),
+  marginSell: real("margin_sell"),
+  marginCashRepay: real("margin_cash_repay"),
+  marginPrevBalance: real("margin_prev_balance"),
+  marginBalance: real("margin_balance"),
+  marginLimit: real("margin_limit"),
+  shortBuy: real("short_buy"),
+  shortSell: real("short_sell"),
+  shortStockRepay: real("short_stock_repay"),
+  shortPrevBalance: real("short_prev_balance"),
+  shortBalance: real("short_balance"),
+  shortLimit: real("short_limit"),
+  offsetLots: real("offset_lots"),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const twseRevenueMonthly = sqliteTable("twse_revenue_monthly", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Revenue month, YYYY-MM.
+  yearMonth: text("year_month").notNull(),
+  code: text("code").notNull(),
+  name: text("name").notNull().default(""),
+  industry: text("industry").notNull().default(""),
+  // 當月營收， NT$ thousand as published （千元）.
+  revenueThousand: real("revenue_thousand"),
+  momPct: real("mom_pct"),
+  yoyPct: real("yoy_pct"),
+  cumRevenueThousand: real("cum_revenue_thousand"),
+  cumYoyPct: real("cum_yoy_pct"),
+  // 出表日期， YYYY-MM-DD.
+  reportDate: text("report_date").notNull().default(""),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const twseDailyBars = sqliteTable("twse_daily_bars", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  date: text("date").notNull(),
+  code: text("code").notNull(),
+  name: text("name").notNull().default(""),
+  open: real("open"),
+  high: real("high"),
+  low: real("low"),
+  close: real("close").notNull(),
+  changePoints: real("change_points"),
+  volumeShares: real("volume_shares"),
+  // 成交金額 (NT$).
+  value: real("value"),
+  trades: real("trades"),
+  // "STOCK_DAY" (per-stock monthly report, watchlist first) or
+  // "MI_INDEX" (whole-market daily report).
+  source: text("source").notNull().default(""),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const twseBackfillState = sqliteTable("twse_backfill_state", {
+  // Dataset key: "valuation" | "margin" | "revenue" | "bars_watchlist" | "bars_market".
+  key: text("key").primaryKey(),
+  // Next date/month the backfill will try (walking backwards);
+  // "" before the first run, "done" when the target is reached.
+  cursor: text("cursor").notNull().default(""),
+  // Oldest date/month the backfill aims to reach.
+  targetFrom: text("target_from").notNull().default(""),
+  note: text("note").notNull().default(""),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
