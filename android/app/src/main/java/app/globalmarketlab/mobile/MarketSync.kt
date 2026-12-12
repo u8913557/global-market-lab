@@ -52,6 +52,10 @@ object MarketSync {
     }
 
     @Synchronized
+    /** 最近一次刷新清理的過期超過 7 天事件筆數（a67，見 refresh()）。 */
+    internal var lastCalendarPruneCount = 0
+        private set
+
     fun refresh(context: Context): List<String> {
         val store = MarketStore.get(context)
         val today = taipeiToday()
@@ -93,6 +97,13 @@ object MarketSync {
                 errors.add("${market.label}除權息未更新。")
             }
         }
+        // a67：過期事件清理（對照 Space pruneExpiredCalendarEvents）：
+        // 刷新時刪除過期超過 7 天的事件，7 天內過期的留供回看；台股來源
+        // 的抓取窗口同步縮為 7 天（見 loadCalendar），已刪事件不會被
+        // 後續刷新重新種回。
+        lastCalendarPruneCount = runCatching {
+            store.pruneExpiredCalendarEvents(today.minusDays(7))
+        }.getOrDefault(0)
         try {
             val values = fetchTurnoverSeries(today)
             require(values.isNotEmpty())
@@ -327,7 +338,9 @@ object MarketSync {
     private fun loadCalendar(market: StockMarket, today: LocalDate): List<CalendarEvent> {
         val listed = market == StockMarket.LISTED
         val url = if (listed) LISTED_CALENDAR_URL else OTC_CALENDAR_URL
-        val from = today.minusDays(14)
+        // a67：抓取窗口與保留規則一致（過去 7 天），已清理的舊事件
+        // 不會被後續刷新重新種回。
+        val from = today.minusDays(7)
         val until = today.plusDays(120)
         return arrayRows(url) { row ->
             val date = marketDate(row.optString(if (listed) "Date" else "ExRrightsExDividendDate"))

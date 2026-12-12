@@ -431,7 +431,9 @@ class MainActivity : ComponentActivity() {
         if (page == Page.TODAY) refreshLive()
         runTask("正在更新公開行情…") {
             val errors = MarketSync.refresh(applicationContext)
-            if (errors.isEmpty()) "行情已更新。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
+            val prunedNote = MarketSync.lastCalendarPruneCount.takeIf { it > 0 }
+                ?.let { "，已清理過期超過 7 天事件 $it 筆" }.orEmpty()
+            if (errors.isEmpty()) "行情已更新$prunedNote。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
         }
     }
 
@@ -445,7 +447,9 @@ class MainActivity : ComponentActivity() {
         if (page == Page.TODAY) refreshLive()
         runTask("正在更新行情與行事曆…") {
             val errors = MarketSync.refresh(applicationContext)
-            if (errors.isEmpty()) "行情與行事曆已更新。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
+            val prunedNote = MarketSync.lastCalendarPruneCount.takeIf { it > 0 }
+                ?.let { "，已清理過期超過 7 天事件 $it 筆" }.orEmpty()
+            if (errors.isEmpty()) "行情與行事曆已更新$prunedNote。" else errors.joinToString(" ") + " 可繼續使用本機資料。"
         }
     }
 

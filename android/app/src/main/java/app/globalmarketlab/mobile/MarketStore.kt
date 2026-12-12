@@ -710,6 +710,19 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             arrayOf<Any?>(market.name, event.date.toString(), event.code, event.name, event.kind, event.cash))
     }
 
+    /**
+     * 過期行事曆事件清理（a67，對照 Space migration 0038＋
+     * doRefreshCalendar 的 pruneExpiredCalendarEvents）：刪除最後一日
+     * 早於 cutoff 的事件（Android 事件無 end_date，以 day 計），
+     * 台股除權息與美股事件皆適用；回傳刪除筆數。
+     */
+    fun pruneExpiredCalendarEvents(cutoff: LocalDate): Int = transaction { db ->
+        var deleted = 0
+        deleted += db.delete("calendar_events", "day < ?", arrayOf(cutoff.toString()))
+        deleted += db.delete("us_calendar_events", "day < ?", arrayOf(cutoff.toString()))
+        deleted
+    }
+
     fun calendarEvents(): List<CalendarEvent> = readableDatabase.rawQuery(
         "SELECT market,day,code,name,kind,cash FROM calendar_events ORDER BY day,code", null,
     ).use { cursor ->

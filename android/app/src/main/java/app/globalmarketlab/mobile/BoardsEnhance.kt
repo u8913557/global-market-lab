@@ -1066,7 +1066,11 @@ internal object BoardsEnhance {
     fun usCalendarEvents(store: MarketStore): List<UsCalendarEvent> {
         if (!usCalendarSeeded) {
             runCatching {
-                store.putUsCalendarEventsIfMissing(US_EARNINGS_SEED + US_DIVIDEND_SEED)
+                // a67：種子只寫入 7 天內未過期者；已清理的舊種子事件不再種回。
+                val cutoff = taipeiToday().minusDays(7)
+                store.putUsCalendarEventsIfMissing(
+                    (US_EARNINGS_SEED + US_DIVIDEND_SEED).filter { it.date >= cutoff },
+                )
             }
             usCalendarSeeded = true
         }
@@ -1083,7 +1087,8 @@ internal object BoardsEnhance {
         val nowSec = Instant.now().epochSecond
         val period1 = nowSec - 150 * 86_400
         val period2 = nowSec + 200 * 86_400
-        val showFrom = LocalDate.parse("2026-11-17")
+        // a67：只收 7 天內未過期的除息事件；已清理的舊事件不再種回。
+        val showFrom = taipeiToday().minusDays(7)
         val zone = ZoneId.of("America/New_York")
         var inserted = 0
         var failed = 0

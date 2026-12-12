@@ -32,7 +32,8 @@ import androidx.compose.ui.unit.sp
  *
  * 分類切換（a65，對照 Space 行事曆頁 CAL_KINDS）：9 個分類做成固定
  * 按鈕列（GroupBar、手機橫向捲動），預設全部；只看持股／搜尋／
- * 回到今天／更新行事曆常駐同一工具列；深捲後切換分類回到列表頂部。
+ * 回到今天常駐同一工具列（更新行事曆已於 a66 併入頂欄「更新資料」）；
+ * 深捲後切換分類回到列表頂部。
  * 分類與 Android 資料的對應：除權息＝證交所／櫃買中心除權息預告；
  * 法說會／公告＝本機持股公告；美股財報＝美股事件 kind=company；
  * 公司事件＝美股除息事件（本機沒有台股公司事件來源，以美股公司
@@ -174,28 +175,56 @@ private fun ExdivEventsList(activity: MainActivity, events: List<CalendarEvent>,
         )
         return
     }
-    val ordered = events.filter { it.date >= today } +
-        events.filter { it.date < today }.asReversed()
-    for ((day, rows) in ordered.take(activity.calendarLimit).groupBy { it.date }) {
-        AppCard(day.toString()) {
-            rows.forEach { event ->
-                val cash = event.cash?.takeIf { it > 0 }
-                    ?.let { " · 每股 ${activity.fmtFine(it)} 元" }.orEmpty()
-                CalendarStockRow(
-                    activity = activity,
-                    symbol = WatchSymbol(event.code, event.name),
-                    kind = event.kind,
-                    detail = event.market.label + cash,
-                )
-            }
-        }
+    // a67：過期事件清理規則（對照 Space 行事曆頁）：刷新時刪除過期
+    // 超過 7 天的事件，7 天內過期的留在「已過事件（近 7 天）」收合區。
+    val upcoming = events.filter { it.date >= today }
+    val past = events.filter { it.date < today && it.date >= today.minusDays(7) }
+    var pastOpen by remember { mutableStateOf(false) }
+    for ((day, rows) in upcoming.take(activity.calendarLimit).groupBy { it.date }) {
+        ExdivDayCard(activity, day, rows)
     }
-    if (activity.calendarLimit < ordered.size) {
+    if (activity.calendarLimit < upcoming.size) {
         PrimaryButton(
             "顯示更多日期",
             onClick = { if (!activity.busy) activity.calendarLimit += 30 },
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+    Text(
+        "過期事件保留 7 天供回看，超過 7 天於刷新時刪除（全部類別適用）。",
+        fontSize = 13.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (past.isNotEmpty()) {
+        AppCard(
+            "已過事件（近 7 天，${past.size} 筆）",
+            actions = {
+                TextBtn(if (pastOpen) "收合" else "展開", onClick = { pastOpen = !pastOpen })
+            },
+        ) {
+            if (pastOpen) {
+                for ((day, rows) in past.groupBy { it.date }) {
+                    ExdivDayCard(activity, day, rows)
+                }
+            }
+        }
+    }
+}
+
+/** 單日除權息事件卡（a67：由 ExdivEventsList 抽出，未過期與已過區共用）。 */
+@Composable
+private fun ExdivDayCard(activity: MainActivity, day: java.time.LocalDate, rows: List<CalendarEvent>) {
+    AppCard(day.toString()) {
+        rows.forEach { event ->
+            val cash = event.cash?.takeIf { it > 0 }
+                ?.let { " · 每股 ${activity.fmtFine(it)} 元" }.orEmpty()
+            CalendarStockRow(
+                activity = activity,
+                symbol = WatchSymbol(event.code, event.name),
+                kind = event.kind,
+                detail = event.market.label + cash,
+            )
+        }
     }
 }
 
@@ -396,52 +425,24 @@ private fun UsCalendarSection(activity: MainActivity, kind: String? = null, quer
         }
         return
     }
-    val ordered = usEvents.filter { it.date >= today } +
-        usEvents.filter { it.date < today }.asReversed()
-    for ((day, rows) in ordered.groupBy { it.date }) {
-        AppCard(day.toString()) {
-            rows.forEach { event ->
-                Column(Modifier.padding(0.dp, 8.dp, 0.dp, 8.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            event.title,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            if (event.kind == "company") "財報（預估）" else "除息",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    if (event.timeLabel.isNotEmpty()) {
-                        Text(
-                            event.timeLabel,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        event.detail,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "來源：${event.source}",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlineButton(
-                        "${event.symbol} ${event.name}・看行情 →",
-                        onClick = { if (!activity.busy) activity.openUsWatchlist() },
-                        modifier = Modifier.padding(0.dp, 6.dp, 0.dp, 0.dp),
-                    )
+    // a67：過期事件清理規則與除權息清單一致：7 天內過期的留在
+    // 「已過事件（近 7 天）」收合區，超過 7 天於刷新時刪除。
+    val upcoming = usEvents.filter { it.date >= today }
+    val past = usEvents.filter { it.date < today && it.date >= today.minusDays(7) }
+    var pastOpen by remember { mutableStateOf(false) }
+    for ((day, rows) in upcoming.groupBy { it.date }) {
+        UsDayCard(activity, day, rows)
+    }
+    if (past.isNotEmpty()) {
+        AppCard(
+            "已過事件（近 7 天，${past.size} 筆）",
+            actions = {
+                TextBtn(if (pastOpen) "收合" else "展開", onClick = { pastOpen = !pastOpen })
+            },
+        ) {
+            if (pastOpen) {
+                for ((day, rows) in past.groupBy { it.date }) {
+                    UsDayCard(activity, day, rows)
                 }
             }
         }
@@ -456,5 +457,56 @@ private fun UsCalendarSection(activity: MainActivity, kind: String? = null, quer
             },
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+/** 單日美股事件卡（a67：由 UsCalendarSection 抽出，未過期與已過區共用）。 */
+@Composable
+private fun UsDayCard(activity: MainActivity, day: java.time.LocalDate, rows: List<UsCalendarEvent>) {
+    AppCard(day.toString()) {
+        rows.forEach { event ->
+            Column(Modifier.padding(0.dp, 8.dp, 0.dp, 8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        event.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (event.kind == "company") "財報（預估）" else "除息",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (event.timeLabel.isNotEmpty()) {
+                    Text(
+                        event.timeLabel,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    event.detail,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "來源：${event.source}",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlineButton(
+                    "${event.symbol} ${event.name}・看行情 →",
+                    onClick = { if (!activity.busy) activity.openUsWatchlist() },
+                    modifier = Modifier.padding(0.dp, 6.dp, 0.dp, 0.dp),
+                )
+            }
+        }
     }
 }
