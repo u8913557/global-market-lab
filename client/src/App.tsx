@@ -205,6 +205,7 @@ function slimEventDetail(e: CalEvent): string | null {
 // Today page
 // ---------------------------------------------------------------------------
 
+//   大盤：大盤總覽（含道氏判定摘要列，點進道氏頁）、大盤走勢
 const TODAY_GROUPS = [
   { key: "market", label: "大盤" },
   { key: "forecast", label: "預測" },
@@ -231,6 +232,7 @@ function TodayPage({
   onGoSectors,
   onGoCalendar,
   onGoReport,
+  onGoDow,
 }: {
   publicDemo: boolean;
   ledger: Ledger | undefined;
@@ -244,6 +246,7 @@ function TodayPage({
   onGoSectors: () => void;
   onGoCalendar: () => void;
   onGoReport: () => void;
+  onGoDow: () => void;
 }) {
   // All figures come from the live MIS quotes / market snapshot /
   // FMTQIK history — no fixed snapshot constants. Missing data shows
@@ -344,6 +347,28 @@ function TodayPage({
     enabled: !publicDemo && group === "market",
     placeholderData: keepPreviousData,
   });
+  // 道氏判定 summary strip inside 大盤總覽 (2026-12-14): the Dow
+  // Theory reading is a market-level call, so its headline
+  // （主要／次級／小型趨勢＋階段） sits in the 大盤 group where it can
+  // be read at a glance; the full tool and explanation stay on the
+  // 道氏 page. Same action and query key as that page, so the two
+  // always show the same判定 and clicking through reuses the cache.
+  const dow = useQuery({
+    queryKey: ["dow-theory"],
+    queryFn: () => api.getDowTheory({}),
+    staleTime: 5 * 60 * 1000,
+    enabled: !publicDemo && group === "market",
+    placeholderData: keepPreviousData,
+  });
+  const dowData =
+    dow.data?.ok && dow.data.primary && dow.data.secondary ? dow.data : null;
+  const dowPrimary = dowData?.primary ?? null;
+  const dowSecondary = dowData?.secondary ?? null;
+  const dowDirTag = (d: "up" | "down" | "range") =>
+    d === "up" ? "tag bad" : d === "down" ? "tag good" : "tag mid";
+  const dowDirArrow = (d: "up" | "down" | "range") =>
+    d === "up" ? "▲ " : d === "down" ? "▼ " : "◆ ";
+
   const indexTechBars = useMemo<TechBar[]>(
     () =>
       (indexChart.data?.bars ?? []).map((b) => ({
@@ -651,7 +676,7 @@ function TodayPage({
           >
             <h2>
               大盤總覽
-              <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。" />
+              <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。卡片下方道氏判定列與道氏頁是同一份判定（加權指數近兩年轉折結構判主要／次級／小型趨勢，階段為規則推估），點列進道氏頁看完整內容。" />
             </h2>
             {/* Tiles: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 / 週線.
                 Open/high/low and the intraday range fold into the index
@@ -825,6 +850,66 @@ function TodayPage({
                   .join("、")}
                 （證交所 FMTQIK 收盤資料，取得後自動補上）
               </p>
+            )}
+            {/* 道氏判定： headline of the 道氏 page's reading, shown
+                here so the market direction is visible without
+                leaving the Today page; the whole strip is one
+                button into the 道氏 page for the full tool. */}
+            {!publicDemo && (
+            <button
+              type="button"
+              className="dow-summary"
+              onClick={onGoDow}
+              aria-label={
+                dowData
+                  ? `道氏判定：主要趨勢${dowPrimary?.label ?? ""}、次級趨勢${dowSecondary?.label ?? ""}、小型趨勢${dowData.minor?.label ?? "—"}${dowData.stage ? `、階段${dowData.stage.name}` : ""}。前往道氏頁看完整判定`
+                  : "道氏判定，前往道氏頁看完整判定"
+              }
+            >
+              <span className="dow-summary-head">
+                <span className="dow-summary-title">道氏判定</span>
+                {dowData?.asOf && (
+                  <span className="dow-summary-date">
+                    {dowData.asOf.slice(5).replace("-", "/")}
+                    {dowData.live ? "・盤中暫值" : "・收盤"}
+                  </span>
+                )}
+                <span className="dow-summary-go">看完整判定 → 道氏頁</span>
+              </span>
+              {dowData && dowPrimary && dowSecondary ? (
+                <>
+                  <span className="dow-summary-tags">
+                    <span className={dowDirTag(dowPrimary.direction)}>
+                      主要 {dowDirArrow(dowPrimary.direction)}
+                      {dowPrimary.label}
+                    </span>
+                    <span className={dowDirTag(dowSecondary.direction)}>
+                      次級 {dowDirArrow(dowSecondary.direction)}
+                      {dowSecondary.label}
+                    </span>
+                    {dowData.minor && (
+                      <span className={dowDirTag(dowData.minor.direction)}>
+                        小型 {dowDirArrow(dowData.minor.direction)}
+                        {dowData.minor.label}
+                      </span>
+                    )}
+                    {dowData.stage && (
+                      <span className="tag">階段 {dowData.stage.name}（推估）</span>
+                    )}
+                  </span>
+                  <span className="dow-summary-note">
+                    主要結構「{dowPrimary.structure}」・次級結構「
+                    {dowSecondary.structure}」
+                  </span>
+                </>
+              ) : (
+                <span className="dow-summary-note">
+                  {dow.isPending
+                    ? "判定載入中…（讀加權指數近兩年走勢判定主要／次級／小型趨勢與階段）"
+                    : "判定資料暫時無法取得，點進道氏頁可重新整理。"}
+                </span>
+              )}
+            </button>
             )}
           </section>
 
@@ -1891,6 +1976,10 @@ export function App() {
             }}
             onGoReport={() => {
               setPage("report");
+              window.scrollTo({ top: 0 });
+            }}
+            onGoDow={() => {
+              setPage("dow");
               window.scrollTo({ top: 0 });
             }}
           />
