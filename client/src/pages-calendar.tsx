@@ -4,6 +4,10 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { REAL_HOLDINGS_1, REAL_HOLDINGS_2, US_WATCHLIST, WATCHLIST } from "./data";
 import { EarningsPreviewSection } from "./earnings-preview";
+import {
+  ImpactFrameworkSection,
+  type ImpactRelation,
+} from "./impact-framework";
 
 type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
 
@@ -21,6 +25,27 @@ const HELD_CODES = new Set([
 // Watchlist codes: only these have an 觀察名單深入區 (with the
 // 財報短評 card) to jump to from a published preview.
 const WATCHLIST_CODES = new Set(WATCHLIST.map((w) => w.code));
+
+// 影響框架 priority: events tied to a holding or a watchlist
+// name （台股 or 美股）, and market-wide events with no single
+// symbol, show the full framework and sort first inside their
+// date group; every other event still carries the framework,
+// compactly. The card always names its related symbol.
+function impactRelation(e: CalEvent): ImpactRelation {
+  if (!e.symbol) return "market";
+  if (HELD_CODES.has(e.symbol)) return "held";
+  if (WATCHLIST_CODES.has(e.symbol)) return "watchlist";
+  if (US_CODES.has(e.symbol)) return "us";
+  return "other";
+}
+
+const IMPACT_RANK: Record<ImpactRelation, number> = {
+  held: 0,
+  watchlist: 1,
+  us: 2,
+  market: 3,
+  other: 4,
+};
 
 // 財報前瞻 mounts inside a 台股 財報/法說會 event card: ordinary
 // shares only (ETFs have no 季報； US earnings have no 基本面三圖
@@ -325,7 +350,13 @@ export function CalendarPage({
         ) : null}
       </h3>
       <ul className="plain">
-        {list.map((e) => {
+        {[...list]
+          .sort(
+            (a, b) =>
+              IMPACT_RANK[impactRelation(a)] -
+              IMPACT_RANK[impactRelation(b)],
+          )
+          .map((e) => {
           const detail = displayDetail(e);
           const multiDay = Boolean(e.endDate && e.endDate !== e.date);
           return (
@@ -380,6 +411,7 @@ export function CalendarPage({
                   </button>
                 ) : null}
               </div>
+              {detail ? <span className="div-note">{detail}</span> : null}
               {isEarningsPreviewEvent(e) && date === e.date && e.symbol ? (
                 <EarningsPreviewSection
                   symbol={e.symbol}
@@ -392,7 +424,24 @@ export function CalendarPage({
                   }
                 />
               ) : null}
-              {detail ? <span className="div-note">{detail}</span> : null}
+              {/* 影響框架 (Space 2026-12-13): one section per card.
+                  項目 5 財報前瞻 mounts its EarningsPreviewSection
+                  directly above this line; that mount is not this
+                  item's — see notes. */}
+              <ImpactFrameworkSection
+                event={e}
+                relation={impactRelation(e)}
+                priority={impactRelation(e) !== "other"}
+                past={(e.endDate ?? e.date) < todayIso}
+                hasPreview={
+                  isEarningsPreviewEvent(e) && date === e.date
+                }
+                onGoDetail={
+                  e.symbol && WATCHLIST_CODES.has(e.symbol)
+                    ? () => onGoDetail(e.symbol ?? "")
+                    : undefined
+                }
+              />
             </li>
           );
         })}
