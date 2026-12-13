@@ -33657,6 +33657,39 @@ export const Actions = {
           to: axis[axis.length - 1] ?? "",
           weights: rewardWeightsFromArgs(args),
         });
+        // The basket's prices were restated with the calendar's
+        // ex-dividend records (adjustMode "full") but the response
+        // reported no coverage; disclose the aggregate coverage the
+        // same way the dividend strategy does for a single symbol.
+        let basketDividendCoverage: StrategyBacktestOut["dividendCoverage"] = null;
+        if (config.useAdjusted) {
+          let recordsTotal = 0;
+          let recordsInWindow = 0;
+          let coverageFrom: string | null = null;
+          let coverageTo: string | null = null;
+          const axisFrom = axis[0] ?? "";
+          const axisTo = axis[axis.length - 1] ?? "";
+          for (const s of basketSymbols) {
+            const cov = await loadDividendRecords(ctx, s);
+            recordsTotal += cov.records.length;
+            recordsInWindow += cov.records.filter(
+              (r) => r.date >= axisFrom && r.date <= axisTo,
+            ).length;
+            if (cov.from != null && (coverageFrom == null || cov.from < coverageFrom)) coverageFrom = cov.from;
+            if (cov.to != null && (coverageTo == null || cov.to > coverageTo)) coverageTo = cov.to;
+          }
+          basketDividendCoverage = {
+            recordsTotal,
+            recordsInWindow,
+            coverageFrom,
+            coverageTo,
+            totalDividends: 0,
+            note:
+              recordsTotal === 0
+                ? "行事曆中查無組合標的的除息紀錄（附金額者），本次回測價格未經除息還原。"
+                : `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），組合標的合計涵蓋 ${coverageFrom} 至 ${coverageTo} 共 ${recordsTotal} 筆；本次區間內 ${recordsInWindow} 筆。本次回測不發放現金股利，報酬以還原價計算；涵蓋期間以外的歷史配息不在資料內，未納入還原。`,
+          };
+        }
         return {
           ok: true,
           message: "",
@@ -33720,7 +33753,7 @@ export const Actions = {
             reason: l.reason,
           })),
           dividendEvents: [],
-          dividendCoverage: null,
+          dividendCoverage: basketDividendCoverage,
           totalInvested: null,
           investedReturnPct: null,
           corporateActions: [],
@@ -33848,6 +33881,29 @@ export const Actions = {
             inWindow.length === 0
               ? `行事曆共有 ${coverage.records.length} 筆此標的的除息紀錄（${coverage.from} 至 ${coverage.to}），但都不在本次回測區間內，本次結果與買進持有相同。行事曆涵蓋期間以外的歷史配息不在資料內，未納入計算。`
               : `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），涵蓋 ${coverage.from} 至 ${coverage.to} 共 ${coverage.records.length} 筆；本次區間內 ${inWindow.length} 筆。涵蓋期間以外的歷史配息不在資料內，未納入計算，數字不是完整的歷史總報酬。`,
+        };
+      } else if (config.useAdjusted) {
+        // General backtests restate prices with the calendar's
+        // ex-dividend records (adjustMode "full") but reported no
+        // coverage; disclose it the same way the dividend strategy
+        // does, so a reader can see how much of the window's
+        // dividend history the adjustment actually used.
+        const coverage = await loadDividendRecords(ctx, args.symbol);
+        const winFrom = winBars.dates[0] ?? "";
+        const winTo = winBars.dates[winBars.dates.length - 1] ?? "";
+        const inWindow = coverage.records.filter(
+          (r) => r.date >= winFrom && r.date <= winTo,
+        );
+        dividendCoverage = {
+          recordsTotal: coverage.records.length,
+          recordsInWindow: inWindow.length,
+          coverageFrom: coverage.from,
+          coverageTo: coverage.to,
+          totalDividends: 0,
+          note:
+            coverage.records.length === 0
+              ? "行事曆中查無此標的的除息紀錄（附金額者），本次回測價格未經除息還原。"
+              : `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），涵蓋 ${coverage.from} 至 ${coverage.to} 共 ${coverage.records.length} 筆；本次區間內 ${inWindow.length} 筆。本次回測不發放現金股利，報酬以還原價計算；涵蓋期間以外的歷史配息不在資料內，未納入還原。`,
         };
       }
 
