@@ -134,7 +134,7 @@ export function BoardGuide({
       </p>
       <h3 style={{ marginTop: 16 }}>美股版（連漲／連空／排行／因子選股）</h3>
       <p style={{ fontSize: 14 }}>
-        連漲榜／連空榜與事實榜的市場切換都有「美股」：範圍是觀察名單的 13 檔美股，
+        連漲榜／連空榜與事實榜的市場切換都有「美股」：範圍是觀察名單的 14 檔美股，
         資料為 Yahoo Finance 日線（美元）。連漲／連空用同一套個股模型（近 40
         日上漲比例＋5 日動能＋月線乖離，門檻 55／45），驗證基準改用 S&P
         500（^GSPC）。事實榜美股版只做漲幅／跌幅／成交量／成交金額（＝成交量
@@ -330,8 +330,8 @@ function UsStrengthContent({ mode }: { mode: "up" | "down" }) {
     <>
       <p className="sub">
         {mode === "up"
-          ? "美股 13 檔中連續上漲 ≥ 2 天者，依同一套模型估計的次日上漲機率排序；機率高不代表一定上漲"
-          : "美股 13 檔中連續下跌 ≥ 2 天者，依模型次日上漲機率由低到高排序，提醒持有者留意，非放空建議"}
+          ? "美股 14 檔中連續上漲 ≥ 2 天者，依同一套模型估計的次日上漲機率排序；機率高不代表一定上漲"
+          : "美股 14 檔中連續下跌 ≥ 2 天者，依模型次日上漲機率由低到高排序，提醒持有者留意，非放空建議"}
       </p>
       <LabeledSeg label="檢視">
         <div className="seg" role="group" aria-label="榜單分頁">
@@ -362,7 +362,7 @@ function UsStrengthContent({ mode }: { mode: "up" | "down" }) {
           <>
             <p style={{ fontSize: 14 }}>
               以同一套規則回放最近 {v.evalDays} 個交易日：每日收盤後選出當時的{" "}
-              {mode === "up" ? "連漲榜" : "連空榜"}（13 檔美股全體），看次一交易日
+              {mode === "up" ? "連漲榜" : "連空榜"}（14 檔美股全體），看次一交易日
               {mode === "up"
                 ? "漲跌幅是否贏過 S&P 500"
                 : "漲跌幅是否輸給 S&P 500"}
@@ -400,13 +400,13 @@ function UsStrengthContent({ mode }: { mode: "up" | "down" }) {
             </div>
             <p className="sub">
               樣本為「榜上個股 × 次日」的檔次合計；相對大盤以 S&P 500（^GSPC）同日漲跌幅為基準。
-              美股只有 13 檔，樣本數遠小於台股全市場榜，命中率波動大，只供對照。這是歷史回放驗證，不是未來保證。
+              美股只有 14 檔，樣本數遠小於台股全市場榜，命中率波動大，只供對照。這是歷史回放驗證，不是未來保證。
             </p>
           </>
         )
       ) : query.isPending ? (
         <p style={{ fontSize: 14 }}>
-          模型榜計算中…（抓取 13 檔美股近一年日線，首次計算較久）
+          模型榜計算中…（抓取 14 檔美股近一年日線，首次計算較久）
         </p>
       ) : !boards?.ok ? (
         <p style={{ fontSize: 14 }}>
@@ -420,7 +420,7 @@ function UsStrengthContent({ mode }: { mode: "up" | "down" }) {
           </p>
           {rows.length === 0 ? (
             <p style={{ fontSize: 14 }}>
-              目前 13 檔美股中沒有連續{mode === "up" ? "上漲" : "下跌"} ≥ 2
+              目前 14 檔美股中沒有連續{mode === "up" ? "上漲" : "下跌"} ≥ 2
               天且資料足夠的個股。
             </p>
           ) : (
@@ -738,7 +738,7 @@ function UsFactsContent({ tab }: { tab: string }) {
   if (query.isPending) {
     return (
       <p style={{ fontSize: 14 }}>
-        美股排行計算中…（抓取 13 檔美股近一年日線，首次計算較久）
+        美股排行計算中…（抓取 14 檔美股近一年日線，首次計算較久）
       </p>
     );
   }
@@ -766,7 +766,7 @@ function UsFactsContent({ tab }: { tab: string }) {
   return (
     <>
       <p className="sub">
-        資料日期：{data.tradeDate}（美東）・美股 13 檔（Yahoo Finance
+        資料日期：{data.tradeDate}（美東）・美股 14 檔（Yahoo Finance
         日線，美元）・共 {rows.length} 檔
         {isYearTab
           ? `・逐檔比對近一年（約 ${facts[0]?.sessions ?? 0} 個交易日）每日最高／最低價`
@@ -775,7 +775,7 @@ function UsFactsContent({ tab }: { tab: string }) {
       </p>
       {rows.length === 0 ? (
         <p style={{ fontSize: 14 }}>
-          13 檔美股中，目前沒有收盤
+          14 檔美股中，目前沒有收盤
           {tab === "high52" ? "創一年新高" : "創一年新低"}
           的個股（這是比對結果，不是資料缺漏）。
         </p>

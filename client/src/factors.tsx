@@ -184,7 +184,7 @@ function UsFactorDetail({ row }: { row: UsFactorRow }) {
   return (
     <div>
       <h3 style={{ marginTop: 2 }}>
-        家族分數（13 檔橫斷面百分位，0–100）
+        家族分數（14 檔橫斷面百分位，0–100）
       </h3>
       <div
         className="stat-grid"
@@ -271,10 +271,10 @@ function UsFactorScreenerContent() {
   return (
     <>
       <p className="sub">
-        因子 Pipeline 美股縮減版：13 檔美股觀察股逐檔計算 Yahoo Finance
+        因子 Pipeline 美股縮減版：14 檔美股觀察股逐檔計算 Yahoo Finance
         日線可支撐的三個家族——動能（20／60／120 日報酬）、波動（ATR
         占收盤比、20 日歷史波動率，低波動高分）、技術面（RSI、MACD
-        與股價相對 MA20／MA60），各家族以 13 檔橫斷面百分位排名標準化後加權成複合分數。
+        與股價相對 MA20／MA60），各家族以 14 檔橫斷面百分位排名標準化後加權成複合分數。
         資料日期 {data?.asOfDate ? `${data.asOfDate}（美東）` : "—"}・價格為美元
       </p>
       <div className="disclaimer">
@@ -412,7 +412,7 @@ function UsFactorScreenerContent() {
             );
           })}
           <div className="note-box">
-            計分方式：每個家族的組成因子先在 13 檔之間換成百分位分數（0–100，並列同分），
+            計分方式：每個家族的組成因子先在 14 檔之間換成百分位分數（0–100，並列同分），
             家族分數為其組成因子的平均——動能＝20／60／120 日報酬；波動＝ATR
             占收盤比與 20 日年化歷史波動率（越低越高分）；技術面＝RSI（14）、MACD
             柱、股價相對 MA20／MA60 的乖離。RSI、MACD 與專注頁使用同一指標工廠實作，數值一致。
@@ -479,7 +479,7 @@ export function FactorScreenerContent() {
         aria-pressed={market === "us"}
         onClick={() => setMarket("us")}
       >
-        美股（13 檔）
+        美股（14 檔）
       </button>
     </div>
   );

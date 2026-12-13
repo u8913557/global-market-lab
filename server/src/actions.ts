@@ -3686,7 +3686,8 @@ async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
 // US watchlist stocks — DISPLAY ONLY (added 2026-12-08 at the user's
 // direction: add NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META /
 // TSLA / AMD / AVGO / TSM to the watchlist; BIIB / FTNT added
-// 2026-12-09). Thirteen US-listed names
+// 2026-12-09; QQQ — the Invesco Nasdaq-100 ETF — added
+// 2026-12-14). Fourteen US-listed names
 // shown as a quote-only block on the 觀察名單 page. Source: Yahoo
 // Finance chart API (daily bars, 1y, via the shared bar-store
 // fetchYearBars) — the same source as the international indices
@@ -3712,6 +3713,7 @@ const US_WATCH_STOCKS: Array<{ symbol: string; name: string }> = [
   { symbol: "TSM", name: "台積電 ADR" },
   { symbol: "BIIB", name: "百健 Biogen" },
   { symbol: "FTNT", name: "飛塔 Fortinet" },
+  { symbol: "QQQ", name: "Invesco QQQ" },
 ];
 
 type UsWatchStockData = {
@@ -3783,7 +3785,7 @@ type UsYearBar = {
 // ---------------------------------------------------------------------------
 // Single bar-store for Yahoo 1-year daily bars (architecture fix
 // #3, 2026-12-10). Before this, the same 1y series was fetched
-// 3–4 times for the 13 US tickers (watch quotes, signal lights,
+// 3–4 times for the 14 US tickers (watch quotes, signal lights,
 // weekly expectations, boards bundle) and 2–3 times for the
 // Taiwan tickers, each fetcher carrying its own copy of the parse
 // loop and its own (or no) cache. Now every 1y consumer reads
@@ -3937,7 +3939,7 @@ const usWatchlistResponse = z.object({
 
 // ---------------------------------------------------------------------------
 // Signal lights （燈號引擎 Phase 1, added 2026-12-09) — the
-// market-agnostic computeSignalLight (engine.ts) applied to the 13
+// market-agnostic computeSignalLight (engine.ts) applied to the 14
 // US watchlist tickers only. Lights are computed from COMPLETED US
 // sessions: a bar dated today (America/New_York) counts only once
 // the 16:00 ET close has passed; before that it is an intraday bar
@@ -4060,7 +4062,7 @@ const signalLightStockOut = z.object({
 const signalLightsResponse = z.object({
   ok: z.boolean(),
   message: z.string(),
-  // The freshest basis date across the 13 tickers (YYYY-MM-DD, ET).
+  // The freshest basis date across the 14 tickers (YYYY-MM-DD, ET).
   asOf: z.string().nullable(),
   stocks: z.array(signalLightStockOut),
 });
@@ -4175,7 +4177,7 @@ async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
 }
 
 // US content for the 排行 / 板塊 / 因子 pages (added 2026-12-10, user:
-// 「排行、板塊、行事曆三頁也加入美股成份」) — the 13 US watchlist
+// 「排行、板塊、行事曆三頁也加入美股成份」) — the 14 US watchlist
 // tickers, the S&P 500 benchmark and 11 GICS sector ETFs, all fed by
 // the SAME Yahoo Finance 1-year daily bars as the signal lights and
 // the 方法6 US weekly expectations (fetchUsYearBars), cached in
@@ -4210,7 +4212,7 @@ const stockWeeklyOut = z.object({
 
 const US_SPX_KEY = "^GSPC";
 
-/** 1-year daily bars for the 13 US tickers plus the S&P 500
+/** 1-year daily bars for the 14 US tickers plus the S&P 500
  *  benchmark (map key "^GSPC"), fetched in parallel — the US
  *  boards / sectors / factor views all read from it. No
  *  bundle-level cache here (architecture fix #3): the per-symbol
@@ -4302,7 +4304,7 @@ let usWeeklyCache: {
  *  background batches, which pre-compute it after the close so
  *  the 觀察名單 / 持股 pages open on the stored payload. */
 
-/** The 13 US tickers' weekly expectations behind a durable
+/** The 14 US tickers' weekly expectations behind a durable
  *  snapshot (weekly_expectation_snapshots, scope "us_stocks"):
  *  the snapshot is served when its params_key matches the current
  *  方法6 parameters AND every ticker's newest bar date in the
@@ -4777,7 +4779,7 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
 // page — 1/5/20-session returns, relative strength vs the benchmark
 // (here the S&P 500 instead of the TAIEX), and the same
 // 強勢/轉強/轉弱/弱勢 category from the 5- and 20-session RS signs.
-// The 13 watchlist tickers are mapped into their sectors and listed
+// The 13 individual stocks of the 14-ticker watchlist are mapped into their sectors and listed
 // under each ETF with their own change %, signal light and 方法6
 // weekly expectation. The ETFs are display-only. There is no US
 // institutional-investor flow source, so the 資金流向 section is
@@ -4966,7 +4968,7 @@ async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
 // page, plus close vs MA20/MA60). 價值/品質/成長/新聞情緒 have no
 // US source on this site and are not computed (the page says so).
 // Scoring mirrors the Taiwan screener: each component is
-// percentile-ranked across the 13 tickers, family scores average
+// percentile-ranked across the 14 tickers, family scores average
 // their components, and the composite is the caller's weighted mean
 // over the families available per stock. Read-only research.
 // ---------------------------------------------------------------------------
@@ -5867,7 +5869,7 @@ async function buildSrVolScan(ctx: Ctx): Promise<SrVolScanOut> {
 
 // SIGNAL_LIGHT_THRESHOLDS is read, never written, and no variant
 // result is ever applied back to the live engine. The replay walks
-// each of the 13 US tickers' Yahoo 1-year daily bars day by day and
+// each of the 14 US tickers' Yahoo 1-year daily bars day by day and
 // recomputes the light from the bar prefix ending that day (the
 // engine's indicators are windowed or recursive, so a prefix
 // computation is exactly the no-look-ahead value of that day).
@@ -10190,7 +10192,7 @@ async function computeAndStoreMantraBacktest(
 //     法說會 are parsed for the conference date, time and venue from
 //     the announcement body.
 //   - US dividend events (added 2026-12-10): Yahoo Finance chart API
-//     with events=div,split for the 13 US watchlist tickers —
+//     with events=div,split for the 14 US watchlist tickers —
 //     verified live 2026-12-10 that the events payload carries
 //     declared dividends (ex-date + amount per share; splits are
 //     returned too but not used). US auto rows are insert-if-missing
@@ -10200,7 +10202,8 @@ async function computeAndStoreMantraBacktest(
 //     past event that stays true, not a forecast to retract) —
 //     but the expired-event prune below applies to them too.
 // US earnings dates are KNOWN_EVENTS below (manual, like 00919's):
-// no reliable free auto source exists; the 13 next-quarter dates
+// no reliable free auto source exists; the 13 individual stocks'
+// next-quarter dates (QQQ is an ETF — no earnings date)
 // were checked 2026-12-10 against published earnings calendars and
 // are labelled 預估 with their sources.
 // Known rows (insert-if-missing, never overwritten): user-confirmed
@@ -10299,7 +10302,8 @@ const KNOWN_EVENTS: KnownEvent[] = [
     sortOrder: 10,
   },
   // --- US watchlist earnings dates (added 2026-12-10): the next
-  // quarterly report date for each of the 13 US tickers, checked
+  // quarterly report date for each of the 13 individual US stocks
+  // (QQQ is an ETF — no earnings date), checked
   // 2026-12-10 against published earnings calendars. All are
   // ESTIMATES (the companies have not formally announced most of
   // them yet) and are labelled 預估 with the Eastern date stated;
@@ -11342,7 +11346,7 @@ async function saveBoardSnapshot(
 // newer session or a parameter change recomputes — so after the
 // close each scope is computed at most once per day. The three
 // scopes are "taiex" (the index track), "tw_stocks" (the watchlist
-// stocks) and "us_stocks" (the 13 US tickers). The
+// stocks) and "us_stocks" (the 14 US tickers). The
 // per-scope data functions live next to their computations below
 // (taiexWeeklyData / stockWeeklyData / usWeeklyData); the closing
 // and intl background batches call them after the closing data
@@ -20931,7 +20935,7 @@ async function doRefreshDataBatch(
       };
     });
     // US weekly-expectation snapshot: the US close is final by
-    // this morning run, so compute the 13 tickers' results once
+    // this morning run, so compute the 14 tickers' results once
     // and store them; usWeeklyData serves/skips when the stored
     // snapshot already matches the newest bars + parameters.
     await run("weeklyus", "週期望值快照（美股）", async () => {
@@ -20942,7 +20946,7 @@ async function doRefreshDataBatch(
       ).length;
       return {
         ok: us.ok,
-        message: `美股 ${dated}/13 檔有值`,
+        message: `美股 ${dated}/${US_WATCH_STOCKS.length} 檔有值`,
       };
     });
   }
@@ -30061,7 +30065,7 @@ export const Actions = {
 
   getUsWatchlist: defineAction({
     description:
-      "Returns the latest session (date, close in USD, change %, session status judged in America/New_York: prev_close = 上一交易日收盤 / intraday = 盤中暫值 / closed_today = 當日收盤） for the 13 display-only US watchlist stocks (NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META / TSLA / AMD / AVGO / TSM / BIIB / FTNT) from Yahoo Finance daily bars — the same source as the international indices. Quote display only: these tickers are not part of the Taiwan watchlist or tradable universe and never enter the mantra ledger, the sim accounts, focus mode or any strategy scope. Unavailable sources return ok=false with an empty list, never invented numbers.",
+      "Returns the latest session (date, close in USD, change %, session status judged in America/New_York: prev_close = 上一交易日收盤 / intraday = 盤中暫值 / closed_today = 當日收盤） for the 14 display-only US watchlist names (NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META / TSLA / AMD / AVGO / TSM / BIIB / FTNT / QQQ) from Yahoo Finance daily bars — the same source as the international indices. Quote display only: these tickers are not part of the Taiwan watchlist or tradable universe and never enter the mantra ledger, the sim accounts, focus mode or any strategy scope. Unavailable sources return ok=false with an empty list, never invented numbers.",
     request: z.object({}),
     response: usWatchlistResponse,
     async handler(): Promise<z.infer<typeof usWatchlistResponse>> {
@@ -30083,7 +30087,7 @@ export const Actions = {
 
   getUsWeeklyExpectations: defineAction({
     description:
-      "Returns 方法6・週期望值預測 applied per stock for the 13 display-only US watchlist stocks (the 美股觀察 block on the 觀察名單 page): each ticker's own Yahoo Finance daily closes (the same source as its quotes; the chart API is asked for range=1y so the long window is covered) are grouped into Friday-close weeks and, for the method's two windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default), the mean weekly change is that stock's expected change for next week, called 偏漲/偏跌/持平 under the method's flat band (±0.3% by default) — the same rule, windows and band as the TAIEX and Taiwan-stock weekly tracks, with no locking and no grading. Results are durably snapshotted (weekly_expectation_snapshots, scope us_stocks): when the stored snapshot's parameters match and every ticker's newest bar date still equals the stored as_of, the stored payload is served with no recompute; a newer US session or a parameter change recomputes once and overwrites it, and the daily intl background batch pre-computes it after the US close. A ticker whose fetched history yields fewer than 4 weekly changes in a window honestly reports null expectedPct （資料不足） for that window.",
+      "Returns 方法6・週期望值預測 applied per stock for the 14 display-only US watchlist names (the 美股觀察 block on the 觀察名單 page): each ticker's own Yahoo Finance daily closes (the same source as its quotes; the chart API is asked for range=1y so the long window is covered) are grouped into Friday-close weeks and, for the method's two windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default), the mean weekly change is that stock's expected change for next week, called 偏漲/偏跌/持平 under the method's flat band (±0.3% by default) — the same rule, windows and band as the TAIEX and Taiwan-stock weekly tracks, with no locking and no grading. Results are durably snapshotted (weekly_expectation_snapshots, scope us_stocks): when the stored snapshot's parameters match and every ticker's newest bar date still equals the stored as_of, the stored payload is served with no recompute; a newer US session or a parameter change recomputes once and overwrites it, and the daily intl background batch pre-computes it after the US close. A ticker whose fetched history yields fewer than 4 weekly changes in a window honestly reports null expectedPct （資料不足） for that window.",
     request: z.object({}),
     response: usWeeklyResponse,
     async handler(ctx): Promise<z.infer<typeof usWeeklyResponse>> {
@@ -30094,7 +30098,7 @@ export const Actions = {
 
   getUsBoards: defineAction({
     description:
-      "Returns the 美股 boards for the 排行 page (added 2026-12-10): for the 13 display-only US watchlist tickers — the factual rankings inputs (latest close and change % from the same Yahoo Finance quotes as getUsWatchlist; latest-bar volume in shares and traded value = volume × close in USD from the 1-year daily bars; 52-week high/low flags from the latest close vs the prior year's highest high / lowest low over the same bars), each row carrying its signal light (same engine as getSignalLights, computed from the bars in hand) and its 方法6 weekly-expectation windows (same computation as getUsWeeklyExpectations) as extra columns; plus the 連漲/連空 model boards — the SAME disclosed per-stock model as the Taiwan boards (own 40-session up-day base rate + 5-day momentum and 20-day-mean deviation adjustments, streaks from daily closes) ranked over the 13 tickers — and a validation block replaying that rule over the last ~20 sessions against the S&P 500 (^GSPC) instead of the TAIEX. 連買/連賣 and 融資 boards are NOT computed: the US has no institutional-investor or margin data source on this site. Computed live from Yahoo Finance 1-year daily bars, cached in memory 10 minutes; nothing is stored.",
+      "Returns the 美股 boards for the 排行 page (added 2026-12-10): for the 14 display-only US watchlist tickers — the factual rankings inputs (latest close and change % from the same Yahoo Finance quotes as getUsWatchlist; latest-bar volume in shares and traded value = volume × close in USD from the 1-year daily bars; 52-week high/low flags from the latest close vs the prior year's highest high / lowest low over the same bars), each row carrying its signal light (same engine as getSignalLights, computed from the bars in hand) and its 方法6 weekly-expectation windows (same computation as getUsWeeklyExpectations) as extra columns; plus the 連漲/連空 model boards — the SAME disclosed per-stock model as the Taiwan boards (own 40-session up-day base rate + 5-day momentum and 20-day-mean deviation adjustments, streaks from daily closes) ranked over the 14 tickers — and a validation block replaying that rule over the last ~20 sessions against the S&P 500 (^GSPC) instead of the TAIEX. 連買/連賣 and 融資 boards are NOT computed: the US has no institutional-investor or margin data source on this site. Computed live from Yahoo Finance 1-year daily bars, cached in memory 10 minutes; nothing is stored.",
     request: z.object({}),
     response: usBoardsResponse,
     async handler(ctx): Promise<UsBoardsOut> {
@@ -30118,7 +30122,7 @@ export const Actions = {
 
   getUsSectors: defineAction({
     description:
-      "Returns the 美股 sector rotation for the 板塊 page (added 2026-12-10, hybrid design): the 11 GICS sector SPDR ETFs (XLK 科技 / XLV 醫療 / XLF 金融 / XLE 能源 / XLB 原物料 / XLI 工業 / XLU 公用 / XLP 必需消費 / XLY 非必需消費 / XLRE 房地產 / XLC 通訊服務） as the skeleton — each ETF's 1/5/20-session returns from Yahoo Finance daily bars, relative strength vs the S&P 500, and the SAME rotation category rule as the Taiwan sector page （強勢/轉強/轉弱/弱勢 from the 5- and 20-session RS signs) — with the 13 US watchlist tickers mapped into their sectors (XLK: NVDA/QCOM/AMD/AVGO/TSM/MSFT/AAPL/FTNT; XLC: GOOGL/META; XLY: AMZN/TSLA; XLV: BIIB), each member listed under its sector with its latest change %, signal light and 方法6 weekly expectation. The ETFs are display-only (never in the watchlist, sim trading or mantra scope). No 資金流向 section: the US has no institutional-investor flow source on this site. Computed live, cached in memory 10 minutes; nothing is stored.",
+      "Returns the 美股 sector rotation for the 板塊 page (added 2026-12-10, hybrid design): the 11 GICS sector SPDR ETFs (XLK 科技 / XLV 醫療 / XLF 金融 / XLE 能源 / XLB 原物料 / XLI 工業 / XLU 公用 / XLP 必需消費 / XLY 非必需消費 / XLRE 房地產 / XLC 通訊服務） as the skeleton — each ETF's 1/5/20-session returns from Yahoo Finance daily bars, relative strength vs the S&P 500, and the SAME rotation category rule as the Taiwan sector page （強勢/轉強/轉弱/弱勢 from the 5- and 20-session RS signs) — with the 13 individual stocks of the 14-ticker US watchlist mapped into their sectors (XLK: NVDA/QCOM/AMD/AVGO/TSM/MSFT/AAPL/FTNT; XLC: GOOGL/META; XLY: AMZN/TSLA; XLV: BIIB; QQQ, the Nasdaq-100 ETF, spans sectors and is not mapped to a single one), each member listed under its sector with its latest change %, signal light and 方法6 weekly expectation. The ETFs are display-only (never in the watchlist, sim trading or mantra scope). No 資金流向 section: the US has no institutional-investor flow source on this site. Computed live, cached in memory 10 minutes; nothing is stored.",
     request: z.object({}),
     response: usSectorsResponse,
     async handler(ctx): Promise<UsSectorsOut> {
@@ -30139,7 +30143,7 @@ export const Actions = {
 
   getUsFactorScreener: defineAction({
     description:
-      "Runs the reduced US factor Pipeline over the 13 display-only US watchlist tickers (added 2026-12-10): only the three families Yahoo Finance daily bars can honestly feed — 動能 (20/60/120-session returns), 波動 (Wilder ATR-14 as % of close and annualized 20-session historical volatility, both scored so lower volatility ranks higher) and 技術面 (RSI-14 and MACD 12/26/9 from computeIndicatorSeries — the same indicator factory as the focus page — plus close vs MA20/MA60). 價值/品質/成長/新聞情緒 are NOT computed (no US fundamentals or announcement-sentiment source on this site). Each component is percentile-ranked across the 13 tickers, family scores average their components, and the composite is the caller-weighted mean over the families available per stock (defaults 34/33/33), renormalized — the same scoring discipline as the Taiwan screener. Read-only research: writes nothing, no trading advice.",
+      "Runs the reduced US factor Pipeline over the 14 display-only US watchlist tickers (added 2026-12-10): only the three families Yahoo Finance daily bars can honestly feed — 動能 (20/60/120-session returns), 波動 (Wilder ATR-14 as % of close and annualized 20-session historical volatility, both scored so lower volatility ranks higher) and 技術面 (RSI-14 and MACD 12/26/9 from computeIndicatorSeries — the same indicator factory as the focus page — plus close vs MA20/MA60). 價值/品質/成長/新聞情緒 are NOT computed (no US fundamentals or announcement-sentiment source on this site). Each component is percentile-ranked across the 14 tickers, family scores average their components, and the composite is the caller-weighted mean over the families available per stock (defaults 34/33/33), renormalized — the same scoring discipline as the Taiwan screener. Read-only research: writes nothing, no trading advice.",
     request: z.object({
       weights: usFactorWeightsIn.optional(),
     }),
@@ -30162,7 +30166,7 @@ export const Actions = {
 
   getSignalLights: defineAction({
     description:
-      "Returns the 燈號 (signal light) for each of the 13 US watchlist tickers, computed live by the market-agnostic computeSignalLight engine from Yahoo Finance 1-year daily OHLCV bars: checks run in order — 抄底觀察 bottom_watch (oversold %b<0.15 / RSI<30 / K<20, plus a deep pullback, and not uptrend; an observation flag, never a buy signal), 避開 avoid (close < MA20 < MA60 with weak momentum and negative 20-day return), 買進 buy (all six trend/momentum conditions), otherwise 觀望 watch; fewer than 60 completed bars or a stale feed (newest completed bar over 6 days behind the New York date) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis session date (America/New_York), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes (INTL_CACHE_MS, like the other US reads); a freshly computed session's light is also written to signal_lights if no row exists yet. Phase 1 is US-only: no Taiwan lights, no scoring, no sim account reads these.",
+      "Returns the 燈號 (signal light) for each of the 14 US watchlist tickers, computed live by the market-agnostic computeSignalLight engine from Yahoo Finance 1-year daily OHLCV bars: checks run in order — 抄底觀察 bottom_watch (oversold %b<0.15 / RSI<30 / K<20, plus a deep pullback, and not uptrend; an observation flag, never a buy signal), 避開 avoid (close < MA20 < MA60 with weak momentum and negative 20-day return), 買進 buy (all six trend/momentum conditions), otherwise 觀望 watch; fewer than 60 completed bars or a stale feed (newest completed bar over 6 days behind the New York date) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis session date (America/New_York), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes (INTL_CACHE_MS, like the other US reads); a freshly computed session's light is also written to signal_lights if no row exists yet. Phase 1 is US-only: no Taiwan lights, no scoring, no sim account reads these.",
     request: z.object({}),
     response: signalLightsResponse,
     async handler(ctx): Promise<SignalLightsOut> {
@@ -30181,7 +30185,7 @@ export const Actions = {
 
   updateSignalLights: defineAction({
     description:
-      "Daily post-close writer for the 燈號 history (scheduled ~05:45 Asia/Taipei, after the US close): fetches Yahoo Finance 1-year daily bars for the 13 US watchlist tickers, computes each ticker's signal light from completed sessions only (intraday bars dropped; stale feeds skipped, never stored), and inserts one signal_lights row per ticker for its latest completed session when that (date, market, symbol) row does not exist yet — a session's light, once stored, is never rewritten. Returns how many rows were written and the basis date. Phase 1 is US-only.",
+      "Daily post-close writer for the 燈號 history (scheduled ~05:45 Asia/Taipei, after the US close): fetches Yahoo Finance 1-year daily bars for the 14 US watchlist tickers, computes each ticker's signal light from completed sessions only (intraday bars dropped; stale feeds skipped, never stored), and inserts one signal_lights row per ticker for its latest completed session when that (date, market, symbol) row does not exist yet — a session's light, once stored, is never rewritten. Returns how many rows were written and the basis date. Phase 1 is US-only.",
     request: z.object({}),
     response: z.object({
       ok: z.boolean(),
@@ -30237,9 +30241,146 @@ export const Actions = {
     },
   }),
 
+  // Minimal US signal-light backfill (added 2026-12-14, c89, v1-only).
+  // Why this exists: QQQ joined the US watchlist on 2026-12-14, so
+  // signal_lights holds no QQQ rows before that date — the daily
+  // ~05:45 updateSignalLights only ever writes the latest completed
+  // session, it never looks back. This action fills the gap honestly
+  // from the real Yahoo 1-year daily bars (the same source and the
+  // same v1 computeSignalLight engine as the live lights): for each
+  // completed session in range it recomputes the light from that
+  // session's own prefix of bars — no look-ahead — and inserts the
+  // row only when its (date, market, symbol) row does not exist yet.
+  // Sessions with fewer than SIGNAL_LIGHT_THRESHOLDS.minBars (60)
+  // preceding bars stay empty and are counted as skipped, never
+  // fabricated; the backfill range is capped by what the 1-year
+  // Yahoo fetch returns (about a year of sessions). No schema
+  // change: rows go into the existing signal_lights table, market
+  // US, exactly as updateSignalLights writes them, so the daily
+  // writer picks up the following session on its next run. Default
+  // symbol is QQQ; any current US watchlist symbol may be passed
+  // (other symbols normally need no backfill — their history has
+  // accumulated since 2026-12-09 — but the same path works). Manual
+  // one-off call after deploy; nothing schedules it.
+  backfillUsSignalLights: defineAction({
+    description:
+      "Backfills stored 燈號 history rows for one US watchlist symbol (default QQQ, added to the watchlist 2026-12-14 with no prior history): recomputes the v1 signal light for each completed session in the requested date range (default: every session the Yahoo Finance 1-year daily bars cover) from that session's own prefix of bars — no look-ahead, same engine and thresholds as the live lights — and inserts one signal_lights row per session (market US) only when that (date, market, symbol) row does not exist yet; existing rows are never rewritten. Sessions with fewer than 60 preceding bars stay empty and are reported as skipped, never fabricated. No schema change; after this runs, the daily ~05:45 updateSignalLights keeps writing each new session. Manual one-off call after deploy.",
+    request: z.object({
+      // US watchlist symbol to backfill; defaults to QQQ.
+      symbol: z.string().optional(),
+      // Inclusive YYYY-MM-DD bounds; default is the full range the
+      // fetched bars cover.
+      fromDate: z.string().optional(),
+      toDate: z.string().optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      symbol: z.string(),
+      name: z.string(),
+      from: z.string().nullable(),
+      to: z.string().nullable(),
+      // Completed sessions inside the requested range.
+      sessions: z.number(),
+      // Rows newly inserted by this call.
+      written: z.number(),
+      // Sessions whose row already existed (skipped, not rewritten).
+      alreadyStored: z.number(),
+      // Sessions left empty for lack of 60 warm-up bars.
+      skippedWarmup: z.number(),
+    }),
+    async handler(ctx, args) {
+      const symbol = (args.symbol ?? "QQQ").toUpperCase();
+      const def = US_WATCH_STOCKS.find((s) => s.symbol === symbol);
+      const empty = {
+        ok: false,
+        message: "",
+        symbol,
+        name: def?.name ?? "",
+        from: null as string | null,
+        to: null as string | null,
+        sessions: 0,
+        written: 0,
+        alreadyStored: 0,
+        skippedWarmup: 0,
+      };
+      if (!def) {
+        return {
+          ...empty,
+          message: `${symbol} 不在美股觀察名單（目前 ${US_WATCH_STOCKS.length} 檔），未回填。`,
+        };
+      }
+      let bars: UsYearBar[] = [];
+      try {
+        bars = await fetchUsYearBars(symbol);
+      } catch {
+        bars = [];
+      }
+      // Only completed sessions count: today's bar is dropped
+      // before the 16:00 ET close, exactly as the live lights do.
+      const { bars: usable, stale } = completedUsBars(bars);
+      if (stale || usable.length === 0) {
+        return {
+          ...empty,
+          message: `${symbol}（${def.name}）日線來源暫時無回應或過期，未回填。`,
+        };
+      }
+      const minBars = SIGNAL_LIGHT_THRESHOLDS.minBars;
+      const from = args.fromDate ?? usable[0]?.date ?? null;
+      const to = args.toDate ?? usable[usable.length - 1]?.date ?? null;
+      let sessions = 0;
+      let written = 0;
+      let alreadyStored = 0;
+      let skippedWarmup = 0;
+      for (let i = 0; i < usable.length; i++) {
+        const bar = usable[i];
+        if (!bar || !from || !to) continue;
+        if (bar.date < from || bar.date > to) continue;
+        sessions += 1;
+        if (i + 1 < minBars) {
+          skippedWarmup += 1;
+          continue;
+        }
+        const result = roundSignal(
+          computeSignalLight(barsFromRows(usable.slice(0, i + 1))),
+        );
+        if (result.light === "insufficient" || result.date !== bar.date) {
+          skippedWarmup += 1;
+          continue;
+        }
+        if (
+          await storeSignalLightIfMissing(ctx, SIGNAL_MARKET, symbol, result)
+        ) {
+          written += 1;
+        } else {
+          alreadyStored += 1;
+        }
+      }
+      if (written > 0) {
+        signalLightsCache = null;
+        ctx.invalidateQueries();
+      }
+      return {
+        ok: sessions > 0,
+        message:
+          sessions > 0
+            ? `${symbol}（${def.name}）燈號回填完成：${from}～${to} 共 ${sessions} 個交易日，本次新寫入 ${written} 列、已存 ${alreadyStored} 列跳過、暖機不足留空 ${skippedWarmup} 列（未補造）。`
+            : `${symbol}（${def.name}）在 ${from ?? "—"}～${to ?? "—"} 沒有交易日，未寫入。`,
+        symbol,
+        name: def.name,
+        from,
+        to,
+        sessions,
+        written,
+        alreadyStored,
+        skippedWarmup,
+      };
+    },
+  }),
+
   runSignalLightReplay: defineAction({
     description:
-      "Phase 1b validation of the US signal-light rules (computeSignalLight v1): replays the light day by day over Yahoo Finance 1-year daily bars for the 13 US watchlist tickers (prefix recomputation, no look-ahead) and scores it per research report §3.4 — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch is never scored. Returns per-ticker and total hit rates with sample counts, light distribution, flip counts (including flips attributable solely to the %b 1.05 cap — watch days where every other buy condition passed), buy signals' average forward returns, and a 60/40 walk-forward: a small pre-declared grid of %b-cap / RSI-cap variants is selected on the in-sample segment and compared untouched against the shipped thresholds out-of-sample, ending in a Phase 2 gate verdict judged by the four user-confirmed criteria (each scored light type has >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each is reported with its actual numbers and its own pass/fail — plus proposal-only threshold notes. The shipped SIGNAL_LIGHT_THRESHOLDS are never modified by this action. Tickers whose feed is missing or stale (newest completed bar over 6 days behind the New York date) report 資料不足 and are excluded from every aggregate. Read-only; cached 10 minutes like the other US reads.",
+      "Phase 1b validation of the US signal-light rules (computeSignalLight v1): replays the light day by day over Yahoo Finance 1-year daily bars for the 14 US watchlist tickers (prefix recomputation, no look-ahead) and scores it per research report §3.4 — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch is never scored. Returns per-ticker and total hit rates with sample counts, light distribution, flip counts (including flips attributable solely to the %b 1.05 cap — watch days where every other buy condition passed), buy signals' average forward returns, and a 60/40 walk-forward: a small pre-declared grid of %b-cap / RSI-cap variants is selected on the in-sample segment and compared untouched against the shipped thresholds out-of-sample, ending in a Phase 2 gate verdict judged by the four user-confirmed criteria (each scored light type has >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each is reported with its actual numbers and its own pass/fail — plus proposal-only threshold notes. The shipped SIGNAL_LIGHT_THRESHOLDS are never modified by this action. Tickers whose feed is missing or stale (newest completed bar over 6 days behind the New York date) report 資料不足 and are excluded from every aggregate. Read-only; cached 10 minutes like the other US reads.",
     request: z.object({}),
     response: signalReplayResponse,
     async handler(): Promise<SignalReplayOut> {
@@ -30826,7 +30967,7 @@ export const Actions = {
 
   refreshCalendar: defineAction({
     description:
-      "Refreshes the calendar's auto events from public sources — TWSE OpenAPI TWT48U_ALL and TPEx OpenAPI ex-right forecast tables (upcoming ex-dividend / ex-rights dates with cash dividend per share), the MOPS daily major-news feed via TWSE OpenAPI t187ap04_L (investor-conference announcements parsed for date, time and venue), and Yahoo Finance chart events=div,split for the 13 US watchlist tickers (declared dividend ex-dates with amounts, verified feasible 2026-12-10) — replacing the previous TAIWAN auto rows only (US auto rows are insert-if-missing and are never deleted by a refresh), and ensures the verified known events (dividend payment days, 00919 announcement window, 006208 meetings, Fed/BLS/ECB/BoJ schedule events, US earnings-date estimates) exist. Returns the full calendar.",
+      "Refreshes the calendar's auto events from public sources — TWSE OpenAPI TWT48U_ALL and TPEx OpenAPI ex-right forecast tables (upcoming ex-dividend / ex-rights dates with cash dividend per share), the MOPS daily major-news feed via TWSE OpenAPI t187ap04_L (investor-conference announcements parsed for date, time and venue), and Yahoo Finance chart events=div,split for the 14 US watchlist tickers (declared dividend ex-dates with amounts, verified feasible 2026-12-10) — replacing the previous TAIWAN auto rows only (US auto rows are insert-if-missing and are never deleted by a refresh), and ensures the verified known events (dividend payment days, 00919 announcement window, 006208 meetings, Fed/BLS/ECB/BoJ schedule events, US earnings-date estimates) exist. Returns the full calendar.",
     request: z.object({}),
     response: calendarResponse,
     async handler(ctx): Promise<z.infer<typeof calendarResponse>> {

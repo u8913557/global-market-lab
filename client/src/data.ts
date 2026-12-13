@@ -111,8 +111,9 @@ export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = [
 ];
 
 // US watchlist stocks (added 2026-12-08 at the user's direction;
-// BIIB and FTNT added 2026-12-09, Phase 0 of the signal-light plan):
-// 13 US-listed names shown as a quote-only block on the 觀察名單
+// BIIB and FTNT added 2026-12-09, Phase 0 of the signal-light plan;
+// QQQ — the Invesco Nasdaq-100 ETF — added 2026-12-14):
+// 14 US-listed names shown as a quote-only block on the 觀察名單
 // page, below the Taiwan watchlist stocks. Quotes come from the server's
 // getUsWatchlist action (Yahoo Finance daily bars — the same source
 // as the international indices — priced in USD). Display only:
@@ -133,6 +134,7 @@ export const US_WATCHLIST: Array<{ code: string; name: string; cat: string }> = 
   { code: "TSM", name: "台積電 ADR", cat: "半導體・ADR" },
   { code: "BIIB", name: "百健 Biogen", cat: "生技" },
   { code: "FTNT", name: "飛塔 Fortinet", cat: "資安" },
+  { code: "QQQ", name: "Invesco QQQ", cat: "ETF・Nasdaq-100" },
 ];
 
 // Bottom-navigation pages. Three-layer restructure (2026-12-01):

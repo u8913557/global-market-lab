@@ -2410,7 +2410,7 @@ function AnnoTagsCell({
 // actions, same query keys / cache).
 //   台股摘要：台股觀察名單摘要表＋型態／支撐壓力定義說明（摺疊，
 //             收在台股組底部）
-//   美股摘要：美股觀察摘要表（13 檔，沒有深入區）
+//   美股摘要：美股觀察摘要表（14 檔，沒有深入區）
 const WATCHLIST_GROUPS = [
   { key: "tw", label: "台股摘要" },
   { key: "us", label: "美股摘要" },
@@ -2467,7 +2467,7 @@ export function WatchlistPage({
       ? "auto"
       : "smooth";
   // Summary ↔ 深入區 is a very long page on a phone (33 Taiwan
-  // cards + 13 US cards): a smooth scroll over that distance
+  // cards + 14 US cards): a smooth scroll over that distance
   // takes seconds, so long jumps land instantly and only short
   // ones glide.
   const scrollToEl = (el: HTMLElement | null) => {
@@ -3142,7 +3142,7 @@ export function WatchlistPage({
         )}
 
         {/* US watchlist (added 2026-12-08; BIIB / FTNT added
-            2026-12-09): 13 US-listed names — Yahoo Finance daily
+            2026-12-09; QQQ added 2026-12-14): 14 US-listed names — Yahoo Finance daily
             bars in USD, the same source as the international
             indices. Not part of the Taiwan watchlist: no 深入區
             click-through (US rows never expand a detail), no
@@ -3156,7 +3156,7 @@ export function WatchlistPage({
           <h2>
             美股觀察{" "}
             <span className="mode-badge real">{US_WATCHLIST.length} 檔・美元計價</span>
-            <InfoTip text="${US_WATCHLIST.length} 檔美股觀察股：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR（2026-12-08 加入），以及百健 Biogen、飛塔 Fortinet（2026-12-09 加入）。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。下週預測欄與台股同一套方法6・週期望值：各股用自己的 Yahoo 日線收盤組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，不鎖定；結果存入資料庫快照，美股最新交易日與窗口參數沒變時直接用存好的、不重算，每天早上由背景批次在美股收盤後算好；樣本不足的窗口顯示「資料不足」。燈號欄是燈號引擎 v1（與台股共用同一套規則，只用日線 OHLCV 與 MA／RSI／MACD／布林帶／KD 指標）：每天美股收盤後計算一次、當天不變，基準日為美東日期；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。僅供觀察，不進模擬交易與口訣組合，也沒有深入區（點美股列不展開）；台股觀察名單不變（口訣自選池即觀察名單扣除 ${SNAPSHOT_HOLDINGS.length} 檔核心，其餘模擬交易維持 21 檔）。頁面開啟時每 15 分鐘自動更新。" />
+            <InfoTip text="${US_WATCHLIST.length} 檔美股觀察股：NVIDIA 輝達、Alphabet（Google）、高通 Qualcomm、微軟 Microsoft、蘋果 Apple、亞馬遜 Amazon、Meta、特斯拉 Tesla、超微 AMD、博通 Broadcom、台積電 ADR（2026-12-08 加入），百健 Biogen、飛塔 Fortinet（2026-12-09 加入），以及 Invesco QQQ（Nasdaq-100 ETF，2026-12-14 加入）。報價來源 Yahoo Finance 日線（與國際指數同一來源），價格為美元；狀態依美東時間判斷（上一交易日收盤／盤中暫值／當日收盤）。下週預測欄與台股同一套方法6・週期望值：各股用自己的 Yahoo 日線收盤組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，不鎖定；結果存入資料庫快照，美股最新交易日與窗口參數沒變時直接用存好的、不重算，每天早上由背景批次在美股收盤後算好；樣本不足的窗口顯示「資料不足」。燈號欄是燈號引擎 v1（與台股共用同一套規則，只用日線 OHLCV 與 MA／RSI／MACD／布林帶／KD 指標）：每天美股收盤後計算一次、當天不變，基準日為美東日期；點燈號可展開逐條條件。抄底觀察是觀察旗標，不是買進訊號。僅供觀察，不進模擬交易與口訣組合，也沒有深入區（點美股列不展開）；台股觀察名單不變（口訣自選池即觀察名單扣除 ${SNAPSHOT_HOLDINGS.length} 檔核心，其餘模擬交易維持 21 檔）。頁面開啟時每 15 分鐘自動更新。" />
           </h2>
           </div>
           <p className="sub wl-sub">

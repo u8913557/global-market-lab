@@ -1025,11 +1025,12 @@ export const dailyReportAiFailures = sqliteTable(
 // MA20 slope, RSI, MACD DIF/DEA/HIST, Bollinger %b, KD K/D, 20-day
 // return, 60-day drawdown and the per-condition pass/fail groups),
 // so lights can later be graded honestly (report §3.4). Phase 1
-// covers the US watchlist only (market "US", 13 tickers); date is
+// covers the US watchlist only (market "US", 14 tickers); date is
 // the US session date (America/New_York). Rows are written by
 // updateSignalLights (the daily ~05:45 Taipei cron after the US
 // close) and by getSignalLights when it computes a session that has
-// no stored row yet; the (date, market, symbol) unique index keeps
+// no stored row yet — and by backfillUsSignalLights (manual one-off
+// backfill, c89); the (date, market, symbol) unique index keeps
 // one row per stock per day — a light, once computed for a closed
 // session, does not change that day.
 export const signalLights = sqliteTable("signal_lights", {
@@ -1181,7 +1182,7 @@ export const boardSnapshots = sqliteTable("board_snapshots", {
 // 週期望值 results (added 2026-12-11, user request: 算過一次就存
 // 起來，資料與參數沒變就不再重算）. One row per scope ("taiex" =
 // the index track behind getWeeklyExpectation, "tw_stocks" = the
-// 32 watchlist stocks, "us_stocks" = the 13 US watchlist tickers):
+// 32 watchlist stocks, "us_stocks" = the 14 US watchlist tickers):
 // the computed payload, the latest trading date it was computed
 // against (as_of; for us_stocks the newest per-stock bar date —
 // every stock's own as_of also lives inside the payload), and the

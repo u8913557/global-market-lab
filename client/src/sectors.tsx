@@ -600,7 +600,7 @@ function UsSectorCard({
 // refetches).
 //   台股板塊：台股輪動總覽、板塊卡片（37 個板塊，每卡六段）
 //   資金流向：資金流向分布（三大法人淨流入／流出排行）
-//   美股板塊：美股輪動總覽、板塊卡片（11 個板塊，每卡六段；成分股段列 13 檔對照）
+//   美股板塊：美股輪動總覽、板塊卡片（11 個板塊，每卡六段；成分股段列 13 檔個股對照（QQQ 為 ETF，不歸單一板塊））
 const SECTOR_GROUPS = [
   { key: "tw", label: "台股板塊" },
   { key: "flow", label: "資金流向" },
@@ -938,7 +938,7 @@ function TwSectorsContent({
   );
 }
 
-/* ---------- 美股板塊（混合方案：11 檔 GICS 板塊 ETF＋13 檔對照） ---------- */
+/* ---------- 美股板塊（混合方案：11 檔 GICS 板塊 ETF＋13 檔個股對照） ---------- */
 
 type UsRotation = ApiResponse<typeof api, "getUsSectors">;
 type UsSectorRow = UsRotation["sectors"][number];
@@ -979,7 +979,7 @@ function UsSectorsContent({
         <section className="card" aria-label="美股板塊輪動載入中">
           <h2>美股板塊輪動</h2>
           <p style={{ fontSize: 14 }}>
-            板塊資料彙整中…（11 檔板塊 ETF 與 13 檔美股近一年日線，首次計算較久）
+            板塊資料彙整中…（11 檔板塊 ETF 與 14 檔美股近一年日線，首次計算較久）
           </p>
         </section>
       ) : !data || !data.ok ? (
@@ -1150,10 +1150,10 @@ function SectorGuide() {
             非必需消費、XLRE 房地產、XLC 通訊服務）與 S&P 500 的 Yahoo
             Finance
             日線；板塊以該 ETF 為代表（每檔背後為該產業數十至上百檔股票），11
-            檔 ETF 僅供顯示，不進觀察名單、模擬交易與口訣。13
-            檔美股的板塊歸屬：科技 XLK＝NVDA、QCOM、AMD、AVGO、TSM、MSFT、AAPL、FTNT；通訊服務
+            檔 ETF 僅供顯示，不進觀察名單、模擬交易與口訣。14
+            檔美股觀察名單中，13 檔個股的板塊歸屬：科技 XLK＝NVDA、QCOM、AMD、AVGO、TSM、MSFT、AAPL、FTNT；通訊服務
             XLC＝GOOGL、META；非必需消費 XLY＝AMZN、TSLA；醫療
-            XLV＝BIIB。
+            XLV＝BIIB。QQQ 是 Nasdaq-100 ETF，橫跨多個板塊，不歸入單一板塊。
             美股不提供資金流向：美國市場不公布逐檔法人買賣超，本站沒有可用的資料來源，不以其他數據替代。
           </p>
           <p className="sub" style={{ marginTop: 12 }}>
