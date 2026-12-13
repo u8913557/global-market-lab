@@ -3447,6 +3447,11 @@ export function simulateDividendReinvest(
   // Reinvestments scheduled for a session: cash amounts credited on
   // earlier ex-dates, executed at that session's open.
   let reinvestDue = 0;
+  // Shares eligible for a dividend are those held at the close of
+  // the session before the ex-date: shares bought at this session's
+  // open (a reinvestment, or the initial buy on the window's first
+  // session) earn no dividend for today.
+  let eligibleShares = 0;
   const equity = new Float64Array(n);
   for (let i = 0; i < n; i++) {
     const date = bars.dates[i] ?? "";
@@ -3562,7 +3567,7 @@ export function simulateDividendReinvest(
       const rec = pending[di];
       di += 1;
       if (!rec || rec.date < (bars.dates[0] ?? "")) continue;
-      const cashAmount = shares * rec.amountPerShare;
+      const cashAmount = eligibleShares * rec.amountPerShare;
       if (cashAmount <= 0) continue;
       divCash += cashAmount;
       reinvestDue += cashAmount;
@@ -3570,13 +3575,16 @@ export function simulateDividendReinvest(
       events.push({
         date,
         amountPerShare: rec.amountPerShare,
-        sharesHeld: shares,
+        sharesHeld: eligibleShares,
         cashAmount,
         reinvestDate: null,
         reinvestPrice: null,
         reinvestShares: 0,
       });
     }
+    // Holdings at this session's close are what the next session's
+    // ex-date will pay on.
+    eligibleShares = shares;
     equity[i] = cash + divCash + shares * (bars.close[i] ?? 0);
   }
   const lastClose = bars.close[n - 1] ?? 0;
