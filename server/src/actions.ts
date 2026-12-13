@@ -210,6 +210,24 @@ const NAME_BY_SYMBOL = new Map<string, string>(
   WATCHLIST_STOCKS.map((s) => [s.symbol, s.name]),
 );
 
+// Sim-only tradable symbol (added 2026-12-13 for the 轉折通道
+// paper account): 00631L 元大台灣50正2 is tradable inside the
+// 模擬交易 ledgers (simBuy / simSell / recordSimTrade) but is NOT
+// on the watchlist — it must not enter ALL_STOCKS /
+// WATCHLIST_STOCKS, or it would leak into the DMAC pool, the
+// mantra pick pool, the signal lights and every watchlist surface.
+// Its quotes come from the TWSE STOCK_DAY monthly reports (see
+// fetchStockDayCloses), never from the MIS watchlist feed.
+const SIM_ONLY_STOCKS = [{ symbol: "00631L", name: "元大台灣50正2" }] as const;
+const SIM_NAME_BY_SYMBOL = new Map<string, string>([
+  ...NAME_BY_SYMBOL,
+  ...SIM_ONLY_STOCKS.map((s) => [s.symbol, s.name] as const),
+]);
+const SIM_TRADABLE_SYMBOLS = new Set<string>([
+  ...TRADABLE_SYMBOLS,
+  ...SIM_ONLY_STOCKS.map((s) => s.symbol),
+]);
+
 const STARTING_CASH = 1_000_000;
 const DEFAULT_BUY_SHARES = 1_000;
 
@@ -17418,6 +17436,21 @@ async function syncCorporateActions(ctx: Ctx): Promise<void> {
     source: "使用者確認（2026-11-30）",
     note: "1 拆 5（每 1 股拆為 5 股），2026-11-17 生效",
   });
+  // Seed: 00631L 元大台灣50正2 1 拆 22, effective 2026-03-31
+  // (per the 轉折通道 strategy report shared 2026-12-12; verified
+  // against TWSE STOCK_DAY: 2026-03-24 close 443.15, next session
+  // 2026-03-31 close 19.26). 00631L is sim-only (not on the
+  // watchlist), so this row only restates its pre-split STOCK_DAY
+  // history onto the post-split scale wherever bars are adjusted.
+  add({
+    symbol: "00631L",
+    actionDate: "2026-03-31",
+    kind: "split",
+    ratio: 22,
+    cashAmount: null,
+    source: "轉折通道策略報告（2026-12-12 分享）＋證交所 STOCK_DAY 核對",
+    note: "1 拆 22（每 1 股拆為 22 股），2026-03-31 生效",
+  });
   if (inserts.length > 0) {
     await db.insert(schema.corporateActions).values(inserts);
     inserts.length = 0;
@@ -20789,6 +20822,19 @@ async function doRefreshDataBatch(
         message: `指數基準日 ${taiex.asOf ?? "—"}・台股 ${dated}/${WATCHLIST_STOCKS.length} 檔有值（基準日 ${tw.asOf ?? "—"}）`,
       };
     });
+    // 轉折通道 paper account: compute today's channel signal from
+    // the closing index data and adjust the account at today's
+    // close toward yesterday's signal target (see runChannelClose).
+    await run("channel", "轉折通道訊號與調整", async () => {
+      const r = await runChannelClose(ctx);
+      return {
+        ok: r.ok,
+        message:
+          r.actions.length > 0
+            ? `${r.message}；${r.actions.join("；")}`
+            : r.message,
+      };
+    });
   } else if (batch === "boards") {
     const market = await loadMarket(ctx);
     const tradeDate = market?.tradeDate ?? "";
@@ -20932,6 +20978,10 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
   // backdated to SIM_OPEN_DATE — their ledgers only ever contain
   // checkpoints that actually ran after they existed.
   dynamicStart?: boolean;
+  // Fixed opening session for an account whose opening state is
+  // pinned to a stated close (the 轉折通道 account opens at the
+  // 2026-12-11 close); overrides dynamicStart / SIM_OPEN_DATE.
+  openDate?: string;
 }> = [
   {
     key: "gp_model",
@@ -20984,6 +21034,24 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
       "策略庫「布林通道策略（方法8・布林帶均值回歸）」範本的操作帳（20 日、2σ，比照回測範本預設）：以 0050 日線收盤計算布林帶，檢查點價格下穿下軌時現金全數買進 0050、上穿上軌時 0050 全數賣出轉現金，未穿越維持現狀。策略標的以 0050 為加權指數代理，故只交易 0050。",
     dynamicStart: true,
   },
+  {
+    // 轉折通道 (added 2026-12-13, user request: a ninth paper
+    // account following 陳柊豪's shared 台股轉折通道策略 report).
+    // Opening state is pinned to the 2026-12-11 close: NT$1,000,000
+    // cash, zero shares, then the opening allocation buys 0050 with
+    // 50% of the cash at that close (target 0.5x), the rest stays
+    // cash. Afterwards the daily-close channel signal (log prices,
+    // 14-day ATR, k=3 pivot confirmation, S = log midpoint of the
+    // channel) sets the target multiple — 1.5x = 50% 0050 + 50%
+    // 00631L, 0.5x = 50% 0050 + 50% cash — adjusted at the next
+    // session's close by the closing batch, rebalancing only when
+    // the actual multiple deviates from target by more than 0.1.
+    key: "channel",
+    label: "轉折通道",
+    ruleNote:
+      "照轉折通道策略報告的操作帳：每個交易日收盤後以加權指數日線算一次訊號（對數價格、ATR 14 天、k=3 確認轉折點、S 為通道上下緣對數中點），訊號決定目標倍數——偏多 1.5 倍（50% 0050＋50% 00631L 台灣50正2）、偏空 0.5 倍（50% 0050＋50% 現金）；訊號變了在下一個交易日收盤調整到位，實際倍數偏離目標超過 0.1 才再平衡。開局以 2026-12-11 收盤為準：現金 NT$1,000,000、零持股，先以 50% 資金買進 0050、其餘現金（目標 0.5 倍）。00631L 行情走證交所 STOCK_DAY，2026-03-31 的 1 拆 22 已還原處理。本帳只在每日收盤批次調整，不在盤中檢查點交易。",
+    openDate: "2026-12-11",
+  },
 ];
 
 // Sim-account cost model = the backtest's real mode (engine
@@ -21019,7 +21087,8 @@ type SimAccountKey =
   | "buyhold"
   | "weekly"
   | "hht"
-  | "bbands";
+  | "bbands"
+  | "channel";
 const SIM_ACCOUNT_KEYS: SimAccountKey[] = [
   "gp_model",
   "ma_cross",
@@ -21028,6 +21097,7 @@ const SIM_ACCOUNT_KEYS: SimAccountKey[] = [
   "weekly",
   "hht",
   "bbands",
+  "channel",
 ];
 
 const SIM_PARAM_DEFS: Record<
@@ -21084,6 +21154,14 @@ const SIM_PARAM_DEFS: Record<
       { key: "bbPeriod", label: "均線天數", min: 5, max: 60, step: 1, def: 20, decimals: 0 },
       { key: "bbMult", label: "標準差倍數（σ）", min: 0.5, max: 4, step: 0.1, def: 2, decimals: 1 },
     ],
+  },
+  channel: {
+    label: "轉折通道",
+    // Fixed by the strategy report (ATR 14, k=3, 1.5x / 0.5x,
+    // rebalance band 0.1) — no tunable panel, like the mantra
+    // account's rules are the mantras themselves.
+    note: "參數照轉折通道策略報告固定：ATR 14 天、k=3 確認轉折點、偏多 1.5 倍／偏空 0.5 倍、實際倍數偏離目標超過 0.1 才再平衡，沒有可調參數。訊號與通道狀態見「範本帳本」分類的轉折通道帳本明細。",
+    defs: [],
   },
 };
 
@@ -21180,6 +21258,50 @@ const simTradeOut = z.object({
   note: z.string().nullable(),
 });
 
+// 轉折通道 account's daily-close signal state (null on every other
+// account): the channel as of the latest completed session, the
+// target / actual multiples, the trigger prices that would change
+// the signal, and the recent switch history. All figures are the
+// paper account's own strategy state — no trading advice.
+const simChannelOut = z.object({
+  // Session the signal was computed at (its close).
+  signalDate: z.string(),
+  indexClose: z.number(),
+  // 14-day mean log true range (e.g. 0.0417 = 4.17%/day).
+  atr: z.number(),
+  lower: z.number(),
+  mid: z.number(),
+  upper: z.number(),
+  // "in" | "upbreak" | "downbreak" plus its zh-TW label.
+  mode: z.string(),
+  modeLabel: z.string(),
+  // Target multiple from the latest signal (0.5 / 1.5) and the
+  // account's actual multiple at the displayed valuations.
+  targetMultiple: z.number(),
+  actualMultiple: z.number().nullable(),
+  // Candidate extreme being tracked ("up" high / "down" low).
+  tracking: z.string(),
+  candidate: z.number(),
+  candidateDate: z.string(),
+  // Trigger prices: closing beyond / at these levels changes (or
+  // confirms) the signal; result states the resulting target.
+  triggers: z.array(
+    z.object({
+      condition: z.string(),
+      price: z.number(),
+      result: z.string(),
+    }),
+  ),
+  lastSwitchDate: z.string().nullable(),
+  switches: z.array(
+    z.object({
+      date: z.string(),
+      to: z.number(),
+      close: z.number(),
+    }),
+  ),
+});
+
 const simAccountOut = z.object({
   key: z.string(),
   generation: z.number().int().optional(),
@@ -21206,12 +21328,14 @@ const simAccountOut = z.object({
   params: z.record(z.string(), z.number()),
   paramNote: z.string(),
   paramLog: z.array(methodParamLogOut),
-  // Comparison-table membership: the seven template accounts are
+  // Comparison-table membership: the eight template accounts are
   // always in; the mantra account joins from its restart (era 2,
   // restartDate set — era 2 actually restarted 2026-12-10) and is
   // excluded before.
   inComparison: z.boolean(),
   restartDate: z.string().nullable(),
+  // 轉折通道 signal state; null on every other account.
+  channel: simChannelOut.nullable(),
 });
 
 const simAccountsResponse = z.object({
@@ -21235,6 +21359,14 @@ async function closePriceOn(
   symbol: string,
   date: string,
 ): Promise<number | null> {
+  if (symbol === "00631L") {
+    // Sim-only symbol: TWSE STOCK_DAY close, split-restated.
+    const closes = await fetchStockDayCloses(
+      symbol,
+      monthsCovering(date, date),
+    ).catch(() => new Map<string, number>());
+    return closes.get(date) ?? null;
+  }
   const quotes = await latestQuoteBySymbol(ctx);
   const q = quotes.get(symbol);
   if (q && q.tradeDate === date && q.latest != null) return q.latest;
@@ -21819,8 +21951,13 @@ async function ensureSimSeed(
     // cash, zero shares — no granted positions, no opening trades.
     // The original four open on SIM_OPEN_DATE; accounts added later
     // (dynamicStart) open on the day they are first seeded, never
-    // backdated.
-    const openDate = tpl.dynamicStart ? taipeiNowParts().today : SIM_OPEN_DATE;
+    // backdated. The 轉折通道 account is the one exception: its
+    // opening state is pinned to the 2026-12-11 close (openDate),
+    // and its opening allocation (50% into 0050 at that close) is
+    // recorded below as the era's first trade.
+    const openDate =
+      tpl.openDate ??
+      (tpl.dynamicStart ? taipeiNowParts().today : SIM_OPEN_DATE);
     await db.insert(schema.simAccounts).values({
       key: tpl.key,
       label: tpl.label,
@@ -21843,6 +21980,64 @@ async function ensureSimSeed(
       1,
     );
     created.push(`${tpl.label}（現金 NT$1,000,000・持股 0）`);
+    if (tpl.key === CHANNEL_KEY) {
+      // Opening allocation at the pinned 2026-12-11 close: target
+      // 0.5x = 50% of the NT$1,000,000 in 0050, the rest cash, at
+      // that session's STOCK_DAY close. If the close cannot be
+      // fetched now, the account stays all-cash and the closing
+      // batch performs the opening allocation on its next run
+      // (runChannelClose treats the opening session specially).
+      try {
+        const closes = await fetchStockDayCloses(
+          "0050",
+          monthsCovering(openDate, openDate),
+        );
+        const price = closes.get(openDate);
+        const accRows = await db
+          .select()
+          .from(schema.simAccounts)
+          .where(eq(schema.simAccounts.key, CHANNEL_KEY))
+          .limit(1);
+        const acc = accRows[0];
+        if (price != null && acc) {
+          const line = await simBuy(ctx, acc, {
+            date: openDate,
+            checkpoint: "收盤",
+            symbol: "0050",
+            price,
+            shares: maxAffordableShares(STARTING_CASH * 0.5, price),
+            signal: `轉折通道開局配置（${openDate} 收盤訊號目標 0.5 倍）：50% 資金買進 0050、其餘現金`,
+          });
+          if (line) {
+            const posRows = await simAccountPositions(ctx, acc.key);
+            const positionsValue = round2(
+              posRows.reduce(
+                (sum, p) => sum + (p.shares > 0 ? p.shares * price : 0),
+                0,
+              ),
+            );
+            await upsertSimSnapshot(
+              ctx,
+              acc.key,
+              openDate,
+              acc.cash,
+              positionsValue,
+              round2(acc.cash + positionsValue),
+              acc.generation,
+            );
+            const signal = await loadChannelSignal(ctx);
+            if (signal) {
+              await saveChannelState(ctx, acc.generation, signal, {
+                lastProcessedDate: openDate,
+                appliedTarget: 0.5,
+              });
+            }
+          }
+        }
+      } catch {
+        // Opening allocation deferred to the closing batch.
+      }
+    }
   }
   return { created, problems };
 }
@@ -21915,7 +22110,7 @@ async function simBuy(
   const commission = realCommission(amount, SIM_FEE_DISCOUNT);
   const totalCost = round2(amount + commission);
   const cashAfter = round2(account.cash - totalCost);
-  const name = NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
+  const name = SIM_NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
   const now = new Date();
   // Position first, then cash, then the trade row (the in-memory
   // account.cash sync below is what later trades in the same
@@ -22171,6 +22366,625 @@ function smaOf(values: number[], period: number): number | null {
   if (values.length < period) return null;
   const slice = values.slice(-period);
   return slice.reduce((s, v) => s + v, 0) / period;
+}
+
+// ---------------------------------------------------------------------------
+// 轉折通道 paper account (added 2026-12-13) — the ninth sim ledger,
+// following 陳柊豪's shared 台股轉折通道策略 report
+// (MANUAL_SUMMARY_v2.md, shared 2026-12-12). Signal, computed once
+// per session after the close from the TAIEX daily OHLC history
+// (index_history, TWSE MI_5MINS_HIST — the same durable cache the
+// backtest engine reads):
+//   - Log prices throughout. TR = max(ln(H/L), |ln(H/prevC)|,
+//     |ln(L/prevC)|); ATR = 14-day mean of TR.
+//   - Pivot confirmation (k=3): while tracking up, remember the
+//     highest close; a close retracing more than 3xATR (log) from
+//     it confirms that high and flips tracking down (and the
+//     mirror image for lows).
+//   - Channel: upper = last confirmed high, lower = last confirmed
+//     low, S = exp((ln upper + ln lower) / 2).
+//   - State: inside the channel the target follows S's last redraw
+//     direction (S up -> 1.5x, S down -> 0.5x); a close above the
+//     upper bound is an up-breakout (1.5x) until the next high
+//     confirms and S redraws; a close below the lower bound is a
+//     down-breakout (0.5x) until the next low confirms.
+// Verified 2026-12-13 against the report: 2026-12-11 close
+// 36,814.39, channel 36,033 / 38,922 / 42,043, target 0.5x,
+// confirm-low trigger 41,724 (= 36,814.39 x exp(3 x ATR 4.17%)),
+// and the five recent switches (2024-09-04 -> 0.5, 2024-09-23 ->
+// 1.5, 2025-03-10 -> 0.5, 2025-08-07 -> 1.5, 2026-11-06 -> 0.5).
+// Execution: the closing batch (refreshDataBatch batch="closing",
+// weekday 14:20) adjusts the account at each session's close
+// toward the target set by the PREVIOUS session's signal (the
+// opening allocation at the 2026-12-11 close uses that close's own
+// 0.5x target, per the pinned opening state), rebalancing only
+// when the actual multiple deviates from target by more than 0.1.
+// 1.5x = 50% 0050 + 50% 00631L; 0.5x = 50% 0050 + 50% cash.
+// Execution / valuation prices for both ETFs are TWSE STOCK_DAY
+// closes; 00631L pre-2026-03-31 closes are restated for its
+// 1-for-22 split. Costs follow the other sim accounts (real-mode:
+// commission 0.1425% x 0.6, min NT$20; ETF sell tax 0.1%).
+// Paper simulation only — no trading advice.
+// ---------------------------------------------------------------------------
+
+const CHANNEL_KEY = "channel";
+const CHANNEL_OPEN_DATE = "2026-12-11";
+const CHANNEL_ATR_DAYS = 14;
+const CHANNEL_K = 3;
+const CHANNEL_REBALANCE_BAND = 0.1;
+// 00631L 1-for-22 split effective date (see the corporate-actions
+// seed): STOCK_DAY closes before it are on the pre-split scale.
+const CHANNEL_00631L_SPLIT_DATE = "2026-03-31";
+const CHANNEL_00631L_SPLIT_RATIO = 22;
+
+type ChannelDayState = {
+  date: string;
+  close: number;
+  atr: number;
+  lower: number;
+  mid: number;
+  upper: number;
+  mode: "in" | "upbreak" | "downbreak";
+  target: number;
+  tracking: "up" | "down";
+  candidate: number;
+  candidateDate: string;
+};
+
+type ChannelSignal = {
+  days: ChannelDayState[];
+  latest: ChannelDayState;
+  switches: Array<{ date: string; to: number; close: number }>;
+};
+
+/** Pure channel-signal computation over TAIEX daily OHLC rows
+ *  (ascending). Days before both channel bounds exist (warmup)
+ *  carry no state and are omitted. */
+function computeChannelSignal(
+  rows: Array<{ date: string; high: number; low: number; close: number }>,
+): ChannelSignal | null {
+  const logTr: number[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r) continue;
+    if (i === 0) {
+      logTr.push(Math.log(r.high / r.low));
+    } else {
+      const pc = rows[i - 1]?.close ?? r.close;
+      logTr.push(
+        Math.max(
+          Math.log(r.high / r.low),
+          Math.abs(Math.log(r.high / pc)),
+          Math.abs(Math.log(r.low / pc)),
+        ),
+      );
+    }
+  }
+  const atrOf = (i: number): number | null => {
+    if (i < CHANNEL_ATR_DAYS - 1) return null;
+    let sum = 0;
+    for (let j = i - CHANNEL_ATR_DAYS + 1; j <= i; j++) sum += logTr[j] ?? 0;
+    return sum / CHANNEL_ATR_DAYS;
+  };
+
+  let tracking: "up" | "down" = "up";
+  let candidate = rows[0]?.close ?? 0;
+  let candidateDate = rows[0]?.date ?? "";
+  let upper: number | null = null;
+  let lower: number | null = null;
+  let mid: number | null = null;
+  let mode: ChannelDayState["mode"] = "in";
+  let target: number | null = null;
+  const days: ChannelDayState[] = [];
+  const switches: ChannelSignal["switches"] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const atr = atrOf(i);
+    if (!r || atr == null) continue;
+    const thr = CHANNEL_K * atr;
+    let confirmed = false;
+    if (tracking === "up") {
+      if (r.close > candidate) {
+        candidate = r.close;
+        candidateDate = r.date;
+      }
+      if (Math.log(candidate / r.close) > thr) {
+        upper = candidate;
+        tracking = "down";
+        candidate = r.close;
+        candidateDate = r.date;
+        confirmed = true;
+      }
+    } else {
+      if (r.close < candidate) {
+        candidate = r.close;
+        candidateDate = r.date;
+      }
+      if (Math.log(r.close / candidate) > thr) {
+        lower = candidate;
+        tracking = "up";
+        candidate = r.close;
+        candidateDate = r.date;
+        confirmed = true;
+      }
+    }
+    if (confirmed && upper != null && lower != null) {
+      const newMid = Math.exp((Math.log(upper) + Math.log(lower)) / 2);
+      if (mid != null && newMid !== mid) {
+        mode = "in";
+        const next = newMid > mid ? 1.5 : 0.5;
+        if (target != null && next !== target) {
+          switches.push({ date: r.date, to: next, close: r.close });
+        }
+        target = next;
+      }
+      mid = newMid;
+    }
+    if (upper != null && lower != null && mid != null) {
+      if (r.close > upper && mode !== "upbreak") {
+        mode = "upbreak";
+        if (target != null && target !== 1.5) {
+          switches.push({ date: r.date, to: 1.5, close: r.close });
+        }
+        target = 1.5;
+      } else if (r.close < lower && mode !== "downbreak") {
+        mode = "downbreak";
+        if (target != null && target !== 0.5) {
+          switches.push({ date: r.date, to: 0.5, close: r.close });
+        }
+        target = 0.5;
+      }
+    }
+    if (upper != null && lower != null && mid != null && target != null) {
+      days.push({
+        date: r.date,
+        close: r.close,
+        atr,
+        lower,
+        mid,
+        upper,
+        mode,
+        target,
+        tracking,
+        candidate,
+        candidateDate,
+      });
+    }
+  }
+  const latest = days[days.length - 1];
+  if (!latest) return null;
+  return { days, latest, switches };
+}
+
+// In-process cache: the signal only changes after a close, and the
+// index window read refreshes the current month from TWSE, so page
+// opens reuse a 10-minute-old computation.
+let channelSignalCache: { at: number; signal: ChannelSignal } | null = null;
+
+async function loadChannelSignal(ctx: Ctx): Promise<ChannelSignal | null> {
+  if (
+    channelSignalCache &&
+    Date.now() - channelSignalCache.at < 10 * 60 * 1000
+  ) {
+    return channelSignalCache.signal;
+  }
+  const today = taipeiNowParts().today;
+  // ~4 years of sessions: the report notes 36 months reproduce the
+  // full-history signal exactly; 4 years leaves margin.
+  const rows = await fetchIndexOhlcWindow(ctx, shiftIso(today, -1460), today);
+  // Only completed sessions count: today's row appears in the
+  // MI_5MINS_HIST table after the close, but guard anyway so a
+  // pre-close read never signals on an unfinished session.
+  const nowMinutes = taipeiNowParts().minutes;
+  const completed = rows.filter(
+    (r) => r.date < today || nowMinutes >= 13 * 60 + 30,
+  );
+  const signal = computeChannelSignal(completed);
+  if (signal) channelSignalCache = { at: Date.now(), signal };
+  return signal;
+}
+
+/** Trigger prices from a channel state, worded as the strategy's
+ *  own rules (paper account only). */
+function channelTriggers(
+  s: ChannelDayState,
+): Array<{ condition: string; price: number; result: string }> {
+  const out: Array<{ condition: string; price: number; result: string }> = [];
+  const thr = CHANNEL_K * s.atr;
+  if (s.target < 1) {
+    out.push({
+      condition: "收盤站上通道上緣",
+      price: Math.round(s.upper),
+      result: "向上突破，目標轉 1.5 倍",
+    });
+    if (s.tracking === "down") {
+      const confirmPrice = s.candidate * Math.exp(thr);
+      const newMid = Math.exp(
+        (Math.log(s.upper) + Math.log(s.candidate)) / 2,
+      );
+      out.push({
+        condition: `收盤站上確認低點 ${Math.round(s.candidate).toLocaleString("zh-TW")} 的門檻`,
+        price: Math.round(confirmPrice),
+        result:
+          newMid > s.mid
+            ? `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往上），目標轉 1.5 倍`
+            : `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往下），維持 0.5 倍`,
+      });
+    }
+    out.push({
+      condition: "收盤跌破通道下緣",
+      price: Math.round(s.lower),
+      result: "向下跌破，維持 0.5 倍",
+    });
+  } else {
+    out.push({
+      condition: "收盤跌破通道下緣",
+      price: Math.round(s.lower),
+      result: "向下跌破，目標轉 0.5 倍",
+    });
+    if (s.tracking === "up") {
+      const confirmPrice = s.candidate * Math.exp(-thr);
+      const newMid = Math.exp(
+        (Math.log(s.lower) + Math.log(s.candidate)) / 2,
+      );
+      out.push({
+        condition: `收盤跌破確認高點 ${Math.round(s.candidate).toLocaleString("zh-TW")} 的門檻`,
+        price: Math.round(confirmPrice),
+        result:
+          newMid < s.mid
+            ? `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往下），目標轉 0.5 倍`
+            : `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往上），維持 1.5 倍`,
+      });
+    }
+    out.push({
+      condition: "收盤站上通道上緣",
+      price: Math.round(s.upper),
+      result: "向上突破，維持 1.5 倍",
+    });
+  }
+  return out;
+}
+
+function channelModeLabel(s: ChannelDayState): string {
+  if (s.mode === "upbreak") return "向上突破通道";
+  if (s.mode === "downbreak") return "向下跌破通道";
+  return s.target >= 1 ? "在通道內，S 最近一次往上重畫" : "在通道內，S 最近一次往下重畫";
+}
+
+// STOCK_DAY closes for the channel account's two ETFs, fetched per
+// month on demand and cached in-process. 00631L closes before its
+// 2026-03-31 1-for-22 split are divided by 22 (restated onto the
+// post-split scale); 0050 closes are as traded.
+const stockDayCloseCache = new Map<
+  string,
+  { at: number; closes: Map<string, number> }
+>();
+
+async function fetchStockDayCloses(
+  symbol: string,
+  months: string[],
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  await Promise.all(
+    months.map(async (month) => {
+      const key = `${symbol}:${month}`;
+      const hit = stockDayCloseCache.get(key);
+      if (hit && Date.now() - hit.at < 10 * 60 * 1000) {
+        for (const [d, c] of hit.closes) out.set(d, c);
+        return;
+      }
+      const closes = new Map<string, number>();
+      try {
+        const data = (await withStockDaySlot(() =>
+          fetchJson(STOCK_DAY_URL(month, symbol), 15000),
+        )) as { stat?: string; data?: string[][] };
+        if (data.stat === "OK") {
+          for (const r of data.data ?? []) {
+            const iso = r[0] ? rocSlashToIso(r[0]) : "";
+            const close = parseNum(r[6]);
+            if (!iso || close == null || close <= 0) continue;
+            closes.set(
+              iso,
+              symbol === "00631L" && iso < CHANNEL_00631L_SPLIT_DATE
+                ? close / CHANNEL_00631L_SPLIT_RATIO
+                : close,
+            );
+          }
+        }
+      } catch {
+        // A failed month leaves its sessions priceless; callers
+        // skip / retry rather than trade on a guessed price.
+      }
+      if (closes.size > 0) {
+        stockDayCloseCache.set(key, { at: Date.now(), closes });
+      }
+      for (const [d, c] of closes) out.set(d, c);
+    }),
+  );
+  return out;
+}
+
+function monthsCovering(fromIso: string, toIso: string): string[] {
+  const months: string[] = [];
+  const cursor = new Date(`${fromIso.slice(0, 7)}-01T00:00:00`);
+  const endYm = toIso.slice(0, 7);
+  while (true) {
+    const ym = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}`;
+    if (ym > endYm) break;
+    months.push(ym.replace("-", ""));
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+  return months;
+}
+
+/** Latest STOCK_DAY close for a channel ETF on or before a date
+ *  (valuation fallback; execution always uses the exact session). */
+async function latestStockDayClose(
+  symbol: string,
+  onOrBefore: string,
+): Promise<{ date: string; close: number } | null> {
+  const closes = await fetchStockDayCloses(
+    symbol,
+    monthsCovering(shiftIso(onOrBefore, -62), onOrBefore),
+  );
+  let best: { date: string; close: number } | null = null;
+  for (const [date, close] of closes) {
+    if (date <= onOrBefore && (!best || date > best.date)) {
+      best = { date, close };
+    }
+  }
+  return best;
+}
+
+async function loadChannelStateRow(
+  ctx: Ctx,
+  era: number,
+): Promise<typeof schema.simChannelState.$inferSelect | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.simChannelState)
+    .where(
+      and(
+        eq(schema.simChannelState.accountKey, CHANNEL_KEY),
+        eq(schema.simChannelState.era, era),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+async function saveChannelState(
+  ctx: Ctx,
+  era: number,
+  signal: ChannelSignal,
+  patch: { lastProcessedDate?: string; appliedTarget?: number },
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const s = signal.latest;
+  const values = {
+    accountKey: CHANNEL_KEY,
+    era,
+    lastProcessedDate: patch.lastProcessedDate ?? null,
+    appliedTarget: patch.appliedTarget ?? null,
+    signalDate: s.date,
+    signalTarget: s.target,
+    channelLower: s.lower,
+    channelMid: s.mid,
+    channelUpper: s.upper,
+    indexClose: s.close,
+    atr: s.atr,
+    tracking: s.tracking,
+    candidate: s.candidate,
+    candidateDate: s.candidateDate,
+    mode: s.mode,
+    lastSwitchDate:
+      signal.switches[signal.switches.length - 1]?.date ?? null,
+    switchesJson: JSON.stringify(signal.switches.slice(-20)),
+    updatedAt: new Date(),
+  };
+  const existing = await loadChannelStateRow(ctx, era);
+  if (existing) {
+    await db
+      .update(schema.simChannelState)
+      .set({
+        ...values,
+        // Never move the execution ledger backwards.
+        lastProcessedDate:
+          patch.lastProcessedDate != null &&
+          (existing.lastProcessedDate == null ||
+            patch.lastProcessedDate > existing.lastProcessedDate)
+            ? patch.lastProcessedDate
+            : existing.lastProcessedDate,
+        appliedTarget: patch.appliedTarget ?? existing.appliedTarget,
+      })
+      .where(eq(schema.simChannelState.id, existing.id));
+  } else {
+    await db
+      .insert(schema.simChannelState)
+      .values(values)
+      .onConflictDoNothing();
+  }
+}
+
+/** Rebalance the channel account to a target multiple at one
+ *  session's STOCK_DAY closes. Returns action lines (possibly
+ *  empty when the actual multiple is already within the 0.1 band).
+ *  Sells run before buys so sale proceeds fund the buys; each
+ *  symbol trades at most once (netted), so the no-day-trading rule
+ *  in simSell never blocks a rebalance leg. */
+async function rebalanceChannelAccount(
+  ctx: Ctx,
+  account: SimAccountRow,
+  date: string,
+  target: number,
+  prices: { "0050": number; "00631L": number },
+  signalText: string,
+): Promise<string[]> {
+  const positions = await simAccountPositions(ctx, account.key);
+  const held = (symbol: string): number =>
+    positions.find((p) => p.symbol === symbol)?.shares ?? 0;
+  const mv0050 = held("0050") * prices["0050"];
+  const mv00631L = held("00631L") * prices["00631L"];
+  const total = account.cash + mv0050 + mv00631L;
+  if (!(total > 0)) return [];
+  const actual = (mv0050 + 2 * mv00631L) / total;
+  if (Math.abs(actual - target) <= CHANNEL_REBALANCE_BAND) return [];
+
+  const want0050 = Math.floor((total * 0.5) / prices["0050"]);
+  const want00631L =
+    target >= 1 ? Math.floor((total * 0.5) / prices["00631L"]) : 0;
+  const lines: string[] = [];
+  const legs: Array<{ symbol: "0050" | "00631L"; want: number }> = [
+    { symbol: "0050", want: want0050 },
+    { symbol: "00631L", want: want00631L },
+  ];
+  for (const leg of legs) {
+    const diff = held(leg.symbol) - leg.want;
+    if (diff <= 0) continue;
+    const line = await simSell(ctx, account, {
+      date,
+      checkpoint: "收盤",
+      symbol: leg.symbol,
+      price: prices[leg.symbol],
+      shares: diff,
+      signal: signalText,
+    });
+    if (line) lines.push(line);
+  }
+  for (const leg of legs) {
+    const diff = leg.want - held(leg.symbol);
+    if (diff <= 0) continue;
+    const line = await simBuy(ctx, account, {
+      date,
+      checkpoint: "收盤",
+      symbol: leg.symbol,
+      price: prices[leg.symbol],
+      shares: diff,
+      signal: signalText,
+    });
+    if (line) lines.push(line);
+  }
+  return lines;
+}
+
+/** Daily-close processing for the 轉折通道 account, run by the
+ *  closing batch: for every completed session not yet processed
+ *  (catching up in order after missed days), adjust at that
+ *  session's close toward the previous session's signal target.
+ *  Era 1's opening session (2026-12-11) is special: the opening
+ *  allocation targets that close's own signal. Idempotent — the
+ *  sim_channel_state ledger records processed sessions, and a
+ *  session whose STOCK_DAY closes are unavailable stops the run
+ *  for a later retry instead of trading on a guessed price. */
+async function runChannelClose(
+  ctx: Ctx,
+): Promise<{ ok: boolean; message: string; actions: string[] }> {
+  await ensureSimSeed(ctx);
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.simAccounts)
+    .where(eq(schema.simAccounts.key, CHANNEL_KEY))
+    .limit(1);
+  const account = rows[0];
+  if (!account) {
+    return { ok: false, message: "轉折通道帳本尚未建立", actions: [] };
+  }
+  const signal = await loadChannelSignal(ctx);
+  if (!signal) {
+    return {
+      ok: false,
+      message: "加權指數歷史不足，轉折通道訊號未計算",
+      actions: [],
+    };
+  }
+  const state = await loadChannelStateRow(ctx, account.generation);
+  const lastProcessed = state?.lastProcessedDate ?? null;
+  const pending = signal.days.filter(
+    (d) =>
+      d.date >= account.startDate &&
+      (lastProcessed == null || d.date > lastProcessed),
+  );
+  const actions: string[] = [];
+  let processedThrough = lastProcessed;
+  let appliedTarget = state?.appliedTarget ?? null;
+
+  if (pending.length > 0) {
+    const first = pending[0];
+    const last = pending[pending.length - 1];
+    if (first && last) {
+      const months = monthsCovering(first.date, last.date);
+      const [closes0050, closes00631L] = await Promise.all([
+        fetchStockDayCloses("0050", months),
+        fetchStockDayCloses("00631L", months),
+      ]);
+      for (const day of pending) {
+        const idx = signal.days.findIndex((d) => d.date === day.date);
+        const prev = idx > 0 ? signal.days[idx - 1] : undefined;
+        const isOpening =
+          account.generation === 1 && day.date === CHANNEL_OPEN_DATE;
+        const desired = isOpening ? day.target : (prev?.target ?? day.target);
+        const p0050 = closes0050.get(day.date);
+        const p00631L = closes00631L.get(day.date);
+        if (p0050 == null || p00631L == null) {
+          actions.push(
+            `轉折通道：${day.date} 的 0050／00631L 收盤價尚未取得（證交所 STOCK_DAY），本日調整延後至下次收盤批次。`,
+          );
+          break;
+        }
+        const signalText = isOpening
+          ? `轉折通道開局配置（${day.date} 收盤訊號目標 ${desired} 倍）：50% 資金買進 0050、其餘現金`
+          : `轉折通道訊號（${prev?.date ?? day.date} 收盤目標 ${desired} 倍）：${day.date} 收盤調整到位`;
+        const lines = await rebalanceChannelAccount(
+          ctx,
+          account,
+          day.date,
+          desired,
+          { "0050": p0050, "00631L": p00631L },
+          signalText,
+        );
+        actions.push(...lines);
+        appliedTarget = desired;
+        processedThrough = day.date;
+        // Equity snapshot at this session's closes.
+        const posRows = await simAccountPositions(ctx, account.key);
+        let positionsValue = 0;
+        for (const p of posRows) {
+          if (p.shares <= 0) continue;
+          const px =
+            p.symbol === "0050"
+              ? p0050
+              : p.symbol === "00631L"
+                ? p00631L
+                : p.avgCost;
+          positionsValue += px * p.shares;
+        }
+        positionsValue = round2(positionsValue);
+        await upsertSimSnapshot(
+          ctx,
+          account.key,
+          day.date,
+          account.cash,
+          positionsValue,
+          round2(account.cash + positionsValue),
+          account.generation,
+        );
+      }
+    }
+  }
+
+  await saveChannelState(ctx, account.generation, signal, {
+    lastProcessedDate: processedThrough ?? undefined,
+    appliedTarget: appliedTarget ?? undefined,
+  });
+  const s = signal.latest;
+  return {
+    ok: true,
+    message: `轉折通道訊號（${s.date} 收盤 ${Math.round(s.close).toLocaleString("zh-TW")}）：通道 ${Math.round(s.lower).toLocaleString("zh-TW")}／S ${Math.round(s.mid).toLocaleString("zh-TW")}／${Math.round(s.upper).toLocaleString("zh-TW")}，目標 ${s.target} 倍${actions.length > 0 ? `，本次調整 ${actions.length} 筆` : "，無需調整"}`,
+    actions,
+  };
 }
 
 // getMarketTable cache (local-reuse policy): the exchanges' daily
@@ -35475,7 +36289,7 @@ export const Actions = {
   restartSimAccount: defineAction({
     description: "Archives one strategy comparison account and starts a new generation after confirmation.",
     request: z.object({
-      accountKey: z.enum(["gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands"]),
+      accountKey: z.enum(["gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands", "channel"]),
       generation: z.number().int().positive(),
       confirmed: z.literal(true),
     }),
@@ -35483,13 +36297,20 @@ export const Actions = {
     async handler(ctx, args) {
       const ok = await withSimulationWrite(() => restartSimAccount(ctx, args.accountKey, args.generation));
       ctx.invalidateQueries();
-      return { ok, message: ok ? "已重新開局，舊帳與交易已封存。" : "帳戶已更新，請重新整理後再確認。" };
+      // The 轉折通道 account's new generation is (re)allocated by
+      // the next closing batch toward the channel signal target,
+      // not by an intraday checkpoint.
+      const note =
+        args.accountKey === CHANNEL_KEY
+          ? "新一代將於下一個收盤批次依轉折通道訊號目標倍數配置（1.5 倍：50% 0050＋50% 00631L；0.5 倍：50% 0050＋50% 現金）。"
+          : "";
+      return { ok, message: ok ? `已重新開局，舊帳與交易已封存。${note}` : "帳戶已更新，請重新整理後再確認。" };
     },
   }),
 
   getSimAccountArchives: defineAction({
     description: "Lists the archived generations and preserved trades of a simulation account.",
-    request: z.object({ accountKey: z.enum(["mantra", "gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands"]) }),
+    request: z.object({ accountKey: z.enum(["mantra", "gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands", "channel"]) }),
     response: z.array(z.object({
       id: z.number(), generation: z.number(), startDate: z.string(), endDate: z.string(),
       openingTotal: z.number(), finalTotal: z.number(), trades: z.array(simTradeOut),
@@ -35522,11 +36343,20 @@ export const Actions = {
 
   getSimAccounts: defineAction({
     description:
-      "The 模擬交易 page's accounts in two zones: the seven strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法 6・週期望值 and hht = 方法 7・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林通道策略（方法8・布林帶均值回歸） — the strategy library's Bollinger template account, opened the same way, trading only 0050; all seven share the same checkpoints and real-mode costs, and each carries its tunable parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions; ranked with the comparison accounts after a confirmed restart — before that it is shown separately and never ranked). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
+      "The 模擬交易 page's accounts in two zones: the eight strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法 6・週期望值 and hht = 方法 7・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林通道策略（方法8・布林帶均值回歸） — the strategy library's Bollinger template account, opened the same way, trading only 0050; channel = 轉折通道 — opened at the 2026-12-11 close, NT$1,000,000 cash with the opening 50% into 0050 (target 0.5x), afterwards adjusted at each session close by the closing batch toward the channel signal target (1.5x = 50% 0050 + 50% 00631L, 0.5x = 50% 0050 + 50% cash), carrying its signal state — channel bounds, S, trigger prices, switch history; its parameters are fixed by the strategy report; all eight share the same real-mode costs, and each carries its parameter panel — definitions, active values and change log) and the mantra account （口訣策略， 實盤對照， using sample positions; ranked with the comparison accounts after a confirmed restart — before that it is shown separately and never ranked). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, return since the 2026-12-02 common start where applicable, and max drawdown — accounts are never combined.",
     request: z.object({}),
     response: simAccountsResponse,
     async handler(ctx): Promise<z.infer<typeof simAccountsResponse>> {
       const db = ctx.db<typeof schema>();
+      // Seed any missing template account on read (the 轉折通道
+      // account, added after the others, opens this way if the
+      // post-submit seed has not run yet; existing accounts are
+      // never overwritten). A seed failure must not blank the page.
+      try {
+        await ensureSimSeed(ctx);
+      } catch {
+        // The accounts that exist still render below.
+      }
       // Complete any sim-account restart torn mid-flight before
       // reading (no-op on healthy accounts).
       await repairInterruptedSimRestarts(ctx);
@@ -35599,6 +36429,7 @@ export const Actions = {
           paramLog: [],
           inComparison: false,
           restartDate: null,
+          channel: null,
         });
       } else {
         // Era 2 (restart, 2026-12-10): cash-only opening, ranked
@@ -35652,6 +36483,7 @@ export const Actions = {
           paramLog: [],
           inComparison: true,
           restartDate: null,
+          channel: null,
         });
       }
 
@@ -35672,6 +36504,16 @@ export const Actions = {
       const watchOrder = new Map(
         ALL_STOCKS.map((s, i) => [s.symbol as string, i]),
       );
+      // 00631L is sim-only (no MIS watchlist quote): value it at
+      // its latest TWSE STOCK_DAY close.
+      const channelEtfClose = await latestStockDayClose(
+        "00631L",
+        taipeiNowParts().today,
+      ).catch(() => null);
+      // The 轉折通道 signal state for its account card, computed
+      // from the index history (cached in-process; a failure leaves
+      // the card without the signal block rather than blanking).
+      const channelSignal = await loadChannelSignal(ctx).catch(() => null);
       for (const tpl of SIM_TEMPLATE_ACCOUNTS) {
         const acc = accountRows.find((r) => r.key === tpl.key);
         if (!acc) continue;
@@ -35684,7 +36526,11 @@ export const Actions = {
           );
         const positions: z.infer<typeof simPositionOut>[] = posRows.map(
           (p) => {
-            const price = quotes.get(p.symbol)?.latest ?? null;
+            const price =
+              quotes.get(p.symbol)?.latest ??
+              (p.symbol === "00631L"
+                ? (channelEtfClose?.close ?? null)
+                : null);
             const mv =
               price != null
                 ? round2(price * p.shares)
@@ -35784,6 +36630,41 @@ export const Actions = {
             })),
           inComparison: true,
           restartDate: null,
+          channel:
+            acc.key === CHANNEL_KEY && channelSignal
+              ? {
+                  signalDate: channelSignal.latest.date,
+                  indexClose: channelSignal.latest.close,
+                  atr: channelSignal.latest.atr,
+                  lower: channelSignal.latest.lower,
+                  mid: channelSignal.latest.mid,
+                  upper: channelSignal.latest.upper,
+                  mode: channelSignal.latest.mode,
+                  modeLabel: channelModeLabel(channelSignal.latest),
+                  targetMultiple: channelSignal.latest.target,
+                  actualMultiple:
+                    totalAssets > 0
+                      ? Math.round(
+                          ((positions.find((p) => p.symbol === "0050")
+                            ?.marketValue ?? 0) +
+                            2 *
+                              (positions.find((p) => p.symbol === "00631L")
+                                ?.marketValue ?? 0)) /
+                            totalAssets *
+                            1000,
+                        ) / 1000
+                      : null,
+                  tracking: channelSignal.latest.tracking,
+                  candidate: channelSignal.latest.candidate,
+                  candidateDate: channelSignal.latest.candidateDate,
+                  triggers: channelTriggers(channelSignal.latest),
+                  lastSwitchDate:
+                    channelSignal.switches[
+                      channelSignal.switches.length - 1
+                    ]?.date ?? null,
+                  switches: channelSignal.switches.slice(-8),
+                }
+              : null,
         });
       }
       return {
@@ -35806,6 +36687,7 @@ export const Actions = {
         "weekly",
         "hht",
         "bbands",
+        "channel",
       ]),
       params: z.record(z.string(), z.number()),
     }),
@@ -35817,6 +36699,14 @@ export const Actions = {
       const key = args.accountKey as SimAccountKey;
       const def = SIM_PARAM_DEFS[key];
       if (def.defs.length === 0) {
+        // 轉折通道's parameters are fixed by the strategy report;
+        // buy-and-hold keeps its own no-change message.
+        if (key === CHANNEL_KEY) {
+          return {
+            ok: true,
+            message: `「${def.label}」沒有可調參數，本次未變更任何參數。`,
+          };
+        }
         return {
           ok: true,
           message:
@@ -35862,7 +36752,7 @@ export const Actions = {
 
   runSimCheckpoint: defineAction({
     description:
-      "Run one 模擬交易 checkpoint (09:05 / 12:10 / 13:20) for the strategy-comparison paper accounts: refresh quotes, evaluate each account's own strategy with its active panel parameters (gp_model all-in/all-out on 0050 by the technical sub-model probability against its entry/exit thresholds, DMAC per-stock fast/slow crosses to equal-weight targets, DCA its monthly amount into 0050 on the month's first session, buy-and-hold fully into 0050 at its first checkpoint then never, weekly all-in/all-out on 0050 by the Friday-locked 方法 6 weekly call — the mean of the two windows' expected changes against the account's flat band, hht all-in/all-out on 0050 by today's locked 方法 7 HHT call gated by the account's follow thresholds — final lock preferred, preliminary as fallback, data-quality-flagged locks ignored, bbands all-in/all-out on 0050 by the Bollinger mean-reversion rule — its period/multiplier bands on 0050 closes, buy on a cross below the lower band, sell on a cross above the upper band), execute integer-share trades at live prices under the backtest's real-mode costs, and upsert today's equity snapshot for every account including 口訣策略. The mantra account's own trades are NOT made here — they stay with the assistant's mantra checkpoints. No-ops outside a live trading session.",
+      "Run one 模擬交易 checkpoint (09:05 / 12:10 / 13:20) for the strategy-comparison paper accounts (the channel = 轉折通道 account never trades intraday — it is adjusted at the session close by the closing batch — and is only snapshotted here): refresh quotes, evaluate each account's own strategy with its active panel parameters (gp_model all-in/all-out on 0050 by the technical sub-model probability against its entry/exit thresholds, DMAC per-stock fast/slow crosses to equal-weight targets, DCA its monthly amount into 0050 on the month's first session, buy-and-hold fully into 0050 at its first checkpoint then never, weekly all-in/all-out on 0050 by the Friday-locked 方法 6 weekly call — the mean of the two windows' expected changes against the account's flat band, hht all-in/all-out on 0050 by today's locked 方法 7 HHT call gated by the account's follow thresholds — final lock preferred, preliminary as fallback, data-quality-flagged locks ignored, bbands all-in/all-out on 0050 by the Bollinger mean-reversion rule — its period/multiplier bands on 0050 closes, buy on a cross below the lower band, sell on a cross above the upper band), execute integer-share trades at live prices under the backtest's real-mode costs, and upsert today's equity snapshot for every account including 口訣策略. The mantra account's own trades are NOT made here — they stay with the assistant's mantra checkpoints. No-ops outside a live trading session.",
     request: z.object({
       checkpoint: z.enum(["09:05", "12:10", "13:20"]).optional(),
     }),
@@ -36294,6 +37184,13 @@ export const Actions = {
                 }
               }
             }
+          } else if (tpl.key === CHANNEL_KEY) {
+            // 轉折通道 trades only at the daily close: the signal
+            // is computed after the close and the closing batch
+            // (refreshDataBatch batch="closing") adjusts the
+            // account at that session's close. Intraday checkpoints
+            // only snapshot its equity (below).
+            continue;
           }
         } catch (e) {
           actions.push(
@@ -36321,6 +37218,14 @@ export const Actions = {
         mantraStale,
       );
       const freshRows = await db.select().from(schema.simAccounts);
+      // 00631L has no MIS watchlist quote (sim-only symbol): the
+      // channel account's snapshot values it at its latest TWSE
+      // STOCK_DAY close, and it only counts as stale when that
+      // close is not today's.
+      const channelEtfClose = await latestStockDayClose(
+        "00631L",
+        today,
+      ).catch(() => null);
       for (const acc of freshRows) {
         const posRows = await simAccountPositions(ctx, acc.key);
         let positionsValue = 0;
@@ -36328,11 +37233,22 @@ export const Actions = {
         for (const p of posRows) {
           if (p.shares <= 0) continue;
           heldSymbols.push(p.symbol);
-          const price = priceOf(p.symbol);
+          const price =
+            priceOf(p.symbol) ??
+            (p.symbol === "00631L"
+              ? (channelEtfClose?.close ?? null)
+              : null);
           positionsValue += (price ?? p.avgCost) * p.shares;
         }
         positionsValue = round2(positionsValue);
-        const accStale = staleSymbolsOf(heldSymbols);
+        const accStale = staleSymbolsOf(heldSymbols).filter(
+          (s) =>
+            !(
+              s === "00631L" &&
+              channelEtfClose != null &&
+              channelEtfClose.date === today
+            ),
+        );
         await upsertSimSnapshot(
           ctx,
           acc.key,
@@ -36359,9 +37275,9 @@ export const Actions = {
 
   recordSimTrade: defineAction({
     description:
-      "Assistant-only manual correction for the 模擬交易 strategy-comparison paper accounts (deliberately no form on the page): record one buy or sell of integer shares in one account (gp_model / ma_cross / dca / buyhold / weekly / hht / bbands) at a stated price on a stated date, under the sim accounts' real-mode costs (commission 0.1425% x 0.6, min NT$20, folded into the buy cost basis; sell tax 0.3% stocks / 0.1% ETFs; sells cannot exceed shares held before that date's buys), then refresh that date's equity snapshot for the account — positions valued at the trade price for the traded symbol and that date's closes for the rest. Exists to repair omissions such as a monthly DCA buy missed because the account opened after the month's first session. The mantra account is never writable here.",
+      "Assistant-only manual correction for the 模擬交易 strategy-comparison paper accounts (deliberately no form on the page): record one buy or sell of integer shares in one account (gp_model / ma_cross / dca / buyhold / weekly / hht / bbands / channel) at a stated price on a stated date, under the sim accounts' real-mode costs (commission 0.1425% x 0.6, min NT$20, folded into the buy cost basis; sell tax 0.3% stocks / 0.1% ETFs; sells cannot exceed shares held before that date's buys), then refresh that date's equity snapshot for the account — positions valued at the trade price for the traded symbol and that date's closes for the rest. The tradable universe is the 21-symbol pool plus the sim-only 00631L （元大台灣50正2, for the channel account). Exists to repair omissions such as a monthly DCA buy missed because the account opened after the month's first session. The mantra account is never writable here.",
     request: z.object({
-      accountKey: z.enum(["gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands"]),
+      accountKey: z.enum(["gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands", "channel"]),
       symbol: z.string().min(1).max(10),
       side: z.enum(["buy", "sell"]),
       shares: z.number().int().positive().max(10000000),
@@ -36388,10 +37304,10 @@ export const Actions = {
           actions: [],
         };
       }
-      if (!TRADABLE_SYMBOLS.has(args.symbol)) {
+      if (!SIM_TRADABLE_SYMBOLS.has(args.symbol)) {
         return {
           ok: false,
-          message: `標的 ${args.symbol} 不在 21 檔標的池內，未記錄。`,
+          message: `標的 ${args.symbol} 不在模擬交易可用標的內（21 檔標的池＋00631L），未記錄。`,
           actions: [],
         };
       }

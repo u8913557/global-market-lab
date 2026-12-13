@@ -1,13 +1,13 @@
 // 模擬交易 page — strategy-comparison paper accounts ranked by
 // return since each account's own opening, plus the mantra account
 // （方法 2・口訣策略） on the same starting line. All accounts share
-// the three daily checkpoints (09:05 / 12:10 / 13:20); the seven
+// the three daily checkpoints (09:05 / 12:10 / 13:20); the eight
 // template accounts share the backtest real-mode costs, the mantra
 // account is zero-fee. Backtest results never land here; these
 // accounts never feed the backtest or the prediction tallies.
 //
 // 2026-12-11 收斂（排版與文字六步）: the page-head long text folds
-// into one 細則 collapse and expired sentences are gone; the seven
+// into one 細則 collapse and expired sentences are gone; the eight
 // per-account parameter panels converge into one 參數區 that follows
 // the 顯示帳本 selection (each account card keeps a one-line link,
 // mirroring 成績頁）; duplicated numbers are shown once (compare
@@ -25,8 +25,8 @@
 //
 // 2026-12-12 功能分類按鈕切換 (same pattern as 今日／持股／觀察名單／
 // 板塊／行事曆／成績／日報／回測）: the blocks below the page head
-// group into four functional groups — 策略比較 (the eight-account
-// compare table), 範本帳本 (the seven template account details,
+// group into four functional groups — 策略比較 (the nine-account
+// compare table), 範本帳本 (the eight template account details,
 // archives staying inside each account), 口訣帳本 (the mantra
 // account + its ledger detail) and 參數區 (the parameter hub that
 // follows the 顯示帳本 selection). The sticky toolbar under the
@@ -67,6 +67,7 @@ const SIM_LABEL: Record<string, string> = {
   weekly: "方法 6・週期望值",
   hht: "方法 7・HHT 週期",
   bbands: "方法 8・布林通道（布林帶均值回歸）",
+  channel: "轉折通道",
   mantra: "方法 2・口訣策略",
 };
 
@@ -279,7 +280,8 @@ function SimParamsPanel({ account }: { account: SimAccount }) {
           | "buyhold"
           | "weekly"
           | "hht"
-          | "bbands",
+          | "bbands"
+          | "channel",
         params,
       }),
     onSuccess: (result) => {
@@ -453,6 +455,93 @@ function SimArchives({ accountKey }: {
   );
 }
 
+type SimChannel = NonNullable<SimAccount["channel"]>;
+
+/** 轉折通道 signal state: target / actual multiple, channel bounds
+ *  with S, trigger prices, last switch and switch history. The
+ *  signal is computed after each close; adjustments land at the
+ *  next session's close (closing batch), rebalancing only when the
+ *  actual multiple deviates from target by more than 0.1. */
+function ChannelPanel({ channel }: { channel: SimChannel }) {
+  const fmtIdx = (v: number) => fmtInt(Math.round(v));
+  return (
+    <div>
+      <div className="sim-grid">
+        <div className="pf-box">
+          <div className="lab">目前目標倍數</div>
+          <div className="val num">{channel.targetMultiple.toFixed(1)} 倍</div>
+        </div>
+        <div className="pf-box">
+          <div className="lab">實際倍數</div>
+          <div className="val num">
+            {channel.actualMultiple != null
+              ? `${channel.actualMultiple.toFixed(2)} 倍`
+              : "—"}
+          </div>
+        </div>
+        <div className="pf-box">
+          <div className="lab">加權指數收盤（{channel.signalDate}）</div>
+          <div className="val num">{fmtIdx(channel.indexClose)}</div>
+        </div>
+        <div className="pf-box">
+          <div className="lab">ATR（14 天・對數）</div>
+          <div className="val num">{(channel.atr * 100).toFixed(2)}%／日</div>
+        </div>
+      </div>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        通道下緣 <b className="num">{fmtIdx(channel.lower)}</b>／S{" "}
+        <b className="num">{fmtIdx(channel.mid)}</b>／上緣{" "}
+        <b className="num">{fmtIdx(channel.upper)}</b>・{channel.modeLabel}；
+        {channel.tracking === "down"
+          ? `目前追蹤低點 ${fmtIdx(channel.candidate)}（${channel.candidateDate}）`
+          : `目前追蹤高點 ${fmtIdx(channel.candidate)}（${channel.candidateDate}）`}
+        。
+      </p>
+      <h4 className="sim-h">觸發價（模擬帳本訊號規則）</h4>
+      <ul className="params-log" style={{ marginTop: 0 }}>
+        {channel.triggers.map((t) => (
+          <li key={`${t.condition}-${t.price}`}>
+            {t.condition}（<span className="num">{fmtIdx(t.price)}</span>）→{" "}
+            {t.result}
+          </li>
+        ))}
+      </ul>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        上次切換：
+        {channel.lastSwitchDate
+          ? `${channel.lastSwitchDate}（訊號日，次一交易日收盤調整）`
+          : "尚無"}
+        。訊號每日收盤後計算，實際倍數偏離目標超過 0.1 才再平衡。
+      </p>
+      {channel.switches.length > 0 && (
+        <>
+          <h4 className="sim-h">切換歷史（訊號）</h4>
+          <div className="tbl-scroll">
+            <table className="mini">
+              <thead>
+                <tr>
+                  <th>訊號日期</th>
+                  <th className="r">切換至</th>
+                  <th className="r">當日加權收盤</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...channel.switches].reverse().map((s) => (
+                  <tr key={`${s.date}-${s.to}`}>
+                    <td>{s.date}</td>
+                    <td className="r num">{s.to.toFixed(1)} 倍</td>
+                    <td className="r num">{fmtIdx(s.close)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function TemplateAccountDetail({
   account,
   domain,
@@ -495,6 +584,7 @@ function TemplateAccountDetail({
   const body = (
     <>
       <p className="sub">{account.ruleNote}</p>
+      {account.channel && <ChannelPanel channel={account.channel} />}
       <EquityCurve label={account.label} curve={account.curve} domain={domain} />
       <div className="sim-grid">
         <div className="pf-box">
@@ -838,18 +928,20 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               開局（開局日見各帳本明細，重新開局後以新一代為準），同三個交易時點（09:05／12:10／13:20）、整數股數、不可當沖。
             </p>
             <p className="sub">
-              <b>成本</b>：七本範本帳照回測真實模式（手續費 0.1425%×6
+              <b>成本</b>：八本範本帳照回測真實模式（手續費 0.1425%×6
               折、最低 NT$20；賣出稅股票 0.3%／ETF
               0.1%）；口訣策略費用為 0（其規則本就如此）。
             </p>
             <p className="sub">
               <b>交易標的</b>：雙均線交叉（DMAC）用 21
-              檔標的池，口訣策略交易觀察名單，其餘帳戶交易
-              0050；方法 6／7 預測對象是加權指數、方法 8
-              以 0050 為指數代理，故都只交易 0050。
+              檔標的池，口訣策略交易觀察名單，轉折通道交易 0050 與
+              00631L（台灣50正2，行情走證交所
+              STOCK_DAY），其餘帳戶交易 0050；方法 6／7
+              預測對象是加權指數、方法 8 以 0050
+              為指數代理，故都只交易 0050。轉折通道不在盤中檢查點交易，訊號每日收盤後計算、下一個交易日收盤由收盤批次調整。
             </p>
             <p className="sub">
-              <b>參數與重新開局</b>：七本範本帳的關鍵參數在「參數區」分類調整（跟著「顯示帳本」選擇），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
+              <b>參數與重新開局</b>：八本範本帳的關鍵參數在「參數區」分類調整（跟著「顯示帳本」選擇；轉折通道參數照策略報告固定、無可調面板），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
               NT$1,000,000 重新開局，其他帳戶完全不受影響。
             </p>
             <p className="sub" style={{ marginBottom: 0 }}>

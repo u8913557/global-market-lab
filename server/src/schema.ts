@@ -1652,3 +1652,47 @@ export const earningsCommentaries = sqliteTable("earnings_commentaries", {
     .$defaultFn(() => new Date()),
 });
 
+// sim_channel_state: the 轉折通道 paper account's (added
+// 2026-12-13, the ninth sim account) daily-close signal state, one
+// row per (account, era). The signal itself is a pure function of
+// the TAIEX daily OHLC history (index_history) and is recomputed
+// from it; this row is the execution ledger for the closing batch:
+// last_processed_date is the newest session whose close the batch
+// has already acted on (so a rerun or a missed day never trades
+// twice or skips a session), applied_target is the multiple the
+// holdings were last adjusted toward, and the remaining columns
+// cache the latest computed channel (lower / S / upper, ATR,
+// tracking candidate, mode, switch history) for display. Paper
+// simulation only. (Self-hosted: the era column carries the
+// account's generation, like sim_positions / sim_trades /
+// sim_snapshots do.)
+export const simChannelState = sqliteTable("sim_channel_state", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  accountKey: text("account_key").notNull(),
+  era: integer("era").notNull().default(1),
+  // Newest session close already processed by the closing batch.
+  lastProcessedDate: text("last_processed_date"),
+  // Multiple (0.5 / 1.5) the holdings were last adjusted toward.
+  appliedTarget: real("applied_target"),
+  // Latest signal computation (as of signalDate's close).
+  signalDate: text("signal_date"),
+  signalTarget: real("signal_target"),
+  channelLower: real("channel_lower"),
+  channelMid: real("channel_mid"),
+  channelUpper: real("channel_upper"),
+  indexClose: real("index_close"),
+  // 14-day mean log true range at signalDate.
+  atr: real("atr"),
+  // "up" = tracking a candidate high, "down" = candidate low.
+  tracking: text("tracking"),
+  candidate: real("candidate"),
+  candidateDate: text("candidate_date"),
+  // "in" | "upbreak" | "downbreak".
+  mode: text("mode"),
+  lastSwitchDate: text("last_switch_date"),
+  // JSON [{date, to, close}] signal switches, oldest first.
+  switchesJson: text("switches_json").notNull().default("[]"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
