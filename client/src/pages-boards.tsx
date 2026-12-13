@@ -39,6 +39,9 @@ import { lazy, Suspense } from "react";
 const FactorScreenerContent = lazy(() =>
   import("./factors").then((m) => ({ default: m.FactorScreenerContent })),
 );
+const StockScreensSection = lazy(() =>
+  import("./stock-screens").then((m) => ({ default: m.StockScreensSection })),
+);
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type FavProps = { favs: Set<string>; toggleFav: (code: string) => void };
@@ -119,7 +122,7 @@ export function BoardGuide({
         <li>
           <b>事實榜</b>：純事實排行（漲跌幅、成交量、成交金額、法人連買連賣、法人買超金額、融資、一年新高新低），不做任何預測。法人買超金額榜以證交所
           T86（上市）與櫃買中心三大法人買賣明細（上櫃）最新已公布交易日的外資＋投信買賣超股數 ×
-          當日收盤價換算億元，合併排前 10 名；T86 為盤後公布，榜上會標明資料日期。
+          當日收盤價換算億元，合併排前 10 名；T86 為盤後公布，榜上會標明資料日期。事實榜下方另有選股篩選流程四張卡（價值／成長／品質／主題掃描），用同一批事實數據與板塊資金流向，門檻與排除條件寫在各卡上，只產候選名單、不寫買賣建議；候選可加入觀察名單。
         </li>
       </ul>
       <h3 style={{ marginTop: 16 }}>個股模型（連漲／連空／明日偏漲 ETF 共用）</h3>
@@ -1761,6 +1764,20 @@ export function BoardsPage({
           </div>
         )}
       </section>
+      {/* 選股篩選流程 (2026-12-13): four fact screens beside the
+          事實榜 — shown with the facts tab only, each screen its
+          own card below the board. */}
+      {tab === "facts" && (
+        <Suspense
+          fallback={
+            <section className="card" aria-label="選股篩選流程載入中">
+              <p style={{ fontSize: 14 }}>選股篩選流程載入中…</p>
+            </section>
+          }
+        >
+          <StockScreensSection />
+        </Suspense>
+      )}
       <BoardGuide
         onGoShortScreen={() => {
           selectTab("etf");

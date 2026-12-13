@@ -24193,6 +24193,411 @@ async function loadTwseBoards(ctx: Ctx): Promise<TwseBoards> {
   };
 }
 
+
+const screenCandidateOut = z.object({
+  code: z.string(),
+  name: z.string(),
+  market: z.enum(["listed", "otc"]),
+  // Key numbers as labeled display strings, formatted with the same
+  // decimals the 事實榜 uses for the same fields.
+  metrics: z.array(z.object({ label: z.string(), value: z.string() })),
+  inWatchlist: z.boolean(),
+  added: z.boolean(),
+});
+
+const screenSectionOut = z.object({
+  key: z.enum(["value", "growth", "quality", "theme"]),
+  total: z.number(),
+  universe: z.number(),
+  universeNote: z.string(),
+  sourceNote: z.string(),
+  dataDate: z.string().nullable(),
+  candidates: z.array(screenCandidateOut),
+  emptyNote: z.string(),
+});
+
+const stockScreensResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  syncNotes: z.array(z.string()),
+  sections: z.array(screenSectionOut),
+  additions: z.array(
+    z.object({
+      code: z.string(),
+      name: z.string(),
+      market: z.string(),
+      sourceScreen: z.string(),
+      addedDate: z.string(),
+    }),
+  ),
+});
+
+type StockScreens = z.infer<typeof stockScreensResponse>;
+
+const SCREEN_TOP_N = 10;
+
+async function loadWatchlistAdditions(ctx: Ctx) {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.watchlistAdditions)
+    .orderBy(asc(schema.watchlistAdditions.addedAt));
+  return rows.map((r) => ({
+    code: r.code,
+    name: r.name,
+    market: r.market,
+    sourceScreen: r.sourceScreen,
+    addedDate: tzDateIso(r.addedAt.getTime() / 1000, "Asia/Taipei"),
+  }));
+}
+
+async function loadStockScreens(ctx: Ctx): Promise<StockScreens> {
+  const db = ctx.db<typeof schema>();
+  const sync = await syncLatestTwse(ctx);
+  const fundSync = await syncFundamentals(ctx);
+  const syncNotes = [...sync.notes, ...fundSync.notes];
+  const additions = await loadWatchlistAdditions(ctx);
+  const addedCodes = new Set(additions.map((a) => a.code));
+  const coreCodes = new Set<string>(WATCHLIST_STOCKS.map((s) => s.symbol));
+  const flags = (code: string) => ({
+    inWatchlist: coreCodes.has(code),
+    added: addedCodes.has(code),
+  });
+
+  // Latest valuation snapshot (same rows as 低本益比／高殖利率榜）.
+  const valAgg = await db
+    .select({ latest: sql<string | null>`max(${schema.twseValuationDaily.date})` })
+    .from(schema.twseValuationDaily);
+  const valuationDate = valAgg[0]?.latest ?? null;
+  const valRows = valuationDate
+    ? await db
+        .select()
+        .from(schema.twseValuationDaily)
+        .where(eq(schema.twseValuationDaily.date, valuationDate))
+    : [];
+  const valByCode = new Map(valRows.map((r) => [r.code, r]));
+
+  // Derived-ROE stability samples: latest / ~60 / ~120 stored
+  // valuation sessions back (only dates actually stored).
+  const valDates = await db
+    .select({ date: schema.twseValuationDaily.date })
+    .from(schema.twseValuationDaily)
+    .groupBy(schema.twseValuationDaily.date)
+    .orderBy(desc(schema.twseValuationDaily.date));
+  const sampleDates = [0, 60, 120]
+    .map((i) => valDates[i]?.date)
+    .filter((d): d is string => d != null);
+  const roeByCodeDate = new Map<string, number>();
+  if (sampleDates.length > 1) {
+    const histRows = await db
+      .select()
+      .from(schema.twseValuationDaily)
+      .where(inArray(schema.twseValuationDaily.date, sampleDates));
+    for (const r of histRows) {
+      if (r.pe != null && r.pe > 0 && r.pb != null) {
+        roeByCodeDate.set(`${r.code}:${r.date}`, (r.pb / r.pe) * 100);
+      }
+    }
+  }
+
+  // Latest listed monthly revenue (same rows as 月營收年增榜）.
+  const revAgg = await db
+    .select({
+      latest: sql<string | null>`max(${schema.twseRevenueMonthly.yearMonth})`,
+    })
+    .from(schema.twseRevenueMonthly)
+    .where(eq(schema.twseRevenueMonthly.market, "listed"));
+  const revenueYearMonth = revAgg[0]?.latest ?? null;
+  const revRows = revenueYearMonth
+    ? await db
+        .select()
+        .from(schema.twseRevenueMonthly)
+        .where(
+          and(
+            eq(schema.twseRevenueMonthly.yearMonth, revenueYearMonth),
+            eq(schema.twseRevenueMonthly.market, "listed"),
+          ),
+        )
+    : [];
+
+  // Latest stored income quarter, listed rows (all industry
+  // variants for EPS; ci only carries gross profit).
+  const incAgg = await db
+    .select({
+      year: sql<number | null>`max(${schema.fundIncomeQuarterly.year})`,
+    })
+    .from(schema.fundIncomeQuarterly)
+    .where(eq(schema.fundIncomeQuarterly.market, "listed"));
+  const incYear = incAgg[0]?.year ?? null;
+  let incQuarter: number | null = null;
+  if (incYear != null) {
+    const qAgg = await db
+      .select({
+        quarter: sql<number | null>`max(${schema.fundIncomeQuarterly.quarter})`,
+      })
+      .from(schema.fundIncomeQuarterly)
+      .where(
+        and(
+          eq(schema.fundIncomeQuarterly.market, "listed"),
+          eq(schema.fundIncomeQuarterly.year, incYear),
+        ),
+      );
+    incQuarter = qAgg[0]?.quarter ?? null;
+  }
+  const incRows =
+    incYear != null && incQuarter != null
+      ? await db
+          .select()
+          .from(schema.fundIncomeQuarterly)
+          .where(
+            and(
+              eq(schema.fundIncomeQuarterly.market, "listed"),
+              eq(schema.fundIncomeQuarterly.year, incYear),
+              eq(schema.fundIncomeQuarterly.quarter, incQuarter),
+            ),
+          )
+      : [];
+  const incByCode = new Map(incRows.map((r) => [r.code, r]));
+  const incLabel =
+    incYear != null && incQuarter != null
+      ? `${String(incYear).slice(2)}Q${incQuarter}`
+      : null;
+  const incReportDate = incRows.find((r) => r.reportDate)?.reportDate || null;
+
+  const fmt2 = (v: number) => v.toFixed(2);
+  const fmt1 = (v: number) => v.toFixed(1);
+
+  // --- 價值篩選： 0 < 本益比 ≤ 12、殖利率 ≥ 5%、股價淨值比 ≤ 2 ---
+  const valueAll = valRows
+    .filter(
+      (r) =>
+        r.pe != null &&
+        r.pe > 0 &&
+        r.pe <= 12 &&
+        r.dividendYield != null &&
+        r.dividendYield >= 5 &&
+        r.pb != null &&
+        r.pb <= 2,
+    )
+    .sort((a, b) => (b.dividendYield ?? 0) - (a.dividendYield ?? 0));
+  const valueSection: StockScreens["sections"][number] = {
+    key: "value",
+    total: valueAll.length,
+    universe: valRows.length,
+    universeNote: `上市普通股共 ${valRows.length} 檔（ETF 不在 BWIBBU 內，不入篩）`,
+    sourceNote: "資料來源：證交所 BWIBBU 個股日本益比、殖利率及股價淨值比（與事實榜低本益比／高殖利率同一批數字）",
+    dataDate: valuationDate,
+    candidates: valueAll.slice(0, SCREEN_TOP_N).map((r) => ({
+      code: r.code,
+      name: r.name,
+      market: "listed" as const,
+      metrics: [
+        { label: "本益比", value: r.pe != null ? fmt2(r.pe) : "—" },
+        {
+          label: "殖利率",
+          value: r.dividendYield != null ? `${fmt2(r.dividendYield)}%` : "—",
+        },
+        { label: "股價淨值比", value: r.pb != null ? fmt2(r.pb) : "—" },
+      ],
+      ...flags(r.code),
+    })),
+    emptyNote: valuationDate
+      ? "目前沒有同時符合三項門檻的上市普通股（這是篩選結果，不是資料缺漏）。"
+      : "庫裡尚無估值資料，背景同步中，缺資料。",
+  };
+
+  // --- 成長篩選： 月營收年增 ≥ 50%、累計年增 ≥ 30%、當月營收 ≥ 1 億、
+  //     最新累計 EPS > 0（EPS 年增待去年同期季報累積，見卡上說明） ---
+  const growthAll = revRows
+    .filter((r) => {
+      const inc = incByCode.get(r.code);
+      return (
+        r.yoyPct != null &&
+        r.yoyPct >= 50 &&
+        r.cumYoyPct != null &&
+        r.cumYoyPct >= 30 &&
+        r.revenueThousand != null &&
+        r.revenueThousand >= 100_000 &&
+        inc?.epsCum != null &&
+        inc.epsCum > 0
+      );
+    })
+    .sort((a, b) => (b.cumYoyPct ?? 0) - (a.cumYoyPct ?? 0));
+  const growthSection: StockScreens["sections"][number] = {
+    key: "growth",
+    total: growthAll.length,
+    universe: revRows.length,
+    universeNote: `上市共 ${revRows.length} 檔月營收（每月 10 日前公告）`,
+    sourceNote: `資料來源：證交所 t187ap05_L 上市公司月營收（資料年月 ${revenueYearMonth ?? "—"}，與事實榜月營收年增同一批數字）；累計 EPS 為證交所 t187ap06_L 綜合損益表 ${incLabel ?? "最新一季"} 累計值${incReportDate ? `（出表日期 ${incReportDate}）` : ""}`,
+    dataDate: revenueYearMonth,
+    candidates: growthAll.slice(0, SCREEN_TOP_N).map((r) => {
+      const inc = incByCode.get(r.code);
+      return {
+        code: r.code,
+        name: r.name,
+        market: "listed" as const,
+        metrics: [
+          { label: "月營收年增", value: r.yoyPct != null ? `${fmt1(r.yoyPct)}%` : "—" },
+          {
+            label: "累計年增",
+            value: r.cumYoyPct != null ? `${fmt1(r.cumYoyPct)}%` : "—",
+          },
+          {
+            label: "當月營收",
+            value:
+              r.revenueThousand != null
+                ? `${(r.revenueThousand / 100000).toLocaleString("en-US", { maximumFractionDigits: 2 })} 億`
+                : "—",
+          },
+          {
+            label: `累計 EPS（${incLabel ?? "最新季"}）`,
+            value: inc?.epsCum != null ? `${fmt2(inc.epsCum)} 元` : "—",
+          },
+        ],
+        ...flags(r.code),
+      };
+    }),
+    emptyNote: revenueYearMonth
+      ? "目前沒有同時符合門檻的上市個股（這是篩選結果，不是資料缺漏）。"
+      : "庫裡尚無月營收資料，背景同步中，缺資料。",
+  };
+
+  // --- 品質篩選： 累計毛利率 30%～95%、推估 ROE ≥ 15% 且三個取樣日
+  //     皆 ≥ 10%、累計 EPS > 0、累計營收 ≥ 1 億（一般業 ci） ---
+  const qualityAll = incRows
+    .filter((r) => {
+      if (r.industryType !== "ci") return false;
+      if (r.revenueThousand == null || r.revenueThousand < 100_000) return false;
+      if (r.grossProfitThousand == null) return false;
+      const gm = (r.grossProfitThousand / r.revenueThousand) * 100;
+      if (gm < 30 || gm >= 95) return false;
+      if (r.epsCum == null || r.epsCum <= 0) return false;
+      const roes = sampleDates
+        .map((d) => roeByCodeDate.get(`${r.code}:${d}`))
+        .filter((v): v is number => v != null);
+      if (roes.length < sampleDates.length) return false;
+      const latestRoe = roes[0];
+      if (latestRoe == null || latestRoe < 15) return false;
+      return roes.every((v) => v >= 10);
+    })
+    .map((r) => ({
+      row: r,
+      gm:
+        r.revenueThousand != null && r.grossProfitThousand != null
+          ? (r.grossProfitThousand / r.revenueThousand) * 100
+          : 0,
+      roes: sampleDates
+        .map((d) => roeByCodeDate.get(`${r.code}:${d}`))
+        .filter((v): v is number => v != null),
+    }))
+    .sort((a, b) => b.gm - a.gm);
+  const qualitySection: StockScreens["sections"][number] = {
+    key: "quality",
+    total: qualityAll.length,
+    universe: incRows.filter((r) => r.industryType === "ci").length,
+    universeNote: `上市一般業共 ${incRows.filter((r) => r.industryType === "ci").length} 檔（金融業綜合損益表無營業毛利欄位，不入篩）`,
+    sourceNote: `資料來源：證交所 t187ap06_L_ci 綜合損益表 ${incLabel ?? "最新一季"} 累計營業毛利與營業收入${incReportDate ? `（出表日期 ${incReportDate}）` : ""}；推估 ROE＝股價淨值比÷本益比（證交所 BWIBBU，取樣日 ${sampleDates.join("、") || "—"}）`,
+    dataDate: valuationDate,
+    candidates: qualityAll.slice(0, SCREEN_TOP_N).map(({ row: r, gm, roes }) => ({
+      code: r.code,
+      name: r.name,
+      market: "listed" as const,
+      metrics: [
+        { label: `累計毛利率（${incLabel ?? "最新季"}）`, value: `${fmt1(gm)}%` },
+        {
+          label: "推估 ROE（最新）",
+          value: roes[0] != null ? `${fmt1(roes[0])}%` : "—",
+        },
+        {
+          label: "推估 ROE 三取樣日最低",
+          value: roes.length ? `${fmt1(Math.min(...roes))}%` : "—",
+        },
+        {
+          label: `累計 EPS（${incLabel ?? "最新季"}）`,
+          value: r.epsCum != null ? `${fmt2(r.epsCum)} 元` : "—",
+        },
+      ],
+      ...flags(r.code),
+    })),
+    emptyNote:
+      incRows.length > 0
+        ? "目前沒有同時符合門檻的上市一般業個股（這是篩選結果，不是資料缺漏）。"
+        : "庫裡尚無季報資料，背景同步中，缺資料。",
+  };
+
+  // --- 主題掃描： 板塊強勢／轉強、非複合指數、近 5 日三大法人淨流入
+  //     > 0，依淨流入取前 3 個板塊，候選為各板塊成交金額前 4 名成分股 ---
+  const sector = await sectorRotationData(ctx).catch(() => null);
+  const themeSectors = (sector?.ok ? sector.sectors : [])
+    .filter(
+      (s) =>
+        !s.composite &&
+        (s.category === "strong" || s.category === "turningUp") &&
+        s.total5dYi != null &&
+        s.total5dYi > 0,
+    )
+    .sort((a, b) => (b.total5dYi ?? 0) - (a.total5dYi ?? 0));
+  const themeSeen = new Set<string>();
+  const themeCandidates: StockScreens["sections"][number]["candidates"] = [];
+  for (const s of themeSectors.slice(0, 3)) {
+    for (const c of s.topConstituents.slice(0, 4)) {
+      if (themeSeen.has(c.code)) continue;
+      themeSeen.add(c.code);
+      themeCandidates.push({
+        code: c.code,
+        name: c.name.replace(/\*$/, ""),
+        market: valByCode.has(c.code) ? ("listed" as const) : ("otc" as const),
+        metrics: [
+          {
+            label: "所屬板塊",
+            value: `${s.name}（${s.category === "strong" ? "強勢" : "轉強"}）`,
+          },
+          {
+            label: "板塊近5日法人淨流入",
+            value: s.total5dYi != null ? `+${fmt2(s.total5dYi)} 億` : "—",
+          },
+          {
+            label: "板塊相對強弱 RS20",
+            value: s.rs20 != null ? `${fmt1(s.rs20)} 個百分點` : "—",
+          },
+          {
+            label: "最新日成交金額",
+            value: `${c.valueYi.toLocaleString("en-US", { maximumFractionDigits: 2 })} 億`,
+          },
+        ],
+        ...flags(c.code),
+      });
+    }
+  }
+  const themeSection: StockScreens["sections"][number] = {
+    key: "theme",
+    total: themeSectors.length,
+    universe: sector?.ok ? sector.sectors.filter((s) => !s.composite).length : 0,
+    universeNote: sector?.ok
+      ? `非複合板塊共 ${sector.sectors.filter((s) => !s.composite).length} 個，其中 ${themeSectors.length} 個同時符合強勢／轉強與近 5 日淨流入為正；下表取淨流入前 3 個板塊`
+      : "板塊資料暫時無法取得",
+    sourceNote:
+      "資料來源：板塊頁同一套板塊輪動與資金流向分布（證交所／櫃買中心法人日報買賣超股數 × 收盤價換算億元）；成分股依官方產業分類，候選為各板塊最新日成交金額前 4 名",
+    dataDate: sector?.ok ? sector.tradeDate : null,
+    candidates: themeCandidates,
+    emptyNote: sector?.ok
+      ? "目前沒有同時符合強勢／轉強與近 5 日法人淨流入為正的板塊（這是掃描結果，不是資料缺漏）。"
+      : "板塊資料暫時無法取得，請稍後重新整理。",
+  };
+
+  const ok = valuationDate != null || revenueYearMonth != null || sector?.ok === true;
+  return {
+    ok,
+    message: ok
+      ? "選股篩選已依事實榜同一批資料計算"
+      : "篩選資料尚未同步進資料庫，且目前連不上資料來源；請稍後重新載入。",
+    syncNotes,
+    sections: [valueSection, growthSection, qualitySection, themeSection],
+    additions,
+  };
+}
+
+
 const focusTwseExtrasResponse = z.object({
   ok: z.boolean(),
   message: z.string(),
@@ -32472,6 +32877,157 @@ export const Actions = {
     },
   }),
 
+  getStockScreens: defineAction({
+    description:
+      "Returns the four 選股篩選 screens beside the 排行 page 事實榜， computed from the same stores the fact boards read: 價值 (BWIBBU listed ordinary shares with 0 < PE ≤ 12, dividend yield ≥ 5%, PB ≤ 2, sorted by yield), 成長 (t187ap05_L monthly revenue YoY ≥ 50% and cumulative YoY ≥ 30% with monthly revenue ≥ NT$100M and latest cumulative EPS > 0 from t187ap06_L — EPS YoY is not computable until a year-ago quarter is stored, so cumulative EPS is a positivity gate only, never presented as growth), 品質 (listed general-industry cumulative gross margin 30–95%, derived ROE = PB ÷ PE ≥ 15% latest and ≥ 10% at three stored valuation dates ~60/120 sessions back, cumulative EPS > 0 — labeled 推估 ROE because the site holds no balance-sheet ROE source), and 主題掃描 (non-composite sectors categorized 強勢/轉強 with positive 5-session three-party net inflow from the 板塊 page's sector-rotation/money-flow computation, top 3 sectors by inflow, candidates their top-4 constituents by latest traded value). Each section carries the qualifying total, universe, source note and data date, plus top-10 candidates with key numbers and whether each is already on the core watchlist or already added from a screen. Candidate lists only: no buy/sell advice, buy points, target prices, or price predictions.",
+    request: z.object({}),
+    response: stockScreensResponse,
+    async handler(ctx): Promise<StockScreens> {
+      return loadStockScreens(ctx);
+    },
+  }),
+
+  addToWatchlistFromScreen: defineAction({
+    description:
+      "Adds one 選股篩選 candidate to the user's 篩選加入觀察股 list (watchlist_additions) so it appears in the 觀察名單 page's 篩選加入 section and can hold a 論點 via saveThesis. The code must exist in the site's valuation, revenue, or income-statement stores (name and market are resolved server-side from those rows, never trusted from the client). A code already on the core watchlist or already added returns ok with already=true and writes nothing. Added names deliberately do not enter sim trading, the mantra pick pool, signal lights, or any locked-record computation — those keep deriving from the core watchlist unchanged.",
+    request: z.object({
+      code: z.string().trim().min(1).max(10),
+      screen: z.enum(["value", "growth", "quality", "theme"]),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      already: z.boolean(),
+      message: z.string(),
+      code: z.string(),
+      name: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const coreName = NAME_BY_SYMBOL.get(args.code);
+      if (coreName) {
+        return {
+          ok: true,
+          already: true,
+          message: `${coreName}（${args.code}）已在觀察名單中，可直接去論點卡建立論點。`,
+          code: args.code,
+          name: coreName,
+        };
+      }
+      const existing = await db
+        .select()
+        .from(schema.watchlistAdditions)
+        .where(eq(schema.watchlistAdditions.code, args.code))
+        .limit(1);
+      if (existing[0]) {
+        return {
+          ok: true,
+          already: true,
+          message: `${existing[0].name}（${args.code}）已加入觀察名單，可去論點卡建立論點。`,
+          code: args.code,
+          name: existing[0].name,
+        };
+      }
+      // Resolve name/market from the stores the screens read.
+      const val = await db
+        .select()
+        .from(schema.twseValuationDaily)
+        .where(eq(schema.twseValuationDaily.code, args.code))
+        .orderBy(desc(schema.twseValuationDaily.date))
+        .limit(1);
+      const inc = await db
+        .select()
+        .from(schema.fundIncomeQuarterly)
+        .where(eq(schema.fundIncomeQuarterly.code, args.code))
+        .orderBy(
+          desc(schema.fundIncomeQuarterly.year),
+          desc(schema.fundIncomeQuarterly.quarter),
+        )
+        .limit(1);
+      const rev = await db
+        .select()
+        .from(schema.twseRevenueMonthly)
+        .where(eq(schema.twseRevenueMonthly.code, args.code))
+        .orderBy(desc(schema.twseRevenueMonthly.yearMonth))
+        .limit(1);
+      const name = val[0]?.name || inc[0]?.name || rev[0]?.name || "";
+      if (!name) {
+        return {
+          ok: false,
+          already: false,
+          message: `查不到代號 ${args.code} 的公司資料，無法加入觀察名單。`,
+          code: args.code,
+          name: "",
+        };
+      }
+      const market =
+        inc[0]?.market === "otc" || rev[0]?.market === "otc"
+          ? "otc"
+          : "listed";
+      await db.insert(schema.watchlistAdditions).values({
+        code: args.code,
+        name,
+        market,
+        sourceScreen: args.screen,
+        addedAt: new Date(),
+      });
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        already: false,
+        message: `已將 ${name}（${args.code}）加入觀察名單。下一步：去論點卡建立論點，寫下你自己的判斷與失效條件。`,
+        code: args.code,
+        name,
+      };
+    },
+  }),
+
+  removeWatchlistAddition: defineAction({
+    description:
+      "Removes one 篩選加入觀察股 from watchlist_additions (the 觀察名單 page's 篩選加入 section). A saved 論點 for the code is kept in the theses tables and reappears if the code is added again; the core watchlist is never touched.",
+    request: z.object({ code: z.string().trim().min(1).max(10) }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.watchlistAdditions)
+        .where(eq(schema.watchlistAdditions.code, args.code))
+        .limit(1);
+      if (!rows[0]) {
+        return { ok: false, message: "這檔不在篩選加入的觀察股名單中。" };
+      }
+      await db
+        .delete(schema.watchlistAdditions)
+        .where(eq(schema.watchlistAdditions.code, args.code));
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        message: `已將 ${rows[0].name}（${args.code}）移出篩選加入的觀察股。`,
+      };
+    },
+  }),
+
+  getWatchlistAdditions: defineAction({
+    description:
+      "Returns the 篩選加入觀察股 list (watchlist_additions, oldest first) for the 觀察名單 page section: code, name, market, which of the four 選股篩選 screens it came from, and the date added (Asia/Taipei). Empty until the user adds a screen candidate from the 排行 page.",
+    request: z.object({}),
+    response: z.object({
+      additions: z.array(
+        z.object({
+          code: z.string(),
+          name: z.string(),
+          market: z.string(),
+          sourceScreen: z.string(),
+          addedDate: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      return { additions: await loadWatchlistAdditions(ctx) };
+    },
+  }),
+
+
   getFocusTwseExtras: defineAction({
     description:
       "Returns the 證交所 official-data extras for one watchlist stock in the 深入區, read from the local twse_* history store (latest snapshot auto-synced when behind): valuation line (PE / dividend yield / PB from BWIBBU with data date and how many stored days of history this code has), the 融資融券 chips card numbers (margin balance, day change in lots, short balance, 券資比 from MI_MARGN), and the latest monthly revenue line (revenue in NT$ 億， YoY/MoM/cumulative YoY from t187ap05_L for listed names / 櫃買中心 mopsfin_t187ap05_O for OTC names, with the revenue month). ETFs have no BWIBBU valuation or monthly revenue, and TPEx names have no BWIBBU/MI_MARGN coverage in this batch — those return null with an explicit 缺資料 note, never a substitute column.",
@@ -37647,9 +38203,16 @@ export const Actions = {
     ): Promise<z.infer<typeof thesisWriteResponse>> {
       const db = ctx.db<typeof schema>();
       if (!NAME_BY_SYMBOL.has(args.symbol)) {
-        // 自架版尚無 watchlist_additions 表（篩選加入的觀察股是另一
-        // 項目的表）；該表落地後再補回 Space 的 fallback 檢查。
-        return { ok: false, message: "只能為觀察名單中的標的建立論點。" };
+        // 篩選加入的觀察股 (watchlist_additions) may also hold a
+        // thesis — that is the screen flow's stated next step.
+        const added = await db
+          .select({ code: schema.watchlistAdditions.code })
+          .from(schema.watchlistAdditions)
+          .where(eq(schema.watchlistAdditions.code, args.symbol))
+          .limit(1);
+        if (added.length === 0) {
+          return { ok: false, message: "只能為觀察名單中的標的建立論點。" };
+        }
       }
       const now = new Date();
       const kind = /^00/.test(args.symbol) ? "etf" : "stock";

@@ -34,6 +34,7 @@ import { api, type ApiResponse } from "./api";
 import { KIND_INFO as PATTERN_KIND_INFO, PatternDefsDisclosure } from "./pattern-scan";
 import { KIND_LABEL as SR_VOL_KIND_LABEL, SrVolDefsDisclosure } from "./sr-vol-scan";
 import { DividendRecordsCard } from "./dividends";
+import { WatchlistAdditionsSection } from "./stock-screens";
 import { HoldingsHealthCard } from "./holdings-health";
 import {
 REAL_HOLDINGS_1,
@@ -3317,6 +3318,11 @@ export function WatchlistPage({
         </section>
         )}
       </div>
+
+      {/* 篩選加入的觀察股 (2026-12-13): candidates added from the
+          排行頁選股篩選； renders nothing until the first candidate
+          is added. */}
+      <WatchlistAdditionsSection />
 
       {/* 深入區 (merged from the old 專注 page, 2026-12-12): below
           whichever summary group is showing (it belongs to

@@ -1696,3 +1696,31 @@ export const simChannelState = sqliteTable("sim_channel_state", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// ---------------------------------------------------------------------------
+// 篩選加入的觀察股 (added 2026-12-13, 排行頁事實榜選股篩選流程；
+// 自架版項目 9, migration 0045).
+// The core watchlist stays the code-defined WATCHLIST_STOCKS (quotes,
+// mantra pool, factor screener, signal lights all derive from it and
+// must not shift when a screen candidate is added). A candidate the
+// user adds from one of the four screens （價值／成長／品質／主題掃描）
+// lands here instead: it shows in the 觀察名單 page's 篩選加入 section
+// and may hold a 論點 (saveThesis accepts these codes alongside the
+// core watchlist), but it does not enter sim trading, the mantra
+// pick pool, or any locked-record computation. Removing the row
+// removes it from that section; a saved thesis row is kept.
+// ---------------------------------------------------------------------------
+
+export const watchlistAdditions = sqliteTable("watchlist_additions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Taiwan stock code, e.g. "2442". Unique: one addition per code.
+  code: text("code").notNull().unique(),
+  name: text("name").notNull().default(""),
+  // "listed" | "otc" as resolved from the source store at add time.
+  market: text("market").notNull().default("listed"),
+  // Which screen it came from: value | growth | quality | theme.
+  sourceScreen: text("source_screen").notNull().default(""),
+  addedAt: integer("added_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

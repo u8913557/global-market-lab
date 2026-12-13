@@ -1,0 +1,8 @@
+CREATE TABLE watchlist_additions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  market TEXT NOT NULL DEFAULT 'listed',
+  source_screen TEXT NOT NULL DEFAULT '',
+  added_at INTEGER NOT NULL
+);
