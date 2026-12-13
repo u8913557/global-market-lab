@@ -157,6 +157,7 @@ export const PAGES = [
   { key: "watchlist", label: "觀察名單", icon: "▧" },
   { key: "boards", label: "排行", icon: "☰" },
   { key: "sectors", label: "板塊", icon: "▩" },
+  { key: "dow", label: "道氏", icon: "〜" },
   { key: "calendar", label: "行事曆", icon: "▦" },
   { key: "scores", label: "成績", icon: "✓" },
   { key: "report", label: "日報", icon: "▤" },

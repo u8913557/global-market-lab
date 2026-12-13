@@ -14238,6 +14238,877 @@ async function loadIndexChart(ctx: Ctx): Promise<IndexChartOut> {
 }
 
 // ---------------------------------------------------------------------------
+// 道氏理論 (Dow Theory) tool — the 道氏 page's market-trend reading.
+//
+// Everything is computed live from sources the dashboard already uses:
+//   - TAIEX closes + listed-market trade value （成交金額， NT$ 億） from
+//     TWSE FMTQIK via fetchIndexHistory(25) (~2 years of sessions, so
+//     the 主要趨勢 layer has more than the theory's one-year horizon),
+//     with today's in-progress session appended from the live MIS t00
+//     quote exactly like loadIndexChart.
+//   - The classic 指數相互驗證 pair — Dow Jones Industrial (^DJI) and
+//     Dow Jones Transportation (^DJT) daily closes from Yahoo Finance
+//     chart API (the same source as the international indices), 2y.
+//
+// Method (disclosed on the page; deterministic rules, no model):
+//   - Swing pivots by zigzag on closes: 主要趨勢 threshold 8%,
+//     次級趨勢 3.5%. The last, still-forming extreme is kept as an
+//     unconfirmed （進行中） pivot — Dow's "trend continues until a
+//     definite reversal" made mechanical: a pivot only confirms after
+//     price moves the threshold against it.
+//   - Each layer's direction from the last two swing highs/lows:
+//     頭頭高＋底底高 = 多頭， 頭頭低＋底底低 = 空頭， otherwise 盤整／
+//     未明； a close beyond the last swing high/low counts as the
+//     breakout confirmation the theory waits for.
+//   - 小型趨勢 from the last 5/10 sessions and price vs MA5/MA10.
+//   - 主要趨勢階段 （累積／大眾參與／分配・過度， mirrored in a bear
+//     market as 初跌／恐慌下跌／築底） is a disclosed heuristic score
+//     over trend gain/drawdown, duration, position in the 2y range,
+//     deviation from MA200 and the 成交金額 trend — labelled 推估 on
+//     the page, with the inputs listed as reasons.
+//   - 成交量驗證： average 成交金額 on up vs down sessions (last 20)
+//     and the 20-session average vs the prior 60.
+//   - 123 法則 reversal watch on the secondary pivots, and the key
+//     levels （前高／前低 at both layers, 52-week range, MA200) with
+//     distance from the latest close.
+// Read-only; nothing is stored. Unavailable sources degrade to
+// ok=false / null sections, never invented numbers.
+// ---------------------------------------------------------------------------
+
+type DowPivot = {
+  date: string;
+  close: number;
+  kind: "high" | "low";
+  confirmed: boolean;
+  idx: number;
+};
+
+/** Zigzag swing pivots on closes. A pivot confirms only after price
+ *  retraces `thresholdPct` against the extreme; the final extreme is
+ *  returned unconfirmed （進行中）. */
+function zigzagPivots(
+  days: Array<{ date: string; close: number }>,
+  thresholdPct: number,
+): DowPivot[] {
+  const thr = thresholdPct / 100;
+  const pivots: DowPivot[] = [];
+  if (days.length === 0) return pivots;
+  const first = days[0];
+  if (!first) return pivots;
+  let dir = 0; // 1 = up leg (tracking candidate high), -1 = down leg
+  let hi = { idx: 0, close: first.close };
+  let lo = { idx: 0, close: first.close };
+  const push = (
+    p: { idx: number; close: number },
+    kind: "high" | "low",
+    confirmed: boolean,
+  ) => {
+    const d = days[p.idx];
+    if (d) {
+      pivots.push({ date: d.date, close: round2(p.close), kind, confirmed, idx: p.idx });
+    }
+  };
+  for (let i = 1; i < days.length; i++) {
+    const v = days[i]?.close;
+    if (v == null || !Number.isFinite(v)) continue;
+    if (dir === 0) {
+      if (v > hi.close) hi = { idx: i, close: v };
+      if (v < lo.close) lo = { idx: i, close: v };
+      if (lo.idx < i && v >= lo.close * (1 + thr)) {
+        push(lo, "low", true);
+        dir = 1;
+        hi = { idx: i, close: v };
+      } else if (hi.idx < i && v <= hi.close * (1 - thr)) {
+        push(hi, "high", true);
+        dir = -1;
+        lo = { idx: i, close: v };
+      }
+    } else if (dir === 1) {
+      if (v > hi.close) {
+        hi = { idx: i, close: v };
+      } else if (v <= hi.close * (1 - thr)) {
+        push(hi, "high", true);
+        dir = -1;
+        lo = { idx: i, close: v };
+      }
+    } else {
+      if (v < lo.close) {
+        lo = { idx: i, close: v };
+      } else if (v >= lo.close * (1 + thr)) {
+        push(lo, "low", true);
+        dir = 1;
+        hi = { idx: i, close: v };
+      }
+    }
+  }
+  if (dir === 1) push(hi, "high", false);
+  else if (dir === -1) push(lo, "low", false);
+  return pivots;
+}
+
+type DowDirection = "up" | "down" | "range";
+
+type DowLayer = {
+  direction: DowDirection;
+  label: string;
+  structure: string;
+  lastHigh: DowPivot | null;
+  prevHigh: DowPivot | null;
+  lastLow: DowPivot | null;
+  prevLow: DowPivot | null;
+  /** Move from the most recent pivot to the latest close, %. */
+  legPct: number | null;
+  legSessions: number | null;
+  legFrom: DowPivot | null;
+};
+
+/** Direction of one trend layer from its swing structure. The
+ *  in-progress extreme counts as the latest swing point (it can only
+ *  extend, or confirm when price retraces the threshold). */
+function dowLayer(pivots: DowPivot[], lastClose: number, lastIdx: number): DowLayer {
+  const highs = pivots.filter((p) => p.kind === "high");
+  const lows = pivots.filter((p) => p.kind === "low");
+  const lastHigh = highs[highs.length - 1] ?? null;
+  const prevHigh = highs[highs.length - 2] ?? null;
+  const lastLow = lows[lows.length - 1] ?? null;
+  const prevLow = lows[lows.length - 2] ?? null;
+  const hh = lastHigh != null && prevHigh != null && lastHigh.close > prevHigh.close;
+  const hl = lastLow != null && prevLow != null && lastLow.close > prevLow.close;
+  const lh = lastHigh != null && prevHigh != null && lastHigh.close < prevHigh.close;
+  const ll = lastLow != null && prevLow != null && lastLow.close < prevLow.close;
+  const brokeHigh = lastHigh != null && lastClose > lastHigh.close;
+  const brokeLow = lastLow != null && lastClose < lastLow.close;
+
+  let direction: DowDirection = "range";
+  if ((hh && hl) || (brokeHigh && hl)) direction = "up";
+  else if ((lh && ll) || (brokeLow && lh)) direction = "down";
+
+  const parts: string[] = [];
+  if (hh) parts.push("頭頭高");
+  else if (lh) parts.push("頭頭低");
+  if (hl) parts.push("底底高");
+  else if (ll) parts.push("底底低");
+  if (brokeHigh && direction === "up") parts.push("收盤突破前高");
+  if (brokeLow && direction === "down") parts.push("收盤跌破前低");
+  const structure =
+    parts.length > 0 ? parts.join("、") : "轉折點不足，結構未明";
+  const label =
+    direction === "up" ? "多頭" : direction === "down" ? "空頭" : "盤整／未明";
+
+  // The current leg runs from the last CONFIRMED pivot to the latest
+  // close; the in-progress extreme is the leg's far end, not its start
+  // (otherwise a leg ending at today's close reads as 0% / 0 sessions).
+  const confirmedPivots = pivots.filter((p) => p.confirmed);
+  const legFrom =
+    confirmedPivots[confirmedPivots.length - 1] ??
+    pivots[pivots.length - 1] ??
+    null;
+  const legPct =
+    legFrom && legFrom.close > 0
+      ? round2(((lastClose - legFrom.close) / legFrom.close) * 100)
+      : null;
+  const legSessions = legFrom ? lastIdx - legFrom.idx : null;
+  return {
+    direction,
+    label,
+    structure,
+    lastHigh,
+    prevHigh,
+    lastLow,
+    prevLow,
+    legPct,
+    legSessions,
+    legFrom,
+  };
+}
+
+const dowPivotOut = z.object({
+  date: z.string(),
+  close: z.number(),
+  kind: z.enum(["high", "low"]),
+  confirmed: z.boolean(),
+});
+
+const dowLayerOut = z.object({
+  direction: z.enum(["up", "down", "range"]),
+  label: z.string(),
+  structure: z.string(),
+  lastHigh: dowPivotOut.nullable(),
+  prevHigh: dowPivotOut.nullable(),
+  lastLow: dowPivotOut.nullable(),
+  prevLow: dowPivotOut.nullable(),
+  legPct: z.number().nullable(),
+  legSessions: z.number().nullable(),
+  legFrom: dowPivotOut.nullable(),
+});
+
+function toDowLayerOut(layer: DowLayer): z.infer<typeof dowLayerOut> {
+  const p = (x: DowPivot | null) =>
+    x ? { date: x.date, close: x.close, kind: x.kind, confirmed: x.confirmed } : null;
+  return {
+    direction: layer.direction,
+    label: layer.label,
+    structure: layer.structure,
+    lastHigh: p(layer.lastHigh),
+    prevHigh: p(layer.prevHigh),
+    lastLow: p(layer.lastLow),
+    prevLow: p(layer.prevLow),
+    legPct: layer.legPct,
+    legSessions: layer.legSessions,
+    legFrom: p(layer.legFrom),
+  };
+}
+
+const dowTheoryResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  asOf: z.string().nullable(),
+  sessions: z.number(),
+  close: z.number().nullable(),
+  changePct: z.number().nullable(),
+  live: z.boolean(),
+  primary: dowLayerOut.nullable(),
+  secondary: dowLayerOut.nullable(),
+  minor: z
+    .object({
+      direction: z.enum(["up", "down", "range"]),
+      label: z.string(),
+      chg5: z.number().nullable(),
+      chg10: z.number().nullable(),
+      ma5: z.number().nullable(),
+      ma10: z.number().nullable(),
+      note: z.string(),
+    })
+    .nullable(),
+  stage: z
+    .object({
+      name: z.string(),
+      score: z.number(),
+      reasons: z.array(z.string()),
+      trendStartDate: z.string().nullable(),
+      trendSessions: z.number().nullable(),
+      trendMovePct: z.number().nullable(),
+    })
+    .nullable(),
+  volume: z
+    .object({
+      avg20Yi: z.number().nullable(),
+      avgPrior60Yi: z.number().nullable(),
+      trendPct: z.number().nullable(),
+      upDayAvgYi: z.number().nullable(),
+      downDayAvgYi: z.number().nullable(),
+      upDownRatio: z.number().nullable(),
+      verdict: z.string(),
+    })
+    .nullable(),
+  levels: z.array(
+    z.object({
+      label: z.string(),
+      value: z.number(),
+      date: z.string().nullable(),
+      distPct: z.number(),
+    }),
+  ),
+  rule123: z
+    .object({
+      title: z.string(),
+      steps: z.array(
+        z.object({ label: z.string(), done: z.boolean(), note: z.string() }),
+      ),
+      verdict: z.string(),
+    })
+    .nullable(),
+  confirmation: z
+    .object({
+      industrial: z.object({
+        close: z.number(),
+        date: z.string(),
+        direction: z.enum(["up", "down", "range"]),
+        label: z.string(),
+        high52: z.number(),
+        high52Date: z.string(),
+        distFromHighPct: z.number(),
+      }),
+      transportation: z.object({
+        close: z.number(),
+        date: z.string(),
+        direction: z.enum(["up", "down", "range"]),
+        label: z.string(),
+        high52: z.number(),
+        high52Date: z.string(),
+        distFromHighPct: z.number(),
+      }),
+      verdict: z.string(),
+    })
+    .nullable(),
+  chart: z.array(
+    z.object({
+      date: z.string(),
+      close: z.number(),
+      ma60: z.number().nullable(),
+      ma200: z.number().nullable(),
+    }),
+  ),
+  primaryPivots: z.array(dowPivotOut),
+  secondaryPivots: z.array(dowPivotOut),
+});
+
+type DowTheoryOut = z.infer<typeof dowTheoryResponse>;
+
+let dowPairCache: {
+  at: number;
+  data: Array<{ date: string; close: number }> | null;
+  trans: Array<{ date: string; close: number }> | null;
+} | null = null;
+
+async function fetchDowPairSeries(
+  yahoo: string,
+): Promise<Array<{ date: string; close: number }> | null> {
+  try {
+    const payload = (await fetchJson(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${yahoo}?range=2y&interval=1d`,
+      20000,
+    )) as {
+      chart?: {
+        result?: Array<{
+          timestamp?: number[];
+          indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+        }>;
+      };
+    };
+    const result = payload.chart?.result?.[0];
+    const stamps = result?.timestamp ?? [];
+    const closes = result?.indicators?.quote?.[0]?.close ?? [];
+    const byDate = new Map<string, number>();
+    for (let i = 0; i < stamps.length; i++) {
+      const ts = stamps[i];
+      const close = closes[i];
+      if (ts == null || close == null || !Number.isFinite(close)) continue;
+      byDate.set(tzDateIso(ts, "America/New_York"), close);
+    }
+    const days = [...byDate.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, close]) => ({ date, close: round2(close) }));
+    return days.length >= 60 ? days : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadDowConfirmation(): Promise<DowTheoryOut["confirmation"]> {
+  if (!dowPairCache || Date.now() - dowPairCache.at >= INTL_CACHE_MS) {
+    const [industrial, transportation] = await Promise.all([
+      fetchDowPairSeries("%5EDJI"),
+      fetchDowPairSeries("%5EDJT"),
+    ]);
+    if (industrial && transportation) {
+      dowPairCache = { at: Date.now(), data: industrial, trans: transportation };
+    } else if (!dowPairCache) {
+      dowPairCache = { at: Date.now(), data: industrial, trans: transportation };
+    }
+  }
+  const industrialDays = dowPairCache.data;
+  const transportationDays = dowPairCache.trans;
+  if (!industrialDays || !transportationDays) return null;
+  const summarize = (days: Array<{ date: string; close: number }>) => {
+    const last = days[days.length - 1];
+    const year = days.slice(-252);
+    let high52 = year[0] ?? last;
+    for (const d of year) if (high52 && d.close > high52.close) high52 = d;
+    const pivots = zigzagPivots(days, 5);
+    const layer = dowLayer(pivots, last?.close ?? 0, days.length - 1);
+    return {
+      close: last?.close ?? 0,
+      date: last?.date ?? "",
+      direction: layer.direction,
+      label: layer.label,
+      high52: high52?.close ?? 0,
+      high52Date: high52?.date ?? "",
+      distFromHighPct:
+        high52 && high52.close > 0 && last
+          ? round2(((last.close - high52.close) / high52.close) * 100)
+          : 0,
+    };
+  };
+  const industrial = summarize(industrialDays);
+  const transportation = summarize(transportationDays);
+  let verdict: string;
+  if (industrial.direction === "up" && transportation.direction === "up") {
+    verdict =
+      "工業與運輸同為多頭結構（頭頭高、底底高），依道氏理論屬相互驗證，美股主要趨勢訊號較扎實。";
+  } else if (industrial.direction === "down" && transportation.direction === "down") {
+    verdict =
+      "工業與運輸同為空頭結構（頭頭低、底底低），依道氏理論屬相互驗證，美股主要趨勢偏空訊號較扎實。";
+  } else {
+    verdict = `工業指數${industrial.label}、運輸指數${transportation.label}，兩者未同向，依道氏理論訊號尚未相互驗證，趨勢判斷宜保守。`;
+  }
+  return { industrial, transportation, verdict };
+}
+
+async function loadDowTheory(ctx: Ctx): Promise<DowTheoryOut> {
+  const empty: DowTheoryOut = {
+    ok: false,
+    message: "大盤歷史資料暫時無法取得（證交所 FMTQIK 無回應）。",
+    asOf: null,
+    sessions: 0,
+    close: null,
+    changePct: null,
+    live: false,
+    primary: null,
+    secondary: null,
+    minor: null,
+    stage: null,
+    volume: null,
+    levels: [],
+    rule123: null,
+    confirmation: null,
+    chart: [],
+    primaryPivots: [],
+    secondaryPivots: [],
+  };
+  const history = await fetchIndexHistory(25).catch(() => [] as IndexDay[]);
+  if (history.length < 120) {
+    return {
+      ...empty,
+      message:
+        history.length === 0
+          ? empty.message
+          : "大盤歷史資料不足（需要至少約半年交易日），暫時無法判定。",
+    };
+  }
+  type Day = { date: string; close: number; changePct: number; valueYi: number | null };
+  const days: Day[] = history.map((d) => ({ ...d }));
+  let live = false;
+  try {
+    const quotes = await latestQuoteBySymbol(ctx);
+    const q = quotes.get("t00");
+    const lastRaw = days[days.length - 1];
+    if (q && q.latest != null && q.tradeDate && lastRaw && lastRaw.date < q.tradeDate) {
+      days.push({
+        date: q.tradeDate,
+        close: q.latest,
+        changePct: q.changePct ?? 0,
+        valueYi: null,
+      });
+      live = true;
+    }
+  } catch {
+    // Completed-session series stands on its own.
+  }
+  const last = days[days.length - 1];
+  if (!last) return empty;
+  const lastIdx = days.length - 1;
+  const closes = days.map((d) => d.close);
+  const ma5Arr = smaArray(closes, 5);
+  const ma10Arr = smaArray(closes, 10);
+  const ma60Arr = smaArray(closes, 60);
+  const ma200Arr = smaArray(closes, 200);
+  const ma200 = ma200Arr[lastIdx] ?? null;
+
+  const primaryPivots = zigzagPivots(days, 8);
+  const secondaryPivots = zigzagPivots(days, 3.5);
+  const primary = dowLayer(primaryPivots, last.close, lastIdx);
+  const secondary = dowLayer(secondaryPivots, last.close, lastIdx);
+
+  // 小型趨勢： last 5/10 sessions + price vs MA5/MA10.
+  const chg = (n: number) => {
+    const base = closes[lastIdx - n];
+    return base != null && base > 0
+      ? round2(((last.close - base) / base) * 100)
+      : null;
+  };
+  const chg5 = chg(5);
+  const chg10 = chg(10);
+  const ma5 = ma5Arr[lastIdx] ?? null;
+  const ma10 = ma10Arr[lastIdx] ?? null;
+  let minorScore = 0;
+  if (chg5 != null) minorScore += chg5 > 0.3 ? 1 : chg5 < -0.3 ? -1 : 0;
+  if (chg10 != null) minorScore += chg10 > 0.3 ? 1 : chg10 < -0.3 ? -1 : 0;
+  if (ma5 != null) minorScore += last.close > ma5 ? 1 : -1;
+  if (ma10 != null) minorScore += last.close > ma10 ? 1 : -1;
+  const minorDirection: DowDirection =
+    minorScore >= 2 ? "up" : minorScore <= -2 ? "down" : "range";
+  const minor = {
+    direction: minorDirection,
+    label:
+      minorDirection === "up"
+        ? "偏多"
+        : minorDirection === "down"
+          ? "偏空"
+          : "中性",
+    chg5,
+    chg10,
+    ma5: ma5 != null ? round2(ma5) : null,
+    ma10: ma10 != null ? round2(ma10) : null,
+    note: `近 5 日 ${chg5 != null ? `${chg5 > 0 ? "+" : ""}${chg5}%` : "—"}、近 10 日 ${chg10 != null ? `${chg10 > 0 ? "+" : ""}${chg10}%` : "—"}，收盤${ma5 != null ? (last.close > ma5 ? "在" : "跌破") : ""} 5 日線${ma10 != null ? `、${last.close > ma10 ? "在" : "跌破"} 10 日線` : ""}。小型趨勢雜訊多，道氏理論不以它改變主要方向。`,
+  };
+
+  // Volume （成交金額）: 20-session average vs prior 60, up vs down days.
+  const valued = days.filter((d) => d.valueYi != null);
+  const avg = (xs: number[]) =>
+    xs.length > 0 ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  const last20 = valued.slice(-20);
+  const prior60 = valued.slice(-80, -20);
+  const avg20 = avg(last20.map((d) => d.valueYi ?? 0));
+  const avgPrior60 = avg(prior60.map((d) => d.valueYi ?? 0));
+  const upDayAvg = avg(
+    last20.filter((d) => d.changePct > 0).map((d) => d.valueYi ?? 0),
+  );
+  const downDayAvg = avg(
+    last20.filter((d) => d.changePct < 0).map((d) => d.valueYi ?? 0),
+  );
+  const volTrendPct =
+    avg20 != null && avgPrior60 != null && avgPrior60 > 0
+      ? round2(((avg20 - avgPrior60) / avgPrior60) * 100)
+      : null;
+  const upDownRatio =
+    upDayAvg != null && downDayAvg != null && downDayAvg > 0
+      ? round2(upDayAvg / downDayAvg)
+      : null;
+  let volVerdict: string;
+  if (upDownRatio == null) {
+    volVerdict = "成交金額資料不足，量能驗證待更新。";
+  } else if (primary.direction === "up") {
+    volVerdict =
+      upDownRatio >= 1.05
+        ? "主要趨勢多頭，且近 20 日上漲日平均成交金額大於下跌日，量能順勢，屬成交量驗證趨勢。"
+        : upDownRatio <= 0.95
+          ? "主要趨勢多頭，但近 20 日下跌日平均成交金額大於上漲日，量價略有背離，追高宜留意。"
+          : "主要趨勢多頭，近 20 日漲跌日成交金額接近，量能中性，未明顯驗證也未背離。";
+  } else if (primary.direction === "down") {
+    volVerdict =
+      upDownRatio <= 0.95
+        ? "主要趨勢空頭，且近 20 日下跌日平均成交金額大於上漲日，量能順勢向下，屬成交量驗證趨勢。"
+        : upDownRatio >= 1.05
+          ? "主要趨勢空頭，但近 20 日上漲日平均成交金額大於下跌日，低檔買盤量能浮現，留意是否築底。"
+          : "主要趨勢空頭，近 20 日漲跌日成交金額接近，量能中性。";
+  } else {
+    volVerdict = "主要趨勢未明，量能僅供參考，等方向突破後再看量是否跟上。";
+  }
+  const volume = {
+    avg20Yi: avg20 != null ? round2(avg20) : null,
+    avgPrior60Yi: avgPrior60 != null ? round2(avgPrior60) : null,
+    trendPct: volTrendPct,
+    upDayAvgYi: upDayAvg != null ? round2(upDayAvg) : null,
+    downDayAvgYi: downDayAvg != null ? round2(downDayAvg) : null,
+    upDownRatio,
+    verdict: volVerdict,
+  };
+
+  // Stage heuristic on the primary trend.
+  const range2y = days.slice(-504);
+  const hi2y = Math.max(...range2y.map((d) => d.close));
+  const lo2y = Math.min(...range2y.map((d) => d.close));
+  const rangePos =
+    hi2y > lo2y ? ((last.close - lo2y) / (hi2y - lo2y)) * 100 : 50;
+  const devMa200Pct =
+    ma200 != null && ma200 > 0
+      ? round2(((last.close - ma200) / ma200) * 100)
+      : null;
+  // Trend start: walk primary pivots back while the HH/HL (or LH/LL)
+  // run holds; the start is the extreme pivot that began the run.
+  let trendStart: DowPivot | null = null;
+  if (primary.direction !== "range") {
+    const wantLow = primary.direction === "up";
+    let runStart: DowPivot | null = null;
+    for (let i = primaryPivots.length - 1; i >= 0; i--) {
+      const p = primaryPivots[i];
+      if (!p) continue;
+      if ((p.kind === "low") === wantLow) {
+        if (runStart == null) {
+          runStart = p;
+        } else if (wantLow ? p.close < runStart.close : p.close > runStart.close) {
+          runStart = p;
+        } else {
+          break;
+        }
+      }
+    }
+    trendStart = runStart;
+  }
+  const trendSessions = trendStart ? lastIdx - trendStart.idx : null;
+  const trendMovePct =
+    trendStart && trendStart.close > 0
+      ? round2(((last.close - trendStart.close) / trendStart.close) * 100)
+      : null;
+  let stage: DowTheoryOut["stage"] = null;
+  if (primary.direction === "range") {
+    stage = {
+      name: "盤整（方向未明）",
+      score: 0,
+      reasons: [
+        `主要轉折結構為「${primary.structure}」，未形成頭頭高底底高或頭頭低底底低，依道氏理論先視為盤整，等突破箱型上下緣再定方向。`,
+      ],
+      trendStartDate: null,
+      trendSessions: null,
+      trendMovePct: null,
+    };
+  } else {
+    const up = primary.direction === "up";
+    const move = Math.abs(trendMovePct ?? 0);
+    let score = 0;
+    const reasons: string[] = [];
+    if (move >= 60) score += 2;
+    else if (move >= 35) score += 1;
+    reasons.push(
+      `自主要趨勢起點${trendStart ? `（${trendStart.date}，${trendStart.close.toLocaleString("zh-TW")} 點）` : ""}以來${up ? "上漲" : "下跌"} ${move}%${trendSessions != null ? `，歷時 ${trendSessions} 個交易日` : ""}。`,
+    );
+    if (trendSessions != null && trendSessions >= 250) score += 1;
+    if (up ? rangePos >= 90 : rangePos <= 10) score += 1;
+    reasons.push(
+      `目前位於近兩年區間的 ${round2(rangePos)}% 位置（兩年高 ${round2(hi2y).toLocaleString("zh-TW")}、低 ${round2(lo2y).toLocaleString("zh-TW")}）。`,
+    );
+    if (devMa200Pct != null && (up ? devMa200Pct >= 15 : devMa200Pct <= -15)) {
+      score += 1;
+    }
+    if (devMa200Pct != null) {
+      reasons.push(
+        `收盤距 200 日線 ${devMa200Pct > 0 ? "+" : ""}${devMa200Pct}%${Math.abs(devMa200Pct) >= 15 ? "，乖離偏大，屬情緒較熱的訊號" : ""}。`,
+      );
+    }
+    if (volTrendPct != null && volTrendPct >= 15) score += 1;
+    if (volTrendPct != null) {
+      reasons.push(
+        `近 20 日平均成交金額較前 60 日 ${volTrendPct > 0 ? "+" : ""}${volTrendPct}%${volTrendPct >= 15 ? "，量能明顯放大" : volTrendPct <= -15 ? "，量能明顯萎縮" : ""}。`,
+      );
+    }
+    let name: string;
+    if (up) {
+      name =
+        move < 15 && (trendSessions ?? 0) < 60
+          ? "累積階段"
+          : score >= 4
+            ? "分配／過度階段"
+            : score <= 1
+              ? "累積階段"
+              : "大眾參與階段";
+    } else {
+      name =
+        move < 12 && (trendSessions ?? 0) < 60
+          ? "初跌（分配）階段"
+          : score >= 4
+            ? "築底（絕望）階段"
+            : score <= 1
+              ? "初跌（分配）階段"
+              : "恐慌下跌階段";
+    }
+    stage = {
+      name,
+      score,
+      reasons,
+      trendStartDate: trendStart?.date ?? null,
+      trendSessions,
+      trendMovePct,
+    };
+  }
+
+  // Key levels.
+  const year = days.slice(-252);
+  let high52 = year[0] ?? last;
+  let low52 = year[0] ?? last;
+  for (const d of year) {
+    if (d.close > high52.close) high52 = d;
+    if (d.close < low52.close) low52 = d;
+  }
+  const level = (label: string, value: number, date: string | null) => ({
+    label,
+    value: round2(value),
+    date,
+    distPct: round2(((last.close - value) / value) * 100),
+  });
+  const levels: DowTheoryOut["levels"] = [];
+  if (secondary.lastHigh) {
+    levels.push(
+      level(
+        `次級前高${secondary.lastHigh.confirmed ? "" : "（進行中）"}`,
+        secondary.lastHigh.close,
+        secondary.lastHigh.date,
+      ),
+    );
+  }
+  if (secondary.lastLow) {
+    levels.push(
+      level(
+        `次級前低${secondary.lastLow.confirmed ? "" : "（進行中）"}`,
+        secondary.lastLow.close,
+        secondary.lastLow.date,
+      ),
+    );
+  }
+  if (primary.lastHigh) {
+    levels.push(
+      level(
+        `主要前高${primary.lastHigh.confirmed ? "" : "（進行中）"}`,
+        primary.lastHigh.close,
+        primary.lastHigh.date,
+      ),
+    );
+  }
+  if (primary.lastLow) {
+    levels.push(
+      level(
+        `主要前低${primary.lastLow.confirmed ? "" : "（進行中）"}`,
+        primary.lastLow.close,
+        primary.lastLow.date,
+      ),
+    );
+  }
+  levels.push(level("52 週高點", high52.close, high52.date));
+  levels.push(level("52 週低點", low52.close, low52.date));
+  if (ma200 != null) levels.push(level("200 日線", ma200, null));
+
+  // 123 法則 reversal watch on the secondary structure.
+  let rule123: DowTheoryOut["rule123"] = null;
+  if (primary.direction === "up") {
+    const lhSec =
+      secondary.lastHigh != null &&
+      secondary.prevHigh != null &&
+      secondary.lastHigh.close < secondary.prevHigh.close;
+    const brokeSecLow =
+      secondary.lastLow != null && last.close < secondary.lastLow.close;
+    rule123 = {
+      title: "123 法則・多頭反轉觀察",
+      steps: [
+        {
+          label: "1. 次級高點不再創新高（頭頭低）",
+          done: lhSec,
+          note: lhSec
+            ? `最近次級高點 ${secondary.lastHigh?.close.toLocaleString("zh-TW")} 低於前高 ${secondary.prevHigh?.close.toLocaleString("zh-TW")}。`
+            : "次級高點仍在墊高，尚未出現頭頭低。",
+        },
+        {
+          label: "2. 跌破前一個次級低點",
+          done: brokeSecLow,
+          note: brokeSecLow
+            ? `收盤已跌破次級前低 ${secondary.lastLow?.close.toLocaleString("zh-TW")}。`
+            : `次級前低 ${secondary.lastLow?.close.toLocaleString("zh-TW") ?? "—"} 尚未跌破，回檔未破前低，多頭結構未壞。`,
+        },
+        {
+          label: "3. 反彈未過前高再轉弱",
+          done: lhSec && brokeSecLow,
+          note:
+            lhSec && brokeSecLow
+              ? "前兩步已成立，反彈若未過前高又轉弱，123 反轉確認。"
+              : "前兩步未齊，第三步尚未啟動。",
+        },
+      ],
+      verdict:
+        lhSec && brokeSecLow
+          ? "123 法則前兩步成立，主要多頭有轉弱疑慮，等反彈確認。"
+          : "123 法則未成立，主要多頭依道氏理論視為延續，直到明確反轉訊號出現。",
+    };
+  } else if (primary.direction === "down") {
+    const hlSec =
+      secondary.lastLow != null &&
+      secondary.prevLow != null &&
+      secondary.lastLow.close > secondary.prevLow.close;
+    const brokeSecHigh =
+      secondary.lastHigh != null && last.close > secondary.lastHigh.close;
+    rule123 = {
+      title: "123 法則・空頭反轉觀察",
+      steps: [
+        {
+          label: "1. 次級低點不再創新低（底底高）",
+          done: hlSec,
+          note: hlSec
+            ? `最近次級低點 ${secondary.lastLow?.close.toLocaleString("zh-TW")} 高於前低 ${secondary.prevLow?.close.toLocaleString("zh-TW")}。`
+            : "次級低點仍在下移，尚未出現底底高。",
+        },
+        {
+          label: "2. 突破前一個次級高點",
+          done: brokeSecHigh,
+          note: brokeSecHigh
+            ? `收盤已突破次級前高 ${secondary.lastHigh?.close.toLocaleString("zh-TW")}。`
+            : `次級前高 ${secondary.lastHigh?.close.toLocaleString("zh-TW") ?? "—"} 尚未突破，反彈未過前高，空頭結構未壞。`,
+        },
+        {
+          label: "3. 回檔未破前低再轉強",
+          done: hlSec && brokeSecHigh,
+          note:
+            hlSec && brokeSecHigh
+              ? "前兩步已成立，回檔若未破前低又轉強，123 反轉確認。"
+              : "前兩步未齊，第三步尚未啟動。",
+        },
+      ],
+      verdict:
+        hlSec && brokeSecHigh
+          ? "123 法則前兩步成立，主要空頭有轉強疑慮，等回檔確認。"
+          : "123 法則未成立，主要空頭依道氏理論視為延續，直到明確反轉訊號出現。",
+    };
+  } else {
+    // Box edges are the last CONFIRMED secondary pivots — an
+    // in-progress extreme sits at the latest close and can never be
+    // "broken" by it.
+    const boxHigh =
+      secondary.lastHigh?.confirmed ? secondary.lastHigh : secondary.prevHigh;
+    const boxLow =
+      secondary.lastLow?.confirmed ? secondary.lastLow : secondary.prevLow;
+    const brokeUp = boxHigh != null && last.close > boxHigh.close;
+    const brokeDown = boxLow != null && last.close < boxLow.close;
+    rule123 = {
+      title: "箱型盤整突破觀察",
+      steps: [
+        {
+          label: "突破次級前高（箱型上緣）",
+          done: brokeUp,
+          note: brokeUp
+            ? `收盤已站上次級前高 ${boxHigh?.close.toLocaleString("zh-TW")}，向上突破成立，等主要結構轉為頭頭高底底高確認。`
+            : `次級前高 ${boxHigh?.close.toLocaleString("zh-TW") ?? "—"}，收盤站上才算向上突破。`,
+        },
+        {
+          label: "跌破次級前低（箱型下緣）",
+          done: brokeDown,
+          note: brokeDown
+            ? `收盤已跌破次級前低 ${boxLow?.close.toLocaleString("zh-TW")}，向下突破成立，等主要結構轉為頭頭低底底低確認。`
+            : `次級前低 ${boxLow?.close.toLocaleString("zh-TW") ?? "—"}，收盤跌破才算向下突破。`,
+        },
+      ],
+      verdict: brokeDown
+        ? "主要趨勢盤整中，但次級已向下突破箱型下緣，偏空警戒；等主要低點也跌破前低，才確認轉空。"
+        : brokeUp
+          ? "主要趨勢盤整中，但次級已向上突破箱型上緣，偏多觀察；等主要高點也突破前高，才確認轉多。"
+          : "主要趨勢盤整中，等收盤突破箱型上下緣再定方向，避免在箱型內反覆進出。",
+    };
+  }
+
+  const confirmation = await loadDowConfirmation().catch(() => null);
+
+  const chart = days.map((d, i) => ({
+    date: d.date,
+    close: round2(d.close),
+    ma60: ma60Arr[i] != null ? round2(ma60Arr[i] as number) : null,
+    ma200: ma200Arr[i] != null ? round2(ma200Arr[i] as number) : null,
+  }));
+  const pivotOut = (p: DowPivot) => ({
+    date: p.date,
+    close: p.close,
+    kind: p.kind,
+    confirmed: p.confirmed,
+  });
+
+  return {
+    ok: true,
+    message: `道氏理論判定已更新（加權指數 ${days.length} 個交易日）`,
+    asOf: last.date,
+    sessions: days.length,
+    close: round2(last.close),
+    changePct: round2(last.changePct),
+    live,
+    primary: toDowLayerOut(primary),
+    secondary: toDowLayerOut(secondary),
+    minor,
+    stage,
+    volume,
+    levels,
+    rule123,
+    confirmation,
+    chart,
+    primaryPivots: primaryPivots.map(pivotOut),
+    secondaryPivots: secondaryPivots.map(pivotOut),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Sector rotation （板塊輪動）
 //
 // One row per TWSE sector index (the 37 類股指數 already shown on the
@@ -33366,6 +34237,16 @@ export const Actions = {
     response: indexChartResponse,
     async handler(ctx): Promise<IndexChartOut> {
       return loadIndexChart(ctx);
+    },
+  }),
+
+  getDowTheory: defineAction({
+    description:
+      "Returns the 道氏理論 (Dow Theory) reading of the Taiwan market for the 道氏 page: the TAIEX's 主要趨勢 / 次級趨勢 / 小型趨勢 directions from zigzag swing structure （頭頭高・底底高 etc.; ~2 years of TWSE FMTQIK closes plus today's live MIS t00 session when newer), the primary-trend stage estimate （累積／大眾參與／分配・過度， mirrored for a bear market) with its disclosed heuristic inputs, 成交金額 volume confirmation (up-day vs down-day averages, 20-session vs prior-60 trend), key levels （前高／前低 at both layers, 52-week range, MA200) with distances, a 123 法則 reversal watch, the classic Dow Jones Industrial (^DJI) vs Transportation (^DJT) confirmation pair from Yahoo Finance, and the chart series with swing pivots. Read-only, computed live; unavailable sources return ok=false or null sections, never invented numbers. Trend reading only, not trading advice.",
+    request: z.object({}),
+    response: dowTheoryResponse,
+    async handler(ctx): Promise<DowTheoryOut> {
+      return loadDowTheory(ctx);
     },
   }),
 

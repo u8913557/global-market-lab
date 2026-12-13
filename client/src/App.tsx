@@ -56,6 +56,9 @@ const BacktestPage = lazy(() =>
 const SimTradingPage = lazy(() =>
   import("./sim-trading").then((m) => ({ default: m.SimTradingPage })),
 );
+const DowPage = lazy(() =>
+  import("./dow").then((m) => ({ default: m.DowPage })),
+);
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
@@ -1956,6 +1959,7 @@ export function App() {
           />
         )}
         {page === "sectors" && (publicDemo ? <div className="wrap"><PublicSectors /></div> : <SectorsPage />)}
+        {page === "dow" && <DowPage />}
         {page === "calendar" && (
           <CalendarPage
             onAutoRefreshCalendar={() => refreshCalendarMut.mutate()}
