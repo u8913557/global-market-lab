@@ -23479,6 +23479,55 @@ const focusFundamentalsResponse = z.object({
 
 type FocusFundamentals = z.infer<typeof focusFundamentalsResponse>;
 
+type IncomeRow = typeof schema.fundIncomeQuarterly.$inferSelect;
+
+/** Single-quarter derivation shared by the 基本面三圖 and the
+ *  同業比較 card: published 綜合損益表 amounts are cumulative
+ *  year-to-date, so a single quarter is this quarter's cumulative
+ *  minus the previous quarter's cumulative of the same year (Q1
+ *  cumulative is already single-quarter). When the previous
+ *  quarter is not stored the single-quarter figure is null —
+ *  cumulative numbers are never presented as single-quarter. */
+function deriveIncomeQuarters(incRows: IncomeRow[]): Array<{
+  year: number;
+  quarter: number;
+  label: string;
+  grossMarginPct: number | null;
+  epsSingle: number | null;
+  epsCum: number | null;
+}> {
+  const byYearQuarter = new Map(
+    incRows.map((r) => [`${r.year}Q${r.quarter}`, r]),
+  );
+  const singleOf = (
+    row: IncomeRow,
+    pick: (r: IncomeRow) => number | null,
+  ): number | null => {
+    const cum = pick(row);
+    if (cum == null) return null;
+    if (row.quarter === 1) return cum;
+    const prev = byYearQuarter.get(`${row.year}Q${row.quarter - 1}`);
+    const prevCum = prev ? pick(prev) : null;
+    return prevCum == null ? null : cum - prevCum;
+  };
+  return incRows.map((r) => {
+    const revSingle = singleOf(r, (x) => x.revenueThousand);
+    const grossSingle = singleOf(r, (x) => x.grossProfitThousand);
+    const epsSingleRaw = singleOf(r, (x) => x.epsCum);
+    return {
+      year: r.year,
+      quarter: r.quarter,
+      label: `${String(r.year).slice(2)}Q${r.quarter}`,
+      grossMarginPct:
+        revSingle != null && grossSingle != null && revSingle !== 0
+          ? round2((grossSingle / revSingle) * 100)
+          : null,
+      epsSingle: epsSingleRaw != null ? round2(epsSingleRaw) : null,
+      epsCum: r.epsCum != null ? round2(r.epsCum) : null,
+    };
+  });
+}
+
 async function loadFocusFundamentals(
   ctx: Ctx,
   symbol: string,
@@ -23546,37 +23595,9 @@ async function loadFocusFundamentals(
   }));
 
   // --- Income statement: derive single-quarter figures from the
-  // cumulative published amounts, then keep the last 12 quarters.
-  const byYearQuarter = new Map(
-    incRows.map((r) => [`${r.year}Q${r.quarter}`, r]),
-  );
-  const singleOf = (
-    row: (typeof incRows)[number],
-    pick: (r: (typeof incRows)[number]) => number | null,
-  ): number | null => {
-    const cum = pick(row);
-    if (cum == null) return null;
-    if (row.quarter === 1) return cum;
-    const prev = byYearQuarter.get(`${row.year}Q${row.quarter - 1}`);
-    const prevCum = prev ? pick(prev) : null;
-    return prevCum == null ? null : cum - prevCum;
-  };
-  const allQuarters = incRows.map((r) => {
-    const revSingle = singleOf(r, (x) => x.revenueThousand);
-    const grossSingle = singleOf(r, (x) => x.grossProfitThousand);
-    const epsSingleRaw = singleOf(r, (x) => x.epsCum);
-    return {
-      year: r.year,
-      quarter: r.quarter,
-      label: `${String(r.year).slice(2)}Q${r.quarter}`,
-      grossMarginPct:
-        revSingle != null && grossSingle != null && revSingle !== 0
-          ? round2((grossSingle / revSingle) * 100)
-          : null,
-      epsSingle: epsSingleRaw != null ? round2(epsSingleRaw) : null,
-      epsCum: r.epsCum != null ? round2(r.epsCum) : null,
-    };
-  });
+  // cumulative published amounts (deriveIncomeQuarters, shared
+  // with the 同業比較 card), then keep the last 12 quarters.
+  const allQuarters = deriveIncomeQuarters(incRows);
   const quarters = allQuarters.slice(-12);
   const latestInc = incRows[incRows.length - 1];
   const latestQ = quarters[quarters.length - 1];
@@ -23670,6 +23691,754 @@ async function loadFocusFundamentals(
     },
   };
 }
+
+// --- 同業比較 (focus page, added 2026-12-13) ------------------------------
+// Peer comparison card in the 觀察名單深入區, shown only for a
+// selected Taiwan ordinary share (ETFs never mount it client-side
+// and return isEtf here as a belt-and-braces guard; US tickers have
+// no 深入區 at all). Peers: 3–6 companies from the SAME market
+// （上市/上櫃 never mixed), chosen business-model first — a curated
+// subgroup per watchlist stock (晶圓代工/封測, IC 設計, 電子代工,
+// 金控, 貨櫃航運, 散熱, 電源, 記憶體, 網通設備…) — with the
+// official 證交所/櫃買產業別 shown per row; a watchlist stock
+// without a curated subgroup falls back to same-industry,
+// same-market companies ranked by market-cap closeness. Curated
+// peers are validated at read time against the official company
+// basic-data tables (t187ap03_L / mopsfin_t187ap03_O): a peer that
+// is missing or has moved market is dropped and the card says so,
+// then same-industry names fill back up to three when available.
+// Peers are ordered by market-cap closeness to the target.
+//
+// Metrics reuse the existing loaders/store, nothing new is
+// fetched except the company profiles (industry + shares
+// outstanding, 12 h cache, the same endpoints fetchIndustryMap
+// already reads): PE / PB / cash dividend yield from the BWIBBU
+// store (listed ordinary shares only — OTC rows stay blank with
+// the reason), latest monthly revenue + YoY from the revenue
+// store (t187ap05_L / mopsfin_t187ap05_O), single-quarter gross
+// margin / EPS for the last 12 stored quarters from the income
+// store via deriveIncomeQuarters (the 基本面三圖 derivation —
+// cumulative minus previous cumulative, null when the previous
+// quarter is not stored, never cumulative-as-single), and market
+// cap = shares outstanding × latest close (marketTableData's
+// STOCK_DAY_ALL / TPEx daily-close table, Yahoo daily bars as the
+// fallback when a code is missing there). Every metric carries
+// its source and data date; a missing cell stays null with a
+// reason, never zero-filled or guessed. Statistics (max / Q3 /
+// median / Q1 / min, linear-interpolation quartiles, target +
+// peers, missing values excluded) are computed for the comparable
+// metrics only — revenue and market cap are listed without
+// statistics, per the request. No buy/sell advice anywhere.
+
+const peerStatOut = z.object({
+  count: z.number(),
+  max: z.number().nullable(),
+  q3: z.number().nullable(),
+  median: z.number().nullable(),
+  q1: z.number().nullable(),
+  min: z.number().nullable(),
+});
+
+const peerQuarterOut = z.object({
+  year: z.number(),
+  quarter: z.number(),
+  label: z.string(),
+  grossMarginPct: z.number().nullable(),
+  grossMarginMissingReason: z.string(),
+  epsSingle: z.number().nullable(),
+  epsMissingReason: z.string(),
+  reportDate: z.string(),
+});
+
+const peerRowOut = z.object({
+  code: z.string(),
+  name: z.string(),
+  industryCode: z.string(),
+  industryName: z.string(),
+  isTarget: z.boolean(),
+  pe: z.number().nullable(),
+  peMissingReason: z.string(),
+  pb: z.number().nullable(),
+  pbMissingReason: z.string(),
+  dividendYield: z.number().nullable(),
+  dividendYieldMissingReason: z.string(),
+  valuationDate: z.string(),
+  revenueYi: z.number().nullable(),
+  revenueYoyPct: z.number().nullable(),
+  revenueYearMonth: z.string(),
+  revenueReportDate: z.string(),
+  revenueMissingReason: z.string(),
+  marketCapYi: z.number().nullable(),
+  close: z.number().nullable(),
+  closeDate: z.string(),
+  closeSource: z.string(),
+  shares: z.number().nullable(),
+  sharesDate: z.string(),
+  marketCapMissingReason: z.string(),
+  quarters: z.array(peerQuarterOut),
+});
+
+const focusPeerComparisonResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  market: z.enum(["listed", "otc"]),
+  isEtf: z.boolean(),
+  industryCode: z.string(),
+  industryName: z.string(),
+  peerGroupLabel: z.string(),
+  selectionNote: z.string(),
+  quarters: z.array(
+    z.object({
+      year: z.number(),
+      quarter: z.number(),
+      label: z.string(),
+    }),
+  ),
+  rows: z.array(peerRowOut),
+  stats: z.object({
+    pe: peerStatOut,
+    pb: peerStatOut,
+    dividendYield: peerStatOut,
+    revenueYoyPct: peerStatOut,
+    grossMarginByQuarter: z.array(
+      z.object({ label: z.string(), stat: peerStatOut }),
+    ),
+    epsByQuarter: z.array(
+      z.object({ label: z.string(), stat: peerStatOut }),
+    ),
+  }),
+  sources: z.object({
+    valuation: z.string(),
+    revenue: z.string(),
+    income: z.string(),
+    marketCap: z.string(),
+    industry: z.string(),
+  }),
+});
+
+type FocusPeerComparison = z.infer<typeof focusPeerComparisonResponse>;
+type PeerStat = z.infer<typeof peerStatOut>;
+
+/** Max / Q3 / median / Q1 / min over the non-null values.
+ *  Quartiles use linear interpolation between closest ranks
+ *  (the Excel QUARTILE.INC / numpy-default definition), stated
+ *  on the card; the median is used, never the mean. */
+function peerStats(values: Array<number | null>): PeerStat {
+  const sorted = values
+    .filter((v): v is number => v != null && Number.isFinite(v))
+    .sort((a, b) => a - b);
+  if (sorted.length === 0) {
+    return { count: 0, max: null, q3: null, median: null, q1: null, min: null };
+  }
+  const quantile = (p: number): number => {
+    const pos = (sorted.length - 1) * p;
+    const lo = Math.floor(pos);
+    const hi = Math.ceil(pos);
+    const loVal = sorted[lo] ?? sorted[sorted.length - 1] ?? 0;
+    const hiVal = sorted[hi] ?? loVal;
+    return round2(loVal + (hiVal - loVal) * (pos - lo));
+  };
+  return {
+    count: sorted.length,
+    max: round2(sorted[sorted.length - 1] ?? 0),
+    q3: quantile(0.75),
+    median: quantile(0.5),
+    q1: quantile(0.25),
+    min: round2(sorted[0] ?? 0),
+  };
+}
+
+type CompanyProfile = {
+  code: string;
+  name: string;
+  market: "listed" | "otc";
+  industryCode: string;
+  industryName: string;
+  shares: number | null;
+  reportDate: string;
+};
+
+const PEER_INDUSTRY_LABEL: Record<string, string> = {
+  ...INDUSTRY_TO_SECTOR,
+  "32": "文化創意",
+  "33": "農業科技",
+  "91": "存託憑證",
+};
+
+let companyProfileCache: {
+  at: number;
+  map: Map<string, CompanyProfile>;
+} | null = null;
+
+/** Official company basic data for both markets (industry code,
+ *  short name, shares outstanding) from the same t187ap03 tables
+ *  fetchIndustryMap reads for sector rotation. Cached 12 h; a
+ *  failed fetch keeps the previous cache, and with no cache at
+ *  all the caller reports the gap instead of guessing peers. */
+async function fetchCompanyProfiles(): Promise<Map<string, CompanyProfile>> {
+  if (
+    companyProfileCache &&
+    Date.now() - companyProfileCache.at < 12 * 60 * 60 * 1000
+  ) {
+    return companyProfileCache.map;
+  }
+  const map = new Map<string, CompanyProfile>();
+  try {
+    const rows = (await fetchJson(TWSE_COMPANY_URL, 30000)) as Array<
+      Record<string, string>
+    >;
+    for (const r of rows) {
+      const code = (r["公司代號"] ?? "").trim();
+      if (!code) continue;
+      const industryCode = (r["產業別"] ?? "").trim();
+      map.set(`listed:${code}`, {
+        code,
+        name: (r["公司簡稱"] ?? r["公司名稱"] ?? code).trim(),
+        market: "listed",
+        industryCode,
+        industryName:
+          PEER_INDUSTRY_LABEL[industryCode] ?? `產業別 ${industryCode}`,
+        shares: parseNum(r["已發行普通股數或TDR原股發行股數"]),
+        reportDate: r["出表日期"] ? rocToIso(r["出表日期"].trim()) : "",
+      });
+    }
+  } catch {
+    // listed company table unavailable; OTC may still come through
+  }
+  try {
+    const rows = (await fetchJson(TPEX_COMPANY_URL, 30000)) as Array<
+      Record<string, string>
+    >;
+    for (const r of rows) {
+      const code = (r.SecuritiesCompanyCode ?? "").trim();
+      if (!code) continue;
+      const industryCode = (r.SecuritiesIndustryCode ?? "").trim();
+      map.set(`otc:${code}`, {
+        code,
+        name: (r.CompanyAbbreviation ?? r.CompanyName ?? code).trim(),
+        market: "otc",
+        industryCode,
+        industryName:
+          PEER_INDUSTRY_LABEL[industryCode] ?? `產業別 ${industryCode}`,
+        shares: parseNum(r.IssueShares),
+        reportDate: r.Date ? rocToIso(r.Date.trim()) : "",
+      });
+    }
+  } catch {
+    // OTC company table unavailable
+  }
+  if (map.size > 0) {
+    companyProfileCache = { at: Date.now(), map };
+    return map;
+  }
+  return companyProfileCache?.map ?? map;
+}
+
+/** Curated business-model peer subgroups for the watchlist's
+ *  ordinary shares (verified 2026-12-13 against the official
+ *  company tables: every peer below is in the same market as its
+ *  target — e.g. 雙鴻 3324 / 頎邦 6147 / 欣銓 3264 / 威剛 3260 /
+ *  新普 6121 are OTC and therefore never appear in a listed
+ *  group). Three precise peers beat six padded ones; the card
+ *  states the subgroup and shows each row's official industry. */
+const PEER_GROUPS: Record<string, { label: string; peers: string[] }> = {
+  "1101": { label: "水泥", peers: ["1102", "1104", "1103", "1110"] },
+  "2884": {
+    label: "金融控股",
+    peers: ["2886", "2885", "2880", "2892", "2881"],
+  },
+  "2330": {
+    label: "半導體製造（晶圓代工與封測）",
+    peers: ["2303", "6770", "3711"],
+  },
+  "2454": { label: "IC 設計", peers: ["3443", "2379", "3034", "3661"] },
+  "2317": {
+    label: "電子代工（EMS）",
+    peers: ["2382", "3231", "4938", "2356"],
+  },
+  "2382": {
+    label: "電子代工與伺服器",
+    peers: ["6669", "3231", "2317", "2356"],
+  },
+  "3231": {
+    label: "電子代工（EMS）",
+    peers: ["2382", "6669", "2317", "2356", "2324"],
+  },
+  "2303": {
+    label: "半導體製造（晶圓代工與封測）",
+    peers: ["2330", "6770", "3711"],
+  },
+  "2603": { label: "貨櫃航運與航運", peers: ["2615", "2609", "2606"] },
+  "2881": {
+    label: "金融控股",
+    peers: ["2882", "2891", "2885", "2886", "2884"],
+  },
+  "2412": { label: "電信與網通", peers: ["3045", "4904", "3704"] },
+  "6669": {
+    label: "伺服器與電子代工",
+    peers: ["2382", "3231", "2357", "2356"],
+  },
+  "3017": { label: "散熱", peers: ["3653", "2421", "6230"] },
+  "2308": { label: "電源與電子零組件", peers: ["2301", "6282", "6412"] },
+  "3711": {
+    label: "半導體封測",
+    peers: ["2449", "6239", "2441", "8150"],
+  },
+  "2408": { label: "記憶體", peers: ["2344", "2337", "6770"] },
+  "7805": {
+    label: "網通設備與數位雲端（上櫃）",
+    peers: ["6245", "6263", "3558", "8099"],
+  },
+};
+
+async function loadFocusPeerComparison(
+  ctx: Ctx,
+  symbol: string,
+): Promise<FocusPeerComparison> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const market: "listed" | "otc" = OTC_SYMBOLS.has(symbol)
+    ? "otc"
+    : "listed";
+  const isEtf = /^00/.test(symbol);
+  const emptyStats = {
+    pe: peerStats([]),
+    pb: peerStats([]),
+    dividendYield: peerStats([]),
+    revenueYoyPct: peerStats([]),
+    grossMarginByQuarter: [],
+    epsByQuarter: [],
+  };
+  const baseSources = {
+    valuation:
+      market === "otc"
+        ? "本益比／股價淨值比／現金殖利率：證交所 BWIBBU 只含上市普通股，上櫃標的無此表，留空不補造。"
+        : "本益比／股價淨值比／現金殖利率：證交所 BWIBBU（上市普通股），讀本站資料庫最新一期。",
+    revenue:
+      market === "otc"
+        ? "月營收：櫃買中心 mopsfin_t187ap05_O，讀本站資料庫最新一月。"
+        : "月營收：證交所 t187ap05_L，讀本站資料庫最新一月。",
+    income:
+      market === "otc"
+        ? "單季毛利率／EPS：櫃買中心 mopsfin_t187ap06_O 綜合損益表，本季累計減上季累計推導（與基本面三圖同一口徑）。"
+        : "單季毛利率／EPS：證交所 t187ap06_L 綜合損益表，本季累計減上季累計推導（與基本面三圖同一口徑）。",
+    marketCap:
+      "市值：已發行普通股數（公司基本資料 t187ap03）× 最新收盤價，單位億元。",
+    industry:
+      market === "otc"
+        ? "產業別與股數：櫃買中心 mopsfin_t187ap03_O 公司基本資料。"
+        : "產業別與股數：證交所 t187ap03_L 公司基本資料。",
+  };
+  if (isEtf) {
+    return {
+      ok: true,
+      message: "ETF 不做同業比較",
+      symbol,
+      name,
+      market,
+      isEtf: true,
+      industryCode: "",
+      industryName: "",
+      peerGroupLabel: "",
+      selectionNote:
+        "ETF 為受益憑證，沒有公司營運數據，本益比不適用，不顯示同業比較。",
+      quarters: [],
+      rows: [],
+      stats: emptyStats,
+      sources: baseSources,
+    };
+  }
+
+  await syncLatestTwse(ctx);
+  await syncFundamentals(ctx);
+
+  const profiles = await fetchCompanyProfiles();
+  const targetProfile = profiles.get(`${market}:${symbol}`);
+  if (!targetProfile) {
+    return {
+      ok: false,
+      message: "公司基本資料暫時無法取得，同業比較缺資料。",
+      symbol,
+      name,
+      market,
+      isEtf: false,
+      industryCode: "",
+      industryName: "",
+      peerGroupLabel: "",
+      selectionNote:
+        "證交所／櫃買中心公司基本資料（產業別與股數）暫時抓不到，無法確認同業與市值，留空不猜。",
+      quarters: [],
+      rows: [],
+      stats: emptyStats,
+      sources: baseSources,
+    };
+  }
+
+  // Latest closes for market caps and scale ranking, from the
+  // existing whole-market daily-close loader (cached); a code
+  // missing there falls back to Yahoo daily bars per code below.
+  const table = await marketTableData(ctx, market).catch(() => null);
+  const closeByCode = new Map<
+    string,
+    { close: number; date: string; source: string }
+  >();
+  if (table && table.rows.length > 0) {
+    const source =
+      market === "otc"
+        ? "櫃買中心每日收盤行情"
+        : "證交所 STOCK_DAY_ALL 每日收盤行情";
+    for (const r of table.rows) {
+      if (r.close > 0) {
+        closeByCode.set(r.code, {
+          close: r.close,
+          date: table.tradeDate,
+          source,
+        });
+      }
+    }
+  }
+  const capOf = (p: CompanyProfile): number | null => {
+    const c = closeByCode.get(p.code);
+    if (!c || p.shares == null || p.shares <= 0) return null;
+    return (p.shares * c.close) / 1e8;
+  };
+  const targetCap = capOf(targetProfile);
+  const capDistance = (p: CompanyProfile): number => {
+    const cap = capOf(p);
+    if (cap == null || targetCap == null || cap <= 0 || targetCap <= 0) {
+      return Number.POSITIVE_INFINITY;
+    }
+    return Math.abs(Math.log(cap / targetCap));
+  };
+
+  // Peer selection: curated business-model subgroup first,
+  // validated against the official tables (same market only);
+  // same-industry fill only when validation drops the group
+  // below three, and as the whole rule when no subgroup exists.
+  const curated = PEER_GROUPS[symbol];
+  const dropped: string[] = [];
+  let peerProfiles: CompanyProfile[] = [];
+  if (curated) {
+    for (const code of curated.peers) {
+      const p = profiles.get(`${market}:${code}`);
+      if (p && code !== symbol && !/^00/.test(code)) peerProfiles.push(p);
+      else dropped.push(code);
+    }
+  }
+  const sameIndustry = [...profiles.values()]
+    .filter(
+      (p) =>
+        p.market === market &&
+        p.code !== symbol &&
+        !/^00/.test(p.code) &&
+        p.industryCode === targetProfile.industryCode &&
+        !peerProfiles.some((q) => q.code === p.code),
+    )
+    .sort((a, b) => capDistance(a) - capDistance(b));
+  let filled = 0;
+  if (!curated) {
+    peerProfiles = sameIndustry.slice(0, 5);
+  } else if (peerProfiles.length < 3) {
+    const fill = sameIndustry.slice(0, 3 - peerProfiles.length);
+    filled = fill.length;
+    peerProfiles = [...peerProfiles, ...fill];
+  }
+  peerProfiles = peerProfiles
+    .slice(0, 6)
+    .sort((a, b) => capDistance(a) - capDistance(b));
+
+  const peerGroupLabel = curated
+    ? curated.label
+    : `${targetProfile.industryName}同產業`;
+  const marketLabel = market === "otc" ? "上櫃" : "上市";
+  const selectionNote = [
+    curated
+      ? `同業以業務模式相近為先（${curated.label}），同為${marketLabel}、不跨上市／上櫃混比，依市值接近程度排序；官方產業別逐檔標示於公司名下方。`
+      : `同業為同一證交所產業分類（${targetProfile.industryName}）、同為${marketLabel}，依市值接近程度取 ${peerProfiles.length} 家。`,
+    dropped.length > 0
+      ? `原訂同業 ${dropped.join("、")} 在${marketLabel}公司基本資料中查不到（可能已下市或換市場），未列入。`
+      : "",
+    filled > 0
+      ? `同業不足 3 家，另以同產業、市值最接近的 ${filled} 家補足並同表標示產業別。`
+      : "",
+    peerProfiles.length < 3
+      ? `同市場可比同業只有 ${peerProfiles.length} 家，寧可少列、不硬湊。`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
+  const codes = [symbol, ...peerProfiles.map((p) => p.code)];
+  const profileByCode = new Map<string, CompanyProfile>([
+    [symbol, targetProfile],
+    ...peerProfiles.map((p) => [p.code, p] as const),
+  ]);
+
+  // Yahoo fallback closes for codes the exchange table missed
+  // （證交所優先、Yahoo 備援；來源逐檔標示）.
+  await Promise.all(
+    codes
+      .filter((code) => !closeByCode.has(code))
+      .map(async (code) => {
+        try {
+          const bars = await fetchYearBars(
+            `${code}${market === "otc" ? ".TWO" : ".TW"}`,
+            "Asia/Taipei",
+          );
+          const last = bars[bars.length - 1];
+          if (last && last.close > 0) {
+            closeByCode.set(code, {
+              close: last.close,
+              date: last.date,
+              source: "Yahoo Finance 日線（備援）",
+            });
+          }
+        } catch {
+          // stays missing; the cell shows the reason
+        }
+      }),
+  );
+
+  const [valuationRows, revenueRows, incomeRowsByCode] = await Promise.all([
+    Promise.all(
+      codes.map(async (code) => {
+        if (market === "otc") return undefined;
+        const rows = await db
+          .select()
+          .from(schema.twseValuationDaily)
+          .where(eq(schema.twseValuationDaily.code, code))
+          .orderBy(desc(schema.twseValuationDaily.date))
+          .limit(1);
+        return rows[0];
+      }),
+    ),
+    Promise.all(
+      codes.map(async (code) => {
+        const rows = await db
+          .select()
+          .from(schema.twseRevenueMonthly)
+          .where(
+            and(
+              eq(schema.twseRevenueMonthly.code, code),
+              eq(schema.twseRevenueMonthly.market, market),
+            ),
+          )
+          .orderBy(desc(schema.twseRevenueMonthly.yearMonth))
+          .limit(1);
+        return rows[0];
+      }),
+    ),
+    Promise.all(
+      codes.map(async (code) => {
+        return db
+          .select()
+          .from(schema.fundIncomeQuarterly)
+          .where(
+            and(
+              eq(schema.fundIncomeQuarterly.code, code),
+              eq(schema.fundIncomeQuarterly.market, market),
+            ),
+          )
+          .orderBy(
+            asc(schema.fundIncomeQuarterly.year),
+            asc(schema.fundIncomeQuarterly.quarter),
+          );
+      }),
+    ),
+  ]);
+
+  // Quarter axis: the union of stored quarters across the group,
+  // last 12 (近三年）; each row aligns to it with per-cell reasons.
+  const quarterKeys = new Map<string, { year: number; quarter: number }>();
+  for (const rows of incomeRowsByCode) {
+    for (const r of rows) {
+      quarterKeys.set(`${r.year}Q${r.quarter}`, {
+        year: r.year,
+        quarter: r.quarter,
+      });
+    }
+  }
+  const quarterAxis = [...quarterKeys.values()]
+    .sort((a, b) => a.year - b.year || a.quarter - b.quarter)
+    .slice(-12)
+    .map((q) => ({
+      ...q,
+      label: `${String(q.year).slice(2)}Q${q.quarter}`,
+    }));
+
+  const rows: FocusPeerComparison["rows"] = codes.map((code, i) => {
+    const profile = profileByCode.get(code) ?? targetProfile;
+    const val = valuationRows[i];
+    const rev = revenueRows[i];
+    const incRows = incomeRowsByCode[i] ?? [];
+    const derived = new Map(
+      deriveIncomeQuarters(incRows).map((q) => [`${q.year}Q${q.quarter}`, q]),
+    );
+    const rawByQuarter = new Map(
+      incRows.map((r) => [`${r.year}Q${r.quarter}`, r]),
+    );
+    const closeInfo = closeByCode.get(code);
+    const marketCapYi =
+      closeInfo && profile.shares != null && profile.shares > 0
+        ? round2((profile.shares * closeInfo.close) / 1e8)
+        : null;
+
+    const valuationMissing =
+      market === "otc"
+        ? "上櫃無 BWIBBU 估值表"
+        : "庫裡尚無估值資料";
+    const quarters = quarterAxis.map((q) => {
+      const key = `${q.year}Q${q.quarter}`;
+      const raw = rawByQuarter.get(key);
+      const d = derived.get(key);
+      const industryType = raw?.industryType ?? "";
+      const variantLabel =
+        industryType in INCOME_VARIANT_LABEL
+          ? INCOME_VARIANT_LABEL[industryType as IncomeVariant]
+          : "";
+      const grossMarginMissingReason =
+        d?.grossMarginPct != null
+          ? ""
+          : !raw
+            ? "庫裡尚無此季財報"
+            : industryType !== "ci"
+              ? `${variantLabel}無毛利欄位`
+              : "缺上季累計，單季待累積";
+      const epsMissingReason =
+        d?.epsSingle != null
+          ? ""
+          : !raw
+            ? "庫裡尚無此季財報"
+            : raw.epsCum == null
+              ? "財報未公布 EPS"
+              : "缺上季累計，單季待累積";
+      return {
+        year: q.year,
+        quarter: q.quarter,
+        label: q.label,
+        grossMarginPct: d?.grossMarginPct ?? null,
+        grossMarginMissingReason,
+        epsSingle: d?.epsSingle ?? null,
+        epsMissingReason,
+        reportDate: raw?.reportDate ?? "",
+      };
+    });
+
+    // 金控/銀行業 are not in the monthly-revenue table at all;
+    // say so instead of implying a sync will fill it.
+    const latestInc = incRows[incRows.length - 1];
+    const revenueMissingReason = rev
+      ? rev.revenueThousand == null
+        ? "月營收表未公布營收"
+        : ""
+      : latestInc?.industryType === "fh" ||
+          latestInc?.industryType === "basi"
+        ? `${INCOME_VARIANT_LABEL[latestInc.industryType as IncomeVariant]}未列入月營收彙總表`
+        : "庫裡尚無月營收資料";
+
+    return {
+      code,
+      name: profile.name,
+      industryCode: profile.industryCode,
+      industryName: profile.industryName,
+      isTarget: code === symbol,
+      pe: val?.pe != null ? round2(val.pe) : null,
+      peMissingReason:
+        val?.pe != null
+          ? ""
+          : val
+            ? "證交所未公布（虧損股無本益比）"
+            : valuationMissing,
+      pb: val?.pb != null ? round2(val.pb) : null,
+      pbMissingReason: val?.pb != null ? "" : val ? "證交所未公布" : valuationMissing,
+      dividendYield:
+        val?.dividendYield != null ? round2(val.dividendYield) : null,
+      dividendYieldMissingReason:
+        val?.dividendYield != null
+          ? ""
+          : val
+            ? "證交所未公布"
+            : valuationMissing,
+      valuationDate: val?.date ?? "",
+      revenueYi:
+        rev?.revenueThousand != null
+          ? round2(rev.revenueThousand / 100000)
+          : null,
+      revenueYoyPct: rev?.yoyPct != null ? round2(rev.yoyPct) : null,
+      revenueYearMonth: rev?.yearMonth ?? "",
+      revenueReportDate: rev?.reportDate ?? "",
+      revenueMissingReason,
+      marketCapYi,
+      close: closeInfo?.close ?? null,
+      closeDate: closeInfo?.date ?? "",
+      closeSource: closeInfo?.source ?? "",
+      shares: profile.shares,
+      sharesDate: profile.reportDate,
+      marketCapMissingReason:
+        marketCapYi != null
+          ? ""
+          : profile.shares == null
+            ? "公司基本資料無股數"
+            : "收盤價暫時抓不到",
+      quarters,
+    };
+  });
+
+  const latestValuationDate =
+    rows.map((r) => r.valuationDate).filter(Boolean).sort().at(-1) ?? "";
+  const latestRevenueMonth =
+    rows.map((r) => r.revenueYearMonth).filter(Boolean).sort().at(-1) ?? "";
+  const latestQuarterLabel = quarterAxis.at(-1)?.label ?? "";
+  const latestCloseDate =
+    rows.map((r) => r.closeDate).filter(Boolean).sort().at(-1) ?? "";
+
+  return {
+    ok: true,
+    message: "同業比較資料已載入",
+    symbol,
+    name: targetProfile.name,
+    market,
+    isEtf: false,
+    industryCode: targetProfile.industryCode,
+    industryName: targetProfile.industryName,
+    peerGroupLabel,
+    selectionNote,
+    quarters: quarterAxis,
+    rows,
+    stats: {
+      pe: peerStats(rows.map((r) => r.pe)),
+      pb: peerStats(rows.map((r) => r.pb)),
+      dividendYield: peerStats(rows.map((r) => r.dividendYield)),
+      revenueYoyPct: peerStats(rows.map((r) => r.revenueYoyPct)),
+      grossMarginByQuarter: quarterAxis.map((q, qi) => ({
+        label: q.label,
+        stat: peerStats(rows.map((r) => r.quarters[qi]?.grossMarginPct ?? null)),
+      })),
+      epsByQuarter: quarterAxis.map((q, qi) => ({
+        label: q.label,
+        stat: peerStats(rows.map((r) => r.quarters[qi]?.epsSingle ?? null)),
+      })),
+    },
+    sources: {
+      valuation:
+        market === "otc"
+          ? baseSources.valuation
+          : `本益比／股價淨值比／現金殖利率：證交所 BWIBBU（上市普通股）${latestValuationDate ? `，資料日期 ${latestValuationDate}` : ""}，讀本站資料庫。`,
+      revenue: `${baseSources.revenue.replace(/。$/, "")}${latestRevenueMonth ? `，資料年月 ${latestRevenueMonth}` : ""}；出表日期逐檔標示於營收下方。`,
+      income: `${baseSources.income.replace(/。$/, "")}${latestQuarterLabel ? `，最新季別 ${latestQuarterLabel}` : ""}；本站已存 ${quarterAxis.length} 季（官方只給最新一季，歷史逐季累積，近三年最多 12 季）。`,
+      marketCap: `市值：已發行普通股數（公司基本資料 t187ap03${targetProfile.reportDate ? `，出表日期 ${targetProfile.reportDate}` : ""}）× 最新收盤價${latestCloseDate ? `（${latestCloseDate}）` : ""}，單位億元；收盤價來源逐檔標示於市值下方。`,
+      industry: baseSources.industry,
+    },
+  };
+}
+
+/** Stored daily bars for one listed code (offline read for the
+ *  focus K-line): returns bars only when the store covers the
+ *  requested window through the latest completed session;
+ *  otherwise null and the caller fetches STOCK_DAY live (and
+ *  stores what it fetched). */
 
 async function loadFocusTwseExtras(
   ctx: Ctx,
@@ -34117,4 +34886,14 @@ export const Actions = {
       };
     },
   }),
+  getFocusPeerComparison: defineAction({
+    description:
+      "Returns the 同業比較 (peer comparison) card data for one Taiwan ordinary share in the 觀察名單深入區: the target row first plus 3–6 peers from the same market only （上市/上櫃 never mixed), chosen business-model first via a curated subgroup per watchlist stock （晶圓代工/封測, IC 設計, 電子代工, 金控, 貨櫃航運, 散熱, 電源, 記憶體, 網通設備…; same-industry market-cap-closest fallback), validated at read time against the official company basic-data tables (t187ap03_L / mopsfin_t187ap03_O, which also supply each row's official industry and shares outstanding). Columns: PE / PB / cash dividend yield from the BWIBBU store (listed only — OTC cells stay null with the reason), latest monthly revenue (NT$ 億） and YoY from the revenue store (t187ap05_L / mopsfin_t187ap05_O), single-quarter gross margin % and EPS for the last 12 stored quarters derived exactly like the 基本面三圖 (cumulative minus previous cumulative, null with a reason when the previous quarter is not stored — cumulative is never shown as single-quarter), and market cap = shares outstanding × latest close (whole-market daily-close table, Yahoo daily bars fallback, source labeled per row). Statistics (max / Q3 / median / Q1 / min, linear-interpolation quartiles, target + peers, missing excluded) cover the comparable metrics per quarter where applicable; revenue and market cap carry no statistics. Every metric carries source and data date; missing cells are null with a reason, never zero-filled. ETFs return isEtf with no rows (the client does not mount the card for them); US tickers have no 深入區 and never call this. Read-only apart from the existing latest-snapshot syncs; no buy/sell advice.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: focusPeerComparisonResponse,
+    async handler(ctx, args): Promise<FocusPeerComparison> {
+      return loadFocusPeerComparison(ctx, args.symbol);
+    },
+  }),
+
 } satisfies ActionsModule;
