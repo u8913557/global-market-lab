@@ -25454,6 +25454,625 @@ const thesisDateField = z
   .nullable();
 
 
+// --- 財報短評 (focus page, added 2026-12-13) ------------------------------
+// 財報短評 card in the 觀察名單深入區, right after the 基本面三圖
+// (ordinary shares only — ETFs have no 季報 and never mount the
+// card; US tickers have no 深入區). After a quarter is published
+// the card prompts 「財報已公布，可產生短評」 (latest stored
+// quarter has no commentary yet, or its numbers changed since the
+// last one; a passed 行事曆 財報/法說 event for the symbol is
+// named in the prompt when the calendar holds one) and the user
+// presses the button — nothing is generated automatically. The
+// commentary is ≤300 字 in three sections （變了什麼 /
+// 與預期差在哪 / 接下來看什麼）, written by ctx.inference — the
+// same mechanism as 問一問 — over facts gathered ONLY from the
+// 基本面三圖 loader (loadFocusFundamentals: single-quarter gross
+// margin / EPS derived cumulative-minus-previous-cumulative,
+// null when the previous quarter is not stored; latest monthly
+// revenue + YoY; previous-quarter / year-ago-quarter /
+// previous-month comparisons when those periods are stored) and
+// the 行事曆 store. Every number in the text must already appear
+// in the facts (askAnswerNumbersOk, shared with 問一問）; on
+// mismatch, advice-like wording, over-length, or AI failure the
+// deterministic fact draft is stored instead. The Space holds no
+// analyst-consensus （法人預期） data, so 與預期差在哪 says so
+// plainly instead of inventing an expectation. Stored in
+// earnings_commentaries with the fact lines, sources and a
+// numbers snapshot; the card shows the newest plus history.
+// After generating, the client prompts the user to check the
+// 論點 card's 評分卡 and refreshes the 同業比較 card only when
+// the numbers snapshot actually changed. No buy/sell advice, no
+// buy points, no target prices, no price predictions.
+
+const earningsCommentaryOut = z.object({
+  id: z.number(),
+  year: z.number(),
+  quarter: z.number(),
+  label: z.string(),
+  changed: z.string(),
+  vsExpectation: z.string(),
+  watchNext: z.string(),
+  facts: z.array(z.string()),
+  sources: z.array(
+    z.object({ label: z.string(), date: z.string().nullable() }),
+  ),
+  dataDate: z.string().nullable(),
+  reportDate: z.string(),
+  aiOk: z.boolean(),
+  createdAt: z.string(),
+});
+
+type EarningsCommentaryOut = z.infer<typeof earningsCommentaryOut>;
+
+const earningsCommentaryCardResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  isEtf: z.boolean(),
+  today: z.string(),
+  latestYear: z.number().nullable(),
+  latestQuarter: z.number().nullable(),
+  latestLabel: z.string().nullable(),
+  reportDate: z.string(),
+  canGenerate: z.boolean(),
+  needsCommentary: z.boolean(),
+  promptText: z.string(),
+  calendarEvent: z
+    .object({
+      date: z.string(),
+      title: z.string(),
+      kindLabel: z.string(),
+      passed: z.boolean(),
+      source: z.string(),
+    })
+    .nullable(),
+  latest: earningsCommentaryOut.nullable(),
+  history: z.array(earningsCommentaryOut),
+});
+
+type EarningsCommentaryCard = z.infer<typeof earningsCommentaryCardResponse>;
+
+const earningsCommentaryGenerateResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  commentary: earningsCommentaryOut.nullable(),
+  // True when the numbers behind this commentary differ from the
+  // previous one (or it is the first) — the client then refreshes
+  // the 同業比較 card; unchanged numbers leave it alone.
+  refreshPeer: z.boolean(),
+  // True after a successful generation: the client prompts the
+  // user to check whether the 論點評分卡 needs updating.
+  thesisPrompt: z.boolean(),
+});
+
+type EarningsSnapshot = {
+  year: number | null;
+  quarter: number | null;
+  grossMarginPct: number | null;
+  epsSingle: number | null;
+  epsCum: number | null;
+  cumGrossMarginPct: number | null;
+  reportDate: string;
+  revenueYearMonth: string | null;
+  revenueYi: number | null;
+  revenueYoyPct: number | null;
+};
+
+/** Quarter-scoped part of the snapshot: decides whether the
+ *  latest published quarter still needs a commentary. Monthly
+ *  revenue moving on its own does not re-prompt. */
+function earningsQuarterKey(s: EarningsSnapshot): string {
+  return JSON.stringify([
+    s.year,
+    s.quarter,
+    s.grossMarginPct,
+    s.epsSingle,
+    s.epsCum,
+    s.cumGrossMarginPct,
+    s.reportDate,
+  ]);
+}
+
+type EarningsFacts = {
+  facts: string[];
+  sources: Array<{ label: string; date: string | null }>;
+  dataDate: string | null;
+  snapshot: EarningsSnapshot;
+  latestYear: number | null;
+  latestQuarter: number | null;
+  latestLabel: string | null;
+  reportDate: string;
+  calendarEvent: EarningsCommentaryCard["calendarEvent"];
+  draft: { changed: string; vsExpectation: string; watchNext: string };
+};
+
+async function buildEarningsFacts(
+  ctx: Ctx,
+  symbol: string,
+): Promise<EarningsFacts> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const today = taipeiNowParts().today;
+  const fund = await loadFocusFundamentals(ctx, symbol);
+  const inc = fund.income;
+  const rev = fund.revenue;
+
+  const fmtGm = (v: number) => `${v.toFixed(1)}%`;
+  const fmtEps = (v: number) => `${v.toFixed(2)} 元`;
+  const fmtYi = (v: number) =>
+    `${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 億元`;
+  const fmtYoy = (v: number) =>
+    `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}%`;
+
+  const quarters = inc.quarters;
+  const latestQ = quarters[quarters.length - 1] ?? null;
+  const quarterAt = (year: number, quarter: number) =>
+    quarters.find((q) => q.year === year && q.quarter === quarter) ?? null;
+  const prevQ = latestQ
+    ? latestQ.quarter === 1
+      ? quarterAt(latestQ.year - 1, 4)
+      : quarterAt(latestQ.year, latestQ.quarter - 1)
+    : null;
+  const yoyQ = latestQ ? quarterAt(latestQ.year - 1, latestQ.quarter) : null;
+
+  const revPoints = [...rev.points].sort(
+    (a, b) => a.year - b.year || a.month - b.month,
+  );
+  const latestRev = revPoints[revPoints.length - 1] ?? null;
+  const revAt = (year: number, month: number) =>
+    revPoints.find((p) => p.year === year && p.month === month) ?? null;
+  const prevRev = latestRev
+    ? latestRev.month === 1
+      ? revAt(latestRev.year - 1, 12)
+      : revAt(latestRev.year, latestRev.month - 1)
+    : null;
+  const yoyRev = latestRev ? revAt(latestRev.year - 1, latestRev.month) : null;
+
+  // 財報事件 from the 行事曆 store: this symbol's 法說會 / 財報
+  // events (the calendar retains passed events for 7 days). The
+  // most recent passed one wins; otherwise the next upcoming.
+  const calRows = await db
+    .select()
+    .from(schema.calendarEvents)
+    .where(eq(schema.calendarEvents.symbol, symbol))
+    .orderBy(asc(schema.calendarEvents.date), asc(schema.calendarEvents.id));
+  const earningsEvents = calRows.filter(
+    (r) =>
+      r.kind === "conference" ||
+      r.title.includes("財報") ||
+      r.title.includes("法說"),
+  );
+  const passedEvents = earningsEvents.filter(
+    (r) => (r.endDate ?? r.date) < today,
+  );
+  const upcomingEvents = earningsEvents.filter(
+    (r) => (r.endDate ?? r.date) >= today,
+  );
+  const calPick =
+    passedEvents[passedEvents.length - 1] ?? upcomingEvents[0] ?? null;
+  const calendarEvent = calPick
+    ? {
+        date: calPick.date,
+        title: calPick.title,
+        kindLabel:
+          THESIS_CATALYST_KIND_LABEL[calPick.kind] ?? calPick.kind,
+        passed: (calPick.endDate ?? calPick.date) < today,
+        source: calPick.source,
+      }
+    : null;
+
+  const facts: string[] = [];
+  const sources: EarningsFacts["sources"] = [];
+
+  if (latestQ) {
+    facts.push(
+      `${name}（${symbol}）最新財報季別 ${latestQ.label}（${latestQ.year} 年第 ${latestQ.quarter} 季），綜合損益表出表日期 ${inc.reportDate || "查不到"}。${inc.sourceNote}。`,
+    );
+    sources.push({
+      label: inc.sourceNote.replace(/^資料來源：/, ""),
+      date: inc.reportDate || null,
+    });
+    // 單季毛利率 + 上季 / 去年同期比較 (stored periods only).
+    if (latestQ.grossMarginPct != null) {
+      const parts = [`${latestQ.label} 單季毛利率 ${fmtGm(latestQ.grossMarginPct)}`];
+      parts.push(
+        prevQ?.grossMarginPct != null
+          ? `上季（${prevQ.label}）${fmtGm(prevQ.grossMarginPct)}`
+          : "上季單季毛利率查不到（本站尚未存入）",
+      );
+      parts.push(
+        yoyQ?.grossMarginPct != null
+          ? `去年同期（${yoyQ.label}）${fmtGm(yoyQ.grossMarginPct)}`
+          : "去年同期單季毛利率查不到（本站尚未存入）",
+      );
+      facts.push(`${parts.join("；")}。`);
+    } else {
+      facts.push(
+        `${latestQ.label} 單季毛利率查不到：${inc.grossMarginNote || "單季數值待累積。"}${inc.latestCumGrossMarginPct != null ? `累計毛利率（年初至該季底）${fmtGm(inc.latestCumGrossMarginPct)}，僅供對照、不是單季毛利率。` : ""}`,
+      );
+    }
+    // 單季 EPS + 上季 / 去年同期比較，累計另行標示.
+    if (latestQ.epsSingle != null) {
+      const parts = [`${latestQ.label} 單季 EPS ${fmtEps(latestQ.epsSingle)}`];
+      parts.push(
+        prevQ?.epsSingle != null
+          ? `上季（${prevQ.label}）${fmtEps(prevQ.epsSingle)}`
+          : "上季單季 EPS 查不到（本站尚未存入）",
+      );
+      parts.push(
+        yoyQ?.epsSingle != null
+          ? `去年同期（${yoyQ.label}）${fmtEps(yoyQ.epsSingle)}`
+          : "去年同期單季 EPS 查不到（本站尚未存入）",
+      );
+      if (latestQ.epsCum != null) {
+        parts.push(`累計 EPS（年初至該季底）${fmtEps(latestQ.epsCum)}`);
+      }
+      facts.push(`${parts.join("；")}。`);
+    } else {
+      facts.push(
+        `${latestQ.label} 單季 EPS 查不到：${inc.epsNote || "單季數值待累積。"}${latestQ.epsCum != null ? `累計 EPS（年初至該季底）${fmtEps(latestQ.epsCum)}，僅供對照、不是單季 EPS。` : ""}`,
+      );
+    }
+  } else {
+    facts.push(
+      `${name}（${symbol}）財報查不到：${inc.epsNote || "庫裡尚無此檔財報資料（背景同步中），缺資料。"}`,
+    );
+  }
+
+  if (latestRev && rev.latestYearMonth) {
+    const parts = [
+      `最新月營收 ${rev.latestYearMonth}：${latestRev.revenueYi != null ? fmtYi(latestRev.revenueYi) : "查不到"}，年增率 ${latestRev.yoyPct != null ? fmtYoy(latestRev.yoyPct) : "查不到"}（官方公布值）`,
+    ];
+    parts.push(
+      prevRev?.revenueYi != null
+        ? `上月（${prevRev.year}-${String(prevRev.month).padStart(2, "0")}）${fmtYi(prevRev.revenueYi)}`
+        : "上月營收查不到（本站尚未存入）",
+    );
+    parts.push(
+      yoyRev?.revenueYi != null
+        ? `去年同月（${yoyRev.year}-${String(yoyRev.month).padStart(2, "0")}）${fmtYi(yoyRev.revenueYi)}`
+        : "去年同月營收查不到（本站尚未存入）",
+    );
+    facts.push(
+      `${parts.join("；")}。${rev.sourceNote}，出表日期 ${rev.reportDate || "查不到"}。`,
+    );
+    sources.push({
+      label: rev.sourceNote.replace(/^資料來源：/, ""),
+      date: rev.reportDate || rev.latestYearMonth,
+    });
+  } else {
+    facts.push(`月營收查不到：${rev.missingNote || "庫裡尚無此檔月營收資料，缺資料。"}`);
+  }
+
+  facts.push(
+    "法人預期（市場共識）查不到：本站沒有法人預期資料，無法判斷實際數字與市場預期的差距，不猜。",
+  );
+  if (calendarEvent) {
+    facts.push(
+      `行事曆財報事件：${calendarEvent.date} ${calendarEvent.title}（${calendarEvent.kindLabel}，${calendarEvent.passed ? "已舉行" : "即將舉行"}，來源：${calendarEvent.source || "行事曆"}）。`,
+    );
+    sources.push({
+      label: `行事曆（${calendarEvent.kindLabel}）`,
+      date: calendarEvent.date,
+    });
+  }
+  facts.push(
+    `本站已存財報 ${inc.storedQuarters} 季、月營收 ${rev.storedMonths} 個月，歷史逐期累積中，未存入的期間一律查不到。`,
+  );
+
+  const snapshot: EarningsSnapshot = {
+    year: latestQ?.year ?? null,
+    quarter: latestQ?.quarter ?? null,
+    grossMarginPct: latestQ?.grossMarginPct ?? null,
+    epsSingle: latestQ?.epsSingle ?? null,
+    epsCum: latestQ?.epsCum ?? null,
+    cumGrossMarginPct: inc.latestCumGrossMarginPct,
+    reportDate: inc.reportDate,
+    revenueYearMonth: rev.latestYearMonth,
+    revenueYi: latestRev?.revenueYi ?? null,
+    revenueYoyPct: latestRev?.yoyPct ?? null,
+  };
+  const dataDate =
+    [inc.reportDate, rev.reportDate].filter(Boolean).sort().pop() ?? null;
+
+  // Deterministic draft: the same facts, plainly worded. Used
+  // when the AI rewrite is unavailable or fails a check, so the
+  // stored commentary always reconciles with the 基本面三圖.
+  const changedParts: string[] = [];
+  if (latestQ) {
+    changedParts.push(`最新一季為 ${latestQ.label}`);
+    changedParts.push(
+      latestQ.grossMarginPct != null
+        ? `單季毛利率 ${fmtGm(latestQ.grossMarginPct)}${prevQ?.grossMarginPct != null ? `（上季 ${fmtGm(prevQ.grossMarginPct)}）` : ""}`
+        : `單季毛利率查不到${inc.latestCumGrossMarginPct != null ? `，累計毛利率 ${fmtGm(inc.latestCumGrossMarginPct)} 僅供對照` : ""}`,
+    );
+    changedParts.push(
+      latestQ.epsSingle != null
+        ? `單季 EPS ${fmtEps(latestQ.epsSingle)}${prevQ?.epsSingle != null ? `（上季 ${fmtEps(prevQ.epsSingle)}）` : ""}`
+        : `單季 EPS 查不到${latestQ.epsCum != null ? `，累計 EPS ${fmtEps(latestQ.epsCum)} 僅供對照` : ""}`,
+    );
+  }
+  if (latestRev && rev.latestYearMonth) {
+    changedParts.push(
+      `${rev.latestYearMonth} 月營收 ${latestRev.revenueYi != null ? fmtYi(latestRev.revenueYi) : "查不到"}、年增率 ${latestRev.yoyPct != null ? fmtYoy(latestRev.yoyPct) : "查不到"}`,
+    );
+  }
+  const draft = {
+    changed: `${changedParts.join("；")}。`,
+    vsExpectation:
+      "法人預期查不到，本站沒有市場共識資料，無法判斷與預期的差距；能對照的只有官方公布的月營收年增率與已存入的上季、去年同期數字，未存入的期間待逐季累積後才能比較。",
+    watchNext: `接下來看下一季單季毛利率與單季 EPS、月營收年增率是否延續${calendarEvent && !calendarEvent.passed ? `，以及 ${calendarEvent.date} 的${calendarEvent.kindLabel}` : "，以及行事曆上的法說會與財報申報期限"}。`,
+  };
+
+  return {
+    facts,
+    sources,
+    dataDate,
+    snapshot,
+    latestYear: latestQ?.year ?? null,
+    latestQuarter: latestQ?.quarter ?? null,
+    latestLabel: latestQ?.label ?? null,
+    reportDate: inc.reportDate,
+    calendarEvent,
+    draft,
+  };
+}
+
+function earningsRowToOut(
+  row: typeof schema.earningsCommentaries.$inferSelect,
+): EarningsCommentaryOut {
+  const parseArr = <T,>(json: string): T[] => {
+    try {
+      const v: unknown = JSON.parse(json);
+      return Array.isArray(v) ? (v as T[]) : [];
+    } catch {
+      return [];
+    }
+  };
+  return {
+    id: row.id,
+    year: row.year,
+    quarter: row.quarter,
+    label: row.label,
+    changed: row.changed,
+    vsExpectation: row.vsExpectation,
+    watchNext: row.watchNext,
+    facts: parseArr<string>(row.factsJson),
+    sources: parseArr<{ label: string; date: string | null }>(
+      row.sourcesJson,
+    ),
+    dataDate: row.dataDate,
+    reportDate: row.reportDate,
+    aiOk: row.aiOk === 1,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+async function loadEarningsCommentaryCard(
+  ctx: Ctx,
+  symbol: string,
+): Promise<EarningsCommentaryCard> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const isEtf = /^00/.test(symbol);
+  const today = taipeiNowParts().today;
+  if (isEtf) {
+    return {
+      ok: true,
+      message: "ETF 為基金，沒有季報，不顯示財報短評。",
+      symbol,
+      name,
+      isEtf,
+      today,
+      latestYear: null,
+      latestQuarter: null,
+      latestLabel: null,
+      reportDate: "",
+      canGenerate: false,
+      needsCommentary: false,
+      promptText: "",
+      calendarEvent: null,
+      latest: null,
+      history: [],
+    };
+  }
+  const [built, rows] = await Promise.all([
+    buildEarningsFacts(ctx, symbol),
+    db
+      .select()
+      .from(schema.earningsCommentaries)
+      .where(eq(schema.earningsCommentaries.symbol, symbol))
+      .orderBy(
+        desc(schema.earningsCommentaries.createdAt),
+        desc(schema.earningsCommentaries.id),
+      )
+      .limit(20),
+  ]);
+  const history = rows.map(earningsRowToOut);
+  const latest = history[0] ?? null;
+  const canGenerate = built.latestLabel != null;
+  // Prompt when the latest published quarter has no commentary
+  // yet, or its numbers changed since the newest commentary.
+  let needsCommentary = false;
+  if (canGenerate) {
+    if (!latest) {
+      needsCommentary = true;
+    } else {
+      let prevSnapshot: EarningsSnapshot | null = null;
+      try {
+        prevSnapshot = JSON.parse(
+          rows[0]?.snapshotJson ?? "{}",
+        ) as EarningsSnapshot;
+      } catch {
+        prevSnapshot = null;
+      }
+      needsCommentary =
+        !prevSnapshot ||
+        earningsQuarterKey(prevSnapshot) !==
+          earningsQuarterKey(built.snapshot);
+    }
+  }
+  const cal = built.calendarEvent;
+  const promptText = needsCommentary
+    ? `財報已公布，可產生短評（最新季別 ${built.latestLabel}${built.reportDate ? `，出表日期 ${built.reportDate}` : ""}${cal?.passed ? `；行事曆財報事件 ${cal.date} ${cal.title} 已舉行` : ""}）。`
+    : !canGenerate && cal?.passed
+      ? `行事曆財報事件已舉行（${cal.date} ${cal.title}），但財報數字尚未進本站資料庫，最新一季數字查不到。`
+      : "";
+  return {
+    ok: true,
+    message: latest ? "財報短評已載入" : "尚無財報短評",
+    symbol,
+    name,
+    isEtf,
+    today,
+    latestYear: built.latestYear,
+    latestQuarter: built.latestQuarter,
+    latestLabel: built.latestLabel,
+    reportDate: built.reportDate,
+    canGenerate,
+    needsCommentary,
+    promptText,
+    calendarEvent: cal,
+    latest,
+    history,
+  };
+}
+
+async function generateEarningsCommentary(
+  ctx: Ctx,
+  symbol: string,
+): Promise<z.infer<typeof earningsCommentaryGenerateResponse>> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  if (/^00/.test(symbol)) {
+    return {
+      ok: false,
+      message: "ETF 為基金，沒有季報，不產生財報短評。",
+      commentary: null,
+      refreshPeer: false,
+      thesisPrompt: false,
+    };
+  }
+  const built = await buildEarningsFacts(ctx, symbol);
+  if (built.latestYear == null || built.latestQuarter == null || !built.latestLabel) {
+    return {
+      ok: false,
+      message:
+        "查不到最新一季財報數字（本站資料庫尚無此檔財報），無法產生短評，不猜數字。",
+      commentary: null,
+      refreshPeer: false,
+      thesisPrompt: false,
+    };
+  }
+
+  let sections = built.draft;
+  let aiOk = false;
+  try {
+    const prompt = `你是「我的台股」Space 的財報短評助手。根據下方「事實」，為${name}（${symbol}）最新一季財報寫一則短評，全程繁體中文，三段合計不超過 280 字（每段約 60 到 90 字）：
+- changed（變了什麼）：最新一季單季毛利率、單季 EPS、最新月營收與年增率，以及與上季、去年同期的比較；事實說查不到的就明說查不到，累計數字要標明是累計、僅供對照。
+- vsExpectation（與預期差在哪）：事實說法人預期查不到時，就明說查不到、無法判斷與市場預期的差距，只能對照官方公布的年增率與已存入的比較數字。
+- watchNext（接下來看什麼）：只寫事實裡有的後續觀察點（下一季單季毛利率與 EPS、月營收年增率、行事曆法說會或申報期限），不要編新的事件。
+
+鐵則：
+1. 數字一律照抄事實裡的寫法，不得四捨五入、不得換算單位、不得新增事實裡沒有的數字、日期或事件。
+2. 查不到就明說查不到，不要猜、不要用其他數字代替。
+3. 不寫買賣建議、不寫買點賣點、不寫目標價、不預測股價。
+4. 不要提及你是 AI 模型、不要解釋推理過程。
+
+事實：
+${built.facts.map((f, i) => `${i + 1}. ${f}`).join("\n")}`;
+    const result = await ctx.inference.complete(prompt, {
+      schema: z.object({
+        changed: z.string().min(1).max(180),
+        vsExpectation: z.string().min(1).max(180),
+        watchNext: z.string().min(1).max(180),
+      }),
+    });
+    const candidate = {
+      changed: result.changed.trim(),
+      vsExpectation: result.vsExpectation.trim(),
+      watchNext: result.watchNext.trim(),
+    };
+    const joined = `${candidate.changed}\n${candidate.vsExpectation}\n${candidate.watchNext}`;
+    const totalChars =
+      candidate.changed.length +
+      candidate.vsExpectation.length +
+      candidate.watchNext.length;
+    const adviceLike =
+      /建議(買|賣|加碼|減碼)|買進|賣出|加碼|減碼|目標價|買點|賣點|停損|停利|股價將|上漲至|下跌至|值得買/.test(
+        joined,
+      );
+    if (
+      candidate.changed &&
+      candidate.vsExpectation &&
+      candidate.watchNext &&
+      totalChars <= 300 &&
+      !adviceLike &&
+      askAnswerNumbersOk(joined, `${built.facts.join("\n")}\n${name}\n${symbol}`)
+    ) {
+      sections = candidate;
+      aiOk = true;
+    }
+  } catch {
+    // AI unavailable: the deterministic fact draft below is the
+    // commentary — same numbers, plainer wording.
+    aiOk = false;
+  }
+
+  const prevRows = await db
+    .select()
+    .from(schema.earningsCommentaries)
+    .where(eq(schema.earningsCommentaries.symbol, symbol))
+    .orderBy(
+      desc(schema.earningsCommentaries.createdAt),
+      desc(schema.earningsCommentaries.id),
+    )
+    .limit(1);
+  const snapshotJson = JSON.stringify(built.snapshot);
+  const refreshPeer =
+    !prevRows[0] || prevRows[0].snapshotJson !== snapshotJson;
+
+  const inserted = await db
+    .insert(schema.earningsCommentaries)
+    .values({
+      symbol,
+      year: built.latestYear,
+      quarter: built.latestQuarter,
+      label: built.latestLabel,
+      changed: sections.changed,
+      vsExpectation: sections.vsExpectation,
+      watchNext: sections.watchNext,
+      factsJson: JSON.stringify(built.facts),
+      sourcesJson: JSON.stringify(built.sources),
+      snapshotJson,
+      dataDate: built.dataDate,
+      reportDate: built.reportDate,
+      aiOk: aiOk ? 1 : 0,
+    })
+    .returning();
+  const row = inserted[0];
+  if (!row) {
+    return {
+      ok: false,
+      message: "短評儲存失敗，請再試一次。",
+      commentary: null,
+      refreshPeer: false,
+      thesisPrompt: false,
+    };
+  }
+  return {
+    ok: true,
+    message: aiOk
+      ? `${built.latestLabel} 財報短評已產生並儲存。`
+      : `${built.latestLabel} 財報短評已儲存（AI 整理暫時無法使用或未通過數字核對，以下為事實原文整理）。`,
+    commentary: earningsRowToOut(row),
+    refreshPeer,
+    thesisPrompt: true,
+  };
+}
+
+
 function asDirection(value: string): ConsensusDirection | null {
   return value === "up" || value === "down" || value === "flat"
     ? value
@@ -36000,6 +36619,29 @@ export const Actions = {
           catalysts: "",
         };
       }
+    },
+  }),
+
+  getEarningsCommentary: defineAction({
+    description:
+      "Returns the 財報短評 (post-earnings commentary) card data for one Taiwan ordinary share in the 觀察名單深入區, beside the 基本面三圖: the latest stored quarter (label + 綜合損益表出表日期）, whether a commentary can be generated, whether the latest published quarter still needs one (no commentary yet for that quarter, or its numbers changed since the newest commentary — the card then prompts 財報已公布，可產生短評， naming a passed 行事曆 法說會/財報 event for the symbol when the calendar holds one), that calendar event, and the stored commentaries (newest plus history, each with its three sections 變了什麼/與預期差在哪/接下來看什麼， fact lines, sources with data dates, and generation time). Read-only; generation is a separate user-triggered action, never automatic. ETFs return isEtf with no rows (the client does not mount the card — funds have no 季報）; US tickers have no 深入區 and never call this.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: earningsCommentaryCardResponse,
+    async handler(ctx, args): Promise<EarningsCommentaryCard> {
+      return loadEarningsCommentaryCard(ctx, args.symbol);
+    },
+  }),
+
+  generateEarningsCommentary: defineAction({
+    description:
+      "Generates and stores one 財報短評 for the latest stored quarter of a Taiwan ordinary share, only when the user presses the button on the 財報短評 card in the 觀察名單深入區. Facts come solely from the 基本面三圖 loader (single-quarter gross margin / EPS derived cumulative-minus-previous-cumulative, null with the reason when the previous quarter is not stored; latest monthly revenue + YoY; previous-quarter / year-ago-quarter / previous-month comparisons when stored) and the 行事曆 store, then ctx.inference — the same mechanism as 問一問 — writes ≤300 字 in three sections （變了什麼 / 與預期差在哪 / 接下來看什麼）. Every number must already appear in the gathered facts (checked server-side; on mismatch, advice-like wording, over-length, or AI failure the deterministic fact draft is stored instead, flagged aiOk=false). The Space holds no analyst-consensus data, so 與預期差在哪 states 法人預期查不到 rather than inventing an expectation. Returns the stored commentary with its fact lines and sources, refreshPeer=true only when the numbers snapshot changed since the previous commentary (the client then refreshes the 同業比較 card), and thesisPrompt=true so the client prompts checking the 論點評分卡. ETFs and symbols with no stored quarter return ok=false with the reason. No buy/sell advice, buy points, target prices, or price predictions.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: earningsCommentaryGenerateResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof earningsCommentaryGenerateResponse>> {
+      return generateEarningsCommentary(ctx, args.symbol);
     },
   }),
 

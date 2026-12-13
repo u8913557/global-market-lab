@@ -290,6 +290,13 @@
       "breakpoints": true
     },
     {
+      "idx": 41,
+      "version": "6",
+      "when": 1797130990245,
+      "tag": "0042_add_earnings_commentaries",
+      "breakpoints": true
+    },
+    {
       "idx": 42,
       "version": "6",
       "when": 1797130831714,

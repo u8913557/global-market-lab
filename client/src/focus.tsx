@@ -22,6 +22,7 @@ import { IntradayCard, OrderBookCard, TradeDetailCard } from "./intraday";
 import { FundamentalsCards } from "./fundamentals";
 import { PeerComparisonCard } from "./peer-comparison";
 import { ThesisCard } from "./thesis";
+import { EarningsCommentaryCard } from "./earnings-commentary";
 import { FIELDS } from "./fields.generated";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
@@ -693,6 +694,12 @@ export function FocusDetail({
 
           {/* ======= 基本面三圖：近三年月營收／毛利率／EPS ======= */}
           <FundamentalsCards symbol={symbol} />
+
+          {/* ======= 財報短評（基本面三圖旁；普通股才顯示，ETF
+              為基金沒有季報，整張卡不掛載） ======= */}
+          {!symbol.startsWith("00") && (
+            <EarningsCommentaryCard symbol={symbol} />
+          )}
 
           {/* ======= 同業比較（普通股才顯示；ETF 無營運數據、
               本益比不適用，整張卡不掛載） ======= */}

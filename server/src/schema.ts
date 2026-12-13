@@ -1602,3 +1602,53 @@ export const thesisSimRecommendations = sqliteTable(
   },
 );
 
+// ---------------------------------------------------------------------------
+// 財報短評 store (added 2026-12-13, 財報短評 card in the 觀察名單
+// 深入區 beside the 基本面三圖）. One row per generated commentary
+// (history kept; the card shows the newest plus past ones). The
+// three sections （變了什麼 / 與預期差在哪 / 接下來看什麼） are
+// written by ctx.inference over facts gathered from the same
+// loaders as the 基本面三圖 (loadFocusFundamentals) and the
+// 行事曆 store, then number-checked server-side against those
+// facts — on mismatch or AI failure the deterministic fact draft
+// is stored instead (ai_ok records which). facts_json /
+// sources_json keep the exact fact lines and sources for
+// reconciliation; snapshot_json keeps the key numbers the
+// commentary was built from, so a later read can tell whether
+// the latest quarter still needs a commentary and whether the
+// 同業比較 numbers changed. ETFs never get rows (no 季報）; no
+// buy/sell advice, buy points, target prices, or price
+// predictions are ever stored.
+// ---------------------------------------------------------------------------
+
+export const earningsCommentaries = sqliteTable("earnings_commentaries", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Watchlist Taiwan ordinary-share code, e.g. "2330".
+  symbol: text("symbol").notNull(),
+  // The quarter the commentary is about (Gregorian year, 1–4).
+  year: integer("year").notNull(),
+  quarter: integer("quarter").notNull(),
+  // Display label, e.g. "26Q3".
+  label: text("label").notNull(),
+  // 變了什麼 / 與預期差在哪 / 接下來看什麼 (≤300 chars in total).
+  changed: text("changed").notNull(),
+  vsExpectation: text("vs_expectation").notNull(),
+  watchNext: text("watch_next").notNull(),
+  // JSON string[]: the exact fact lines the text was built from.
+  factsJson: text("facts_json").notNull().default("[]"),
+  // JSON {label, date}[]: sources with their data dates.
+  sourcesJson: text("sources_json").notNull().default("[]"),
+  // JSON object: key numbers snapshot for change detection.
+  snapshotJson: text("snapshot_json").notNull().default("{}"),
+  // Newest data date behind the facts, YYYY-MM-DD; null if none.
+  dataDate: text("data_date"),
+  // 綜合損益表出表日期， YYYY-MM-DD ("" when the source omits it).
+  reportDate: text("report_date").notNull().default(""),
+  // 1 when the stored text is the AI rewrite that passed the
+  // number check; 0 when it is the deterministic fact draft.
+  aiOk: integer("ai_ok").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
