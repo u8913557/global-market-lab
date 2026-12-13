@@ -21,6 +21,7 @@ type TechBar,
 import { IntradayCard, OrderBookCard, TradeDetailCard } from "./intraday";
 import { FundamentalsCards } from "./fundamentals";
 import { PeerComparisonCard } from "./peer-comparison";
+import { ThesisCard } from "./thesis";
 import { FIELDS } from "./fields.generated";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
@@ -250,10 +251,12 @@ export function FocusDetail({
   ledger,
   symbol,
   onGoGuide,
+  onGoCalendar,
 }: {
   ledger: Ledger | undefined;
   symbol: string;
   onGoGuide?: () => void;
+  onGoCalendar?: () => void;
 }) {
   const queryClient = useQueryClient();
 
@@ -696,6 +699,10 @@ export function FocusDetail({
           {!symbol.startsWith("00") && (
             <PeerComparisonCard symbol={symbol} />
           )}
+
+          {/* ======= 論點（同業比較之後；ETF 為策略論點版本，
+              美股沒有深入區不掛載） ======= */}
+          <ThesisCard symbol={symbol} onGoCalendar={onGoCalendar} />
 
           {/* ======= Chart ======= */}
           <section className="card" aria-label="股價走勢">

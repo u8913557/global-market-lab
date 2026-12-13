@@ -8,9 +8,11 @@ const outdir = publicDemo ? "client/pages-dist" : "client/dist";
 const actions = {
   addDividendRecord: Actions.addDividendRecord,
   addRealTrade: Actions.addRealTrade,
+  addThesisUpdate: Actions.addThesisUpdate,
   askQuestion: Actions.askQuestion,
   getFactorScreener: Actions.getFactorScreener,
   getUsFactorScreener: Actions.getUsFactorScreener,
+  saveThesis: Actions.saveThesis,
   setFocusTarget: Actions.setFocusTarget,
   runStrategyBacktest: Actions.runStrategyBacktest,
   runStrategyComparison: Actions.runStrategyComparison,
@@ -27,6 +29,7 @@ type Schema = {
   pattern?: string;
   required?: string[];
   properties?: Record<string, Schema>;
+  items?: Schema;
   anyOf?: Schema[];
 };
 
@@ -36,6 +39,9 @@ function fields(schema: Schema, required = false): object {
       [key, fields(child, schema.required?.includes(key))],
     ));
   }
+  // Array items (e.g. saveThesis.pillars / .ranges): the form binds
+  // the item's fields, so recurse into the item schema.
+  if (schema.items) return fields(schema.items, required);
   const value = schema.anyOf?.find((part) => part.type !== "null") ?? schema;
   return {
     required,

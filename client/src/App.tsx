@@ -1918,6 +1918,10 @@ export function App() {
                 <FocusDetail
                   ledger={ledger.data}
                   symbol={detailSel.code}
+                  onGoCalendar={() => {
+                    setPage("calendar");
+                    window.scrollTo({ top: 0 });
+                  }}
                   onGoGuide={() => {
                     setBoardTab("up");
                     setPage("boards");

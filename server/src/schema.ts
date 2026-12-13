@@ -1445,3 +1445,160 @@ export const etfConstituents = sqliteTable("etf_constituents", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// ---------------------------------------------------------------------------
+// 論點追蹤 store (added 2026-12-13, 論點 card in the 觀察名單
+// 深入區, after the 同業比較 card). One thesis per watchlist
+// symbol, written by the user only — nothing here is ever seeded
+// or AI-filled without the user's confirmation in the UI. ETFs
+// (00-prefixed) hold a 策略論點 (配息穩定性 / 成分股變化 /
+// 殖利率 pillars) in the same tables; the kind column records
+// which version the row is. Pillars carry the scorecard fields
+// （原始預期 / 目前狀態 / 趨勢）; updates are the dated evidence
+// log （加強 / 削弱 / 中性， positive and negative alike);
+// metric ranges are the user's own 觀察區間 text per linked
+// metric key. No target price and no real-holding buy/sell
+// advice anywhere; the only advice wording is the 模擬交易建議
+// at the card's bottom （模擬交易時建議買 / 模擬交易時建議賣）,
+// derived deterministically from the scorecard (see
+// thesis_sim_recommendations below).
+// ---------------------------------------------------------------------------
+
+export const theses = sqliteTable("theses", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Watchlist Taiwan code, e.g. "2330" / "0050". Unique: one
+  // live thesis per symbol (history lives in thesis_updates).
+  symbol: text("symbol").notNull(),
+  // "stock" | "etf" — derived from the symbol at write time.
+  kind: text("kind", { enum: ["stock", "etf"] }).notNull().default("stock"),
+  // 一句話論點 (user's own words, required).
+  statement: text("statement").notNull(),
+  // 關鍵假設 (free text, may be empty until the user fills it).
+  keyAssumptions: text("key_assumptions").notNull().default(""),
+  // 失效條件 (required, concrete enough to verify).
+  invalidation: text("invalidation").notNull(),
+  // Whether the user has marked the 失效條件 as triggered
+  // (1/0), and the date it triggered (YYYY-MM-DD, Asia/Taipei;
+  // null while untriggered). User-marked in the editor only —
+  // never inferred from metrics. A triggered invalidation makes
+  // the 模擬交易建議 a sell regardless of the pillars.
+  invalidationTriggered: integer("invalidation_triggered")
+    .notNull()
+    .default(0),
+  invalidationTriggeredDate: text("invalidation_triggered_date"),
+  // 催化劑 (user's own notes; calendar events are linked at read
+  // time, never copied in).
+  catalysts: text("catalysts").notNull().default(""),
+  // 信心： high | medium | low.
+  confidence: text("confidence", { enum: ["high", "medium", "low"] })
+    .notNull()
+    .default("medium"),
+  // 最後檢視日 / 下次檢視日， YYYY-MM-DD (Asia/Taipei); null
+  // until the user sets them.
+  lastReviewedDate: text("last_reviewed_date"),
+  nextReviewDate: text("next_review_date"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const thesisPillars = sqliteTable("thesis_pillars", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  thesisId: integer("thesis_id").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  // 支柱標題 (e.g. 營收成長 / 毛利率守穩； ETF: 配息穩定性）.
+  title: text("title").notNull(),
+  // 原始預期 — what the user expected when the pillar was set.
+  expectation: text("expectation").notNull().default(""),
+  // 目前狀態 — where it stands at the last review.
+  currentStatus: text("current_status").notNull().default(""),
+  // 趨勢： on_track （符合預期） | lagging （落後） |
+  // watching （待觀察）.
+  trend: text("trend", { enum: ["on_track", "lagging", "watching"] })
+    .notNull()
+    .default("watching"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const thesisUpdates = sqliteTable("thesis_updates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  thesisId: integer("thesis_id").notNull(),
+  // Affected pillar; null = whole thesis / pillar since removed.
+  pillarId: integer("pillar_id"),
+  // 發生日， YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  // 發生了什麼 (user's own record).
+  note: text("note").notNull(),
+  // strengthen （加強） | weaken （削弱） | neutral （中性）.
+  impact: text("impact", { enum: ["strengthen", "weaken", "neutral"] })
+    .notNull()
+    .default("neutral"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const thesisMetricRanges = sqliteTable("thesis_metric_ranges", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  thesisId: integer("thesis_id").notNull(),
+  // Linked metric key: revenue_yoy | gross_margin | eps |
+  // dividend_yield | pe | peer_pe_median (stock) /
+  // etf_dividend_stability | etf_constituents | etf_yield (ETF).
+  metricKey: text("metric_key").notNull(),
+  // The user's own 觀察區間 text for that metric.
+  rangeText: text("range_text").notNull().default(""),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// 模擬交易建議 history (added 2026-12-13, bottom of the 論點 /
+// 策略論點 card). One row per distinct recommendation the
+// scorecard produced, with its date and one-sentence basis
+// (which pillar or the invalidation condition drove it, pillar
+// counts with source + scorecard date). Rule: pillars majority
+// 符合預期 and invalidation untriggered → buy; any pillar 落後
+// or invalidation triggered → sell; otherwise no recommendation
+// is written at all. The wording is only ever 模擬交易時建議買 /
+// 模擬交易時建議賣 — never advice for real holdings, never a buy
+// point or target price. Rows are appended when the computed
+// recommendation or basis changes (on thesis save, and on first
+// read for theses that predate this table); identical repeats
+// are not re-stored.
+export const thesisSimRecommendations = sqliteTable(
+  "thesis_sim_recommendations",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    thesisId: integer("thesis_id").notNull(),
+    // Watchlist Taiwan code, denormalised for readability.
+    symbol: text("symbol").notNull(),
+    // Recommendation date, YYYY-MM-DD (Asia/Taipei).
+    date: text("date").notNull(),
+    // "buy" （模擬交易時建議買） | "sell" （模擬交易時建議賣）.
+    recommendation: text("recommendation", { enum: ["buy", "sell"] })
+      .notNull(),
+    // One-sentence basis naming the driving pillar / invalidation
+    // condition, with pillar counts, source, and scorecard date.
+    basis: text("basis").notNull(),
+    pillarTotal: integer("pillar_total").notNull().default(0),
+    onTrackCount: integer("on_track_count").notNull().default(0),
+    laggingCount: integer("lagging_count").notNull().default(0),
+    watchingCount: integer("watching_count").notNull().default(0),
+    // 1 when the invalidation condition was marked triggered.
+    invalidationTriggered: integer("invalidation_triggered")
+      .notNull()
+      .default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+);
+

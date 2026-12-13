@@ -24705,6 +24705,755 @@ type ConsensusVote = {
   actualChangePct: number | null;
 };
 
+// --- 論點追蹤 (focus page, added 2026-12-13) ------------------------------
+// 論點 card in the 觀察名單深入區, after the 同業比較 card (ETFs
+// get the 策略論點 version — 配息穩定性 / 成分股變化 / 殖利率
+// pillars instead of company-operation pillars; US tickers have
+// no 深入區 and never call this). The thesis is the user's own
+// judgement: rows exist only when the user saves them, an AI
+// draft (draftThesisPillars) is returned unsaved for the user to
+// edit and confirm. The only advice wording anywhere on the card
+// is the 模擬交易建議 at its bottom — 模擬交易時建議買 when the
+// pillars are majority 符合預期 and the invalidation condition
+// is untriggered, 模擬交易時建議賣 when any pillar is 落後 or
+// the invalidation condition is marked triggered, and no
+// recommendation at all otherwise (no thesis / no pillars /
+// majority not yet 符合預期）. It is derived deterministically
+// from the scorecard, stored with date + basis in
+// thesis_sim_recommendations for history, and is explicitly not
+// advice for real holdings; no buy points or target prices.
+// Linked metrics reuse the existing
+// loaders client-side (getFocusTwseExtras / getFocusFundamentals /
+// getFocusPeerComparison share their query caches with the cards
+// above); this loader adds what those do not carry — the thesis
+// rows themselves, catalyst events from the 行事曆 store
+// (calendar_events for this symbol: 法說會 / 除權息 / 公司事件，
+// upcoming plus the last 7 days so a just-passed event prompts an
+// update), the statutory 月營收 / 財報申報期限 as dated
+// catalysts, and for ETFs the 配息紀錄 (corporate_actions cash
+// dividends accumulated from the calendar, merged with upcoming
+// ex-dividend forecasts) and 成分股變化 (newest vs previous
+// etf_constituents snapshot). Every number carries its source
+// and data date; gaps stay null with a reason.
+
+const thesisPillarOut = z.object({
+  id: z.number(),
+  title: z.string(),
+  expectation: z.string(),
+  currentStatus: z.string(),
+  trend: z.enum(["on_track", "lagging", "watching"]),
+});
+
+const thesisUpdateOut = z.object({
+  id: z.number(),
+  pillarId: z.number().nullable(),
+  pillarTitle: z.string(),
+  date: z.string(),
+  note: z.string(),
+  impact: z.enum(["strengthen", "weaken", "neutral"]),
+});
+
+const thesisCatalystOut = z.object({
+  id: z.number(),
+  date: z.string(),
+  endDate: z.string().nullable(),
+  timeLabel: z.string(),
+  title: z.string(),
+  detail: z.string(),
+  kind: z.string(),
+  kindLabel: z.string(),
+  source: z.string(),
+  passed: z.boolean(),
+});
+
+const focusThesisResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  isEtf: z.boolean(),
+  today: z.string(),
+  thesis: z
+    .object({
+      id: z.number(),
+      statement: z.string(),
+      keyAssumptions: z.string(),
+      invalidation: z.string(),
+      invalidationTriggered: z.boolean(),
+      invalidationTriggeredDate: z.string().nullable(),
+      catalysts: z.string(),
+      confidence: z.enum(["high", "medium", "low"]),
+      lastReviewedDate: z.string().nullable(),
+      nextReviewDate: z.string().nullable(),
+      createdAt: z.string(),
+      updatedAt: z.string(),
+    })
+    .nullable(),
+  pillars: z.array(thesisPillarOut),
+  updates: z.array(thesisUpdateOut),
+  ranges: z.array(
+    z.object({ metricKey: z.string(), rangeText: z.string() }),
+  ),
+  catalysts: z.array(thesisCatalystOut),
+  deadlines: z.array(
+    z.object({ date: z.string(), label: z.string(), note: z.string() }),
+  ),
+  // 模擬交易建議 (card bottom): status buy/sell carries the exact
+  // label 模擬交易時建議買 / 模擬交易時建議賣 plus its basis and
+  // the date that recommendation was first stored; status none
+  // carries the reason no recommendation is given yet.
+  simRecommendation: z.object({
+    status: z.enum(["buy", "sell", "none"]),
+    label: z.string(),
+    basis: z.string(),
+    date: z.string().nullable(),
+    reason: z.string(),
+  }),
+  simHistory: z.array(
+    z.object({
+      id: z.number(),
+      date: z.string(),
+      recommendation: z.enum(["buy", "sell"]),
+      label: z.string(),
+      basis: z.string(),
+    }),
+  ),
+  etf: z
+    .object({
+      dividends: z.array(
+        z.object({
+          date: z.string(),
+          amountPerShare: z.number().nullable(),
+          upcoming: z.boolean(),
+          source: z.string(),
+        }),
+      ),
+      dividendNote: z.string(),
+      trailing12mCash: z.number().nullable(),
+      trailing12mCount: z.number(),
+      recordFrom: z.string().nullable(),
+      latestClose: z.number().nullable(),
+      latestCloseDate: z.string(),
+      trailingYieldPct: z.number().nullable(),
+      yieldNote: z.string(),
+      constituents: z.object({
+        dataDate: z.string().nullable(),
+        prevDataDate: z.string().nullable(),
+        source: z.string(),
+        count: z.number(),
+        top: z.array(
+          z.object({
+            code: z.string(),
+            name: z.string(),
+            weight: z.number(),
+          }),
+        ),
+        addedCount: z.number().nullable(),
+        removedCount: z.number().nullable(),
+        biggestChanges: z.array(
+          z.object({
+            code: z.string(),
+            name: z.string(),
+            fromWeight: z.number(),
+            toWeight: z.number(),
+          }),
+        ),
+        note: z.string(),
+      }),
+    })
+    .nullable(),
+});
+
+type FocusThesis = z.infer<typeof focusThesisResponse>;
+
+const THESIS_CATALYST_KIND_LABEL: Record<string, string> = {
+  exdiv: "除權息",
+  conference: "法說會",
+  company: "公司事件",
+  announce: "公告",
+  domestic: "國內市場",
+  intl: "國際事件",
+};
+
+/** Statutory disclosure deadlines as dated catalysts: 月營收
+ *  每月 10 日前公告；季報申報期限 Q1 5/15、Q2 8/14、Q3 11/14、
+ *  年報 3/31（證交所／櫃買中心申報規定）. The next one of each
+ *  from today (Asia/Taipei); ETFs have no 月營收／財報，so only
+ *  the calendar events apply to them. */
+function thesisDeadlines(
+  today: string,
+  isEtf: boolean,
+): Array<{ date: string; label: string; note: string }> {
+  if (isEtf) return [];
+  const out: Array<{ date: string; label: string; note: string }> = [];
+  const [y = 2026, m = 1] = today.split("-").map(Number);
+  // Next monthly-revenue deadline: the 10th of this month if not
+  // yet passed, else the 10th of next month. The revenue month
+  // being reported is the month before the deadline month.
+  const revDeadline =
+    today <= `${y}-${String(m).padStart(2, "0")}-10`
+      ? { y, m }
+      : m === 12
+        ? { y: y + 1, m: 1 }
+        : { y, m: m + 1 };
+  const revMonth =
+    revDeadline.m === 1
+      ? { y: revDeadline.y - 1, m: 12 }
+      : { y: revDeadline.y, m: revDeadline.m - 1 };
+  out.push({
+    date: `${revDeadline.y}-${String(revDeadline.m).padStart(2, "0")}-10`,
+    label: `月營收公布期限（${revMonth.y} 年 ${revMonth.m} 月營收）`,
+    note: "上市／上櫃公司每月 10 日前公告上月營收（法定申報期限，實際公告日以公司公告為準）",
+  });
+  const quarters: Array<{ md: string; label: string }> = [
+    { md: "03-31", label: "年報申報期限（前一年度）" },
+    { md: "05-15", label: "第一季財報申報期限" },
+    { md: "08-14", label: "第二季財報申報期限" },
+    { md: "11-14", label: "第三季財報申報期限" },
+  ];
+  const nextQ =
+    quarters.find((q) => today <= `${y}-${q.md}`) ??
+    (quarters[0] ? { md: quarters[0].md, label: quarters[0].label } : null);
+  if (nextQ) {
+    const qYear = today <= `${y}-${nextQ.md}` ? y : y + 1;
+    out.push({
+      date: `${qYear}-${nextQ.md}`,
+      label: nextQ.label,
+      note: "季報／年報法定申報期限（實際公告日以公司公告為準，法說會日期見行事曆事件）",
+    });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+const SIM_RECOMMENDATION_LABEL = {
+  buy: "模擬交易時建議買",
+  sell: "模擬交易時建議賣",
+} as const;
+
+type SimThesisInput = {
+  id: number;
+  symbol: string;
+  invalidation: string;
+  invalidationTriggered: boolean | number;
+  invalidationTriggeredDate: string | null;
+  lastReviewedDate: string | null;
+  updatedAt: Date;
+};
+type SimPillarInput = {
+  title: string;
+  currentStatus: string;
+  trend: "on_track" | "lagging" | "watching";
+};
+type SimComputed = {
+  status: "buy" | "sell" | "none";
+  label: string;
+  basis: string;
+  reason: string;
+  pillarTotal: number;
+  onTrackCount: number;
+  laggingCount: number;
+  watchingCount: number;
+  invalidationTriggered: boolean;
+};
+
+function clipSimText(text: string, max: number): string {
+  const t = text.trim();
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+/** Deterministic 模擬交易建議 from the scorecard only: sell when
+ *  the invalidation condition is marked triggered or any pillar
+ *  is 落後； buy when pillars are majority 符合預期 and the
+ *  invalidation condition is untriggered; otherwise none (no
+ *  thesis, no pillars, or majority not yet 符合預期） with the
+ *  reason stated. The basis names the driving pillar or the
+ *  invalidation condition and carries the pillar counts with
+ *  their source （論點評分卡） and scorecard date. */
+function computeSimRecommendation(
+  isEtf: boolean,
+  thesis: SimThesisInput | null,
+  pillars: SimPillarInput[],
+): SimComputed {
+  const title = isEtf ? "策略論點" : "論點";
+  const onTrack = pillars.filter((p) => p.trend === "on_track");
+  const lagging = pillars.filter((p) => p.trend === "lagging");
+  const watching = pillars.filter((p) => p.trend === "watching");
+  const counts = {
+    pillarTotal: pillars.length,
+    onTrackCount: onTrack.length,
+    laggingCount: lagging.length,
+    watchingCount: watching.length,
+  };
+  const triggered =
+    thesis != null &&
+    (thesis.invalidationTriggered === true ||
+      thesis.invalidationTriggered === 1);
+  if (!thesis) {
+    return {
+      status: "none",
+      label: "",
+      basis: "",
+      reason: `尚無模擬交易建議：這檔還沒有${title}。先建立一句話論點、失效條件與支柱評分卡，建議會依評分卡狀態產生。`,
+      ...counts,
+      invalidationTriggered: false,
+    };
+  }
+  const scorecardDate =
+    thesis.lastReviewedDate ??
+    tzDateIso(thesis.updatedAt.getTime() / 1000, "Asia/Taipei");
+  const sourceText = `來源：${title}評分卡，${
+    thesis.lastReviewedDate
+      ? `最後檢視 ${scorecardDate}`
+      : `論點更新 ${scorecardDate}`
+  }`;
+  const countsText = `支柱共 ${counts.pillarTotal} 條，符合預期 ${counts.onTrackCount} 條、落後 ${counts.laggingCount} 條、待觀察 ${counts.watchingCount} 條`;
+  if (triggered) {
+    return {
+      status: "sell",
+      label: SIM_RECOMMENDATION_LABEL.sell,
+      basis: `失效條件「${clipSimText(thesis.invalidation, 120)}」已觸發（${
+        thesis.invalidationTriggeredDate
+          ? `觸發日期 ${thesis.invalidationTriggeredDate}，`
+          : ""
+      }使用者於${title}編輯標記）；${countsText}（${sourceText}）。`,
+      reason: "",
+      ...counts,
+      invalidationTriggered: true,
+    };
+  }
+  const firstLagging = lagging[0];
+  if (firstLagging) {
+    return {
+      status: "sell",
+      label: SIM_RECOMMENDATION_LABEL.sell,
+      basis: `支柱「${firstLagging.title}」趨勢落後${
+        firstLagging.currentStatus.trim()
+          ? `（目前狀態：${clipSimText(firstLagging.currentStatus, 80)}）`
+          : ""
+      }${lagging.length > 1 ? `，另有 ${lagging.length - 1} 條支柱落後` : ""}；${countsText}（${sourceText}）。`,
+      reason: "",
+      ...counts,
+      invalidationTriggered: false,
+    };
+  }
+  if (pillars.length === 0) {
+    return {
+      status: "none",
+      label: "",
+      basis: "",
+      reason: `尚無模擬交易建議：${title}尚無支柱。點「編輯論點」補上支柱並標趨勢（符合預期／落後／待觀察），建議會依評分卡狀態產生。`,
+      ...counts,
+      invalidationTriggered: false,
+    };
+  }
+  if (onTrack.length * 2 > pillars.length) {
+    return {
+      status: "buy",
+      label: SIM_RECOMMENDATION_LABEL.buy,
+      basis: `支柱多數符合預期（${onTrack.map((p) => p.title).join("、")}），且失效條件未觸發；${countsText}（${sourceText}）。`,
+      reason: "",
+      ...counts,
+      invalidationTriggered: false,
+    };
+  }
+  return {
+    status: "none",
+    label: "",
+    basis: "",
+    reason: `尚無模擬交易建議：${countsText}，支柱尚未多數符合預期，且失效條件未觸發（${sourceText}）。`,
+    ...counts,
+    invalidationTriggered: false,
+  };
+}
+
+/** Compute the current 模擬交易建議 and append it to
+ *  thesis_sim_recommendations when it (or its basis) changed
+ *  since the newest stored row, so the card can show history.
+ *  Called on thesis save (scorecard update) and on read (first
+ *  read backfills theses that predate the table; identical
+ *  repeats never re-store). */
+async function recordSimRecommendation(
+  ctx: Ctx,
+  isEtf: boolean,
+  thesis: SimThesisInput | null,
+  pillars: SimPillarInput[],
+): Promise<{
+  current: FocusThesis["simRecommendation"];
+  history: FocusThesis["simHistory"];
+}> {
+  const computed = computeSimRecommendation(isEtf, thesis, pillars);
+  if (!thesis) {
+    return {
+      current: {
+        status: computed.status,
+        label: computed.label,
+        basis: computed.basis,
+        date: null,
+        reason: computed.reason,
+      },
+      history: [],
+    };
+  }
+  const db = ctx.db<typeof schema>();
+  const loadHistory = () =>
+    db
+      .select()
+      .from(schema.thesisSimRecommendations)
+      .where(eq(schema.thesisSimRecommendations.thesisId, thesis.id))
+      .orderBy(
+        desc(schema.thesisSimRecommendations.date),
+        desc(schema.thesisSimRecommendations.id),
+      )
+      .limit(30);
+  let rows = await loadHistory();
+  let currentDate: string | null = null;
+  if (computed.status !== "none") {
+    const latest = rows[0] ?? null;
+    if (
+      latest &&
+      latest.recommendation === computed.status &&
+      latest.basis === computed.basis
+    ) {
+      currentDate = latest.date;
+    } else {
+      const today = taipeiNowParts().today;
+      await db.insert(schema.thesisSimRecommendations).values({
+        thesisId: thesis.id,
+        symbol: thesis.symbol,
+        date: today,
+        recommendation: computed.status,
+        basis: computed.basis,
+        pillarTotal: computed.pillarTotal,
+        onTrackCount: computed.onTrackCount,
+        laggingCount: computed.laggingCount,
+        watchingCount: computed.watchingCount,
+        invalidationTriggered: computed.invalidationTriggered ? 1 : 0,
+        createdAt: new Date(),
+      });
+      currentDate = today;
+      rows = await loadHistory();
+    }
+  }
+  return {
+    current: {
+      status: computed.status,
+      label: computed.label,
+      basis: computed.basis,
+      date: currentDate,
+      reason: computed.reason,
+    },
+    history: rows.map((r) => ({
+      id: r.id,
+      date: r.date,
+      recommendation: r.recommendation,
+      label: SIM_RECOMMENDATION_LABEL[r.recommendation],
+      basis: r.basis,
+    })),
+  };
+}
+
+async function loadFocusThesis(
+  ctx: Ctx,
+  symbol: string,
+): Promise<FocusThesis> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const isEtf = /^00/.test(symbol);
+  const today = taipeiNowParts().today;
+
+  const thesisRows = await db
+    .select()
+    .from(schema.theses)
+    .where(eq(schema.theses.symbol, symbol))
+    .limit(1);
+  const thesis = thesisRows[0] ?? null;
+
+  const [pillarRows, updateRows, rangeRows] = thesis
+    ? await Promise.all([
+        db
+          .select()
+          .from(schema.thesisPillars)
+          .where(eq(schema.thesisPillars.thesisId, thesis.id))
+          .orderBy(
+            asc(schema.thesisPillars.sortOrder),
+            asc(schema.thesisPillars.id),
+          ),
+        db
+          .select()
+          .from(schema.thesisUpdates)
+          .where(eq(schema.thesisUpdates.thesisId, thesis.id))
+          .orderBy(
+            desc(schema.thesisUpdates.date),
+            desc(schema.thesisUpdates.id),
+          ),
+        db
+          .select()
+          .from(schema.thesisMetricRanges)
+          .where(eq(schema.thesisMetricRanges.thesisId, thesis.id)),
+      ])
+    : [[], [], []];
+  const pillarTitleById = new Map(pillarRows.map((p) => [p.id, p.title]));
+
+  // Catalysts from the 行事曆 store: this symbol's events, upcoming
+  // plus those that ended within the last 7 days (the calendar's
+  // retention window) so a just-passed 法說／除權息 prompts an
+  // update entry. Market-wide events stay on the 行事曆 page.
+  const calRows = await db
+    .select()
+    .from(schema.calendarEvents)
+    .where(eq(schema.calendarEvents.symbol, symbol))
+    .orderBy(asc(schema.calendarEvents.date), asc(schema.calendarEvents.id));
+  const catalysts = calRows
+    .filter((r) => (r.endDate ?? r.date) >= addDaysIso(today, -7))
+    .map((r) => ({
+      id: r.id,
+      date: r.date,
+      endDate: r.endDate,
+      timeLabel: r.timeLabel,
+      title: r.title,
+      detail: r.detail,
+      kind: r.kind,
+      kindLabel: THESIS_CATALYST_KIND_LABEL[r.kind] ?? r.kind,
+      source: r.source,
+      passed: (r.endDate ?? r.date) < today,
+    }));
+
+  let etf: FocusThesis["etf"] = null;
+  if (isEtf) {
+    // 配息紀錄： past cash dividends accumulated in
+    // corporate_actions (from the calendar's ex-dividend records)
+    // merged with upcoming calendar ex-dividend forecasts; the
+    // same date never counts twice.
+    const [corpRows, closeRows, constRows] = await Promise.all([
+      db
+        .select()
+        .from(schema.corporateActions)
+        .where(
+          and(
+            eq(schema.corporateActions.symbol, symbol),
+            eq(schema.corporateActions.kind, "cash_dividend"),
+          ),
+        )
+        .orderBy(asc(schema.corporateActions.actionDate)),
+      db
+        .select()
+        .from(schema.twseDailyBars)
+        .where(eq(schema.twseDailyBars.code, symbol))
+        .orderBy(desc(schema.twseDailyBars.date))
+        .limit(1),
+      db
+        .select()
+        .from(schema.etfConstituents)
+        .where(eq(schema.etfConstituents.etfCode, symbol))
+        .orderBy(desc(schema.etfConstituents.dataDate)),
+    ]);
+    const divByDate = new Map<
+      string,
+      {
+        date: string;
+        amountPerShare: number | null;
+        upcoming: boolean;
+        source: string;
+      }
+    >();
+    for (const r of corpRows) {
+      if (r.cashAmount == null || r.cashAmount <= 0) continue;
+      divByDate.set(r.actionDate, {
+        date: r.actionDate,
+        amountPerShare: r.cashAmount,
+        upcoming: r.actionDate > today,
+        source: r.source || "行事曆除權息紀錄（本站累積）",
+      });
+    }
+    for (const r of calRows) {
+      if (r.kind !== "exdiv" || divByDate.has(r.date)) continue;
+      if (r.title.includes("發放")) continue;
+      if (!r.title.includes("除息") && !r.title.includes("除權息")) continue;
+      // An announced ex-dividend date whose amount is not yet
+      // published still lists, with the amount left null.
+      const mm = r.detail.match(/NT\$\s*([0-9]+(?:\.[0-9]+)?)/);
+      const parsed = mm?.[1] ? Number.parseFloat(mm[1]) : null;
+      const amount =
+        parsed != null && Number.isFinite(parsed) && parsed > 0
+          ? parsed
+          : null;
+      divByDate.set(r.date, {
+        date: r.date,
+        amountPerShare: amount,
+        upcoming: r.date > today,
+        source: r.source || "證交所／櫃買中心除權息預告（行事曆）",
+      });
+    }
+    const dividends = [...divByDate.values()].sort((a, b) =>
+      b.date.localeCompare(a.date),
+    );
+    const pastDivs = dividends.filter((d) => !d.upcoming);
+    const recordFrom =
+      pastDivs.length > 0
+        ? (pastDivs[pastDivs.length - 1]?.date ?? null)
+        : null;
+    const yearAgo = addDaysIso(today, -365);
+    const trailing = pastDivs.filter(
+      (d) => d.date > yearAgo && d.amountPerShare != null,
+    );
+    const trailing12mCash =
+      trailing.length > 0
+        ? round2(
+            trailing.reduce((s, d) => s + (d.amountPerShare ?? 0), 0),
+          )
+        : null;
+    const latestClose = closeRows[0]?.close ?? null;
+    const latestCloseDate = closeRows[0]?.date ?? "";
+    const trailingYieldPct =
+      trailing12mCash != null && latestClose != null && latestClose > 0
+        ? round2((trailing12mCash / latestClose) * 100)
+        : null;
+    const coversFullYear = recordFrom != null && recordFrom <= yearAgo;
+
+    // 成分股變化： newest snapshot vs the previous stored one.
+    const dates = [...new Set(constRows.map((r) => r.dataDate))].sort(
+      (a, b) => b.localeCompare(a),
+    );
+    const latestDate = dates[0] ?? null;
+    const prevDate = dates[1] ?? null;
+    const latestRows = latestDate
+      ? constRows.filter((r) => r.dataDate === latestDate)
+      : [];
+    const prevRows = prevDate
+      ? constRows.filter((r) => r.dataDate === prevDate)
+      : [];
+    const prevByCode = new Map(prevRows.map((r) => [r.constituentCode, r]));
+    const latestCodes = new Set(latestRows.map((r) => r.constituentCode));
+    const changes = prevDate
+      ? latestRows
+          .filter((r) => prevByCode.has(r.constituentCode))
+          .map((r) => ({
+            code: r.constituentCode,
+            name: r.constituentName,
+            fromWeight: prevByCode.get(r.constituentCode)?.weight ?? 0,
+            toWeight: r.weight,
+          }))
+          .filter((c) => Math.abs(c.toWeight - c.fromWeight) >= 0.01)
+          .sort(
+            (a, b) =>
+              Math.abs(b.toWeight - b.fromWeight) -
+              Math.abs(a.toWeight - a.fromWeight),
+          )
+          .slice(0, 3)
+      : [];
+
+    etf = {
+      dividends: dividends.slice(0, 12),
+      dividendNote:
+        dividends.length === 0
+          ? "本站尚無這檔 ETF 的除息紀錄（行事曆除權息預告與本站累積紀錄皆無），配息缺資料。"
+          : `除息紀錄來源：行事曆除權息預告（證交所／櫃買中心）與本站累積的 corporate_actions 紀錄${recordFrom ? `，本站紀錄自 ${recordFrom} 起` : ""}；未來日期為已宣告預告。`,
+      trailing12mCash,
+      trailing12mCount: trailing.length,
+      recordFrom,
+      latestClose,
+      latestCloseDate,
+      trailingYieldPct,
+      yieldNote:
+        trailingYieldPct == null
+          ? "近 12 個月除息或最新收盤價缺資料，殖利率無法推算（證交所 BWIBBU 殖利率表只含上市普通股，ETF 無官方彙總值，不以他欄冒充）。"
+          : `推算值：近 12 個月已除息合計 ${trailing12mCash} 元 ÷ 最新收盤 ${latestClose} 元（${latestCloseDate}，證交所日線本站庫存）。證交所 BWIBBU 只含上市普通股，ETF 無官方殖利率彙總，此為本站依除息紀錄推算${coversFullYear ? "" : `；本站除息紀錄自 ${recordFrom} 起、未滿 12 個月，推算值會低估，僅供對照`}。`,
+      constituents: {
+        dataDate: latestDate,
+        prevDataDate: prevDate,
+        source: latestRows[0]?.source || "",
+        count: latestRows.length,
+        top: [...latestRows]
+          .sort((a, b) => b.weight - a.weight)
+          .slice(0, 5)
+          .map((r) => ({
+            code: r.constituentCode,
+            name: r.constituentName,
+            weight: r.weight,
+          })),
+        addedCount: prevDate
+          ? latestRows.filter((r) => !prevByCode.has(r.constituentCode))
+              .length
+          : null,
+        removedCount: prevDate
+          ? prevRows.filter((r) => !latestCodes.has(r.constituentCode))
+              .length
+          : null,
+        biggestChanges: changes,
+        note:
+          latestDate == null
+            ? "本站尚無這檔 ETF 的成分股快照（持股健檢每月更新 14 檔持有 ETF），成分股缺資料。"
+            : prevDate == null
+              ? `成分股快照僅一期（${latestDate}），變化需下一期快照累積後才算得出來。`
+              : `成分股快照 ${prevDate} → ${latestDate} 兩期對照（來源：${latestRows[0]?.source || "投信官網"}，持股健檢每月更新）。`,
+      },
+    };
+  }
+
+  const sim = await recordSimRecommendation(ctx, isEtf, thesis, pillarRows);
+
+  return {
+    ok: true,
+    message: thesis ? "論點已載入" : "尚無論點",
+    symbol,
+    name,
+    isEtf,
+    today,
+    thesis: thesis
+      ? {
+          id: thesis.id,
+          statement: thesis.statement,
+          keyAssumptions: thesis.keyAssumptions,
+          invalidation: thesis.invalidation,
+          invalidationTriggered: thesis.invalidationTriggered === 1,
+          invalidationTriggeredDate: thesis.invalidationTriggeredDate,
+          catalysts: thesis.catalysts,
+          confidence: thesis.confidence,
+          lastReviewedDate: thesis.lastReviewedDate,
+          nextReviewDate: thesis.nextReviewDate,
+          createdAt: thesis.createdAt.toISOString(),
+          updatedAt: thesis.updatedAt.toISOString(),
+        }
+      : null,
+    pillars: pillarRows.map((p) => ({
+      id: p.id,
+      title: p.title,
+      expectation: p.expectation,
+      currentStatus: p.currentStatus,
+      trend: p.trend,
+    })),
+    updates: updateRows.map((u) => ({
+      id: u.id,
+      pillarId: u.pillarId,
+      pillarTitle:
+        u.pillarId != null ? (pillarTitleById.get(u.pillarId) ?? "") : "",
+      date: u.date,
+      note: u.note,
+      impact: u.impact,
+    })),
+    ranges: rangeRows.map((r) => ({
+      metricKey: r.metricKey,
+      rangeText: r.rangeText,
+    })),
+    catalysts,
+    deadlines: thesisDeadlines(today, isEtf),
+    simRecommendation: sim.current,
+    simHistory: sim.history,
+    etf,
+  };
+}
+
+const thesisWriteResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+});
+
+const thesisDateField = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式需為 YYYY-MM-DD")
+  .nullable();
+
+
 function asDirection(value: string): ConsensusDirection | null {
   return value === "up" || value === "down" || value === "flat"
     ? value
@@ -34893,6 +35642,364 @@ export const Actions = {
     response: focusPeerComparisonResponse,
     async handler(ctx, args): Promise<FocusPeerComparison> {
       return loadFocusPeerComparison(ctx, args.symbol);
+    },
+  }),
+
+  getFocusThesis: defineAction({
+    description:
+      "Returns the 論點 (investment thesis) card data for one Taiwan watchlist stock in the 觀察名單深入區, after the 同業比較 card: the user's own saved thesis (one per symbol — statement, key assumptions, invalidation condition, catalyst notes, confidence 高/中/低， last/next review dates), its 3–5 pillars with the scorecard fields （原始預期 / 目前狀態 / 趨勢 符合預期・落後・待觀察）, the dated update log （發生了什麼， affected pillar, 加強/削弱/中性）, the user's 觀察區間 text per linked metric, catalyst events from the 行事曆 store for this symbol （法說會 / 除權息 / 公司事件， upcoming plus the last 7 days so a just-passed event prompts an update), and the next statutory 月營收 (10th) and 財報申報期限 as dated catalysts. ETFs (00-prefixed) return the 策略論點 version instead of company-operation pillars, plus 配息紀錄 (past cash dividends accumulated in corporate_actions merged with upcoming calendar ex-dividend forecasts), a trailing-12-month dividend yield derived from those records over the latest stored close (BWIBBU covers ordinary shares only, so the derivation and its record coverage are stated), and 成分股變化 (newest vs previous etf_constituents snapshot: top holdings, added/removed counts, largest weight changes). An empty thesis returns thesis=null for the guidance empty state — nothing is seeded or AI-written. Also returns the 模擬交易建議 at the card bottom (simRecommendation + simHistory): 模擬交易時建議買 when pillars are majority 符合預期 and the invalidation condition is untriggered, 模擬交易時建議賣 when any pillar is 落後 or the invalidation condition is marked triggered, otherwise status none with the reason; each recommendation carries a one-sentence basis naming the driving pillar or invalidation condition with pillar counts, source, and scorecard date, and is stored in thesis_sim_recommendations when it changes so history is viewable. That sim-only wording is the only advice on the card — never advice for real holdings, no buy points, no target prices.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: focusThesisResponse,
+    async handler(ctx, args): Promise<FocusThesis> {
+      return loadFocusThesis(ctx, args.symbol);
+    },
+  }),
+
+  saveThesis: defineAction({
+    description:
+      "Creates or replaces the user's own 論點 for one watchlist symbol from the 論點 card editor: statement and invalidation condition are required (the user's own judgement, never AI-written), plus key assumptions, whether the invalidation condition has triggered (user-marked, with its date), catalyst notes, confidence （高/中/低）, last/next review dates, up to 5 pillars each with scorecard fields （原始預期 / 目前狀態 / 趨勢）, and the user's 觀察區間 text per linked metric. Pillar ids round-trip so update-log entries keep pointing at the same pillar; removed pillars leave their log entries pointing at the whole thesis. Stored in theses / thesis_pillars / thesis_metric_ranges; after saving, the 模擬交易建議 is recomputed from the scorecard and appended to thesis_sim_recommendations when it or its basis changed （模擬交易時建議買 / 模擬交易時建議賣 only — never advice for real holdings). No target price is accepted or stored.",
+    request: z.object({
+      symbol: z.string().min(1).max(10),
+      statement: z.string().trim().min(1).max(500),
+      keyAssumptions: z.string().trim().max(2000).default(""),
+      invalidation: z.string().trim().min(1).max(1000),
+      invalidationTriggered: z.boolean().default(false),
+      invalidationTriggeredDate: thesisDateField.default(null),
+      catalysts: z.string().trim().max(2000).default(""),
+      confidence: z.enum(["high", "medium", "low"]).default("medium"),
+      lastReviewedDate: thesisDateField.default(null),
+      nextReviewDate: thesisDateField.default(null),
+      pillars: z
+        .array(
+          z.object({
+            id: z.number().int().positive().nullable().default(null),
+            title: z.string().trim().min(1).max(100),
+            expectation: z.string().trim().max(1000).default(""),
+            currentStatus: z.string().trim().max(1000).default(""),
+            trend: z
+              .enum(["on_track", "lagging", "watching"])
+              .default("watching"),
+          }),
+        )
+        .max(5)
+        .default([]),
+      ranges: z
+        .array(
+          z.object({
+            metricKey: z.string().min(1).max(40),
+            rangeText: z.string().trim().max(200).default(""),
+          }),
+        )
+        .max(10)
+        .default([]),
+    }),
+    response: thesisWriteResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof thesisWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      if (!NAME_BY_SYMBOL.has(args.symbol)) {
+        // 自架版尚無 watchlist_additions 表（篩選加入的觀察股是另一
+        // 項目的表）；該表落地後再補回 Space 的 fallback 檢查。
+        return { ok: false, message: "只能為觀察名單中的標的建立論點。" };
+      }
+      const now = new Date();
+      const kind = /^00/.test(args.symbol) ? "etf" : "stock";
+      const existing = await db
+        .select()
+        .from(schema.theses)
+        .where(eq(schema.theses.symbol, args.symbol))
+        .limit(1);
+      let thesisId = existing[0]?.id ?? null;
+      const values = {
+        symbol: args.symbol,
+        kind: kind as "stock" | "etf",
+        statement: args.statement,
+        keyAssumptions: args.keyAssumptions,
+        invalidation: args.invalidation,
+        invalidationTriggered: args.invalidationTriggered ? 1 : 0,
+        // Triggered with no date given defaults to today
+        // (Asia/Taipei); untriggered clears the date.
+        invalidationTriggeredDate: args.invalidationTriggered
+          ? (args.invalidationTriggeredDate ?? taipeiNowParts().today)
+          : null,
+        catalysts: args.catalysts,
+        confidence: args.confidence,
+        lastReviewedDate: args.lastReviewedDate,
+        nextReviewDate: args.nextReviewDate,
+        updatedAt: now,
+      };
+      if (thesisId != null) {
+        await db
+          .update(schema.theses)
+          .set(values)
+          .where(eq(schema.theses.id, thesisId));
+      } else {
+        const inserted = await db
+          .insert(schema.theses)
+          .values({ ...values, createdAt: now })
+          .returning({ id: schema.theses.id });
+        thesisId = inserted[0]?.id ?? null;
+      }
+      if (thesisId == null) {
+        return { ok: false, message: "論點儲存失敗，請再試一次。" };
+      }
+      const tid = thesisId;
+
+      // Pillars: update the ones whose id round-tripped, insert
+      // new ones, delete removed ones (their update-log entries
+      // fall back to the whole thesis, never deleted).
+      const oldPillars = await db
+        .select()
+        .from(schema.thesisPillars)
+        .where(eq(schema.thesisPillars.thesisId, tid));
+      const oldIds = new Set(oldPillars.map((p) => p.id));
+      const keptIds = new Set<number>();
+      for (let i = 0; i < args.pillars.length; i++) {
+        const p = args.pillars[i];
+        if (!p) continue;
+        const pValues = {
+          thesisId: tid,
+          sortOrder: i,
+          title: p.title,
+          expectation: p.expectation,
+          currentStatus: p.currentStatus,
+          trend: p.trend,
+          updatedAt: now,
+        };
+        if (p.id != null && oldIds.has(p.id)) {
+          keptIds.add(p.id);
+          await db
+            .update(schema.thesisPillars)
+            .set(pValues)
+            .where(eq(schema.thesisPillars.id, p.id));
+        } else {
+          await db
+            .insert(schema.thesisPillars)
+            .values({ ...pValues, createdAt: now });
+        }
+      }
+      for (const old of oldPillars) {
+        if (keptIds.has(old.id)) continue;
+        await db
+          .update(schema.thesisUpdates)
+          .set({ pillarId: null })
+          .where(eq(schema.thesisUpdates.pillarId, old.id));
+        await db
+          .delete(schema.thesisPillars)
+          .where(eq(schema.thesisPillars.id, old.id));
+      }
+
+      // Metric 觀察區間： replace the set wholesale (empty text
+      // rows are dropped, so clearing a range removes it).
+      await db
+        .delete(schema.thesisMetricRanges)
+        .where(eq(schema.thesisMetricRanges.thesisId, tid));
+      const rangeRows = args.ranges.filter((r) => r.rangeText.length > 0);
+      if (rangeRows.length > 0) {
+        await db.insert(schema.thesisMetricRanges).values(
+          rangeRows.map((r) => ({
+            thesisId: tid,
+            metricKey: r.metricKey,
+            rangeText: r.rangeText,
+            updatedAt: now,
+          })),
+        );
+      }
+      // 模擬交易建議 follows the scorecard: recompute from the
+      // just-saved pillars and append to history when changed.
+      await recordSimRecommendation(
+        ctx,
+        kind === "etf",
+        {
+          id: tid,
+          symbol: args.symbol,
+          invalidation: values.invalidation,
+          invalidationTriggered: values.invalidationTriggered,
+          invalidationTriggeredDate: values.invalidationTriggeredDate,
+          lastReviewedDate: values.lastReviewedDate,
+          updatedAt: now,
+        },
+        args.pillars,
+      );
+      ctx.invalidateQueries();
+      return { ok: true, message: "論點已儲存" };
+    },
+  }),
+
+  deleteThesis: defineAction({
+    description:
+      "Deletes the user's 論點 for one watchlist symbol together with its pillars, update log, metric ranges, and 模擬交易建議 history. Only ever called from the 論點 card's confirmed delete control.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: thesisWriteResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof thesisWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.theses)
+        .where(eq(schema.theses.symbol, args.symbol))
+        .limit(1);
+      const thesis = rows[0];
+      if (!thesis) return { ok: false, message: "這檔尚無論點可刪除。" };
+      await db
+        .delete(schema.thesisUpdates)
+        .where(eq(schema.thesisUpdates.thesisId, thesis.id));
+      await db
+        .delete(schema.thesisPillars)
+        .where(eq(schema.thesisPillars.thesisId, thesis.id));
+      await db
+        .delete(schema.thesisMetricRanges)
+        .where(eq(schema.thesisMetricRanges.thesisId, thesis.id));
+      await db
+        .delete(schema.thesisSimRecommendations)
+        .where(eq(schema.thesisSimRecommendations.thesisId, thesis.id));
+      await db
+        .delete(schema.theses)
+        .where(eq(schema.theses.id, thesis.id));
+      ctx.invalidateQueries();
+      return { ok: true, message: "論點已刪除" };
+    },
+  }),
+
+  addThesisUpdate: defineAction({
+    description:
+      "Adds one dated entry to a 論點's update log: what happened, which pillar it affects (or the whole thesis), and whether it strengthens, weakens, or is neutral to the thesis — negative evidence is recorded the same way as positive. The thesis must already exist.",
+    request: z.object({
+      symbol: z.string().min(1).max(10),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "日期格式需為 YYYY-MM-DD"),
+      note: z.string().trim().min(1).max(1000),
+      pillarId: z.number().int().positive().nullable().default(null),
+      impact: z.enum(["strengthen", "weaken", "neutral"]).default("neutral"),
+    }),
+    response: thesisWriteResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof thesisWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.theses)
+        .where(eq(schema.theses.symbol, args.symbol))
+        .limit(1);
+      const thesis = rows[0];
+      if (!thesis) {
+        return { ok: false, message: "請先建立論點，再新增更新紀錄。" };
+      }
+      let pillarId = args.pillarId;
+      if (pillarId != null) {
+        const p = await db
+          .select()
+          .from(schema.thesisPillars)
+          .where(
+            and(
+              eq(schema.thesisPillars.id, pillarId),
+              eq(schema.thesisPillars.thesisId, thesis.id),
+            ),
+          )
+          .limit(1);
+        if (p.length === 0) pillarId = null;
+      }
+      await db.insert(schema.thesisUpdates).values({
+        thesisId: thesis.id,
+        pillarId,
+        date: args.date,
+        note: args.note,
+        impact: args.impact,
+        createdAt: new Date(),
+      });
+      ctx.invalidateQueries();
+      return { ok: true, message: "更新紀錄已新增" };
+    },
+  }),
+
+  deleteThesisUpdate: defineAction({
+    description:
+      "Deletes one entry from a 論點's update log by id, from the 論點 card's per-entry delete control.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: thesisWriteResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof thesisWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      await db
+        .delete(schema.thesisUpdates)
+        .where(eq(schema.thesisUpdates.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true, message: "更新紀錄已刪除" };
+    },
+  }),
+
+  draftThesisPillars: defineAction({
+    description:
+      "Asks the model to reorganise the user's own draft 論點 statement and invalidation condition into 3–5 pillar titles with expectation wording, key assumptions, and catalyst notes — a draft only: nothing is written to the database, and the 論點 card shows it in the editor for the user to edit and confirm before saving. The prompt forbids inventing facts or numbers beyond the user's words and forbids buy/sell advice, buy points, and target prices. For ETFs the pillars are framed as 配息穩定性 / 成分股變化 / 殖利率 strategy pillars.",
+    request: z.object({
+      symbol: z.string().min(1).max(10),
+      statement: z.string().trim().min(1).max(500),
+      invalidation: z.string().trim().min(1).max(1000),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      pillars: z.array(
+        z.object({ title: z.string(), expectation: z.string() }),
+      ),
+      keyAssumptions: z.string(),
+      catalysts: z.string(),
+    }),
+    async handler(ctx, args) {
+      const name = NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
+      const isEtf = /^00/.test(args.symbol);
+      const draftSchema = z.object({
+        pillars: z
+          .array(
+            z.object({
+              title: z.string().max(100),
+              expectation: z.string().max(500),
+            }),
+          )
+          .min(1)
+          .max(5),
+        keyAssumptions: z.string().max(1000),
+        catalysts: z.string().max(1000),
+      });
+      const prompt = [
+        `使用者正在為${isEtf ? "ETF" : "台股"}「${name}（${args.symbol}）」建立投資論點紀錄。論點是使用者自己的判斷，你的工作只是把使用者已經寫下的話整理成結構，不要替使用者編新的判斷。`,
+        `使用者的一句話論點：「${args.statement}」`,
+        `使用者的失效條件：「${args.invalidation}」`,
+        isEtf
+          ? "這是 ETF 策略論點：支柱請圍繞配息穩定性、成分股變化、殖利率這三個面向整理，不要寫公司營運支柱。"
+          : "支柱是支撐這句話論點的 3 到 5 條理由，每條給一個短標題和一句原始預期（預期要寫成之後可以拿事實對照的樣子）。",
+        "嚴格規則：只整理使用者上面寫的內容，不要加入使用者沒提到的事實、數字、公司消息或市場判斷；不要寫買賣建議、買點、賣點或目標價；不要預測股價。關鍵假設與催化劑也只能從使用者的話推導整理，沒有就留空字串。全部用繁體中文。",
+      ].join("\n");
+      try {
+        const result = await ctx.inference.complete(prompt, {
+          schema: draftSchema,
+        });
+        return {
+          ok: true,
+          message: "AI 草稿已產生，尚未儲存——請檢查修改後再按儲存。",
+          pillars: result.pillars.map((p) => ({
+            title: p.title.trim(),
+            expectation: p.expectation.trim(),
+          })),
+          keyAssumptions: result.keyAssumptions.trim(),
+          catalysts: result.catalysts.trim(),
+        };
+      } catch {
+        return {
+          ok: false,
+          message: "AI 草稿暫時無法產生，請手動填寫支柱，或稍後再試。",
+          pillars: [],
+          keyAssumptions: "",
+          catalysts: "",
+        };
+      }
     },
   }),
 
