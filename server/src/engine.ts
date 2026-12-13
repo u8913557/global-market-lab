@@ -4055,6 +4055,17 @@ function simulateRotationReal(
   for (let j = 0; j < m; j++) {
     book.settle(j);
     const date = axis[j] ?? "";
+    // Mark equity with the holding actually owned at this session's
+    // close. A switch decided today only executes at the next
+    // session's open, so it must not be reflected in equity[j].
+    let v = book.total();
+    const heldNow = holdBox.current;
+    if (heldNow) {
+      const a = alignedOf(heldNow.symbol);
+      const c = a?.closeFill[j] ?? NaN;
+      if (Number.isFinite(c)) v += heldNow.shares * c;
+    }
+    equity[j] = v;
     const next = axis[j + 1];
     const isMonthEnd =
       next != null && next.slice(0, 7) !== date.slice(0, 7);
@@ -4070,14 +4081,6 @@ function simulateRotationReal(
         }
       }
     }
-    let v = book.total();
-    const heldNow = holdBox.current;
-    if (heldNow) {
-      const a = alignedOf(heldNow.symbol);
-      const c = a?.closeFill[j] ?? NaN;
-      if (Number.isFinite(c)) v += heldNow.shares * c;
-    }
-    equity[j] = v;
   }
 
   const heldFinal = holdBox.current;
@@ -4257,6 +4260,17 @@ export function simulateRotation(
 
   for (let j = 0; j < m; j++) {
     const date = axis[j] ?? "";
+    // Mark equity with the holding actually owned at this session's
+    // close. A switch decided today only executes at the next
+    // session's open, so it must not be reflected in equity[j].
+    let v = cash;
+    const heldNow = holdBox.current;
+    if (heldNow) {
+      const a = alignedOf(heldNow.symbol);
+      const c = a?.closeFill[j] ?? NaN;
+      if (Number.isFinite(c)) v += heldNow.shares * c;
+    }
+    equity[j] = v;
     const next = axis[j + 1];
     const isMonthEnd =
       next != null && next.slice(0, 7) !== date.slice(0, 7);
@@ -4269,14 +4283,6 @@ export function simulateRotation(
         }
       }
     }
-    let v = cash;
-    const heldNow = holdBox.current;
-    if (heldNow) {
-      const a = alignedOf(heldNow.symbol);
-      const c = a?.closeFill[j] ?? NaN;
-      if (Number.isFinite(c)) v += heldNow.shares * c;
-    }
-    equity[j] = v;
   }
 
   const lastTrade = trades[trades.length - 1];
