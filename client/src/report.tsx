@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -10,8 +10,10 @@ import {
 PageLink,
 PredictionSnapshot,
 chgCls,
+fmtInt,
 fmtPct,
 fmtPrice,
+fmtSigned,
 type IntlRow,
 } from "./shared";
 
@@ -285,6 +287,334 @@ const REPORT_GROUPS = [
 ] as const;
 
 type ReportGroupKey = (typeof REPORT_GROUPS)[number]["key"];
+
+/** 晨間筆記 (added 2026-12-13; ported from Space): a five-segment
+ *  summary resident at the top of the 日報 page — 大盤 / 隔夜美股 /
+ *  持股異動 / 今日事件 / 八法共識狀態. It is a summary of data the
+ *  page and its sibling pages already hold, never a second report:
+ *  大盤 and 隔夜美股 read the selected report's stored market
+ *  snapshot (the same numbers the 市場國際 group shows), 持股異動
+ *  reads getHoldingsTotals （總市值 + 未實現損益 only, no individual
+ *  holdings — the morning-briefing rule; 帳號一＋帳號二， never
+ *  broker names), 今日事件 reads the 行事曆 events spanning the
+ *  report date, and 八法共識狀態 reads the consensus timeline entry
+ *  for the report date. Each segment names its source and data
+ *  date, and tapping a segment switches to the corresponding report
+ *  group. Facts only — no trading advice, buy points, target prices
+ *  or price predictions; the consensus direction is the
+ *  already-locked vote restated. */
+const MORNING_KIND_LABEL: Record<string, string> = {
+  exdiv: "除權息",
+  conference: "法說會",
+  intl: "國際事件",
+  domestic: "國內市場",
+  announce: "公告",
+  company: "公司事件",
+};
+
+const MORNING_DIR_TEXT: Record<string, string> = {
+  up: "漲",
+  down: "跌",
+  flat: "盤整",
+};
+
+function MorningNote({
+  title,
+  source,
+  groupLabel,
+  onGo,
+  children,
+}: {
+  title: string;
+  source: string;
+  groupLabel: string;
+  onGo: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="morning-note"
+      aria-label={`${title}，前往${groupLabel}組看完整內容`}
+      onClick={onGo}
+    >
+      <span className="morning-note-head">
+        <span className="morning-note-title">{title}</span>
+        <span className="morning-note-go">{groupLabel}組 →</span>
+      </span>
+      <span className="morning-note-body">{children}</span>
+      <span className="morning-note-src">{source}</span>
+    </button>
+  );
+}
+
+function MorningNotes({
+  report,
+  onGoGroup,
+}: {
+  report: Report;
+  onGoGroup: (key: ReportGroupKey) => void;
+}) {
+  const holdingsQ = useQuery({
+    queryKey: ["holdings-totals"],
+    queryFn: () => api.getHoldingsTotals({}),
+    staleTime: 60 * 1000,
+  });
+  const calendarQ = useQuery({
+    queryKey: ["calendar"],
+    queryFn: () => api.getCalendar({}),
+    staleTime: 5 * 60 * 1000,
+  });
+  const consensusQ = useQuery({
+    queryKey: ["consensus-analysis"],
+    queryFn: () => api.getConsensusAnalysis({}),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const m = report.market;
+  const usRows = (m.intl ?? []).filter((r) => r.group === "us");
+  const usDates = [...new Set(usRows.map((r) => r.date))];
+
+  const holdings = holdingsQ.data ?? null;
+
+  const dayEvents = (calendarQ.data?.events ?? []).filter(
+    (e) =>
+      e.kind !== "personal" &&
+      e.date <= report.date &&
+      (e.endDate ?? e.date) >= report.date,
+  );
+
+  const consensusData = consensusQ.data ?? null;
+  const consensusDay =
+    consensusData?.timeline.find(
+      (d) => d.date === report.date && d.kind === "final",
+    ) ??
+    consensusData?.timeline.find((d) => d.date === report.date) ??
+    (consensusData?.latest?.date === report.date
+      ? consensusData.latest
+      : null);
+  const consensusFallback =
+    consensusDay == null ? (consensusData?.latest ?? null) : null;
+  const consensusShown = consensusDay ?? consensusFallback;
+
+  return (
+    <section className="card morning-notes" aria-label="晨間筆記">
+      <h2>晨間筆記</h2>
+      <p className="sub">
+        {report.date}（{weekdayText(report.date)}
+        ）五段摘要，點一段前往對應分類看完整內容
+      </p>
+      <div className="morning-notes-grid">
+        <MorningNote
+          title="大盤"
+          groupLabel="市場國際"
+          source={`來源：日報市場總覽快照・資料日 ${m.asOfDate}`}
+          onGo={() => onGoGroup("market")}
+        >
+          {m.taiexClose != null ? (
+            <>
+              加權指數收盤{" "}
+              <b className="num">{fmtPrice(m.taiexClose)}</b>
+              {m.taiexChangePoints != null && (
+                <>
+                  （
+                  <span className={`num ${chgCls(m.taiexChangePct)}`}>
+                    {fmtSigned(m.taiexChangePoints)} 點・
+                    {fmtPct(m.taiexChangePct)}
+                  </span>
+                  ）
+                </>
+              )}
+              {m.tradeValueYi != null &&
+                `，成交值 ${fmtPrice(m.tradeValueYi)} 億元`}
+              {m.txNight?.last != null && (
+                <>
+                  ；台指期夜盤 <b className="num">{fmtPrice(m.txNight.last)}</b>
+                  （較日盤結算{" "}
+                  <span className={`num ${chgCls(m.txNight.pct)}`}>
+                    {fmtPct(m.txNight.pct)}
+                  </span>
+                  ）
+                </>
+              )}
+              。
+            </>
+          ) : (
+            "本份日報快照未取得加權指數收盤。"
+          )}
+        </MorningNote>
+
+        <MorningNote
+          title="隔夜美股"
+          groupLabel="市場國際"
+          source={
+            usRows.length > 0
+              ? `來源：日報國際指數快照・資料日 ${usDates.join("、")}`
+              : "來源：日報國際指數快照"
+          }
+          onGo={() => onGoGroup("market")}
+        >
+          {usRows.length > 0 ? (
+            <>
+              美股{intlGroupDir(usRows)}：
+              {usRows.map((r, i) => (
+                <span key={r.name}>
+                  {i > 0 && "、"}
+                  {r.name}{" "}
+                  <b className={`num ${chgCls(r.changePct)}`}>
+                    {fmtPct(r.changePct)}
+                  </b>
+                </span>
+              ))}
+              。
+            </>
+          ) : (
+            "本份日報未保存美股指數快照。"
+          )}
+        </MorningNote>
+
+        <MorningNote
+          title="持股異動"
+          groupLabel="板塊新聞"
+          source={
+            holdings
+              ? `來源：持股總覽口徑（帳號一＋帳號二合計與兩帳戶小計，不列個別持股）・報價日 ${holdings.quoteDate ?? "查不到"}`
+              : "來源：持股總覽口徑（帳號一＋帳號二合計與兩帳戶小計，不列個別持股）"
+          }
+          onGo={() => onGoGroup("sectors")}
+        >
+          {holdingsQ.isPending ? (
+            "持股合計載入中…"
+          ) : holdingsQ.isError || !holdings ? (
+            "持股合計載入失敗，數字以持股頁總覽為準。"
+          ) : holdings.totalMarketValue != null &&
+            holdings.unrealizedPnl != null ? (
+            <>
+              總市值{" "}
+              <b className="num">
+                NT$ {fmtInt(holdings.totalMarketValue)}
+              </b>
+              ，未實現損益{" "}
+              <b className={`num ${chgCls(holdings.unrealizedPnl)}`}>
+                NT$ {fmtSigned(holdings.unrealizedPnl)}
+                {holdings.unrealizedPct != null &&
+                  `（${fmtPct(holdings.unrealizedPct)}）`}
+              </b>
+              。
+              <span className="morning-note-sub">
+                {holdings.accounts
+                  .map(
+                    (a) =>
+                      `${a.account}市值 ${
+                        a.totalMarketValue != null
+                          ? `NT$ ${fmtInt(a.totalMarketValue)}`
+                          : "—"
+                      }・未實現 ${
+                        a.unrealizedPnl != null
+                          ? `NT$ ${fmtSigned(a.unrealizedPnl)}`
+                          : "—"
+                      }`,
+                  )
+                  .join("；")}
+                {holdings.quotedCount < holdings.holdingCount &&
+                  `；只有 ${holdings.quotedCount}/${holdings.holdingCount} 檔取得報價，合計只計已取得的檔數`}
+                。持股新聞情緒見板塊新聞組。
+              </span>
+            </>
+          ) : (
+            "目前查不到持股報價，總市值與未實現損益待更新，不估算。"
+          )}
+        </MorningNote>
+
+        <MorningNote
+          title="今日事件"
+          groupLabel="總結"
+          source={`來源：行事曆頁市場事件・${report.date}（${weekdayText(report.date)}）`}
+          onGo={() => onGoGroup("summary")}
+        >
+          {calendarQ.isPending ? (
+            "行事曆載入中…"
+          ) : calendarQ.isError ? (
+            "行事曆載入失敗，事件以行事曆頁為準。"
+          ) : dayEvents.length > 0 ? (
+            <>
+              共 {dayEvents.length} 件：
+              {dayEvents.slice(0, 3).map((e, i) => (
+                <span key={e.id}>
+                  {i > 0 && "；"}
+                  {e.title}
+                  <span className="morning-note-sub">
+                    （{MORNING_KIND_LABEL[e.kind] ?? e.kind}
+                    {e.timeLabel ? `・${e.timeLabel}` : ""}）
+                  </span>
+                </span>
+              ))}
+              {dayEvents.length > 3 && `；其餘 ${dayEvents.length - 3} 件見行事曆頁`}
+              。
+            </>
+          ) : (
+            "行事曆查不到該日市場事件（過去事件僅保留 7 天，歷史日報的事件可能已清除）。"
+          )}
+        </MorningNote>
+
+        <MorningNote
+          title="八法共識狀態"
+          groupLabel="預測驗收"
+          source={
+            consensusShown
+              ? `來源：成績頁八法共識（方法1/3/4/5/7/8 鎖定投票）・目標日 ${consensusShown.date}・${consensusShown.kind === "final" ? "定案 07:30 版" : "初估 21:30 版"}`
+              : "來源：成績頁八法共識（方法1/3/4/5/7/8 鎖定投票）"
+          }
+          onGo={() => onGoGroup("predictions")}
+        >
+          {consensusQ.isPending ? (
+            "共識狀態載入中…"
+          ) : consensusQ.isError || !consensusData ? (
+            "共識狀態載入失敗，明細以成績頁八法共識區為準。"
+          ) : consensusShown ? (
+            <>
+              {consensusFallback &&
+                `日報日共識不在最近鎖定紀錄內，以下為最新鎖定（${consensusShown.date}）：`}
+              {consensusShown.tied || !consensusShown.consensusDirection ? (
+                <>
+                  票數並列、沒有共識方向（最高{" "}
+                  {consensusShown.consensusCount}／
+                  {consensusShown.voterCount} 票）。
+                </>
+              ) : (
+                <>
+                  共識
+                  <b>
+                    {MORNING_DIR_TEXT[consensusShown.consensusDirection] ??
+                      consensusShown.consensusDirection}
+                  </b>
+                  ，{consensusShown.consensusCount}／
+                  {consensusShown.voterCount} 票（共識度{" "}
+                  {consensusShown.consensusPct.toFixed(1)}%）。
+                </>
+              )}
+              <span className="morning-note-sub">
+                {consensusShown.votes
+                  .map(
+                    (v) =>
+                      `${v.label.split("・")[0] ?? v.label} ${
+                        v.direction
+                          ? (MORNING_DIR_TEXT[v.direction] ?? v.direction)
+                          : "—"
+                      }`,
+                  )
+                  .join("、")}
+                。各法預測與昨日驗收見預測驗收組。
+              </span>
+            </>
+          ) : (
+            "目前查不到鎖定紀錄，共識狀態待累積。"
+          )}
+        </MorningNote>
+      </div>
+    </section>
+  );
+}
 
 function ReportBody({
   report,
@@ -748,21 +1078,66 @@ export function ReportPage({
   // so a historical report opens in the group being read.
   const [group, setGroup] = useState<ReportGroupKey>("summary");
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  // Scroll so the toolbar sticks at the top with the group content
+  // under it. Work in the actual scrollable ancestor's coordinates
+  // when the page scrolls inside one (same approach as the 行事曆
+  // toolbar), falling back to the window. The toolbar's natural
+  // position is derived from the element above it （晨間筆記 / the
+  // generate row), which never sticks, so the math holds whether or
+  // not the toolbar is currently stuck.
+  const scrollToToolbar = (onlyIfBelow: boolean, smooth: boolean) => {
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
+    let scroller: HTMLElement | null = bar.parentElement;
+    while (scroller) {
+      const oy = getComputedStyle(scroller).overflowY;
+      if (
+        (oy === "auto" || oy === "scroll") &&
+        scroller.scrollHeight > scroller.clientHeight
+      )
+        break;
+      scroller = scroller.parentElement;
+    }
+    const prev = bar.previousElementSibling;
+    if (scroller && prev) {
+      const target =
+        prev.getBoundingClientRect().bottom -
+        scroller.getBoundingClientRect().top +
+        scroller.scrollTop -
+        stickyTop;
+      if (!onlyIfBelow || scroller.scrollTop > target + 4) {
+        scroller.scrollTo({
+          top: target,
+          behavior: smooth ? "smooth" : "auto",
+        });
+      }
+      return;
+    }
+    const target =
+      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
+    if (!onlyIfBelow || window.scrollY > target) {
+      window.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
+    }
+  };
   const alignToToolbar = () => {
     // If the toolbar is already stuck to the top (the reader
     // scrolled deep into the previous group / date), align the
     // new content's top under it instead of leaving the viewport
     // stranded mid-page; near the top, leave the scroll untouched.
-    const bar = toolbarRef.current;
-    if (!bar) return;
-    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
-    const target =
-      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
-    if (window.scrollY > target) window.scrollTo({ top: target });
+    scrollToToolbar(true, false);
   };
   const selectGroup = (key: ReportGroupKey) => {
     setGroup(key);
     alignToToolbar();
+  };
+  // 晨間筆記 segment tap: switch to the corresponding group and
+  // scroll its content under the sticky toolbar (the notes sit
+  // above the toolbar, so alignToToolbar's only-if-below rule
+  // would leave the reader looking at the notes).
+  const goGroup = (key: ReportGroupKey) => {
+    setGroup(key);
+    requestAnimationFrame(() => scrollToToolbar(false, true));
   };
   const query = useQuery({
     queryKey: ["daily-reports", selectedDate ?? "latest"],
@@ -835,6 +1210,8 @@ export function ReportPage({
           </span>
         )}
       </div>
+
+      {report && <MorningNotes report={report} onGoGroup={goGroup} />}
 
       {list.length > 0 && (
         <div className="report-toolbar" ref={toolbarRef}>

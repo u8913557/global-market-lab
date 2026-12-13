@@ -29678,6 +29678,144 @@ ${sourceLine ? `\n${sourceLine}` : ""}`;
   };
 }
 
+// --- 晨間筆記持股合計 (added 2026-12-13; ported from Space) ---------------
+// Totals only, for the 日報 page's 晨間筆記「持股異動」segment: the
+// morning-briefing rule is 總市值 + 未實現損益 with no individual
+// holdings listed, so this loader never returns per-stock rows.
+// Same口徑 as the 持股 page overview and 問一問 (askHoldingsFacts):
+// synced-checkpoint base positions （帳號一 / 帳號二） adjusted by
+// manual real trades after each checkpoint, marked with the latest
+// stored quote per symbol; each account's P/L is against its own
+// full cost sum when every holding is quoted, otherwise against
+// the quoted subset's own cost sum (never mixing missing stocks'
+// cost in). The combined line is the two accounts added, labelled
+// as such on the page （持股總覽仍分開列示）. Self-hosted naming:
+// 帳號一 / 帳號二 — never broker names.
+const holdingsTotalsAccountOut = z.object({
+  account: z.string(),
+  totalMarketValue: z.number().nullable(),
+  unrealizedPnl: z.number().nullable(),
+  unrealizedPct: z.number().nullable(),
+  quotedCount: z.number(),
+  holdingCount: z.number(),
+});
+const holdingsTotalsResponse = z.object({
+  ok: z.boolean(),
+  totalMarketValue: z.number().nullable(),
+  unrealizedPnl: z.number().nullable(),
+  unrealizedPct: z.number().nullable(),
+  quotedCount: z.number(),
+  holdingCount: z.number(),
+  // Newest quote trade date behind the totals (null when no quote).
+  quoteDate: z.string().nullable(),
+  accounts: z.array(holdingsTotalsAccountOut),
+});
+type HoldingsTotalsOut = z.infer<typeof holdingsTotalsResponse>;
+
+async function loadHoldingsTotals(ctx: Ctx): Promise<HoldingsTotalsOut> {
+  const db = ctx.db<typeof schema>();
+  const [quotes, tradeRows] = await Promise.all([
+    latestQuoteBySymbol(ctx),
+    db.select().from(schema.realTrades),
+  ]);
+  // Self-hosted bases are the synced checkpoints (no screenshot
+  // record date is stored for a sync), not static tables — same
+  // construction as askHoldingsFacts.
+  const checkpointRows = ctx.personal.checkpointRows();
+  const accountBases: Array<{
+    account: string;
+    base: Record<string, { shares: number; avgCost: number }>;
+  }> = (["帳號一", "帳號二"] as const).map((account) => ({
+    account,
+    base: Object.fromEntries(
+      checkpointRows
+        .filter((r) => r.account === account)
+        .map((r) => [r.code, { shares: r.shares, avgCost: r.averageCost }]),
+    ),
+  }));
+  let quoteDate: string | null = null;
+  const accounts = accountBases.map(({ account, base }) => {
+    const symbols = new Set<string>([
+      ...Object.keys(base),
+      ...tradeRows.filter((t) => t.account === account).map((t) => t.symbol),
+    ]);
+    let holdingCount = 0;
+    let quotedCount = 0;
+    let totalMarketValue = 0;
+    let fullCost = 0;
+    let quotedCost = 0;
+    for (const sym of symbols) {
+      const basePos = base[sym];
+      const adj = askAdjustPosition(
+        basePos?.shares ?? 0,
+        basePos?.avgCost ?? 0,
+        tradeRows.filter(
+          (t) =>
+            t.account === account &&
+            t.symbol === sym &&
+            t.id > ctx.personal.checkpointThrough(account, sym),
+        ),
+      );
+      if (adj.shares <= 0) continue;
+      holdingCount += 1;
+      const cost = adj.shares * adj.avgCost;
+      fullCost += cost;
+      const quote = quotes.get(sym);
+      const price = quote?.latest ?? null;
+      if (price != null) {
+        quotedCount += 1;
+        totalMarketValue += adj.shares * price;
+        quotedCost += cost;
+        if (quote?.tradeDate && (!quoteDate || quote.tradeDate > quoteDate)) {
+          quoteDate = quote.tradeDate;
+        }
+      }
+    }
+    const allQuoted = holdingCount > 0 && quotedCount === holdingCount;
+    const costBasis = allQuoted ? fullCost : quotedCost;
+    const mv = quotedCount > 0 ? round2(totalMarketValue) : null;
+    const pnl = mv != null ? round2(mv - costBasis) : null;
+    return {
+      account,
+      totalMarketValue: mv,
+      unrealizedPnl: pnl,
+      unrealizedPct:
+        pnl != null && costBasis > 0 ? round2((pnl / costBasis) * 100) : null,
+      quotedCount,
+      holdingCount,
+      costBasis,
+    };
+  });
+  const quotedAccounts = accounts.filter((a) => a.totalMarketValue != null);
+  const combinedMv =
+    quotedAccounts.length > 0
+      ? round2(
+          quotedAccounts.reduce((s, a) => s + (a.totalMarketValue ?? 0), 0),
+        )
+      : null;
+  const combinedPnl =
+    combinedMv != null
+      ? round2(quotedAccounts.reduce((s, a) => s + (a.unrealizedPnl ?? 0), 0))
+      : null;
+  const combinedCostBasis = quotedAccounts.reduce(
+    (s, a) => s + a.costBasis,
+    0,
+  );
+  return {
+    ok: true,
+    totalMarketValue: combinedMv,
+    unrealizedPnl: combinedPnl,
+    unrealizedPct:
+      combinedPnl != null && combinedCostBasis > 0
+        ? round2((combinedPnl / combinedCostBasis) * 100)
+        : null,
+    quotedCount: accounts.reduce((s, a) => s + a.quotedCount, 0),
+    holdingCount: accounts.reduce((s, a) => s + a.holdingCount, 0),
+    quoteDate,
+    accounts: accounts.map(({ costBasis: _costBasis, ...rest }) => rest),
+  };
+}
+
 export const Actions = {
   getLedger: defineAction({
     description:
@@ -33141,6 +33279,16 @@ export const Actions = {
           error: f.error,
         })),
       };
+    },
+  }),
+
+  getHoldingsTotals: defineAction({
+    description:
+      "Returns holdings totals only — combined 總市值 and 未實現損益 (plus each account's subtotal, quoted/holding counts and the newest quote date) — for the 日報 page's 晨間筆記「持股異動」segment, which by the morning-briefing rule reports totals without listing individual holdings, so no per-stock rows are returned. Same口徑 as the 持股 page overview: synced-checkpoint base positions （帳號一 / 帳號二） adjusted by manual real trades, marked with the latest stored quote per symbol; an account's P/L is against its full cost sum when all its holdings are quoted, otherwise against the quoted subset's own cost sum. Read-only; facts only, no trading advice.",
+    request: z.object({}),
+    response: holdingsTotalsResponse,
+    async handler(ctx): Promise<HoldingsTotalsOut> {
+      return loadHoldingsTotals(ctx);
     },
   }),
 
