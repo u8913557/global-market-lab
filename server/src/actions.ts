@@ -26073,6 +26073,396 @@ ${built.facts.map((f, i) => `${i + 1}. ${f}`).join("\n")}`;
 }
 
 
+// --- 財報前瞻 (added 2026-12-13) -----------------------------------------
+// 財報前瞻 for one Taiwan ordinary share, shown in two places from
+// this one loader so both always carry the same preview: inside
+// the 行事曆 event card of a 財報/法說會 event (kind=conference, or
+// a title naming 財報/法說 — the same predicate the 財報短評 card
+// uses), and in the 觀察名單深入區 between the 基本面三圖 and the
+// 財報短評 card. Before the event it lays out what to watch: 上次財報
+// 數字 (latest stored quarter's single-quarter gross margin / EPS
+// and latest monthly revenue + YoY, straight from
+// loadFocusFundamentals — the 基本面三圖 loader, so the numbers
+// match those charts exactly; single-quarter figures stay null
+// with the reason when the previous quarter is not stored, and
+// cumulative figures are labeled 對照 only), 近期月營收走勢 (the
+// last six stored months, only stored periods), and 這次要看的重
+// 點指標 (deterministic watch items naming what to observe and
+// the stored comparison values — never a predicted result). The
+// Space holds no analyst-consensus （法人預期） data, so that line
+// says so plainly instead of inventing a number. After the event
+// date passes (the calendar retains it 7 days) the preview flips
+// to 已公布： it prompts the user to the 深入區 財報短評 card and
+// writes no conclusion of its own before a commentary exists.
+// When the calendar holds no 財報/法說會 event for the symbol
+// (the usual case for watchlist names between conferences), the
+// 深入區 card frames the same preview by the next statutory
+// 財報申報期限 (thesisDeadlines) and says the calendar has no
+// event yet; the moment a conference is announced the calendar
+// event takes over on both surfaces. ETFs have no 季報 and return
+// status none (the client does not mount the card); US tickers
+// have no 基本面三圖 or 深入區 and never call this. No buy/sell
+// advice, buy points, target prices, or price predictions —
+// 模擬交易建議 lives only on the 論點 card.
+
+const earningsPreviewResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  isEtf: z.boolean(),
+  today: z.string(),
+  status: z.enum(["upcoming", "published", "none"]),
+  event: z
+    .object({
+      date: z.string(),
+      endDate: z.string().nullable(),
+      title: z.string(),
+      kindLabel: z.string(),
+      timeLabel: z.string(),
+      source: z.string(),
+      sourceUrl: z.string().nullable(),
+      // True when the date is the next statutory 財報申報期限
+      // because the calendar holds no 財報/法說會 event yet.
+      isStatutory: z.boolean(),
+    })
+    .nullable(),
+  daysUntil: z.number().nullable(),
+  lastQuarter: z
+    .object({
+      label: z.string(),
+      year: z.number(),
+      quarter: z.number(),
+      reportDate: z.string(),
+      industryLabel: z.string(),
+      grossMarginPct: z.number().nullable(),
+      cumGrossMarginPct: z.number().nullable(),
+      grossMarginNote: z.string(),
+      prevLabel: z.string().nullable(),
+      prevGrossMarginPct: z.number().nullable(),
+      yoyLabel: z.string().nullable(),
+      yoyGrossMarginPct: z.number().nullable(),
+      epsSingle: z.number().nullable(),
+      epsCum: z.number().nullable(),
+      epsNote: z.string(),
+      prevEpsSingle: z.number().nullable(),
+      yoyEpsSingle: z.number().nullable(),
+    })
+    .nullable(),
+  incomeSourceNote: z.string(),
+  incomeMissingNote: z.string(),
+  revenue: z.object({
+    latestYearMonth: z.string().nullable(),
+    latestYi: z.number().nullable(),
+    latestYoyPct: z.number().nullable(),
+    reportDate: z.string(),
+    storedMonths: z.number(),
+    trend: z.array(
+      z.object({
+        yearMonth: z.string(),
+        revenueYi: z.number().nullable(),
+        yoyPct: z.number().nullable(),
+      }),
+    ),
+    missingNote: z.string(),
+    sourceNote: z.string(),
+  }),
+  watchItems: z.array(z.string()),
+  analystExpectationNote: z.string(),
+  commentaryExists: z.boolean(),
+  commentaryLabel: z.string().nullable(),
+  publishedNote: z.string(),
+});
+
+type EarningsPreview = z.infer<typeof earningsPreviewResponse>;
+
+async function loadEarningsPreview(
+  ctx: Ctx,
+  symbol: string,
+): Promise<EarningsPreview> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const isEtf = /^00/.test(symbol);
+  const today = taipeiNowParts().today;
+  const analystExpectationNote =
+    "法人預期：本站沒有法人預期（市場共識）資料，沒有數字可寫，不猜；公布後只能與上次、去年同期及月營收年增率對照。";
+  const emptyRevenue = {
+    latestYearMonth: null,
+    latestYi: null,
+    latestYoyPct: null,
+    reportDate: "",
+    storedMonths: 0,
+    trend: [],
+    missingNote: "",
+    sourceNote: "",
+  };
+  if (isEtf) {
+    return {
+      ok: true,
+      message: "ETF 為基金，沒有季報，不顯示財報前瞻。",
+      symbol,
+      name,
+      isEtf,
+      today,
+      status: "none",
+      event: null,
+      daysUntil: null,
+      lastQuarter: null,
+      incomeSourceNote: "",
+      incomeMissingNote: "",
+      revenue: emptyRevenue,
+      watchItems: [],
+      analystExpectationNote,
+      commentaryExists: false,
+      commentaryLabel: null,
+      publishedNote: "",
+    };
+  }
+
+  const [fund, calRows, commentaryRows] = await Promise.all([
+    loadFocusFundamentals(ctx, symbol),
+    db
+      .select()
+      .from(schema.calendarEvents)
+      .where(eq(schema.calendarEvents.symbol, symbol))
+      .orderBy(asc(schema.calendarEvents.date), asc(schema.calendarEvents.id)),
+    db
+      .select()
+      .from(schema.earningsCommentaries)
+      .where(eq(schema.earningsCommentaries.symbol, symbol))
+      .orderBy(
+        desc(schema.earningsCommentaries.createdAt),
+        desc(schema.earningsCommentaries.id),
+      )
+      .limit(1),
+  ]);
+  const inc = fund.income;
+  const rev = fund.revenue;
+
+  // 財報事件 from the 行事曆 store — same predicate as the
+  // 財報短評 card. Next upcoming wins; otherwise the most recent
+  // passed one (retained 7 days) drives the 已公布 state;
+  // otherwise the next statutory 財報申報期限 frames the preview.
+  const earningsEvents = calRows.filter(
+    (r) =>
+      r.kind === "conference" ||
+      r.title.includes("財報") ||
+      r.title.includes("法說"),
+  );
+  const upcomingEvent =
+    earningsEvents.find((r) => (r.endDate ?? r.date) >= today) ?? null;
+  const passedEvents = earningsEvents.filter(
+    (r) => (r.endDate ?? r.date) < today,
+  );
+  const passedEvent = passedEvents[passedEvents.length - 1] ?? null;
+
+  let status: EarningsPreview["status"] = "upcoming";
+  let event: EarningsPreview["event"] = null;
+  if (upcomingEvent) {
+    event = {
+      date: upcomingEvent.date,
+      endDate: upcomingEvent.endDate,
+      title: upcomingEvent.title,
+      kindLabel:
+        THESIS_CATALYST_KIND_LABEL[upcomingEvent.kind] ?? upcomingEvent.kind,
+      timeLabel: upcomingEvent.timeLabel,
+      source: upcomingEvent.source,
+      sourceUrl: upcomingEvent.sourceUrl,
+      isStatutory: false,
+    };
+  } else if (passedEvent) {
+    status = "published";
+    event = {
+      date: passedEvent.date,
+      endDate: passedEvent.endDate,
+      title: passedEvent.title,
+      kindLabel:
+        THESIS_CATALYST_KIND_LABEL[passedEvent.kind] ?? passedEvent.kind,
+      timeLabel: passedEvent.timeLabel,
+      source: passedEvent.source,
+      sourceUrl: passedEvent.sourceUrl,
+      isStatutory: false,
+    };
+  } else {
+    const deadline = thesisDeadlines(today, false).find(
+      (d) => d.label.includes("財報申報期限") || d.label.includes("年報申報期限"),
+    );
+    if (deadline) {
+      event = {
+        date: deadline.date,
+        endDate: null,
+        title: deadline.label,
+        kindLabel: "財報申報期限",
+        timeLabel: "",
+        source: "證交所／櫃買中心申報規定（法定申報期限）",
+        sourceUrl: null,
+        isStatutory: true,
+      };
+    }
+  }
+  const daysUntil = event
+    ? Math.round(
+        (new Date(`${event.date}T00:00:00`).getTime() -
+          new Date(`${today}T00:00:00`).getTime()) /
+          86400000,
+      )
+    : null;
+
+  const quarters = inc.quarters;
+  const latestQ = quarters[quarters.length - 1] ?? null;
+  const quarterAt = (year: number, quarter: number) =>
+    quarters.find((q) => q.year === year && q.quarter === quarter) ?? null;
+  const prevQ = latestQ
+    ? latestQ.quarter === 1
+      ? quarterAt(latestQ.year - 1, 4)
+      : quarterAt(latestQ.year, latestQ.quarter - 1)
+    : null;
+  const yoyQ = latestQ ? quarterAt(latestQ.year - 1, latestQ.quarter) : null;
+
+  const revPoints = [...rev.points].sort(
+    (a, b) => a.year - b.year || a.month - b.month,
+  );
+  const latestRev = revPoints[revPoints.length - 1] ?? null;
+  const trend = revPoints.slice(-6).map((p) => ({
+    yearMonth: `${p.year}-${String(p.month).padStart(2, "0")}`,
+    revenueYi: p.revenueYi,
+    yoyPct: p.yoyPct,
+  }));
+
+  const fmtGm = (v: number) => `${v.toFixed(1)}%`;
+  const fmtEps = (v: number) => `${v.toFixed(2)} 元`;
+  const fmtYoy = (v: number) =>
+    `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}%`;
+
+  // 這次要看的重點指標: what to observe, with the stored
+  // comparison values named — no predicted result, no advice.
+  const watchItems: string[] = [];
+  if (status === "upcoming") {
+    const isFinancial = inc.industryType !== "" && inc.industryType !== "ci";
+    if (isFinancial) {
+      watchItems.push(
+        `毛利率：${inc.industryLabel}綜合損益表無營業毛利欄位，這次不看毛利率，改看單季 EPS 與法說會說明。`,
+      );
+    } else if (latestQ?.grossMarginPct != null) {
+      watchItems.push(
+        `單季毛利率：上次 ${latestQ.label} 為 ${fmtGm(latestQ.grossMarginPct)}${prevQ?.grossMarginPct != null ? `（上季 ${prevQ.label} ${fmtGm(prevQ.grossMarginPct)}）` : ""}${yoyQ?.grossMarginPct != null ? `（去年同期 ${yoyQ.label} ${fmtGm(yoyQ.grossMarginPct)}）` : ""}；這次看單季毛利率落在什麼水準、與上次及去年同期的差距。`,
+      );
+    } else {
+      watchItems.push(
+        `單季毛利率：上次${latestQ ? ` ${latestQ.label} ` : ""}單季數字查不到${inc.latestCumGrossMarginPct != null ? `（累計毛利率 ${fmtGm(inc.latestCumGrossMarginPct)} 僅供對照、不是單季）` : ""}；這次看財報公布後單季毛利率是否補齊、落在什麼水準。`,
+      );
+    }
+    if (latestQ?.epsSingle != null) {
+      watchItems.push(
+        `單季 EPS：上次 ${latestQ.label} 為 ${fmtEps(latestQ.epsSingle)}${prevQ?.epsSingle != null ? `（上季 ${prevQ.label} ${fmtEps(prevQ.epsSingle)}）` : ""}${yoyQ?.epsSingle != null ? `（去年同期 ${yoyQ.label} ${fmtEps(yoyQ.epsSingle)}）` : ""}；這次看單季 EPS 與上次及去年同期的差距，累計 EPS 另行標示、不與單季混比。`,
+      );
+    } else {
+      watchItems.push(
+        `單季 EPS：上次${latestQ ? ` ${latestQ.label} ` : ""}單季數字查不到${latestQ?.epsCum != null ? `（累計 EPS ${fmtEps(latestQ.epsCum)} 僅供對照、不是單季）` : ""}；這次看財報公布後單季 EPS 是否補齊、落在什麼水準。`,
+      );
+    }
+    if (latestRev && rev.latestYearMonth) {
+      watchItems.push(
+        `月營收年增率：最新 ${rev.latestYearMonth} 年增率 ${latestRev.yoyPct != null ? fmtYoy(latestRev.yoyPct) : "查不到"}；這次看財報季涵蓋月份的營收年增率方向是否延續、與最新月份的差距。`,
+      );
+    } else {
+      watchItems.push(
+        `月營收：${rev.missingNote || "庫裡尚無此檔月營收資料，缺資料。"}`,
+      );
+    }
+    if (event?.isStatutory) {
+      watchItems.push(
+        "公布時點：實際公告日以公司公告為準；法說會日期公布後會出現在行事曆，前瞻會改以該事件為準。",
+      );
+    } else if (event?.kindLabel === "法說會") {
+      watchItems.push(
+        "法說會說明：看公司對營運與展望的說明內容，與上述數字對照（以公司公告與簡報為準）。",
+      );
+    } else if (event) {
+      watchItems.push(
+        "公布內容：看財報公布的單季毛利率、單季 EPS 與月營收年增率，與上次及去年同期對照。",
+      );
+    }
+  }
+
+  const commentaryRow = commentaryRows[0] ?? null;
+  const commentaryExists = Boolean(
+    commentaryRow &&
+      latestQ &&
+      commentaryRow.year === latestQ.year &&
+      commentaryRow.quarter === latestQ.quarter,
+  );
+  // A 法說會 having been held does not by itself mean a new
+  // quarter's 財報 was published that day, so the passed state
+  // names the event for what it is; only a 財報 event itself is
+  // called 已公布.
+  const publishedNote =
+    status === "published" && event
+      ? event.kindLabel === "法說會"
+        ? commentaryExists
+          ? `法說會已舉行（${event.date} ${event.title}）。法說會舉行不代表新一季財報已公布；最新一季 ${latestQ?.label ?? ""} 的財報短評已產生，去深入區的財報短評卡看。`
+          : `法說會已舉行（${event.date} ${event.title}）。法說會舉行不代表新一季財報已公布；去深入區的財報短評卡看${latestQ ? `最新一季 ${latestQ.label}${inc.reportDate ? `（出表日期 ${inc.reportDate}）` : ""}的短評` : "財報短評"}，短評產生前，這裡不先寫結論。`
+        : commentaryExists
+          ? `財報已公布（${event.date} ${event.title}）。最新一季 ${latestQ?.label ?? ""} 的財報短評已產生，去深入區的財報短評卡看。`
+          : `財報已公布（${event.date} ${event.title}）。去深入區的財報短評卡看${latestQ ? `（最新一季 ${latestQ.label}${inc.reportDate ? `，出表日期 ${inc.reportDate}` : ""}）` : ""}；短評產生前，這裡不先寫結論。`
+      : "";
+
+  return {
+    ok: true,
+    message:
+      status === "published"
+        ? event?.kindLabel === "法說會"
+          ? "法說會已舉行"
+          : "財報已公布"
+        : "財報前瞻已載入",
+    symbol,
+    name,
+    isEtf,
+    today,
+    status,
+    event,
+    daysUntil,
+    lastQuarter: latestQ
+      ? {
+          label: latestQ.label,
+          year: latestQ.year,
+          quarter: latestQ.quarter,
+          reportDate: inc.reportDate,
+          industryLabel: inc.industryLabel,
+          grossMarginPct: latestQ.grossMarginPct,
+          cumGrossMarginPct: inc.latestCumGrossMarginPct,
+          grossMarginNote: inc.grossMarginNote,
+          prevLabel: prevQ?.label ?? null,
+          prevGrossMarginPct: prevQ?.grossMarginPct ?? null,
+          yoyLabel: yoyQ?.label ?? null,
+          yoyGrossMarginPct: yoyQ?.grossMarginPct ?? null,
+          epsSingle: latestQ.epsSingle,
+          epsCum: latestQ.epsCum,
+          epsNote: inc.epsNote,
+          prevEpsSingle: prevQ?.epsSingle ?? null,
+          yoyEpsSingle: yoyQ?.epsSingle ?? null,
+        }
+      : null,
+    incomeSourceNote: inc.sourceNote,
+    incomeMissingNote: latestQ ? "" : inc.epsNote,
+    revenue: {
+      latestYearMonth: rev.latestYearMonth,
+      latestYi: latestRev?.revenueYi ?? null,
+      latestYoyPct: latestRev?.yoyPct ?? null,
+      reportDate: rev.reportDate,
+      storedMonths: rev.storedMonths,
+      trend,
+      missingNote: rev.missingNote,
+      sourceNote: rev.sourceNote,
+    },
+    watchItems,
+    analystExpectationNote,
+    commentaryExists,
+    commentaryLabel: commentaryRow?.label ?? null,
+    publishedNote,
+  };
+}
+
 function asDirection(value: string): ConsensusDirection | null {
   return value === "up" || value === "down" || value === "flat"
     ? value
@@ -36642,6 +37032,16 @@ export const Actions = {
       args,
     ): Promise<z.infer<typeof earningsCommentaryGenerateResponse>> {
       return generateEarningsCommentary(ctx, args.symbol);
+    },
+  }),
+
+  getEarningsPreview: defineAction({
+    description:
+      "Returns the 財報前瞻 (pre-earnings preview) for one Taiwan ordinary share, the same payload behind both the 行事曆 財報/法說會 event card and the 觀察名單深入區 card (between the 基本面三圖 and the 財報短評 card): before the event, 上次財報數字 (latest stored quarter's single-quarter gross margin / EPS and latest monthly revenue + YoY from the 基本面三圖 loader, so numbers match those charts exactly — single-quarter figures null with the reason when the previous quarter is not stored, cumulative labeled 對照 only), 近期月營收走勢 (last six stored months), and 這次要看的重點指標 (deterministic watch items naming what to observe with stored comparison values, never a predicted result); 法人預期 is stated as absent (the Space holds no analyst-consensus data) rather than guessed. After the event date passes the status flips to published with a prompt to the 深入區 財報短評 card and no conclusion of its own. With no calendar 財報/法說會 event for the symbol, the next statutory 財報申報期限 frames the preview and is labeled as such. ETFs return status none; US tickers never call this. Read-only apart from the existing latest-snapshot syncs; no buy/sell advice, buy points, target prices, or price predictions.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: earningsPreviewResponse,
+    async handler(ctx, args): Promise<EarningsPreview> {
+      return loadEarningsPreview(ctx, args.symbol);
     },
   }),
 

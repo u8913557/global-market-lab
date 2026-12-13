@@ -1960,6 +1960,7 @@ export function App() {
           <CalendarPage
             onAutoRefreshCalendar={() => refreshCalendarMut.mutate()}
             calendarRefreshMessage={calendarRefreshMessage}
+            onGoDetail={goWatchlistDetail}
             onGoStock={(code) => goStock(code, "listed")}
             onGoUsStock={() => {
               setDetailSel(null);

@@ -23,6 +23,7 @@ import { FundamentalsCards } from "./fundamentals";
 import { PeerComparisonCard } from "./peer-comparison";
 import { ThesisCard } from "./thesis";
 import { EarningsCommentaryCard } from "./earnings-commentary";
+import { EarningsPreviewSection } from "./earnings-preview";
 import { FIELDS } from "./fields.generated";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
@@ -695,6 +696,13 @@ export function FocusDetail({
           {/* ======= 基本面三圖：近三年月營收／毛利率／EPS ======= */}
           <FundamentalsCards symbol={symbol} />
 
+          {/* ======= 財報前瞻（基本面三圖與財報短評之間；與行事曆
+              財報／法說會事件卡同一份前瞻，普通股才顯示，ETF
+              為基金沒有季報，整張卡不掛載） ======= */}
+          {!symbol.startsWith("00") && (
+            <EarningsPreviewSection symbol={symbol} variant="focus" />
+          )}
+
           {/* ======= 財報短評（基本面三圖旁；普通股才顯示，ETF
               為基金沒有季報，整張卡不掛載） ======= */}
           {!symbol.startsWith("00") && (
@@ -951,7 +959,7 @@ export function FocusDetail({
             深入區資料來源（台股證交所優先、Yahoo 備援，每卡標明來源）：證交所／櫃買中心公開資料（MIS
             即時行情與上下五檔、STOCK_DAY 日線、T86 法人、融資餘額、每日收盤行情；估值 BWIBBU、融資融券 MI_MARGN、月營收 t187ap05_L／櫃買中心 mopsfin_t187ap05_O、綜合損益表 t187ap06_L／櫃買中心 mopsfin_t187ap06_O（基本面三圖：近三年月營收、單季毛利率、單季 EPS；同業比較沿用同一批估值、月營收與財報資料，市值以公司基本資料 t187ap03 已發行股數乘最新收盤價）與上市日線存本站資料庫、歷史背景回補、離線可讀；歷史五檔為本站每日收盤快照累積）、公開資訊觀測站，
             以及 Yahoo Finance 1
-            分鐘線（分時走勢與前十筆成交明細的分鐘彙整——證交所公開分時只有 5 分鐘線；台股報價有延遲、非逐筆 tick），開啟時即時彙整；目標價為自行設定的研究紀錄，非投資建議。
+            分鐘線（分時走勢與前十筆成交明細的分鐘彙整——證交所公開分時只有 5 分鐘線；台股報價有延遲、非逐筆 tick），開啟時即時彙整；目標價與論點卡內容為自行設定的研究紀錄（論點追蹤指標沿用估值・月營收、基本面三圖與同業比較同一批資料，催化劑連動行事曆事件，ETF 配息與成分股變化讀本站累積紀錄與成分股快照），財報前瞻與行事曆財報／法說會事件卡同一份（上次財報數字、近期月營收走勢、這次要看的重點指標，沿用基本面三圖同一批數字；本站沒有法人預期資料），財報短評依基本面三圖同一批數字產生、逐則附日期與來源並存本站資料庫，皆非投資建議。
           </footer>
         </>
       )}

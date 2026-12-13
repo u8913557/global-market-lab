@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { REAL_HOLDINGS_1, REAL_HOLDINGS_2, US_WATCHLIST } from "./data";
+import { REAL_HOLDINGS_1, REAL_HOLDINGS_2, US_WATCHLIST, WATCHLIST } from "./data";
+import { EarningsPreviewSection } from "./earnings-preview";
 
 type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
 
@@ -16,6 +17,25 @@ const HELD_CODES = new Set([
   ...Object.keys(REAL_HOLDINGS_1),
   ...Object.keys(REAL_HOLDINGS_2),
 ]);
+
+// Watchlist codes: only these have an 觀察名單深入區 (with the
+// 財報短評 card) to jump to from a published preview.
+const WATCHLIST_CODES = new Set(WATCHLIST.map((w) => w.code));
+
+// 財報前瞻 mounts inside a 台股 財報/法說會 event card: ordinary
+// shares only (ETFs have no 季報； US earnings have no 基本面三圖
+// or 深入區 and keep their summary-only treatment). Same event
+// predicate as the server loader.
+function isEarningsPreviewEvent(e: CalEvent): boolean {
+  return Boolean(
+    e.symbol &&
+      /^\d/.test(e.symbol) &&
+      !e.symbol.startsWith("00") &&
+      (e.kind === "conference" ||
+        e.title.includes("財報") ||
+        e.title.includes("法說")),
+  );
+}
 
 // Display category: US watchlist earnings dates are stored as
 // kind=company rows; on this page they form their own 美股財報
@@ -143,6 +163,7 @@ export function CalendarPage({
   calendarRefreshMessage,
   onGoStock,
   onGoUsStock,
+  onGoDetail,
 }: {
   // Manual refresh lives on the top bar's 更新資料 button (which
   // refreshes quotes and the calendar together); this page only
@@ -152,6 +173,9 @@ export function CalendarPage({
   calendarRefreshMessage: string | null;
   onGoStock: (code: string) => void;
   onGoUsStock: (symbol: string) => void;
+  // Jump to a watchlist stock's 觀察名單深入區 (the published
+  // 財報前瞻 prompts to its 財報短評 card there).
+  onGoDetail: (code: string) => void;
 }) {
   const [kind, setKind] = useState<string>("all");
   const [heldOnly, setHeldOnly] = useState(false);
@@ -356,6 +380,18 @@ export function CalendarPage({
                   </button>
                 ) : null}
               </div>
+              {isEarningsPreviewEvent(e) && date === e.date && e.symbol ? (
+                <EarningsPreviewSection
+                  symbol={e.symbol}
+                  displayName={e.name ?? undefined}
+                  variant="calendar"
+                  onGoDetail={
+                    WATCHLIST_CODES.has(e.symbol)
+                      ? () => onGoDetail(e.symbol ?? "")
+                      : undefined
+                  }
+                />
+              ) : null}
               {detail ? <span className="div-note">{detail}</span> : null}
             </li>
           );
@@ -500,6 +536,8 @@ export function CalendarPage({
               另註台北時間對照，公司尚未正式公告者以公告為準）；除息日為 Yahoo Finance chart events
               公布之已宣告股利事件（美東日期）。美股事件的「看行情」前往觀察名單頁的美股區塊（美股沒有深入區）。
               過期事件保留 7 天供回看，超過 7 天於刷新時刪除（全部類別適用）。
+              台股法說會／財報事件卡內有財報前瞻（上次財報數字、近期月營收走勢、這次要看的重點指標，數字與深入區基本面三圖同一份資料；本站沒有法人預期資料，明說沒有），
+              觀察名單深入區同一檔顯示同一份前瞻；事件日期過後前瞻變成已公布狀態（法說會標示法說會已舉行，不宣稱新一季財報已公布），提示去看深入區的財報短評卡。
               事件如有異動，以各來源最新公告為準。
             </p>
           ) : null}
