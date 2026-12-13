@@ -14422,6 +14422,14 @@ const sectorRowOut = z.object({
   leader: sectorStockOut.nullable(),
   laggard: sectorStockOut.nullable(),
   stockCount: z.number(),
+  // 主要成分股 (six-section sector cards, 2026-12-13): the sector's
+  // constituents with the largest traded value on the latest session
+  // (top 8, NT$ 億), from the same latest-session pool as
+  // leader/laggard. Traded value is disclosed on the page; it is not
+  // a market-cap weight.
+  topConstituents: z.array(
+    sectorStockOut.extend({ valueYi: z.number() }),
+  ),
 });
 const sectorRotationResponse = z.object({
   ok: z.boolean(),
@@ -14799,6 +14807,16 @@ async function computeSectorRotation(ctx: Ctx): Promise<SectorRotation> {
             };
         }
 
+        const topConstituents = [...pool]
+          .sort((a, b) => b.value - a.value)
+          .slice(0, 8)
+          .map((p) => ({
+            code: p.code,
+            name: p.name,
+            changePct: p.changePct,
+            valueYi: round2(p.value / 1e8),
+          }));
+
         return {
           name,
           close: lastSession?.sectorCloses.get(name) ?? null,
@@ -14825,6 +14843,7 @@ async function computeSectorRotation(ctx: Ctx): Promise<SectorRotation> {
           leader,
           laggard,
           stockCount: pool.length,
+          topConstituents,
         };
       });
       rows.sort(
@@ -20419,6 +20438,9 @@ async function sectorRotationData(ctx: Ctx): Promise<SectorRotation> {
   if (
     snap &&
     snap.payload.ok &&
+    // Snapshots stored before the six-section cards (2026-12-13)
+    // lack topConstituents; recompute instead of serving them.
+    snap.payload.sectors.every((r) => Array.isArray(r.topConstituents)) &&
     Date.now() - snap.computedAt < 30 * 60 * 1000
   ) {
     return snap.payload;
