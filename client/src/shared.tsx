@@ -889,9 +889,6 @@ export function IntlIndicesCard({
                     <tr key={i.name}>
                       <td>
                         <span className="stk-name">{i.name}</span>
-                        {i.displayOnly ? (
-                          <span className="div-note">僅供參考</span>
-                        ) : null}
                         {mixedStatus && i.status ? (
                           <span className="div-note">
                             {i.date}・{INTL_STATUS_LABEL[i.status]}
