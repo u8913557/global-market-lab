@@ -492,8 +492,16 @@
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
 }
 .backtest-controls .seg { margin-bottom: 0; flex: 1 1 auto; min-width: 0; }
-/* Same nature tag inline in a card heading (used by the 回測比較
-   archive heading). */
+/* Nature label under the toolbar: what kind of thing the current
+   group is （策略回測執行／結果存檔／結果明細 vs 歷史統計）, so
+   訂單部位 (backtest output) and 季節性 (month statistics, not a
+   strategy backtest) read apart at a glance. */
+.backtest-nature {
+  display: flex; gap: 8px; align-items: flex-start;
+  margin: 0 2px 12px; font-size: 13px; line-height: 1.65; color: var(--dim);
+}
+.backtest-nature .tag { flex: none; margin-top: 2px; font-weight: 700; }
+/* Same nature tag inline in a card heading. */
 .nature-tag {
   margin-left: 8px; vertical-align: 3px;
   font-family: var(--sans); font-weight: 700; letter-spacing: 0;
@@ -731,6 +739,23 @@ table.mini { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.mini th, table.mini td { padding: 6px 8px; border-bottom: 1px solid var(--line-soft); text-align: left; vertical-align: top; }
 table.mini th { color: var(--dim); font-weight: 500; font-size: 12px; letter-spacing: 0.05em; }
 table.mini td.r, table.mini th.r { text-align: right; }
+/* 上下五檔：五欄（檔位／買量／委買價／委賣價／賣量）加量柱在手機寬度
+   下不換行——收緊欄距與字距，量柱縮短，極窄螢幕隱藏量柱保數字。 */
+table.mini.order-book { font-size: 12.5px; }
+table.mini.order-book th, table.mini.order-book td {
+  padding: 6px 3px; white-space: nowrap; vertical-align: middle;
+}
+table.mini.order-book th { letter-spacing: 0; }
+table.mini.order-book th:first-child, table.mini.order-book td:first-child { padding-left: 0; }
+table.mini.order-book th:last-child, table.mini.order-book td:last-child { padding-right: 0; }
+table.mini.order-book .num { letter-spacing: 0; }
+table.mini.order-book .ob-bar {
+  display: inline-block; vertical-align: middle; height: 10px;
+  opacity: 0.35; border-radius: 2px;
+}
+@media (max-width: 359px) {
+  table.mini.order-book .ob-bar { display: none; }
+}
 .tag { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 20px; background: var(--surface-2); color: var(--navy-2); border: 1px solid var(--border); white-space: nowrap; }
 @media (prefers-color-scheme: dark) {
   .tag { color: var(--ink-2); }
@@ -1349,7 +1374,28 @@ table.hold.mkt td:first-child { min-width: 150px; }
 .wl-head h2 { margin: 0; }
 .wl-head .wl-sort { margin-left: auto; margin-bottom: 0; }
 .wl-sub { font-size: 12.5px; line-height: 1.8; max-width: 64rem; margin-bottom: 14px; }
-table.hold.wl-table th, table.hold.wl-table td { padding: 11px 8px; vertical-align: top; }
+table.hold.wl-table th, table.hold.wl-table td { padding: 11px 7px; vertical-align: top; }
+/* 代號／名稱排版 (2026-12-13, user screenshot): code + name on one
+   line plus a separate 類別 column left the identity columns so
+   narrow that CJK text broke mid-name （元大台灣50 split across
+   lines, 市值型 ETF one character per line) and the 下週預測
+   header wrapped. The identity cell now stacks 代號 / 名稱 / 類別
+   on three nowrap lines (類別 merged in, its column dropped,
+   freeing width for 標注）, headers never wrap, and the table
+   keeps a min-width so the .mkt-scroll wrapper scrolls sideways
+   on narrow windows instead of crushing columns again. The same
+   stacked identity is used in the phone cards. */
+table.hold.wl-table { min-width: 940px; }
+table.hold.wl-table.wl-table-us { min-width: 720px; }
+table.hold.wl-table th { white-space: nowrap; }
+table.hold.wl-table td.wl-stock-cell { white-space: nowrap; }
+.wl-stock {
+  display: inline-flex; flex-direction: column; align-items: flex-start;
+  gap: 1px; white-space: nowrap; line-height: 1.4; text-align: left;
+}
+.wl-stock-code { font-size: 12px; color: var(--dim); letter-spacing: 0.06em; }
+.wl-stock-name { font-size: 14.5px; font-weight: 700; }
+.wl-stock-cat { color: var(--dim); }
 table.hold.wl-table tbody tr { transition: background 0.12s ease; }
 @media (hover: hover) {
   table.hold.wl-table tbody tr:hover { background: var(--soft); }
@@ -1362,7 +1408,7 @@ table.hold.wl-table .wl-price { font-size: 15.5px; }
 .wl-price-line .anno-levels { font-size: 10.5px; }
 table.hold.wl-table .wl-chg { font-size: 14.5px; }
 table.hold.wl-table th.wl-anno-h, table.hold.wl-table td.wl-anno-c { text-align: left; }
-table.hold.wl-table td.wl-anno-c { min-width: 220px; }
+table.hold.wl-table td.wl-anno-c { min-width: 196px; }
 table.hold.wl-table tr.wl-detail td { background: var(--soft); padding: 14px 16px; }
 .wl-foot-note { margin-top: 10px; }
 
@@ -1392,9 +1438,10 @@ table.hold.wl-table tr.wl-detail td { background: var(--soft); padding: 14px 16p
    not stacked) at a smaller 10px, set inline in SignalLightCell. */
 .anno-tags .tag { font-size: 10px; padding: 1px 7px; opacity: 0.72; min-height: 22px; }
 .wl-light-btn { font-size: 11px; min-height: 22px; padding: 1px 9px; }
-/* 類別 column text （債券 ETF / 高股息 ETF …) one step quieter
-   than the table's 14px body (user request 2026-12-11); applies
-   to the desktop tables and the phone cards of this page only. */
+/* 類別 text （債券 ETF / 高股息 ETF …, the third line of the
+   stacked identity cell since 2026-12-13) one step quieter than
+   the table's 14px body (user request 2026-12-11); applies to
+   the desktop tables and the phone cards of this page only. */
 .wl-cat { font-size: 12px; }
 .anno-levels {
   border: none; background: none; padding: 2px 0; cursor: pointer; font: inherit;
@@ -1416,7 +1463,7 @@ table.hold.wl-table tbody tr.wl-selected td { background: var(--accent-soft); }
 @media (hover: hover) {
   table.hold.wl-table tbody tr.wl-selected:hover td { background: var(--accent-soft); }
 }
-.wl-selected-tag { margin-left: 8px; }
+.wl-selected-tag { display: block; width: fit-content; margin-top: 5px; }
 .wl-cards .mkt-card.wl-selected {
   border-color: var(--accent); background: var(--accent-soft);
 }
@@ -1583,6 +1630,22 @@ table.hold tr.basis-row td {
 .bt-fold > summary:hover, .bt-fold > summary:focus-visible { color: var(--accent); }
 .bt-fold .bt-fold-note { font-size: 12.5px; font-weight: 400; color: var(--dim); margin-left: 8px; }
 .bt-fold-body { padding: 2px 2px 12px; }
+/* 參數說明 (between 共用設定 and the tool card): collapsed to one
+   tappable row so it never splits the input flow; term / meaning
+   rows stack on phones and sit side by side when there is room. */
+.param-guide-card { padding: 10px 18px; }
+.param-guide-root { padding: 0; }
+.param-guide-root > summary { font-size: 16px; padding: 6px 2px; }
+.param-guide-list { margin: 0; display: grid; gap: 8px; }
+.param-guide-list > div { display: grid; gap: 1px; }
+.param-guide-list dt { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.param-guide-list dd {
+  margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--dim);
+}
+.param-guide-list dd b { color: var(--text); }
+@media (min-width: 641px) {
+  .param-guide-list > div { grid-template-columns: 168px 1fr; gap: 12px; }
+}
 /* Result anchor chips (same look as the subnav chips, not sticky). */
 .bt-anchors { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
 .bt-anchors .anchor-chip {

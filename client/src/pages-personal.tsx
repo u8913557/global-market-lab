@@ -3194,7 +3194,6 @@ export function WatchlistPage({
             <thead className="band-real">
               <tr>
                 <th>代號／名稱</th>
-                <th className="hide-m">類別</th>
                 <th className="r">{live ? "最新價" : "收盤價"}</th>
                 <th className="r">漲跌幅</th>
                 <th className="r">下週預測（週期望值）</th>
@@ -3214,21 +3213,22 @@ export function WatchlistPage({
                   className={`wl-clickable${selected ? " wl-selected" : ""}`}
                   onClick={rowClick(r.code)}
                 >
-                  <td>
+                  <td className="wl-stock-cell">
                     <button
                       type="button"
-                      className="stock-link"
+                      className="stock-link wl-stock"
                       aria-pressed={selected}
                       aria-label={`${r.code} ${r.name}・${selected ? "收起深入區" : "在下方展開深入區"}`}
                       onClick={() => onToggleDetail(r.code)}
                     >
-                      <span className="num">{r.code}</span>　{r.name}
+                      <span className="num wl-stock-code">{r.code}</span>
+                      <span className="wl-stock-name">{r.name}</span>
+                      <span className="wl-cat wl-stock-cat">{r.cat}</span>
                     </button>
                     {selected ? (
                       <span className="tag ok wl-selected-tag">深入區</span>
                     ) : null}
                   </td>
-                  <td className="hide-m wl-cat">{r.cat}</td>
                   <td className="r num wl-price">
                     <span className="wl-price-line">
                       <span>{r.price != null ? fmtPrice(r.price) : "—"}</span>
@@ -3295,7 +3295,7 @@ export function WatchlistPage({
                 </tr>
                 {expanded && sig && sig.light !== "insufficient" ? (
                   <tr className="wl-detail">
-                    <td colSpan={8}>
+                    <td colSpan={7}>
                       <SignalLightDetail
                         entry={sig}
                         market="tw"
@@ -3312,7 +3312,7 @@ export function WatchlistPage({
             </tbody>
           </table>
           </div>
-          {/* Phone width: the six-column table (with the 下週預測
+          {/* Phone width: the seven-column table (with the 下週預測
               column) cannot fit the card without crushing the name /
               漲跌幅 text mid-token, so each stock becomes a stacked
               card instead — same pattern as the 排行 page's market
@@ -3331,12 +3331,14 @@ export function WatchlistPage({
                 <div className="mkt-card-head">
                   <button
                     type="button"
-                    className="mkt-card-name"
+                    className="mkt-card-name wl-stock"
                     aria-pressed={selected}
                     aria-label={`${r.code} ${r.name}・${selected ? "收起深入區" : "在下方展開深入區"}`}
                     onClick={() => onToggleDetail(r.code)}
                   >
-                    <span className="num">{r.code}</span>　{r.name}
+                    <span className="num wl-stock-code">{r.code}</span>
+                    <span className="wl-stock-name">{r.name}</span>
+                    <span className="wl-cat wl-stock-cat">{r.cat}</span>
                   </button>
                   {selected ? (
                     <span className="tag ok">深入區</span>
@@ -3370,10 +3372,6 @@ export function WatchlistPage({
                   ) : null}
                 </div>
                 <div className="mkt-card-sub">
-                  <div>
-                    <span className="mkt-lab">類別</span>
-                    <span className="wl-cat">{r.cat}</span>
-                  </div>
                   <div>
                     <span className="mkt-lab">下週預測（週期望值）</span>
                     <WeeklyForecastCell
@@ -3474,11 +3472,10 @@ export function WatchlistPage({
           ) : (
             <>
             <div className="mkt-scroll">
-            <table className="hold wl-table">
+            <table className="hold wl-table wl-table-us">
               <thead className="band-real">
                 <tr>
                   <th>代號／名稱</th>
-                  <th className="hide-m">類別</th>
                   <th className="r">最新價（US$）</th>
                   <th className="r">漲跌幅</th>
                   <th className="r">下週預測（週期望值）</th>
@@ -3493,10 +3490,13 @@ export function WatchlistPage({
                   return (
                   <Fragment key={r.code}>
                   <tr>
-                    <td>
-                      <span className="num">{r.code}</span>　{r.name}
+                    <td className="wl-stock-cell">
+                      <span className="wl-stock">
+                        <span className="num wl-stock-code">{r.code}</span>
+                        <span className="wl-stock-name">{r.name}</span>
+                        <span className="wl-cat wl-stock-cat">{r.cat}</span>
+                      </span>
                     </td>
-                    <td className="hide-m wl-cat">{r.cat}</td>
                     <td className="r num wl-price">
                       {r.price != null ? fmtPrice(r.price) : "—"}
                     </td>
@@ -3542,7 +3542,7 @@ export function WatchlistPage({
                   </tr>
                   {expanded && sig && sig.light !== "insufficient" ? (
                     <tr className="wl-detail">
-                      <td colSpan={7}>
+                      <td colSpan={6}>
                         <SignalLightDetail
                         entry={sig}
                         history={usHistoryBySymbol.get(r.code) ?? null}
@@ -3567,8 +3567,10 @@ export function WatchlistPage({
                 return (
                 <div className="mkt-card" key={r.code}>
                   <div className="mkt-card-head">
-                    <span style={{ fontSize: 15 }}>
-                      <span className="num">{r.code}</span>　{r.name}
+                    <span className="wl-stock" style={{ flex: 1 }}>
+                      <span className="num wl-stock-code">{r.code}</span>
+                      <span className="wl-stock-name">{r.name}</span>
+                      <span className="wl-cat wl-stock-cat">{r.cat}</span>
                     </span>
                     {r.statusLabel ? (
                       <span className="tag mid">{r.statusLabel}</span>
@@ -3589,10 +3591,6 @@ export function WatchlistPage({
                     ) : null}
                   </div>
                   <div className="mkt-card-sub">
-                    <div>
-                      <span className="mkt-lab">類別</span>
-                      <span className="wl-cat">{r.cat}</span>
-                    </div>
                     <div>
                       <span className="mkt-lab">下週預測（週期望值）</span>
                       <WeeklyForecastCell

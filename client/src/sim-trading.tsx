@@ -231,6 +231,13 @@ function SimTradesTable({ trades }: { trades: SimTrade[] }) {
               <tr className="sim-trade-sub">
                 <td colSpan={6}>
                   手續費＋稅 {fmtInt(t.commission + t.tax)}
+                  {t.slippageBps > 0
+                    ? `・滑價 ${t.slippageBps} bps（收盤價 ${
+                        t.referencePrice != null
+                          ? fmtPrice(t.referencePrice)
+                          : "—"
+                      } → 成交價 ${Number(t.price.toFixed(4))}，滑價成本 NT$${fmtInt(t.slippageAmount)}，與手續費分開記錄）`
+                    : ""}
                   {t.signal ? `・訊號：${t.signal}` : ""}
                   {t.note ? `・${t.note}` : ""}
                 </td>
@@ -513,6 +520,240 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
           : "尚無"}
         。訊號每日收盤後計算，實際倍數偏離目標超過 0.1 才再平衡。
       </p>
+      <h4 className="sim-h">滑價假設（{channel.slippageBps} bps）</h4>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        再平衡成交價計滑價 {channel.slippageBps} bps：買入以收盤價×
+        {(1 + channel.slippageBps / 10000).toFixed(4)}、賣出以收盤價×
+        {(1 - channel.slippageBps / 10000).toFixed(4)}
+        ，滑價成本與手續費分開記錄於下方交易明細（每筆列收盤價、成交價與滑價成本）。
+      </p>
+      <div className="tbl-scroll">
+        <table className="mini">
+          <thead>
+            <tr>
+              <th>回測滑價對照（柊豪報告・先行版）</th>
+              <th className="r">0 bps</th>
+              <th className="r">5 bps</th>
+              <th className="r">10 bps</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>2006–2015 年化</td>
+              <td className="r num">7.76%</td>
+              <td className="r num">7.67%</td>
+              <td className="r num">7.57%</td>
+            </tr>
+            <tr>
+              <td>2016–2026 年化</td>
+              <td className="r num">28.30%</td>
+              <td className="r num">28.22%</td>
+              <td className="r num">28.14%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        三種滑價下回撤幾乎不動。備註：固定基點未計暴跌日價差擴大，暴跌日實際滑價可能高於{" "}
+        {channel.slippageBps} bps。
+      </p>
+      <h4 className="sim-h">
+        壓力測試正式版（第 9 節，已更正先行版前視錯誤）
+      </h4>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        <b>ATR 連動滑價</b>：改用執行前一日收盤已知的 ATR，修正先行版輕微前視——先行版滑價用了執行日當天收盤的
+        ATR，執行前不可得，該組數字已作廢（上方先行版固定 0／5／10 bps
+        對照保留）。公式 slip = c × ATR，c 校準到平均約 5／10／20
+        bps。同平均滑價下，ATR 連動 c10 對固定 10
+        bps，年化只差 +0.012pp／+0.009pp（2006–2015／2016–2026，下同）；切換日
+        ATR 平均約 1.33%／1.19%，低於全樣本
+        1.375%。即使平均滑價拉到 20
+        bps，年化也只比基準少 0.26pp／0.23pp。結論：固定 5
+        bps 假設站得住。
+      </p>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        <b>T+2 執行（延後一天）</b>：年化 +0.20pp（2006–2015）／+0.06pp（2016–2026），期末價值多
+        0.4–1.1%，回撤方向不一致（2006–2015 帳戶口徑惡化
+        1.69pp、時間加權改善 1.78pp）。年度拆解 20 年中 11 年為正、8
+        年為負，最大正向 2009 年 +5.93pp、最大負向 2011 年
+        −4.61pp。只能說延遲一天沒有系統性傷害，不能解讀為延遲有幫助。T+2＋ATR
+        連動的 lag 效應與固定滑價下幾乎相同，兩者相加、不交互放大。
+      </p>
+      <div className="tbl-scroll">
+        <table className="mini">
+          <thead>
+            <tr>
+              <th>全部壓力情境年化範圍</th>
+              <th className="r">2006–2015</th>
+              <th className="r">2016–2026</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>策略</td>
+              <td className="r num">7.41–7.96%</td>
+              <td className="r num">27.99–28.36%</td>
+            </tr>
+            <tr>
+              <td>定期定額</td>
+              <td className="r num">5.11–5.15%</td>
+              <td className="r num">20.02–20.05%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        全部壓力情境下舊結論不變。本帳執行模型不變：滑價維持固定 5
+        bps、成交維持 T+1 收盤，門檻（k=3、ATR 14）不變。來源：柊豪
+        REPORT.md 第 9 節，momodiablo/taiex-channel-backtest，commit
+        b663c8e、0be648a、24cbc39。
+      </p>
+      <h4 className="sim-h">Walk-forward 驗證依據（柊豪報告）</h4>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        訓練 5 年、測試 2 年、8 個不重疊窗口（2011–2026），k 與 ATR
+        天數只在訓練段挑，測試段為樣本外。
+      </p>
+      <div className="tbl-scroll">
+        <table className="mini">
+          <thead>
+            <tr>
+              <th>樣本外平均年化</th>
+              <th className="r">年化</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>固定參數 k=3／ATR 14（本帳採用）</td>
+              <td className="r num">17.22%</td>
+            </tr>
+            <tr>
+              <td>逐段挑參（訓練段挑 k 與 ATR 天數）</td>
+              <td className="r num">15.42%</td>
+            </tr>
+            <tr>
+              <td>定期定額（對照）</td>
+              <td className="r num">12.15%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        挑參只在 2/8 窗口贏固定參數，最常被挑中的仍是 k=3、ATR
+        14（3/8）。結論：維持固定參數、不逐段調參，訊號邏輯不變。限制：只有
+        8 個窗口，超額報酬集中在幾個大多頭窗口，樣本外平均年化不代表未來績效。
+      </p>
+      <h4 className="sim-h">對照驗證：變動投入版與融資版（柊豪新跑）</h4>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        本帳的說法改稱「<b>訊號調整曝險的定期定額</b>」：訊號翻轉時，舊部位也要跟著調整到目標曝險（偏多
+        50% 0050＋50% 正2、偏空 50% 0050＋50%
+        現金），不只是新資金怎麼分配。下面這組對照數字是柊豪那邊跑的（他的
+        repo），不是本 Space 自己的回測。
+      </p>
+      <div className="tbl-scroll">
+        <table className="mini">
+          <thead>
+            <tr>
+              <th>對照版本（年化）</th>
+              <th className="r">2006–2015</th>
+              <th className="r">2016–2026</th>
+              <th>結論</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>現行版（本帳：50% 0050＋50% 正2／現金）</td>
+              <td className="r num">7.67%</td>
+              <td className="r num">28.22%</td>
+              <td>維持採用</td>
+            </tr>
+            <tr>
+              <td>變動投入版（只調新錢、舊部位不賣）</td>
+              <td className="r num">4.81%</td>
+              <td className="r num">19.59%</td>
+              <td>不採用</td>
+            </tr>
+            <tr>
+              <td>固定每月投 1 萬的定期定額（對照）</td>
+              <td className="r num">5.14%</td>
+              <td className="r num">20.04%</td>
+              <td>對照</td>
+            </tr>
+            <tr>
+              <td>融資買 1.5 倍 0050 假設版（融資利率 6.40%）</td>
+              <td className="r num">5.45%</td>
+              <td className="r num">25.96%</td>
+              <td>不採用</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        <b>變動投入版</b>：同訊號、滑價 5
+        bps、每月投入口徑，偏多月投 15,000、偏空月投
+        5,000、全買 0050、舊部位不賣。年化只有現行版的約
+        63%（2006–2015）／69%（2016–2026），甚至略輸固定每月投 1
+        萬的定期定額，結論不採用。
+      </p>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        <b>融資版</b>：融資買 1.5 倍
+        0050，融資利率 6.40%
+        時年化如上表，回撤與現行版幾乎一樣，結論不採用。成本拆解：6.40%
+        作用在借來的 0.5 倍上，約等於每年 3.2%
+        的拖累；正2 費用約 0.58%，再加上融資的追繳風險。
+      </p>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        解讀：訊號的價值在調整<b>整個帳戶</b>的曝險。只調新錢投入金額，效果會被舊部位稀釋；而且訊號本身落後，只調新錢等於漲高了多買、跌便宜了少買。這也是本帳翻轉時連舊部位一起調整的原因。
+      </p>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        待確認（未定）：平均月投校準版還沒跑——變動投入版的平均月投未必等於
+        1
+        萬，金額效應與時機效應還沒分開；偏空少投的 5,000
+        元去向還沒定——放在帳戶外不計息、還是之後補投，帳戶邊界待註明。這兩點定案前，變動投入版的數字先作方向性對照。
+      </p>
+      <h4 className="sim-h">訊號鎖定紀錄</h4>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        每個交易日收盤後把當日訊號鎖定存檔（方向、目標倍數、通道下緣／S／上緣、觸發價），逐日累積，半年後再評。本站鎖定紀錄自上線（2026-12-14）起算，不匯入柊豪那邊
+        5,347 筆回填紀錄（2005-02-02 至 2026-12-11）。
+        {channel.signalLocks.count > 0
+          ? `目前已累積 ${channel.signalLocks.count} 筆（${channel.signalLocks.firstDate ?? ""} 至 ${channel.signalLocks.latestDate ?? ""}）。`
+          : "目前尚無鎖定紀錄，2026-12-14 收盤後鎖定第一筆。"}
+      </p>
+      {channel.signalLocks.recent.length > 0 && (
+        <div className="tbl-scroll">
+          <table className="mini">
+            <thead>
+              <tr>
+                <th>鎖定日期</th>
+                <th>方向</th>
+                <th className="r">目標</th>
+                <th className="r">下緣／S／上緣</th>
+                <th>觸發價</th>
+              </tr>
+            </thead>
+            <tbody>
+              {channel.signalLocks.recent.map((l) => (
+                <tr key={l.date}>
+                  <td>{l.date}</td>
+                  <td>{l.direction}</td>
+                  <td className="r num">{l.targetMultiple.toFixed(1)} 倍</td>
+                  <td className="r num">
+                    {fmtIdx(l.lower)}／{fmtIdx(l.mid)}／{fmtIdx(l.upper)}
+                  </td>
+                  <td>
+                    {l.triggers
+                      .map((t) => `${t.condition} ${fmtIdx(t.price)}`)
+                      .join("；")}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="kv" style={{ margin: "4px 0" }}>
+        20 天診斷命中率 55.0%（柊豪回填）只當對帳診斷顯示，不當成敗判決；0.5
+        倍仍是做多半倉（50% 0050＋50% 現金），不是做空。
+      </p>
       {channel.switches.length > 0 && (
         <>
           <h4 className="sim-h">切換歷史（訊號）</h4>
@@ -569,6 +810,7 @@ function TemplateAccountDetail({
   const trades = account.trades;
   const realized = trades.reduce((s, t) => s + (t.realizedPnl ?? 0), 0);
   const totalFees = trades.reduce((s, t) => s + t.commission + t.tax, 0);
+  const totalSlippage = trades.reduce((s, t) => s + t.slippageAmount, 0);
   const unrealized = account.positions.reduce(
     (s, p) => s + p.unrealizedPnl,
     0,
@@ -613,6 +855,14 @@ function TemplateAccountDetail({
           <div className="lab">累計手續費＋稅</div>
           <div className="val num">{fmtInt(totalFees)}</div>
         </div>
+        {account.channel && (
+          <div className="pf-box">
+            <div className="lab">
+              累計滑價成本（{account.channel.slippageBps} bps，與手續費分開）
+            </div>
+            <div className="val num">{fmtInt(totalSlippage)}</div>
+          </div>
+        )}
       </div>
       <p className="kv" style={{ margin: "4px 0" }}>
         第 {generation} 代開局（{account.startDate}）：現金 NT$
@@ -876,7 +1126,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       <section className="card" aria-label="模擬交易說明">
         <h2>模擬交易・事後實盤演練</h2>
         <p className="sub">
-          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。{accounts.length || 8}
+          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。{accounts.length || 9}
           本帳同一起跑點（現金 NT$1,000,000 開局・持股 0、同三個檢查點），只比策略本身；與回測結果、成績頁命中率分開計算、永不混算。
         </p>
         <div
@@ -930,7 +1180,9 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
             <p className="sub">
               <b>成本</b>：八本範本帳照回測真實模式（手續費 0.1425%×6
               折、最低 NT$20；賣出稅股票 0.3%／ETF
-              0.1%）；口訣策略費用為 0（其規則本就如此）。
+              0.1%）；轉折通道再平衡另計滑價 5
+              bps（買入收盤價×1.0005、賣出×0.9995，滑價成本與手續費分開記錄於交易明細）；口訣策略費用為
+              0（其規則本就如此）。
             </p>
             <p className="sub">
               <b>交易標的</b>：雙均線交叉（DMAC）用 21
@@ -941,7 +1193,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               為指數代理，故都只交易 0050。轉折通道不在盤中檢查點交易，訊號每日收盤後計算、下一個交易日收盤由收盤批次調整。
             </p>
             <p className="sub">
-              <b>參數與重新開局</b>：八本範本帳的關鍵參數在「參數區」分類調整（跟著「顯示帳本」選擇；轉折通道參數照策略報告固定、無可調面板），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
+              <b>參數與重新開局</b>：範本帳的關鍵參數在「參數區」分類調整（跟著「顯示帳本」選擇；轉折通道參數照策略報告固定、無可調面板），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
               NT$1,000,000 重新開局，其他帳戶完全不受影響。
             </p>
             <p className="sub" style={{ marginBottom: 0 }}>

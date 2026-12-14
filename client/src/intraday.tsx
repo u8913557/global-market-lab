@@ -576,15 +576,11 @@ export function OrderBookCard({ symbol }: { symbol: string }) {
       lots != null && maxLots > 0 ? (
         <span
           aria-hidden="true"
+          className="ob-bar"
           style={{
-            display: "inline-block",
-            verticalAlign: "middle",
-            height: 10,
-            width: `${Math.max(2, Math.round((lots / maxLots) * 44))}px`,
-            margin: side === "bid" ? "0 0 0 6px" : "0 6px 0 0",
+            width: `${Math.max(2, Math.round((lots / maxLots) * 26))}px`,
+            margin: side === "bid" ? "0 0 0 5px" : "0 5px 0 0",
             background: side === "bid" ? "var(--up)" : "var(--down)",
-            opacity: 0.35,
-            borderRadius: 2,
           }}
         />
       ) : null;
@@ -691,7 +687,7 @@ export function OrderBookCard({ symbol }: { symbol: string }) {
 
       {d && d.ok && (
         <>
-          <table className="mini">
+          <table className="mini order-book">
             <thead>
               <tr>
                 <th>檔位</th>
@@ -716,10 +712,10 @@ export function OrderBookCard({ symbol }: { symbol: string }) {
               fontSize: 13.5,
             }}
           >
-            <span className="up num" style={{ fontWeight: 700 }}>
+            <span className="up num" style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
               委買總量：{d.bidTotalLots != null ? `${fmtInt(d.bidTotalLots)} 張` : "—"}
             </span>
-            <span className="down num" style={{ fontWeight: 700 }}>
+            <span className="down num" style={{ fontWeight: 700, whiteSpace: "nowrap" }}>
               委賣總量：{d.askTotalLots != null ? `${fmtInt(d.askTotalLots)} 張` : "—"}
             </span>
             {d.lastPrice != null && (

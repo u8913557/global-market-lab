@@ -5,6 +5,10 @@
 // Records); nothing here is estimated from holdings or from the
 // calendar's ex-dividend forecasts. A record whose payment date is
 // still ahead is labeled 待入帳 and kept out of the received total.
+// The card carries both entry forms: the quick-entry form at the
+// top (moved here from the holdings page's old combined
+// ManualInputCard 2026-12-09) and the full notice-faithful form
+// below the records list.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -306,6 +310,77 @@ export function DividendRecordsCard() {
     });
   }
 
+  // Quick-entry form: symbol / account / per-unit / units /
+  // ex-date / pay-date, with the gross and net amounts computed
+  // live from the optional deduction lines. Writes through the
+  // same addDividendRecord action as the full form below.
+  const [dSymbol, setDSymbol] = useState("");
+  const [dAccount, setDAccount] = useState<string>(BROKER_ACCOUNTS[0]);
+  const [dPerUnit, setDPerUnit] = useState("");
+  const [dUnits, setDUnits] = useState("");
+  const [dExDate, setDExDate] = useState("");
+  const [dPayDate, setDPayDate] = useState("");
+  const [dTax, setDTax] = useState("0");
+  const [dNhi, setDNhi] = useState("0");
+  const [dFee, setDFee] = useState("0");
+  const [dError, setDError] = useState("");
+  const [dMsg, setDMsg] = useState("");
+  const dGross = (Number(dUnits) || 0) * (Number(dPerUnit) || 0);
+  const dNet =
+    dGross - (Number(dTax) || 0) - (Number(dNhi) || 0) - (Number(dFee) || 0);
+  const quickMut = useMutation({
+    mutationFn: async () =>
+      await api.addDividendRecord({
+        symbol: dSymbol.trim(),
+        account: dAccount,
+        name: "",
+        currency: "台幣",
+        exDate: dExDate,
+        payDate: dPayDate,
+        units: Number(dUnits),
+        perUnit: Number(dPerUnit),
+        grossAmount: round2(dGross),
+        taxWithheld: Number(dTax) || 0,
+        nhiPremium: Number(dNhi) || 0,
+        unclaimed: 0,
+        fee: Number(dFee) || 0,
+        netAmount: round2(dNet),
+        paymentMethod: "",
+        bankAccount: "",
+        breakdown: [],
+        source: "持股頁手動輸入（快速）",
+        note: null,
+      }),
+    onSuccess: (r) => {
+      invalidate();
+      setDMsg(r.message);
+      setDError("");
+      setDSymbol("");
+      setDPerUnit("");
+      setDUnits("");
+      setDExDate("");
+      setDPayDate("");
+      setDTax("0");
+      setDNhi("0");
+      setDFee("0");
+    },
+    onError: () => setDError("新增失敗，請檢查各欄位內容後再試一次。"),
+  });
+  function submitQuick() {
+    if (!dSymbol.trim()) return setDError("請填代號（例如 00878）。");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dExDate)) return setDError("請選擇除息日。");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dPayDate))
+      return setDError("請選擇發放日。");
+    if (!(Number(dUnits) > 0)) return setDError("「股數」需大於 0。");
+    if (!(Number(dPerUnit) >= 0) || dPerUnit.trim() === "")
+      return setDError("「每單位配息」請填 0 以上的數字。");
+    if (dNet < 0)
+      return setDError("扣項（稅／保費／匯費）合計超過分配總額，實收為負，請檢查。");
+    setDError("");
+    setDMsg("");
+    quickMut.mutate();
+  }
+
   return (
     <section className="card" aria-label="股息入帳紀錄">
       <h3>
@@ -313,6 +388,118 @@ export function DividendRecordsCard() {
         <span className="mode-badge real">實際入帳・收益分配通知書</span>
         <InfoTip text="每一筆都是實際收到的配息，金額照收益分配通知書逐項記錄：持有單位、每單位分配金額、分配金額、扣補繳稅額、補充保費、未領息、郵／匯費與實付金額，並附通知書的所得類別明細。清單及合計包含所有股息紀錄。與行事曆的除息預告（預估／排定）不同，這裡只記真正入帳的數字；發放日還沒到的會標示「待入帳」，不計入已入帳合計。" />
       </h3>
+
+      <h3 style={{ marginTop: 16 }}>股息入帳・快速新增</h3>
+      <div className="mf-grid">
+        <label className="mf-field">
+          <span>代號</span>
+          <input
+            {...FIELDS.addDividendRecord.symbol}
+            value={dSymbol}
+            onChange={(e) => setDSymbol(e.target.value)}
+            placeholder="00878"
+          />
+        </label>
+        <label className="mf-field">
+          <span>帳戶（股息）</span>
+          <select
+            value={dAccount}
+            onChange={(e) => setDAccount(e.target.value)}
+            aria-label="帳戶（股息）"
+          >
+            {BROKER_ACCOUNTS.map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="mf-field">
+          <span>每單位配息（元）</span>
+          <input
+            inputMode="decimal"
+            {...FIELDS.addDividendRecord.perUnit}
+            value={dPerUnit}
+            onChange={(e) => setDPerUnit(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>股數（持有單位）</span>
+          <input
+            inputMode="numeric"
+            {...FIELDS.addDividendRecord.units}
+            value={dUnits}
+            onChange={(e) => setDUnits(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>除息日</span>
+          <input
+            {...FIELDS.addDividendRecord.exDate}
+            type="date"
+            value={dExDate}
+            onChange={(e) => setDExDate(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>發放日</span>
+          <input
+            {...FIELDS.addDividendRecord.payDate}
+            type="date"
+            value={dPayDate}
+            onChange={(e) => setDPayDate(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>扣繳稅額（可 0）</span>
+          <input
+            inputMode="decimal"
+            {...FIELDS.addDividendRecord.taxWithheld}
+            value={dTax}
+            onChange={(e) => setDTax(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>二代健保補充保費（可 0）</span>
+          <input
+            inputMode="decimal"
+            {...FIELDS.addDividendRecord.nhiPremium}
+            value={dNhi}
+            onChange={(e) => setDNhi(e.target.value)}
+          />
+        </label>
+        <label className="mf-field">
+          <span>匯費（可 0）</span>
+          <input
+            inputMode="decimal"
+            {...FIELDS.addDividendRecord.fee}
+            value={dFee}
+            onChange={(e) => setDFee(e.target.value)}
+          />
+        </label>
+      </div>
+      <p className="mf-computed">
+        分配總額 NT${fmtInt(round2(dGross))}・實收 NT$
+        {fmtInt(round2(dNet))}
+      </p>
+      {dError && (
+        <p className="sub" style={{ color: "var(--down)" }}>
+          {dError}
+        </p>
+      )}
+      {dMsg && <p className="sub">{dMsg}</p>}
+      <button
+        type="button"
+        className="refresh-btn"
+        onClick={submitQuick}
+        disabled={quickMut.isPending}
+      >
+        {quickMut.isPending ? "新增中…" : "新增股息入帳"}
+      </button>
+      <p className="sub" style={{ marginTop: 8 }}>
+        通知書上的完整明細（所得類別等）請用下方「＋ 新增股息」的完整表單。
+      </p>
+
 
       <div style={{ marginTop: 12 }}>
         <button
