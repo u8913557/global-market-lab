@@ -492,6 +492,12 @@
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
 }
 .backtest-controls .seg { margin-bottom: 0; flex: 1 1 auto; min-width: 0; }
+/* Same nature tag inline in a card heading (used by the 回測比較
+   archive heading). */
+.nature-tag {
+  margin-left: 8px; vertical-align: 3px;
+  font-family: var(--sans); font-weight: 700; letter-spacing: 0;
+}
 /* Desktop topbar wraps to two rows inside its 1060px container,
    ~128px tall at every desktop width, so the toolbar sticks below
    both rows (same offset as .report-toolbar / .scores-toolbar).
@@ -1598,6 +1604,62 @@ table.hold tr.basis-row td {
   .tbl-scroll table.mini th.hide-m, .tbl-scroll table.mini td.hide-m {
     display: table-cell;
   }
+}
+
+/* 回測比較： the 12-template × 6-period progress matrix and the
+   side-by-side compare table wrap inside the card instead of
+   scrolling sideways. On phones the matrix reflows to one block
+   per template with its six period cells in two columns (the
+   per-cell period label replaces the hidden header row). */
+.tbl-scroll table.hold.archive-matrix,
+.tbl-scroll table.hold.archive-compare {
+  table-layout: fixed;
+  width: 100%;
+}
+.tbl-scroll table.hold.archive-matrix th,
+.tbl-scroll table.hold.archive-matrix td,
+.tbl-scroll table.hold.archive-compare th,
+.tbl-scroll table.hold.archive-compare td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+.tbl-scroll table.hold.archive-matrix td:first-child,
+.tbl-scroll table.hold.archive-matrix th:first-child {
+  min-width: 0;
+  width: 16%;
+}
+.archive-period-label { display: none; }
+@media (max-width: 720px) {
+  .tbl-scroll table.hold.archive-matrix { table-layout: auto; }
+  .tbl-scroll table.hold.archive-matrix thead { display: none; }
+  .tbl-scroll table.hold.archive-matrix tbody tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid var(--line-soft);
+    padding: 4px 0 8px;
+  }
+  .tbl-scroll table.hold.archive-matrix tbody td {
+    border-bottom: none;
+    padding: 6px 6px 6px 0;
+  }
+  .tbl-scroll table.hold.archive-matrix tbody td:first-child {
+    grid-column: 1 / -1;
+    width: auto;
+    padding-bottom: 0;
+  }
+  .archive-period-label {
+    display: block;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--dim);
+    margin-bottom: 2px;
+  }
+}
+.tbl-scroll table.hold.archive-compare td:first-child,
+.tbl-scroll table.hold.archive-compare th:first-child {
+  min-width: 0;
+  width: 30%;
 }
 
 /* ---------- 模擬交易收斂（2026-12-11）：參數區／交易第二行 ---------- */

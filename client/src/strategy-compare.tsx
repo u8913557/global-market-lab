@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiRequest, type ApiResponse } from "./api";
 import { fmtInt, fmtPct } from "./shared";
 import {
@@ -36,6 +36,7 @@ type CompareArgs = ApiRequest<typeof api, "runStrategyComparison">;
 type CompareRow = CompareResult["rows"][number];
 type CompareSortKey =
   | "totalReturn"
+  | "annualReturn"
   | "sharpe"
   | "maxDrawdown"
   | "winRate"
@@ -48,6 +49,8 @@ function compareMetric(row: CompareRow, key: CompareSortKey): number | null {
   switch (key) {
     case "totalReturn":
       return row.totalReturnPct;
+    case "annualReturn":
+      return row.annualReturnPct;
     case "reward":
       return row.rewardScore;
     case "sharpe":
@@ -76,6 +79,7 @@ export function StrategyComparison({
   lockedStrategy?: StrategyKey | null;
   shared: SharedBacktestSettings;
 }) {
+  const queryClient = useQueryClient();
   const cSymbol = shared.symbol;
   const [cRange, setCRange] = useState<RangeKey>("1y");
   const [cFrom, setCFrom] = useState(yearsAgoIso(1));
@@ -96,6 +100,11 @@ export function StrategyComparison({
   const cmpMut = useMutation({
     mutationFn: async (args: CompareArgs) =>
       await api.runStrategyComparison(args),
+    onSuccess: (data) => {
+      if (data.archivedCount > 0) {
+        void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+      }
+    },
   });
 
   const buildArgs = (): CompareArgs => {
@@ -118,6 +127,8 @@ export function StrategyComparison({
       rewardCostWeight: sharedArgs.rewardCostWeight,
       rewardTurnoverWeight: sharedArgs.rewardTurnoverWeight,
       rewardCashflowWeight: sharedArgs.rewardCashflowWeight,
+      rangeKey: cRange,
+      archive: true,
     };
   };
 
@@ -207,6 +218,7 @@ export function StrategyComparison({
           訊號策略套用預設停損 8%／停利 15%；ETF 輪動用預設組合（0050、0056、00878、00919、006208）、
           再平衡用預設權重（0050 60%／00679B 40%、每月）；股息再投入只在標的有行事曆配息紀錄時計算。
           點任一列可到單一回測看該策略的完整結果（同組設定）。
+          可選近 1／3／5／10／20 年或完整歷史期間；執行後每個範本的結果都會自動存檔到「回測比較」。
         </p>
         <div className="strat-field" style={{ marginTop: 6 }}>
           <span>
@@ -313,6 +325,8 @@ export function StrategyComparison({
               實際區間 {result.runFrom} 至 {result.runTo}（{result.sessions}{" "}
               個交易日）・耗時 {(result.elapsedMs / 1000).toFixed(1)} 秒・
               點欄位標題可依該指標排序・點任一列到單一回測看完整結果
+              {result.archivedCount > 0 &&
+                `・已自動存檔 ${result.archivedCount} 筆到回測比較`}
             </p>
             {lockedStrategy != null && sortedRows.length === 0 && (
               <p style={{ fontSize: 14 }}>
@@ -325,6 +339,7 @@ export function StrategyComparison({
                   <tr>
                     <th>策略</th>
                     {sortHeader("totalReturn", "總報酬率")}
+                    {sortHeader("annualReturn", "年化報酬")}
                     {sortHeader("sharpe", "Sharpe")}
                     {sortHeader("maxDrawdown", "最大回撤")}
                     {sortHeader("winRate", "命中率")}
@@ -359,6 +374,11 @@ export function StrategyComparison({
                         <td className={`r num ${chgText(row.totalReturnPct)}`}>
                           {row.totalReturnPct != null
                             ? fmtPct(row.totalReturnPct)
+                            : "—"}
+                        </td>
+                        <td className={`r num ${chgText(row.annualReturnPct)}`}>
+                          {row.annualReturnPct != null
+                            ? fmtPct(row.annualReturnPct)
                             : "—"}
                         </td>
                         <td className="r num">{ratio(row.sharpe)}</td>

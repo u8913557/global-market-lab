@@ -21,13 +21,20 @@
 // the four sharing 共用設定）, 訂單部位 (orders/positions), 季節性，
 // 燈號回放 (US + Taiwan replays) and 說明規則 (the four explainer
 // folds). The sticky toolbar under the top bar holds the group
-// buttons, the resident 範本 selector and the current group's own
-// tab switch, so the nine tabs stay a within-group switch and never
-// fight the group buttons. One group shows at a time (default
+// buttons, the 範本 selector (hidden in 回測比較， which always
+// shows all templates) and the current group's own tab switch, so
+// the nine tabs stay a within-group switch and never fight the group buttons. One group shows at a time (default
 // 回測工具）; a tool mounts on first visit only (its queries load
 // then, not on page open) and stays mounted hidden afterwards, so
 // form state, run results and the query cache survive switching —
 // grouping changes presentation only, never numbers or content.
+//
+// 2026-12-14 回測比較 group (strategy-archive.tsx): templates run
+// one by one over the shared date-range presets; every
+// explicitly-run single backtest and strategy-comparison row
+// archives automatically, and this group lists the archive with
+// a 12-template × 6-period （近 1/3/5/10/20 年 + 完整歷史）
+// progress matrix plus side-by-side comparison.
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -48,12 +55,14 @@ import { StrategyComparison } from "./strategy-compare";
 import { OrderBookTab, PositionsTab, StrategyScheduleCard } from "./strategy-orders";
 import { SeasonalityTab } from "./strategy-seasonality";
 import { SignalLightReplay, TwSignalLightReplay } from "./signal-replay";
+import { BacktestArchiveTab } from "./strategy-archive";
 
 type BacktestTab =
   | "single"
   | "grid"
   | "wf"
   | "compare"
+  | "archive"
   | "orders"
   | "positions"
   | "seasonality"
@@ -65,6 +74,7 @@ const TABS: Array<{ key: BacktestTab; label: string }> = [
   { key: "grid", label: "網格搜尋" },
   { key: "wf", label: "Walk-Forward" },
   { key: "compare", label: "策略比較" },
+  { key: "archive", label: "回測比較" },
   { key: "orders", label: "訂單簿" },
   { key: "positions", label: "回測部位" },
   { key: "seasonality", label: "季節性" },
@@ -75,10 +85,17 @@ const TABS: Array<{ key: BacktestTab; label: string }> = [
 /** Tabs that run on the shell's shared settings. */
 const SHARED_TABS = new Set<BacktestTab>(["single", "grid", "wf", "compare"]);
 
-type BacktestGroup = "tools" | "orders" | "seasonality" | "lights" | "guide";
+type BacktestGroup =
+  | "tools"
+  | "archive"
+  | "orders"
+  | "seasonality"
+  | "lights"
+  | "guide";
 
 const GROUPS: Array<{ key: BacktestGroup; label: string; tabs: BacktestTab[] }> = [
   { key: "tools", label: "回測工具", tabs: ["single", "grid", "wf", "compare"] },
+  { key: "archive", label: "回測比較", tabs: ["archive"] },
   { key: "orders", label: "訂單部位", tabs: ["orders", "positions"] },
   { key: "seasonality", label: "季節性", tabs: ["seasonality"] },
   { key: "lights", label: "燈號回放", tabs: ["lights", "twlights"] },
@@ -93,7 +110,7 @@ export function BacktestPage() {
   const [group, setGroup] = useState<BacktestGroup>("tools");
   const [tabByGroup, setTabByGroup] = useState<
     Partial<Record<BacktestGroup, BacktestTab>>
-  >({ tools: "single", orders: "orders", seasonality: "seasonality", lights: "lights" });
+  >({ tools: "single", archive: "archive", orders: "orders", seasonality: "seasonality", lights: "lights" });
   const groupTabs = GROUPS.find((g) => g.key === group)?.tabs ?? [];
   const tab: BacktestTab | null =
     groupTabs.length > 0 ? (tabByGroup[group] ?? groupTabs[0] ?? null) : null;
@@ -122,17 +139,20 @@ export function BacktestPage() {
   const [applied, setApplied] = useState<AppliedParams | null>(null);
   const [shared, setShared] =
     useState<SharedBacktestSettings>(DEFAULT_SHARED_SETTINGS);
-  // Page-level 範本 dropdown: the selected template spans EVERY
-  // tool on this page — each tool receives it as `lockedStrategy`
-  // and locks / filters its own strategy control and results to
-  // that template (single backtest, grid search, walk-forward,
-  // comparison selection + rows, order book, positions). Picking a
-  // template also primes the single-backtest tab with that template
-  // (default symbol t00, default params) but stays on the current
-  // tab so the tool in view updates in place; 全部範本 (null)
-  // unlocks every tool and shows all templates again. Seasonality
-  // has no strategy template dimension (it is symbol-based), so it
-  // is the one tab the filter does not apply to.
+  // Page-level 範本 dropdown: the selected template spans the
+  // template tools on this page — each receives it as
+  // `lockedStrategy` and locks / filters its own strategy control
+  // and results to that template (single backtest, grid search,
+  // walk-forward, comparison selection + rows, order book,
+  // positions). Picking a template also primes the single-backtest
+  // tab with that template (default symbol t00, default params)
+  // but stays on the current tab so the tool in view updates in
+  // place; 全部範本 (null) unlocks every tool and shows all
+  // templates again. 回測比較 always shows all templates, so its
+  // group hides this selector and the locked status entirely
+  // (the selection itself is preserved for the other groups).
+  // Seasonality has no strategy template dimension (it is
+  // symbol-based), so the filter does not apply there either.
   const [tplSel, setTplSel] = useState<string>("all");
   const lockedStrategy: StrategyKey | null =
     tplSel === "all" ? null : (tplSel as StrategyKey);
@@ -157,6 +177,7 @@ export function BacktestPage() {
     markVisited(t);
     if (t === "orders") void queryClient.invalidateQueries({ queryKey: ["strategyOrders"] });
     if (t === "positions") void queryClient.invalidateQueries({ queryKey: ["strategyPositions"] });
+    if (t === "archive") void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
   };
   const selectGroup = (g: BacktestGroup) => {
     setGroup(g);
@@ -171,7 +192,24 @@ export function BacktestPage() {
       markVisited(t);
       if (t === "orders") void queryClient.invalidateQueries({ queryKey: ["strategyOrders"] });
       if (t === "positions") void queryClient.invalidateQueries({ queryKey: ["strategyPositions"] });
+      if (t === "archive") void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
     }
+  };
+  // 回測比較 matrix one-tap runs execute in place inside
+  // BacktestArchiveTab (current shared settings + template
+  // defaults on the TAIEX, archived on finish; completed cells
+  // re-test the same way) — no jump to the tools.
+  const openArchive = () => {
+    setGroup("archive");
+    markVisited("archive");
+    void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+    alignToToolbar();
+  };
+  const goSingle = () => {
+    setGroup("tools");
+    setTabByGroup((m) => ({ ...m, tools: "single" }));
+    markVisited("single");
+    alignToToolbar();
   };
   // 「套用最佳參數」(grid) / a row drill-in (comparison): the shared
   // settings follow the applied configuration, then the single
@@ -199,7 +237,8 @@ export function BacktestPage() {
       <div className="backtest-toolbar" ref={toolbarRef}>
         {/* Functional group switcher: sticky under the top bar so
             it stays reachable while scrolling; horizontally
-            scrollable on phones. The 範本 selector and the current
+            scrollable on phones. The 範本 selector (except in
+            回測比較， fixed to all templates) and the current
             group's tab switch stay resident under it. */}
         <nav className="backtest-groupbar" aria-label="回測頁分類">
           {GROUPS.map((g) => (
@@ -214,62 +253,66 @@ export function BacktestPage() {
             </button>
           ))}
         </nav>
-        <div className="backtest-controls">
-          <label
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 8,
-              fontSize: 13.5,
-              fontWeight: 700,
-            }}
-          >
-            範本
-            <select
-              className="strat-select"
-              aria-label="選擇回測範本"
-              value={tplSel}
-              onChange={(e) => pickTemplate(e.target.value)}
-            >
-              <option value="all">全部範本</option>
-              {STRATEGY_GROUPS.map((g) => (
-                <optgroup key={g} label={g}>
-                  {STRATEGIES.filter((s) => s.group === g).map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {s.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>
-          {groupTabs.length > 1 && (
-            <div
-              className="seg seg-scroll"
-              role="tablist"
-              aria-label="回測工具"
-              style={{ marginBottom: 0 }}
-            >
-              {TABS.filter((t) => groupTabs.includes(t.key)).map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === t.key}
-                  className={tab === t.key ? "on" : ""}
-                  onClick={() => switchTab(t.key)}
+        {(group !== "archive" || groupTabs.length > 1) && (
+          <div className="backtest-controls">
+            {group !== "archive" && (
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  fontSize: 13.5,
+                  fontWeight: 700,
+                }}
+              >
+                範本
+                <select
+                  className="strat-select"
+                  aria-label="選擇回測範本"
+                  value={tplSel}
+                  onChange={(e) => pickTemplate(e.target.value)}
                 >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+                  <option value="all">全部範本</option>
+                  {STRATEGY_GROUPS.map((g) => (
+                    <optgroup key={g} label={g}>
+                      {STRATEGIES.filter((s) => s.group === g).map((s) => (
+                        <option key={s.key} value={s.key}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+            )}
+            {groupTabs.length > 1 && (
+              <div
+                className="seg seg-scroll"
+                role="tablist"
+                aria-label="回測工具"
+                style={{ marginBottom: 0 }}
+              >
+                {TABS.filter((t) => groupTabs.includes(t.key)).map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === t.key}
+                    className={tab === t.key ? "on" : ""}
+                    onClick={() => switchTab(t.key)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
-      {lockedLabel && (
+      {group !== "archive" && lockedLabel && (
         <p className="sub" role="status" style={{ margin: "0 2px 12px" }}>
           已鎖定範本：<b>{lockedLabel}</b>
-          ——各工具只顯示這個範本，選「全部範本」解除。季節性與燈號回放不受範本過濾影響。
+          ——各工具只顯示這個範本，選「全部範本」解除。季節性、燈號回放與回測比較不受範本過濾影響（回測比較固定顯示全部範本）。
         </p>
       )}
       {tab != null && SHARED_TABS.has(tab) && (
@@ -286,6 +329,7 @@ export function BacktestPage() {
           applied={applied}
           lockedStrategy={lockedStrategy}
           shared={shared}
+          onOpenArchive={openArchive}
         />
         </div>
       )}
@@ -310,6 +354,11 @@ export function BacktestPage() {
           shared={shared}
           onDrill={applyToSingle}
         />
+        </div>
+      )}
+      {visited.has("archive") && (
+        <div style={{ display: tab === "archive" ? undefined : "none" }}>
+        <BacktestArchiveTab shared={shared} onGoSingle={goSingle} />
         </div>
       )}
       {visited.has("orders") && (

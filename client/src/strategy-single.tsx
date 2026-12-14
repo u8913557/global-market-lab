@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { fmtInt, fmtPct, fmtPrice } from "./shared";
 import {
@@ -53,11 +53,15 @@ export function SingleBacktest({
   applied,
   lockedStrategy = null,
   shared,
+  onOpenArchive,
 }: {
   applied: AppliedParams | null;
   lockedStrategy?: StrategyKey | null;
   shared: SharedBacktestSettings;
+  /** Jump to the 回測比較 group (archive list + side-by-side). */
+  onOpenArchive?: () => void;
 }) {
+  const queryClient = useQueryClient();
   const symbol = shared.symbol;
   const [strategy, setStrategy] = useState<StrategyKey>("ma_cross");
   // Page-level 範本 filter: when a template is locked at the page
@@ -80,6 +84,11 @@ export function SingleBacktest({
 
   const runMut = useMutation({
     mutationFn: async (args: RunArgs) => await api.runStrategyBacktest(args),
+    onSuccess: (data) => {
+      if (data.archiveId != null) {
+        void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+      }
+    },
   });
   const robMut = useMutation({
     mutationFn: async (args: RobArgs) => await api.runRobustnessCheck(args),
@@ -123,6 +132,8 @@ export function SingleBacktest({
     volumeLimitPct?: string;
     settlementRule?: SettlementRule;
     reward?: RewardWeightsState;
+    range?: RangeKey;
+    archive?: boolean;
   }): RunArgs => {
     const useSymbol = ov?.symbol ?? symbol;
     const useStrategy = ov?.strategy ?? strategy;
@@ -144,7 +155,8 @@ export function SingleBacktest({
       settlementRule: ov?.settlementRule ?? shared.settlementRule,
       reward: ov?.reward ?? shared.reward,
     };
-    const { from, to } = rangeDates(range, fromDate, toDate);
+    const useRange = ov?.range ?? range;
+    const { from, to } = rangeDates(useRange, fromDate, toDate);
     const num = (key: string): number | undefined => {
       const raw = (useParams[key] ?? "").trim();
       if (raw === "") return undefined;
@@ -182,6 +194,10 @@ export function SingleBacktest({
       ...sharedArgsOf(mergedShared),
       from,
       to,
+      rangeKey: useRange,
+      // Explicit runs archive by default; the automatic first run
+      // and drill-in re-runs pass archive:false.
+      archive: ov?.archive ?? true,
     };
   };
 
@@ -213,7 +229,7 @@ export function SingleBacktest({
   useEffect(() => {
     if (ranOnce.current) return;
     ranOnce.current = true;
-    runMut.mutate(buildArgs());
+    runMut.mutate(buildArgs({ symbol, strategy, params, archive: false }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -233,6 +249,7 @@ export function SingleBacktest({
     if (applied.basket) setBasket(applied.basket);
     if (applied.weights) setWeights(applied.weights);
     if (applied.rebalanceFreq) setRebalanceFreq(applied.rebalanceFreq);
+    if (applied.rangeKey) setRange(applied.rangeKey);
     // Shared settings （標的／真實模式／獎勵權重…） are updated by the
     // shell in the same gesture; the overrides below make this run
     // use them even before that state lands.
@@ -253,6 +270,10 @@ export function SingleBacktest({
       volumeLimitPct: applied.volumeLimitPct,
       settlementRule: applied.settlementRule,
       reward: applied.reward,
+      range: applied.rangeKey,
+      // Drill-ins only view a run; the 回測比較 matrix's
+      // one-tap period run explicitly asks to archive.
+      archive: applied.archive ?? false,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applied]);
@@ -280,6 +301,7 @@ export function SingleBacktest({
         <p className="sub">
           訊號以收盤價計算、於下一個交易日開盤價執行（無前視偏差）；只做多、全進全出。
           標的、資金與成本設定在上方共用設定；所有數字即時計算，不預置結果。
+          每個範本可選近 1／3／5／10／20 年或完整歷史期間逐一執行；按「執行回測」的結果會自動存檔到「回測比較」，可並排比較不同範本與期間。
         </p>
         <div className="strat-grid">
           <label className="strat-field">
@@ -457,12 +479,15 @@ export function SingleBacktest({
         <p className="sub" style={{ marginTop: 8, marginBottom: 0 }}>
           {stratDef?.desc}。
           {MULTI_STRATEGY_KEYS.has(strategy)
-            ? "組合標的資料：上市個股近 7 個月（證交所 STOCK_DAY）、櫃買債券 ETF 近 66 個交易日，超出範圍的區間會自動收斂到實際資料範圍（結果會標明實際區間）。"
+            ? "組合標的資料：再平衡成分（0050／00679B）已回補日線自 2017 年起、ETF 輪動成分自 2023 年起（證交所 STOCK_DAY）、其他櫃買成分近 66 個交易日，超出範圍的區間會自動收斂到實際資料範圍（結果會標明實際區間）。"
             : rangeNote(symbol)}
-          {range === "all" &&
+          {(range === "all" || range === "10y" || range === "20y") &&
             symbol === "t00" &&
             !MULTI_STRATEGY_KEYS.has(strategy) &&
-            "完整歷史首次執行需逐月抓取 1999 年起的月資料，可能需要一至兩分鐘；之後同區間會走快取。"}
+            "加權指數長歷史首次執行需逐月抓取月資料，可能需要一至兩分鐘；之後同區間會走快取。"}
+          {(range === "10y" || range === "20y") &&
+            (symbol !== "t00" || MULTI_STRATEGY_KEYS.has(strategy)) &&
+            "注意：個股與組合標的的歷史資料遠短於 10 年，實際回測區間會收斂到可用資料範圍，存檔會同時記下所選期間與實際起訖日，不會把短區間當成長期間。"}
           {symbol !== "t00" &&
             !MULTI_STRATEGY_KEYS.has(strategy) &&
             "個股資料範圍較短，超出範圍的區間會自動收斂到實際資料範圍（結果會標明實際區間）。"}
@@ -578,7 +603,10 @@ export function SingleBacktest({
                 <div className={`val num ${chgText(result.stats.totalReturnPct)}`}>
                   {fmtPct(result.stats.totalReturnPct)}
                 </div>
-                <div className="note">期末價值 {fmtInt(result.stats.endValue)} 元</div>
+                <div className="note">
+                  期末價值 {fmtInt(result.stats.endValue)} 元・年化報酬{" "}
+                  {fmtPct(result.stats.annualReturnPct)}
+                </div>
               </div>
               <div className="pf-box">
                 <div className="lab">買進持有基準報酬率</div>
@@ -586,7 +614,8 @@ export function SingleBacktest({
                   {fmtPct(result.benchmarkStats.totalReturnPct)}
                 </div>
                 <div className="note">
-                  同期同標的・期末價值 {fmtInt(result.benchmarkStats.endValue)} 元
+                  同期同標的・期末價值 {fmtInt(result.benchmarkStats.endValue)}{" "}
+                  元・年化報酬 {fmtPct(result.benchmarkStats.annualReturnPct)}
                 </div>
               </div>
               <div className="pf-box">
@@ -621,6 +650,29 @@ export function SingleBacktest({
                 </div>
               </div>
             </div>
+            {result.archiveNote && (
+              <div
+                className="note-box"
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <span>{result.archiveNote}</span>
+                {onOpenArchive && (
+                  <button
+                    type="button"
+                    className="date-chip"
+                    onClick={onOpenArchive}
+                  >
+                    到回測比較看存檔
+                  </button>
+                )}
+              </div>
+            )}
             {result.corporateActions.length > 0 && (
               <div className="note-box">
                 本標的公司行動：

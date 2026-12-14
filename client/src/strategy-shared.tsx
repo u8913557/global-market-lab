@@ -18,7 +18,7 @@ export type RobResult = ApiResponse<typeof api, "runRobustnessCheck">;
 export type RobArgs = ApiRequest<typeof api, "runRobustnessCheck">;
 export type Stats = NonNullable<Backtest["stats"]>;
 export type StrategyKey = RunArgs["strategy"];
-export type RangeKey = "1y" | "3y" | "5y" | "all" | "custom";
+export type RangeKey = "1y" | "3y" | "5y" | "10y" | "20y" | "all" | "custom";
 
 export const STRATEGIES: Array<{
   key: StrategyKey;
@@ -379,9 +379,13 @@ export function yearsAgoIso(years: number): string {
 export function rangeNote(symbol: string): string {
   if (symbol === "t00")
     return "歷史資料：加權指數 1999 年起完整日線（證交所 MI_5MINS_HIST）";
+  if (symbol === "00679B")
+    return "歷史資料：00679B 已回補日線自 2017-01-17（掛牌日）起（Yahoo Finance，近期以櫃買中心每日收盤行情補齊）";
   if (OTC_CODES.has(symbol))
     return "歷史資料：櫃買個股近 66 個交易日（櫃買中心每日收盤行情）";
-  return "歷史資料：上市個股近 7 個月（證交所 STOCK_DAY）";
+  if (symbol === "0050")
+    return "歷史資料：0050 已回補日線自 2017 年起（證交所 STOCK_DAY，近 14 個月即時補齊）";
+  return "歷史資料：上市個股已回補日線自 2023 年起（證交所 STOCK_DAY，近 14 個月即時補齊）";
 }
 
 // ---------------------------------------------------------------------------
@@ -770,6 +774,11 @@ export function StatsTable({ stats, bench }: { stats: Stats; bench: Stats }) {
     },
     { label: "起始價值", a: `${fmtInt(stats.startValue)} 元`, b: `${fmtInt(bench.startValue)} 元` },
     { label: "結束價值", a: `${fmtInt(stats.endValue)} 元`, b: `${fmtInt(bench.endValue)} 元` },
+    {
+      label: "年化報酬率（252 交易日換算）",
+      a: fmtPct(stats.annualReturnPct),
+      b: fmtPct(bench.annualReturnPct),
+    },
     { label: "最大回撤持續天數", a: `${stats.maxDrawdownDays} 天`, b: `${bench.maxDrawdownDays} 天` },
     { label: "最佳交易", a: fmtPct(stats.bestTradePct), b: fmtPct(bench.bestTradePct) },
     { label: "最差交易", a: fmtPct(stats.worstTradePct), b: fmtPct(bench.worstTradePct) },
@@ -1661,6 +1670,11 @@ export type AppliedParams = {
   // Reward-layer extra: the source tab's reward weights, so the
   // drilled-in run is scored with the same weights.
   reward?: RewardWeightsState;
+  // 回測比較 matrix drill-in: run this template over this period
+  // preset and archive the result (archive:true). Grid / comparison
+  // drill-ins leave both unset — viewing a run never archives it.
+  rangeKey?: RangeKey;
+  archive?: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -1973,6 +1987,8 @@ export function DateRangeControls({
               ["1y", "近 1 年"],
               ["3y", "近 3 年"],
               ["5y", "近 5 年"],
+              ["10y", "近 10 年"],
+              ["20y", "近 20 年"],
               ["all", "完整歷史"],
               ["custom", "自訂"],
             ] as Array<[RangeKey, string]>
@@ -2030,7 +2046,11 @@ export function rangeDates(
           ? yearsAgoIso(3)
           : range === "5y"
             ? yearsAgoIso(5)
-            : yearsAgoIso(1);
+            : range === "10y"
+              ? yearsAgoIso(10)
+              : range === "20y"
+                ? yearsAgoIso(20)
+                : yearsAgoIso(1);
   return { from, to: range === "custom" ? toDate : isoOf(new Date()) };
 }
 
