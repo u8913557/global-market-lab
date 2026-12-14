@@ -581,6 +581,61 @@ export const strategyLatestRuns = sqliteTable("strategy_latest_runs", {
     .$defaultFn(() => new Date()),
 });
 
+// strategy_backtest_archives: archived 策略回測 runs (added
+// 2026-12-13, migration 0050) — one row per completed backtest
+// execution the user chose to keep: the strategy and its label, the
+// symbol (a watchlist code, the "t00" index, or "basket" for
+// portfolios), the requested vs actually-run date ranges, the
+// run's result summary (returns, drawdown, Sharpe/Sortino/Calmar,
+// win rate, trade count, profit factor, best/worst trade) and a
+// reward score. Facts only: an archived run never changes a live
+// account or a threshold.
+export const strategyBacktestArchives = sqliteTable(
+  "strategy_backtest_archives",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    strategy: text("strategy").notNull(),
+    strategyLabel: text("strategy_label").notNull().default(""),
+    // "t00" index, a watchlist code, or "basket" for portfolios.
+    symbol: text("symbol").notNull(),
+    symbolName: text("symbol_name").notNull().default(""),
+    // single | compare
+    source: text("source", { enum: ["single", "compare"] }).notNull(),
+    // 1y | 3y | 5y | 10y | 20y | all | custom
+    rangeKey: text("range_key").notNull().default("custom"),
+    rangeLabel: text("range_label").notNull().default(""),
+    requestedFrom: text("requested_from").notNull(),
+    requestedTo: text("requested_to").notNull(),
+    runFrom: text("run_from").notNull(),
+    runTo: text("run_to").notNull(),
+    sessions: integer("sessions").notNull().default(0),
+    periodDays: integer("period_days").notNull().default(0),
+    paramsNote: text("params_note").notNull().default(""),
+    configNote: text("config_note").notNull().default(""),
+    initCash: real("init_cash").notNull().default(0),
+    startValue: real("start_value").notNull().default(0),
+    endValue: real("end_value").notNull().default(0),
+    totalReturnPct: real("total_return_pct").notNull().default(0),
+    annualReturnPct: real("annual_return_pct"),
+    benchmarkTotalReturnPct: real("benchmark_total_return_pct"),
+    benchmarkAnnualReturnPct: real("benchmark_annual_return_pct"),
+    maxDrawdownPct: real("max_drawdown_pct").notNull().default(0),
+    maxDrawdownDays: integer("max_drawdown_days").notNull().default(0),
+    sharpe: real("sharpe"),
+    sortino: real("sortino"),
+    calmar: real("calmar"),
+    winRatePct: real("win_rate_pct"),
+    tradeCount: integer("trade_count").notNull().default(0),
+    profitFactor: real("profit_factor"),
+    bestTradePct: real("best_trade_pct"),
+    worstTradePct: real("worst_trade_pct"),
+    rewardScore: real("reward_score"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+);
+
 // dividend_records: the user's REAL dividend receipts — one row per
 // distribution actually received, transcribed from the fund's 收益
 // 分配通知書 (distribution notice). This is the user's own money
@@ -754,6 +809,15 @@ export const simTrades = sqliteTable("sim_trades", {
   // (stocks) / 0.1% (ETFs). Buy cost basis includes the commission.
   commission: real("commission").notNull().default(0),
   tax: real("tax").notNull().default(0),
+  // Slippage (added 2026-12-13, 轉折通道 account only): the
+  // reference close the execution price was derived from, the
+  // slippage assumption in bps (buy = close x (1 + bps/10000),
+  // sell = close x (1 - bps/10000)) and the resulting slippage
+  // cost in NT$ — recorded separately from commission/tax.
+  // Zero / null on every trade without a slippage assumption.
+  referencePrice: real("reference_price"),
+  slippageBps: real("slippage_bps").notNull().default(0),
+  slippageAmount: real("slippage_amount").notNull().default(0),
   cashAfter: real("cash_after").notNull(),
   realizedPnl: real("realized_pnl"),
   // The decision rule's stated basis for this trade.
@@ -1044,9 +1108,94 @@ export const signalLights = sqliteTable("signal_lights", {
   light: text("light", {
     enum: ["buy", "watch", "avoid", "bottom_watch", "insufficient"],
   }).notNull(),
+  // Rule version the light was computed under (added 2026-12-13,
+  // v2 candidate structures): rows stored before the column are
+  // v1; v2 rows carry the adopted candidate key. v1/v2 rows are
+  // never mixed in one statistic — history reads label each row.
+  ruleVersion: text("rule_version", { enum: ["v1", "v2"] })
+    .notNull()
+    .default("v1"),
+  candidateKey: text("candidate_key", { enum: ["v2a", "v2b", "v2c"] }),
   // JSON: the SignalIndicators snapshot + condition groups.
   snapshot: text("snapshot").notNull().default("{}"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// signal_replay_runs: persisted 燈號回放 results (added 2026-12-13,
+// completing the signal-light feature) — one row per fresh replay
+// execution (market "US" = Phase 1b pool, "TW" = Phase 3 pool):
+// the full replay response as JSON (per-stock scores, walk-forward,
+// the four gate criteria with their actual numbers, reasons and
+// proposals) plus the gate verdict denormalised for the 成績 page's
+// latest-conclusion card. A run is appended only when a replay is
+// freshly computed and ok; the 10-minute in-memory cache never
+// writes a duplicate row, and a failed/insufficient replay stores
+// nothing — the latest stored run stays the last real conclusion.
+// Thresholds are never modified by storing a run, and no sim
+// account is opened by a pass (Phase 2 stays not entered).
+// window_years (added 2026-12-13, diagnostic long-window rerun):
+// 1 = the gate-judging replay (the only verdict that counts for
+// Phase 2 / 選股帳戶）; 3 = the diagnostic comparison over the last
+// 3 calendar years, archived separately and never overwriting or
+// replacing the 1-year conclusion — even a 3-year pass opens no
+// account and changes no threshold. Rows stored before the column
+// existed are the 1-year runs (DEFAULT 1).
+export const signalReplayRuns = sqliteTable("signal_replay_runs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Market key: "US" (Phase 1b) or "TW" (Phase 3).
+  market: text("market").notNull(),
+  // Replay window in calendar years: 1 (gate verdict) or 3
+  // (diagnostic comparison only).
+  windowYears: integer("window_years").notNull().default(1),
+  // Basis session date of the replay (freshest completed session).
+  asOf: text("as_of"),
+  // Gate verdict: pass / fail / insufficient.
+  gate: text("gate", { enum: ["pass", "fail", "insufficient"] }).notNull(),
+  gateTitle: text("gate_title").notNull().default(""),
+  stocksOk: integer("stocks_ok").notNull().default(0),
+  stocksTotal: integer("stocks_total").notNull().default(0),
+  // v2 structure candidate selected on this run's in-sample
+  // segment (added 2026-12-13) and whether it beat the v1
+  // baseline on the out-of-sample segment (1/0); null on runs
+  // archived before the candidate evaluation existed. The run's
+  // totals/gate remain the v1 baseline — candidates are compared
+  // inside result_json, never mixed into the v1 conclusion.
+  selectedCandidateKey: text("selected_candidate_key", {
+    enum: ["v2a", "v2b", "v2c"],
+  }),
+  selectedBeatsV1: integer("selected_beats_v1"),
+  // JSON: the full SignalReplayOut response (incl. executedAt).
+  resultJson: text("result_json").notNull().default("{}"),
+  executedAt: integer("executed_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// signal_rule_state: the per-market v2 adoption decision (added
+// 2026-12-13) — one row per market ("US"/"TW") once
+// evaluateSignalLightV2Adoption has run the 1-year + 3-year
+// replays and judged the in-sample-selected candidate against v1
+// out-of-sample in BOTH windows. rule_version "v2" (with the
+// candidate key) only when the candidate beat v1 in both
+// windows; otherwise the row records "v1" (維持 v1、不硬改） so
+// the decision is not silently re-rolled by later manual
+// replays. effective_from is the first session date (market
+// timezone) the daily writer computes under v2 — the day after
+// the decision, so no already-stored v1 session is rewritten and
+// v1/v2 history never mixes. No row = no decision yet = v1.
+export const signalRuleState = sqliteTable("signal_rule_state", {
+  market: text("market").primaryKey(),
+  ruleVersion: text("rule_version", { enum: ["v1", "v2"] })
+    .notNull()
+    .default("v1"),
+  candidateKey: text("candidate_key", { enum: ["v2a", "v2b", "v2c"] }),
+  effectiveFrom: text("effective_from"),
+  // JSON: the decision evidence (selected candidate, both
+  // windows' out-of-sample expectancy/direction vs v1).
+  evidenceJson: text("evidence_json").notNull().default("{}"),
+  decidedAt: integer("decided_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });
@@ -1697,6 +1846,42 @@ export const simChannelState = sqliteTable("sim_channel_state", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// sim_channel_signal_locks: the 轉折通道 account's locked signal
+// sessions (added 2026-12-13, migration 0046) — one row per
+// (account, date) when the closing batch locks in a signal: the
+// channel (lower / mid / upper), ATR and index close the signal was
+// computed from, the direction and target multiple, the mode
+// ("in" | "upbreak" | "downbreak") and the trigger prices as JSON.
+// The unique (account_key, date) index keeps one lock per session;
+// later closes read the lock instead of recomputing the signal, so
+// a rerun cannot change an already-executed day's decision.
+export const simChannelSignalLocks = sqliteTable(
+  "sim_channel_signal_locks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    accountKey: text("account_key").notNull(),
+    // Account generation live when the lock was written.
+    era: integer("era").notNull().default(1),
+    // Signal session, YYYY-MM-DD (Asia/Taipei).
+    date: text("date").notNull(),
+    // "偏多" (target 1.5x) | "偏空" (target 0.5x, still long half).
+    direction: text("direction").notNull(),
+    targetMultiple: real("target_multiple").notNull(),
+    channelLower: real("channel_lower").notNull(),
+    channelMid: real("channel_mid").notNull(),
+    channelUpper: real("channel_upper").notNull(),
+    indexClose: real("index_close").notNull(),
+    atr: real("atr").notNull(),
+    // "in" | "upbreak" | "downbreak".
+    mode: text("mode").notNull().default("in"),
+    // JSON [{condition, price, result}] trigger prices.
+    triggersJson: text("triggers_json").notNull().default("[]"),
+    lockedAt: integer("locked_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+);
 
 // ---------------------------------------------------------------------------
 // 篩選加入的觀察股 (added 2026-12-13, 排行頁事實榜選股篩選流程；

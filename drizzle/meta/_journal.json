@@ -316,6 +316,41 @@
       "when": 1797136056317,
       "tag": "0045_add_watchlist_additions",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1797230409579,
+      "tag": "0046_add_channel_slippage_and_signal_locks",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1797230409580,
+      "tag": "0047_add_signal_replay_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1797230409581,
+      "tag": "0048_add_window_years_to_signal_replay_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1797230409582,
+      "tag": "0049_add_signal_rule_version_and_v2_adoption_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1797230409583,
+      "tag": "0050_add_strategy_backtest_archives",
+      "breakpoints": true
     }
   ]
 }
