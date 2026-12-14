@@ -4775,6 +4775,10 @@ export type PerfStats = {
   startValue: number;
   endValue: number;
   totalReturnPct: number;
+  /** CAGR-style annualized return %, 252-trading-day convention
+   *  (same annualization as Sharpe / Calmar / the reward score);
+   *  null when the window has no sessions. -100 when wiped out. */
+  annualReturnPct: number | null;
   /** Buy-and-hold return over the same window, when supplied. */
   benchmarkReturnPct: number | null;
   maxDrawdownPct: number;
@@ -4818,6 +4822,12 @@ export function computeStats(args: {
   const endValue = n > 0 ? (equity[n - 1] ?? initCash) : initCash;
   const totalReturnPct =
     startValue > 0 ? (endValue / startValue - 1) * 100 : 0;
+  const annualReturnPct: number | null =
+    n > 0 && startValue > 0
+      ? endValue > 0
+        ? (Math.pow(endValue / startValue, 252 / n) - 1) * 100
+        : -100
+      : null;
 
   let benchmarkReturnPct: number | null = null;
   if (args.benchmarkEquity && args.benchmarkEquity.length > 0) {
@@ -4910,6 +4920,7 @@ export function computeStats(args: {
     startValue,
     endValue,
     totalReturnPct,
+    annualReturnPct,
     benchmarkReturnPct,
     maxDrawdownPct: maxDd,
     maxDrawdownDays: maxDdDays,

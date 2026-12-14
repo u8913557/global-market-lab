@@ -19074,6 +19074,7 @@ const strategyStatsOut = z.object({
   startValue: z.number(),
   endValue: z.number(),
   totalReturnPct: z.number(),
+  annualReturnPct: z.number().nullable(),
   benchmarkReturnPct: z.number().nullable(),
   maxDrawdownPct: z.number(),
   maxDrawdownDays: z.number(),
@@ -19674,6 +19675,12 @@ const strategyBacktestResponse = z.object({
   // FinRL-style multi-objective reward breakdown for the strategy
   // run (null when the run failed or is too short to annualize).
   reward: rewardOut.nullable(),
+  // 回測存檔： the archive row id when this run was archived for
+  // the 回測比較 page (null when archive:false — the page's
+  // automatic first run / drill-in re-runs — or when the archive
+  // write failed), plus a plain-language note saying which.
+  archiveId: z.number().nullable(),
+  archiveNote: z.string(),
 });
 
 type StrategyBacktestOut = z.infer<typeof strategyBacktestResponse>;
@@ -19691,6 +19698,7 @@ function statsToOut(s: PerfStats): z.infer<typeof strategyStatsOut> {
     startValue: Math.round(s.startValue * 100) / 100,
     endValue: Math.round(s.endValue * 100) / 100,
     totalReturnPct: r2(s.totalReturnPct) ?? 0,
+    annualReturnPct: r2(s.annualReturnPct),
     benchmarkReturnPct: r2(s.benchmarkReturnPct),
     maxDrawdownPct: r2(s.maxDrawdownPct) ?? 0,
     maxDrawdownDays: s.maxDrawdownDays,
@@ -20639,6 +20647,9 @@ const comparisonResponse = z.object({
   runTo: z.string().nullable(),
   sessions: z.number(),
   elapsedMs: z.number(),
+  // 回測存檔： how many rows of this comparison were archived for
+  // the 回測比較 page (0 when archive:false or nothing ran).
+  archivedCount: z.number(),
   rows: z.array(
     z.object({
       strategy: z.string(),
@@ -20648,6 +20659,7 @@ const comparisonResponse = z.object({
       message: z.string(),
       paramsNote: z.string(),
       totalReturnPct: z.number().nullable(),
+      annualReturnPct: z.number().nullable(),
       sharpe: z.number().nullable(),
       maxDrawdownPct: z.number().nullable(),
       winRatePct: z.number().nullable(),
@@ -21018,6 +21030,363 @@ async function recordStrategyRun(
     // Bookkeeping must never break or alter a backtest response.
   }
 }
+
+// ---------------------------------------------------------------------------
+// 回測存檔 (backtest archive, 2026-12-14): every explicitly-run
+// template backtest — 單一回測 one template at a time (the user
+// runs templates one by one over 近 10 年 / 近 20 年）, and each
+// 策略比較 row — appends one row to strategy_backtest_archives so
+// the 回測比較 page can list and side-by-side compare runs across
+// templates and periods. Grid search / walk-forward / robustness
+// are parameter searches, not template period runs, and stay
+// unarchived. The page's automatic first run and drill-in re-runs
+// pass archive:false so merely opening / viewing never writes a
+// row. Archiving is best-effort like the order book: a failure
+// returns null and the response says so, never changing numbers.
+// ---------------------------------------------------------------------------
+
+type BacktestRangeKey =
+  | "1y"
+  | "3y"
+  | "5y"
+  | "10y"
+  | "20y"
+  | "all"
+  | "custom";
+
+const BACKTEST_RANGE_LABELS: Record<BacktestRangeKey, string> = {
+  "1y": "近 1 年",
+  "3y": "近 3 年",
+  "5y": "近 5 年",
+  "10y": "近 10 年",
+  "20y": "近 20 年",
+  all: "完整歷史",
+  custom: "自訂期間",
+};
+
+const backtestRangeKeyArg = z
+  .enum(["1y", "3y", "5y", "10y", "20y", "all", "custom"])
+  .optional();
+
+/** Annualize a total-return % over tradingDays (252/year), the
+ *  engine's convention — used for the benchmark leg when only its
+ *  total return is at hand (strategy comparison rows). */
+function annualizePct(
+  totalReturnPct: number | null,
+  tradingDays: number,
+): number | null {
+  if (totalReturnPct == null || tradingDays <= 0) return null;
+  const frac = totalReturnPct / 100;
+  if (frac <= -1) return -100;
+  return (Math.pow(1 + frac, 252 / tradingDays) - 1) * 100;
+}
+
+/** One-line configuration note that makes two archive rows
+ *  comparable at a glance （起始資金／手續費／零股／還原價／真實模式）. */
+function backtestConfigNote(args: {
+  initCash: number;
+  feePct: number;
+  config: StrategyConfig;
+}): string {
+  const c = args.config;
+  const parts = [
+    `起始資金 NT$${Math.round(args.initCash).toLocaleString("en-US")}`,
+    `手續費率 ${args.feePct}%`,
+    c.allowOddLot ? "零股模式" : "整股模式",
+    c.useAdjusted ? "還原價" : "原始價格",
+  ];
+  if (c.realMode) {
+    parts.push(
+      `真實模式（折扣 ${c.feeDiscount}・滑價 ${c.slippageBps} bps・量限 ${c.volumeLimitPct}%・交割${c.settlementRule === "strict" ? "嚴格 T+2" : "寬鬆"}）`,
+    );
+  }
+  return parts.join("・");
+}
+
+type BacktestArchiveInput = {
+  strategy: StrategyId;
+  symbol: string;
+  symbolName: string;
+  source: "single" | "compare";
+  rangeKey: BacktestRangeKey;
+  requestedFrom: string;
+  requestedTo: string;
+  runFrom: string;
+  runTo: string;
+  sessions: number;
+  paramsNote: string;
+  configNote: string;
+  initCash: number;
+  stats: PerfStats;
+  /** Benchmark total return %; defaults to stats.benchmarkReturnPct. */
+  benchmarkTotalReturnPct?: number | null;
+  benchmarkAnnualReturnPct?: number | null;
+  tradeCount: number;
+  rewardScore: number | null;
+};
+
+/** Appends one archive row; returns its id, or null on failure. */
+async function recordBacktestArchive(
+  ctx: Ctx,
+  input: BacktestArchiveInput,
+): Promise<number | null> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const r2 = (v: number | null): number | null =>
+      v == null || !Number.isFinite(v) ? null : Math.round(v * 100) / 100;
+    const r4 = (v: number | null): number | null =>
+      v == null || !Number.isFinite(v) ? null : Math.round(v * 10000) / 10000;
+    const s = input.stats;
+    const benchTotal =
+      input.benchmarkTotalReturnPct ?? s.benchmarkReturnPct;
+    const benchAnnual =
+      input.benchmarkAnnualReturnPct ??
+      annualizePct(benchTotal, s.tradingDays);
+    const inserted = await db
+      .insert(schema.strategyBacktestArchives)
+      .values({
+        strategy: input.strategy,
+        strategyLabel: STRATEGY_LABELS[input.strategy],
+        symbol: input.symbol,
+        symbolName: input.symbolName,
+        source: input.source,
+        rangeKey: input.rangeKey,
+        rangeLabel: BACKTEST_RANGE_LABELS[input.rangeKey],
+        requestedFrom: input.requestedFrom,
+        requestedTo: input.requestedTo,
+        runFrom: input.runFrom,
+        runTo: input.runTo,
+        sessions: input.sessions,
+        periodDays: s.periodDays,
+        paramsNote: input.paramsNote,
+        configNote: input.configNote,
+        initCash: Math.round(input.initCash * 100) / 100,
+        startValue: Math.round(s.startValue * 100) / 100,
+        endValue: Math.round(s.endValue * 100) / 100,
+        totalReturnPct: r2(s.totalReturnPct) ?? 0,
+        annualReturnPct: r2(s.annualReturnPct),
+        benchmarkTotalReturnPct: r2(benchTotal),
+        benchmarkAnnualReturnPct: r2(benchAnnual),
+        maxDrawdownPct: r2(s.maxDrawdownPct) ?? 0,
+        maxDrawdownDays: s.maxDrawdownDays,
+        sharpe: r4(s.sharpe),
+        sortino: r4(s.sortino),
+        calmar: r4(s.calmar),
+        winRatePct: r2(s.winRatePct),
+        tradeCount: input.tradeCount,
+        profitFactor: r4(s.profitFactor),
+        bestTradePct: r2(s.bestTradePct),
+        worstTradePct: r2(s.worstTradePct),
+        rewardScore: r2(input.rewardScore),
+      })
+      .returning({ id: schema.strategyBacktestArchives.id });
+    ctx.invalidateQueries();
+    return inserted[0]?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const backtestArchiveRowOut = z.object({
+  id: z.number(),
+  strategy: z.string(),
+  strategyLabel: z.string(),
+  symbol: z.string(),
+  symbolName: z.string(),
+  source: z.string(),
+  sourceLabel: z.string(),
+  rangeKey: z.string(),
+  rangeLabel: z.string(),
+  requestedFrom: z.string(),
+  requestedTo: z.string(),
+  runFrom: z.string(),
+  runTo: z.string(),
+  sessions: z.number(),
+  periodDays: z.number(),
+  paramsNote: z.string(),
+  configNote: z.string(),
+  initCash: z.number(),
+  startValue: z.number(),
+  endValue: z.number(),
+  totalReturnPct: z.number(),
+  annualReturnPct: z.number().nullable(),
+  benchmarkTotalReturnPct: z.number().nullable(),
+  benchmarkAnnualReturnPct: z.number().nullable(),
+  maxDrawdownPct: z.number(),
+  maxDrawdownDays: z.number(),
+  sharpe: z.number().nullable(),
+  sortino: z.number().nullable(),
+  calmar: z.number().nullable(),
+  winRatePct: z.number().nullable(),
+  tradeCount: z.number(),
+  profitFactor: z.number().nullable(),
+  bestTradePct: z.number().nullable(),
+  worstTradePct: z.number().nullable(),
+  rewardScore: z.number().nullable(),
+  createdAt: z.string(),
+});
+
+const basketCoverageOut = z.object({
+  strategy: z.string(),
+  label: z.string(),
+  members: z.array(
+    z.object({
+      symbol: z.string(),
+      name: z.string(),
+      from: z.string().nullable(),
+      to: z.string().nullable(),
+      note: z.string(),
+    }),
+  ),
+  /** Earliest date every member has data for (the latest member
+   *  start); null when a member has no stored span (an OTC member
+   *  without backfilled bars). */
+  limitingFrom: z.string().nullable(),
+  limitingTo: z.string().nullable(),
+  /** The member that limits the basket's span, when identifiable. */
+  limitingSymbol: z.string().nullable(),
+  /** Longest calendar span the basket can genuinely cover;
+   *  approximate (66 sessions ≈ 92 days) when an OTC member's
+   *  ~66-session window is the limit. */
+  maxPeriodDays: z.number().nullable(),
+  maxPeriodApprox: z.boolean(),
+  note: z.string(),
+});
+
+const backtestArchiveResponse = z.object({
+  total: z.number(),
+  rows: z.array(backtestArchiveRowOut),
+  /** Default-basket data coverage for the two portfolio
+   *  templates, so the progress matrix can label the earliest
+   *  available date / longest reachable period and disable
+   *  one-tap runs a basket's data can never complete. */
+  basketCoverage: z.array(basketCoverageOut),
+});
+
+type BasketCoverage = z.infer<typeof basketCoverageOut>;
+
+/** Coverage of the two default portfolio baskets from the
+ *  backfilled daily-bar store. Every member reports its stored
+ *  span — listed members from STOCK_DAY backfill (2023-01-01,
+ *  0050 from 2017-01), 00679B from the Yahoo Finance backfill to
+ *  its 2017-01-17 listing. An OTC member with nothing stored
+ *  (loader scans the TPEx daily tables for ~66 sessions) limits
+ *  the basket to roughly that window and is named as the limiter. */
+async function loadBasketCoverage(ctx: Ctx): Promise<BasketCoverage[]> {
+  const baskets: Array<{ strategy: StrategyId; symbols: string[] }> = [
+    { strategy: "rotation", symbols: [...DEFAULT_ROTATION_BASKET] },
+    {
+      strategy: "rebalance",
+      symbols: DEFAULT_REBALANCE_WEIGHTS.map((w) => w.symbol),
+    },
+  ];
+  const allSymbols = [...new Set(baskets.flatMap((b) => b.symbols))];
+  const spanBySymbol = new Map<string, { from: string; to: string }>();
+  try {
+    const db = ctx.db<typeof schema>();
+    const spans = await db
+      .select({
+        code: schema.twseDailyBars.code,
+        from: sql<string>`min(${schema.twseDailyBars.date})`,
+        to: sql<string>`max(${schema.twseDailyBars.date})`,
+      })
+      .from(schema.twseDailyBars)
+      .where(inArray(schema.twseDailyBars.code, allSymbols))
+      .groupBy(schema.twseDailyBars.code);
+    for (const s of spans) {
+      if (s.from && s.to) spanBySymbol.set(s.code, { from: s.from, to: s.to });
+    }
+  } catch {
+    // Store unreadable: members report no stored span and the
+    // matrix falls back to not disabling anything.
+  }
+  return baskets.map(({ strategy, symbols }) => {
+    const members = symbols.map((symbol) => {
+      const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+      const span = spanBySymbol.get(symbol);
+      if (OTC_SYMBOLS.has(symbol)) {
+        return {
+          symbol,
+          name,
+          from: span?.from ?? null,
+          to: span?.to ?? null,
+          note: span
+            ? `櫃買成分日線已回補自 ${span.from} 起（Yahoo Finance），近期以櫃買中心每日收盤行情補齊`
+            : "櫃買成分僅近 66 個交易日（櫃買中心每日收盤行情）",
+        };
+      }
+      return {
+        symbol,
+        name,
+        from: span?.from ?? null,
+        to: span?.to ?? null,
+        note: span ? "" : "本站尚無已回補日線",
+      };
+    });
+    const unknownMember = members.find((m) => m.from == null || m.to == null);
+    const known = members.filter(
+      (m): m is typeof m & { from: string; to: string } =>
+        m.from != null && m.to != null,
+    );
+    const allKnown = known.length === members.length;
+    const limitingFrom = allKnown
+      ? known.reduce((a, m) => (m.from > a ? m.from : a), known[0]?.from ?? "")
+      : null;
+    const limitingTo = allKnown
+      ? known.reduce((a, m) => (m.to < a ? m.to : a), known[0]?.to ?? "")
+      : null;
+    const limiters = allKnown
+      ? known.filter((m) => m.from === limitingFrom)
+      : [];
+    const limitingSymbol =
+      unknownMember && OTC_SYMBOLS.has(unknownMember.symbol)
+        ? unknownMember.symbol
+        : limiters.length === 1
+          ? (limiters[0]?.symbol ?? null)
+          : null;
+    let maxPeriodDays: number | null = null;
+    let maxPeriodApprox = false;
+    if (limitingFrom && limitingTo) {
+      maxPeriodDays = Math.max(
+        0,
+        Math.round(
+          (Date.parse(`${limitingTo}T00:00:00Z`) -
+            Date.parse(`${limitingFrom}T00:00:00Z`)) /
+            86400000,
+        ),
+      );
+    } else if (unknownMember && OTC_SYMBOLS.has(unknownMember.symbol)) {
+      // ~66 trading sessions ≈ 92 calendar days.
+      maxPeriodDays = 92;
+      maxPeriodApprox = true;
+    }
+    const years =
+      maxPeriodDays != null ? (maxPeriodDays / 365.25).toFixed(1) : null;
+    const note =
+      unknownMember && OTC_SYMBOLS.has(unknownMember.symbol)
+        ? `成分 ${unknownMember.symbol} 為櫃買標的，僅近 66 個交易日，組合最長可完整涵蓋約 ${years} 年；更長期間的實際區間會收斂，不計該期間完成。`
+        : limitingFrom && limitingTo
+          ? `成分日線最早 ${limitingFrom}${limitingSymbol ? `（限制成分 ${limitingSymbol}）` : "（限制成分自該日起）"}，組合最長可完整涵蓋約 ${years} 年（${limitingFrom} → ${limitingTo}）；期間起點早於成分資料的格子達不到完整區間，不計完成。`
+          : "成分日線覆蓋待確認，期間完成以實際區間為準。";
+    return {
+      strategy,
+      label: STRATEGY_LABELS[strategy],
+      members,
+      limitingFrom: limitingFrom || null,
+      limitingTo: limitingTo || null,
+      limitingSymbol,
+      maxPeriodDays,
+      maxPeriodApprox,
+      note,
+    };
+  });
+}
+
+const deleteBacktestArchiveResponse = z.object({
+  ok: z.boolean(),
+  deleted: z.number(),
+  message: z.string(),
+});
 
 /** Taipei calendar date (YYYY-MM-DD) for "today". */
 function taipeiTodayIso(): string {
@@ -35474,7 +35843,7 @@ export const Actions = {
 
   runStrategyBacktest: defineAction({
     description:
-      "Runs one strategy-library template （雙均線交叉 / RSI 超買超賣 / MACD 趨勢 / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）, with the stop-loss/take-profit exit overlay attachable to any signal strategy) over one symbol — the TAIEX index (symbol t00, full history from 1999) or one of the watchlist stocks; the two portfolio strategies run over a basket instead (rotation default 0050/0056/00878/00919/006208, rebalance default 0050 60% / 00679B 40%) — through the vectorbt-style core engine (server/src/engine.ts): indicator-factory columns, crossed_above/crossed_below signal columns, portfolio simulation (long-only all-in/all-out from signals, whole 1,000-share lots for stocks, fractional units for the index, signals computed on the close and executed at the next session's open, fee rate default 0; DCA and dividend reinvestment buy fractional odd lots on their schedules; stops execute intraday at the stop/take price), and portfolio.stats()-equivalent performance metrics against the buy-and-hold benchmark on the same symbol, period and starting cash (for portfolios: the same basket bought and held). Dividend reinvestment uses only the calendar's own ex-dividend records and reports their coverage honestly. Returns the window's price series, indicator overlays, trades, both equity curves and both stat blocks. Layer 4: the run's executions are also recorded into the strategy order book and its end positions replace the strategy's rows in strategy_positions (paper records only; the response figures are computed exactly as before, and it never touches the mantra ledger, prediction locks, daily records or schedules). Paper simulation only — no trading advice. Also returns the FinRL-style multi-objective reward breakdown for the run (annualized return − drawdown/volatility/turnover penalties − real-mode cost ratio + dividend cash-flow bonus, with adjustable weights; an evaluation score only — no existing figure changes).",
+      "Runs one strategy-library template （雙均線交叉 / RSI 超買超賣 / MACD 趨勢 / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）, with the stop-loss/take-profit exit overlay attachable to any signal strategy) over one symbol — the TAIEX index (symbol t00, full history from 1999) or one of the watchlist stocks; the two portfolio strategies run over a basket instead (rotation default 0050/0056/00878/00919/006208, rebalance default 0050 60% / 00679B 40%) — through the vectorbt-style core engine (server/src/engine.ts): indicator-factory columns, crossed_above/crossed_below signal columns, portfolio simulation (long-only all-in/all-out from signals, whole 1,000-share lots for stocks, fractional units for the index, signals computed on the close and executed at the next session's open, fee rate default 0; DCA and dividend reinvestment buy fractional odd lots on their schedules; stops execute intraday at the stop/take price), and portfolio.stats()-equivalent performance metrics against the buy-and-hold benchmark on the same symbol, period and starting cash (for portfolios: the same basket bought and held). Dividend reinvestment uses only the calendar's own ex-dividend records and reports their coverage honestly. Returns the window's price series, indicator overlays, trades, both equity curves and both stat blocks. Layer 4: the run's executions are also recorded into the strategy order book and its end positions replace the strategy's rows in strategy_positions (paper records only; the response figures are computed exactly as before, and it never touches the mantra ledger, prediction locks, daily records or schedules). Paper simulation only — no trading advice. Also returns the FinRL-style multi-objective reward breakdown for the run (annualized return − drawdown/volatility/turnover penalties − real-mode cost ratio + dividend cash-flow bonus, with adjustable weights; an evaluation score only — no existing figure changes). Unless archive:false is passed, a finished run is also archived into strategy_backtest_archives (template, rangeKey period label, requested and actual dates, annualized/total return, max drawdown, Sharpe, win rate, trade count, benchmark figures, parameter/configuration notes) for the 回測比較 page; the response reports archiveId/archiveNote.",
     request: z.object({
       symbol: z.string().min(1).max(10),
       strategy: strategyEnum,
@@ -35485,6 +35854,11 @@ export const Actions = {
       to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       initCash: z.number().min(1000).max(1000000000000).optional(),
       feePct: z.number().min(0).max(1).optional(),
+      // 回測存檔： period preset label for the archive row, and
+      // archive:false for automatic / drill-in re-runs that must
+      // not write an archive row. Default: archive the run.
+      rangeKey: backtestRangeKeyArg,
+      archive: z.boolean().optional(),
     }),
     response: strategyBacktestResponse,
     async handler(ctx, args): Promise<StrategyBacktestOut> {
@@ -35500,6 +35874,21 @@ export const Actions = {
           value: params[p.key],
         }),
       );
+      // 回測存檔 inputs shared by both success branches below.
+      const archiveRangeKey: BacktestRangeKey = args.rangeKey ?? "custom";
+      const shouldArchive = args.archive !== false;
+      const archiveConfigNote = backtestConfigNote({
+        initCash,
+        feePct: args.feePct ?? 0,
+        config,
+      });
+      const archiveParamsNote = (extra: string[]): string =>
+        [
+          paramsUsed.map((x) => `${x.label} ${x.value}`).join("、"),
+          ...extra,
+        ]
+          .filter((x) => x !== "")
+          .join("・") || "無參數";
       const fail = (message: string): StrategyBacktestOut => ({
         ok: false,
         message,
@@ -35545,6 +35934,8 @@ export const Actions = {
         stats: null,
         benchmarkStats: null,
         reward: null,
+        archiveId: null,
+        archiveNote: "",
       });
 
       if (args.from > args.to) {
@@ -35689,6 +36080,37 @@ export const Actions = {
           to: axis[axis.length - 1] ?? "",
           weights: rewardWeightsFromArgs(args),
         });
+        const basketArchiveId = shouldArchive
+          ? await recordBacktestArchive(ctx, {
+              strategy,
+              symbol: "basket",
+              symbolName: basketName,
+              source: "single",
+              rangeKey: archiveRangeKey,
+              requestedFrom: args.from,
+              requestedTo: args.to,
+              runFrom: axis[0] ?? "",
+              runTo: axis[axis.length - 1] ?? "",
+              sessions: axis.length,
+              paramsNote: archiveParamsNote([
+                strategy === "rotation"
+                  ? `成分 ${basketSymbols.join("、")}`
+                  : `權重 ${config.weights.map((w) => `${w.symbol} ${w.weightPct}%`).join("、")}・${config.rebalanceFreq === "quarterly" ? "每季" : "每月"}再平衡`,
+              ]),
+              configNote: archiveConfigNote,
+              initCash,
+              stats,
+              benchmarkTotalReturnPct: benchStats.totalReturnPct,
+              benchmarkAnnualReturnPct: benchStats.annualReturnPct,
+              tradeCount:
+                strategy === "rotation"
+                  ? sim.trades.length
+                  : sim.legs.length,
+              rewardScore: basketReward
+                ? Math.round(basketReward.score * 10000) / 100
+                : null,
+            })
+          : null;
         return {
           ok: true,
           message: "",
@@ -35765,6 +36187,12 @@ export const Actions = {
           stats: statsToOut(stats),
           benchmarkStats: statsToOut(benchStats),
           reward: rewardToOut(basketReward),
+          archiveId: basketArchiveId,
+          archiveNote: !shouldArchive
+            ? "本次為自動試算，未存檔；按「執行回測」即自動存到回測比較。"
+            : basketArchiveId != null
+              ? `已自動存檔到回測比較（存檔 #${basketArchiveId}）。`
+              : "存檔失敗，本次結果未記到回測比較，請稍後重新執行。",
         };
       }
 
@@ -36015,6 +36443,43 @@ export const Actions = {
         simTotalDividends: divSim ? divSim.totalDividends : null,
       });
 
+      const archiveId = shouldArchive
+        ? await recordBacktestArchive(ctx, {
+            strategy,
+            symbol: args.symbol,
+            symbolName: loaded.name,
+            source: "single",
+            rangeKey: archiveRangeKey,
+            requestedFrom: args.from,
+            requestedTo: args.to,
+            runFrom: winBars.dates[0] ?? "",
+            runTo: winBars.dates[winBars.dates.length - 1] ?? "",
+            sessions,
+            paramsNote: archiveParamsNote([
+              ...(strategy === "dca"
+                ? [config.dcaFreq === "weekly" ? "每週買進" : "每月買進"]
+                : []),
+              ...(config.stopEnabled && SIGNAL_STRATEGIES.has(strategy)
+                ? ["含停損停利"]
+                : []),
+            ]),
+            configNote: archiveConfigNote,
+            initCash,
+            stats,
+            benchmarkTotalReturnPct: benchStats.totalReturnPct,
+            benchmarkAnnualReturnPct: benchStats.annualReturnPct,
+            tradeCount:
+              strategy === "dca"
+                ? sim.trades.length
+                : strategy === "dividend"
+                  ? sim.trades.length
+                  : stats.totalTrades,
+            rewardScore: runReward
+              ? Math.round(runReward.score * 10000) / 100
+              : null,
+          })
+        : null;
+
       return {
         ok: true,
         message: "",
@@ -36128,6 +36593,12 @@ export const Actions = {
         stats: statsToOut(stats),
         benchmarkStats: statsToOut(benchStats),
         reward: rewardToOut(runReward),
+        archiveId,
+        archiveNote: !shouldArchive
+          ? "本次為自動試算，未存檔；按「執行回測」即自動存到回測比較。"
+          : archiveId != null
+            ? `已自動存檔到回測比較（存檔 #${archiveId}）。`
+            : "存檔失敗，本次結果未記到回測比較，請稍後重新執行。",
       };
     },
   }),
@@ -37778,7 +38249,7 @@ export const Actions = {
 
   runStrategyComparison: defineAction({
     description:
-      "Runs the phase-4 strategy comparison: every strategy-library template (or a chosen subset) over one symbol (TAIEX t00 or one of the watchlist stocks) and one period, each with its default parameters — signal strategies with the stop-loss/take-profit overlay at its defaults （停損 8% / 停利 15%), DCA monthly NT$10,000, ETF rotation over the default five-ETF basket, rebalancing at 0050 60% / 00679B 40% monthly, dividend reinvestment only when the symbol has calendar dividend records (its row reports inapplicability otherwise). Returns one row per strategy with total return, Sharpe, max drawdown, win rate, trade count, the same-period buy-and-hold benchmark return and the FinRL-style reward score, all computed live through the same core engine. Layer 4: each strategy that actually ran also records all of its orders into the strategy order book and replaces its strategy_positions rows with the run's end holdings. Paper research — no trading advice.",
+      "Runs the phase-4 strategy comparison: every strategy-library template (or a chosen subset) over one symbol (TAIEX t00 or one of the watchlist stocks) and one period, each with its default parameters — signal strategies with the stop-loss/take-profit overlay at its defaults （停損 8% / 停利 15%), DCA monthly NT$10,000, ETF rotation over the default five-ETF basket, rebalancing at 0050 60% / 00679B 40% monthly, dividend reinvestment only when the symbol has calendar dividend records (its row reports inapplicability otherwise). Returns one row per strategy with total return, Sharpe, max drawdown, win rate, trade count, the same-period buy-and-hold benchmark return and the FinRL-style reward score, all computed live through the same core engine. Layer 4: each strategy that actually ran also records all of its orders into the strategy order book and replaces its strategy_positions rows with the run's end holdings. Paper research — no trading advice. Unless archive:false is passed, every template row that ran is also archived into strategy_backtest_archives (with the rangeKey period label, e.g. 10y/20y) for the 回測比較 page; the response reports archivedCount.",
     request: z.object({
       symbol: z.string().min(1).max(10),
       strategies: z.array(strategyEnum).min(1).max(12).optional(),
@@ -37792,6 +38263,8 @@ export const Actions = {
       volumeLimitPct: z.number().min(0.01).max(100).optional(),
       settlementRule: z.enum(["loose", "strict"]).optional(),
       ...rewardWeightsArg,
+      rangeKey: backtestRangeKeyArg,
+      archive: z.boolean().optional(),
     }),
     response: comparisonResponse,
     async handler(ctx, args): Promise<ComparisonOut> {
@@ -37809,6 +38282,7 @@ export const Actions = {
         runTo: null,
         sessions: 0,
         elapsedMs: Date.now() - startedAt,
+        archivedCount: 0,
         rows: [],
       });
       if (args.symbol !== "t00" && !NAME_BY_SYMBOL.has(args.symbol)) {
@@ -37904,6 +38378,9 @@ export const Actions = {
       const winTo = winBars.dates[winBars.dates.length - 1] ?? "";
 
       const rows: ComparisonOut["rows"] = [];
+      // 回測存檔： collect one archive input per template row that
+      // ran; written after the loop (source "compare").
+      const archiveInputs: BacktestArchiveInput[] = [];
       const rowFromStats = (
         strategy: StrategyId,
         stats: PerfStats,
@@ -37911,8 +38388,39 @@ export const Actions = {
         paramsNote: string,
         costs: CostSummary | null = null,
         rewardScore: number | null = null,
+        meta?: {
+          symbol: string;
+          symbolName: string;
+          runFrom: string;
+          runTo: string;
+          sessions: number;
+        },
       ): ComparisonOut["rows"][number] => {
         const out = statsToOut(stats);
+        if (args.archive !== false) {
+          archiveInputs.push({
+            strategy,
+            symbol: meta?.symbol ?? args.symbol,
+            symbolName: meta?.symbolName ?? loaded.name,
+            source: "compare",
+            rangeKey: args.rangeKey ?? "custom",
+            requestedFrom: args.from,
+            requestedTo: args.to,
+            runFrom: meta?.runFrom ?? winFrom,
+            runTo: meta?.runTo ?? winTo,
+            sessions: meta?.sessions ?? sessions,
+            paramsNote,
+            configNote: backtestConfigNote({
+              initCash,
+              feePct: args.feePct ?? 0,
+              config: cmpConfig,
+            }),
+            initCash,
+            stats,
+            tradeCount,
+            rewardScore,
+          });
+        }
         return {
           strategy,
           label: STRATEGY_LABELS[strategy],
@@ -37921,6 +38429,7 @@ export const Actions = {
           message: "",
           paramsNote,
           totalReturnPct: out.totalReturnPct,
+          annualReturnPct: out.annualReturnPct,
           sharpe: out.sharpe,
           maxDrawdownPct: out.maxDrawdownPct,
           winRatePct: out.winRatePct,
@@ -37942,6 +38451,7 @@ export const Actions = {
         message,
         paramsNote,
         totalReturnPct: null,
+        annualReturnPct: null,
         sharpe: null,
         maxDrawdownPct: null,
         winRatePct: null,
@@ -38275,6 +38785,16 @@ export const Actions = {
                       weights: cmpRewardWeights,
                     }),
                   ),
+                  {
+                    symbol: "basket",
+                    symbolName:
+                      strategy === "rotation"
+                        ? `ETF 輪動組合（${symbols.join("、")}）`
+                        : `再平衡組合（${defaultConfig.weights.map((w) => `${w.symbol} ${w.weightPct}%`).join("、")}）`,
+                    runFrom: basket.axis[0] ?? "",
+                    runTo: basket.axis[basket.axis.length - 1] ?? "",
+                    sessions: basket.axis.length,
+                  },
                 ),
               );
               // Layer 4: record the portfolio strategy's run.
@@ -38299,6 +38819,13 @@ export const Actions = {
         }
       }
 
+      let archivedCount = 0;
+      for (const input of archiveInputs) {
+        if ((await recordBacktestArchive(ctx, input)) != null) {
+          archivedCount += 1;
+        }
+      }
+
       return {
         ok: true,
         message: "",
@@ -38309,7 +38836,122 @@ export const Actions = {
         runTo: winBars.dates[winBars.dates.length - 1] ?? null,
         sessions,
         elapsedMs: Date.now() - startedAt,
+        archivedCount,
         rows,
+      };
+    },
+  }),
+
+  getBacktestArchive: defineAction({
+    description:
+      "Returns the backtest archive (strategy_backtest_archives) behind the 回測比較 page: one row per explicitly-run template backtest （單一回測 one template at a time — e.g. 近 10 年 / 近 20 年 runs — and each 策略比較 row), newest first, with template, period label (rangeKey), requested and actual run dates, sessions, parameter/configuration notes, and headline metrics (annualized and total return, benchmark annualized/total return, max drawdown, Sharpe/Sortino/Calmar, win rate, trade count, profit factor, reward score, end value). Also returns basketCoverage: the default ETF 輪動 / 再平衡 baskets' member data spans from the backfilled daily-bar store (rotation members back to 2023-01-01; rebalance members 0050 from 2017-01 and 00679B from its 2017-01-17 listing), the limiting member, and the longest period each basket can genuinely complete — the matrix labels it and disables one-tap runs whose period starts before the limiting member's data (再平衡 近 10 / 20 年 stay 資料不足). Optional filters: strategy template, rangeKey period, symbol. Paper research records only.",
+    request: z.object({
+      strategy: z.string().min(1).max(20).optional(),
+      rangeKey: backtestRangeKeyArg,
+      symbol: z.string().min(1).max(10).optional(),
+      limit: z.number().int().min(1).max(1000).optional(),
+    }),
+    response: backtestArchiveResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof backtestArchiveResponse>> {
+      const db = ctx.db<typeof schema>();
+      const totalRows = await db
+        .select({ id: schema.strategyBacktestArchives.id })
+        .from(schema.strategyBacktestArchives);
+      const conds: SQL[] = [];
+      if (args.strategy) {
+        conds.push(eq(schema.strategyBacktestArchives.strategy, args.strategy));
+      }
+      if (args.rangeKey) {
+        conds.push(eq(schema.strategyBacktestArchives.rangeKey, args.rangeKey));
+      }
+      if (args.symbol) {
+        conds.push(eq(schema.strategyBacktestArchives.symbol, args.symbol));
+      }
+      const where = conds.length > 0 ? and(...conds) : undefined;
+      const rows = await db
+        .select()
+        .from(schema.strategyBacktestArchives)
+        .where(where)
+        .orderBy(desc(schema.strategyBacktestArchives.id))
+        .limit(args.limit ?? 500);
+      return {
+        total: totalRows.length,
+        rows: rows.map((r) => ({
+          id: r.id,
+          strategy: r.strategy,
+          strategyLabel:
+            STRATEGY_LABELS[r.strategy as StrategyId] ?? r.strategyLabel,
+          symbol: r.symbol,
+          symbolName: r.symbolName,
+          source: r.source,
+          sourceLabel: r.source === "compare" ? "策略比較" : "單一回測",
+          rangeKey: r.rangeKey,
+          rangeLabel:
+            BACKTEST_RANGE_LABELS[r.rangeKey as BacktestRangeKey] ??
+            r.rangeLabel,
+          requestedFrom: r.requestedFrom,
+          requestedTo: r.requestedTo,
+          runFrom: r.runFrom,
+          runTo: r.runTo,
+          sessions: r.sessions,
+          periodDays: r.periodDays,
+          paramsNote: r.paramsNote,
+          configNote: r.configNote,
+          initCash: r.initCash,
+          startValue: r.startValue,
+          endValue: r.endValue,
+          totalReturnPct: r.totalReturnPct,
+          annualReturnPct: r.annualReturnPct,
+          benchmarkTotalReturnPct: r.benchmarkTotalReturnPct,
+          benchmarkAnnualReturnPct: r.benchmarkAnnualReturnPct,
+          maxDrawdownPct: r.maxDrawdownPct,
+          maxDrawdownDays: r.maxDrawdownDays,
+          sharpe: r.sharpe,
+          sortino: r.sortino,
+          calmar: r.calmar,
+          winRatePct: r.winRatePct,
+          tradeCount: r.tradeCount,
+          profitFactor: r.profitFactor,
+          bestTradePct: r.bestTradePct,
+          worstTradePct: r.worstTradePct,
+          rewardScore: r.rewardScore,
+          createdAt: r.createdAt.toISOString(),
+        })),
+        basketCoverage: await loadBasketCoverage(ctx),
+      };
+    },
+  }),
+
+  deleteBacktestArchive: defineAction({
+    description:
+      "Deletes backtest archive rows by id (the 回測比較 page's per-row / selected-rows delete). Only removes archive records; backtest orders, positions and every other track are untouched. Returns how many rows were deleted.",
+    request: z.object({
+      ids: z.array(z.number().int().positive()).min(1).max(100),
+    }),
+    response: deleteBacktestArchiveResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof deleteBacktestArchiveResponse>> {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select({ id: schema.strategyBacktestArchives.id })
+        .from(schema.strategyBacktestArchives)
+        .where(inArray(schema.strategyBacktestArchives.id, args.ids));
+      if (existing.length === 0) {
+        return { ok: false, deleted: 0, message: "找不到要刪除的存檔紀錄。" };
+      }
+      await db
+        .delete(schema.strategyBacktestArchives)
+        .where(inArray(schema.strategyBacktestArchives.id, args.ids));
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        deleted: existing.length,
+        message: `已刪除 ${existing.length} 筆回測存檔。`,
       };
     },
   }),
