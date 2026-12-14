@@ -24398,6 +24398,12 @@ const simTradeOut = z.object({
   amount: z.number(),
   commission: z.number(),
   tax: z.number(),
+  // Slippage assumption behind the execution price （轉折通道
+  // rebalances: 5 bps vs the reference close), recorded
+  // separately from commission/tax. 0 / null when none applied.
+  referencePrice: z.number().nullable(),
+  slippageBps: z.number(),
+  slippageAmount: z.number(),
   cashAfter: z.number(),
   realizedPnl: z.number().nullable(),
   signal: z.string(),
@@ -24446,6 +24452,35 @@ const simChannelOut = z.object({
       close: z.number(),
     }),
   ),
+  // Rebalance slippage assumption in bps (buy close x (1+bps),
+  // sell close x (1-bps)); the cost is recorded per trade,
+  // separately from commission.
+  slippageBps: z.number(),
+  // Daily signal locks accumulated since go-live (2026-12-14):
+  // frozen after each session's close, never backfilled.
+  signalLocks: z.object({
+    count: z.number(),
+    firstDate: z.string().nullable(),
+    latestDate: z.string().nullable(),
+    recent: z.array(
+      z.object({
+        date: z.string(),
+        direction: z.string(),
+        targetMultiple: z.number(),
+        lower: z.number(),
+        mid: z.number(),
+        upper: z.number(),
+        indexClose: z.number(),
+        triggers: z.array(
+          z.object({
+            condition: z.string(),
+            price: z.number(),
+            result: z.string(),
+          }),
+        ),
+      }),
+    ),
+  }),
 });
 
 const simAccountOut = z.object({
@@ -25229,6 +25264,10 @@ async function simBuy(
     shares: number;
     signal: string;
     note?: string | null;
+    // Slippage already folded into `price` vs the reference
+    // close （轉折通道 rebalances, 5 bps); recorded separately
+    // from commission. Omitted = no slippage assumption.
+    slippage?: { bps: number; referencePrice: number };
   },
 ): Promise<string | null> {
   const db = ctx.db<typeof schema>();
@@ -25254,6 +25293,9 @@ async function simBuy(
   if (shares <= 0) return null;
   const amount = round2(shares * args.price);
   const commission = realCommission(amount, SIM_FEE_DISCOUNT);
+  const slippageAmount = args.slippage
+    ? round2(shares * Math.abs(args.price - args.slippage.referencePrice))
+    : 0;
   const totalCost = round2(amount + commission);
   const cashAfter = round2(account.cash - totalCost);
   const name = SIM_NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
@@ -25324,6 +25366,9 @@ async function simBuy(
       amount,
       commission,
       tax: 0,
+      referencePrice: args.slippage?.referencePrice ?? null,
+      slippageBps: args.slippage?.bps ?? 0,
+      slippageAmount,
       cashAfter,
       realizedPnl: null,
       signal: args.signal,
@@ -25332,7 +25377,10 @@ async function simBuy(
     .onConflictDoNothing()
     .returning({ id: schema.simTrades.id });
   if (tradeInserted.length === 0) return null;
-  return `${account.label}：買進 ${args.symbol} ${name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}（${args.signal}）`;
+  const slipNote = args.slippage
+    ? `，含滑價 ${args.slippage.bps} bps（收盤價 ${args.slippage.referencePrice}，滑價成本 NT$${slippageAmount.toLocaleString("zh-TW")}，與手續費分開記錄）`
+    : "";
+  return `${account.label}：買進 ${args.symbol} ${name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}${slipNote}（${args.signal}）`;
 }
 
 /** Sell integer shares from a sim comparison account under the
@@ -25350,6 +25398,10 @@ async function simSell(
     shares: number | null;
     signal: string;
     note?: string | null;
+    // Slippage already folded into `price` vs the reference
+    // close （轉折通道 rebalances, 5 bps); recorded separately
+    // from commission/tax. Omitted = no slippage assumption.
+    slippage?: { bps: number; referencePrice: number };
   },
 ): Promise<string | null> {
   const db = ctx.db<typeof schema>();
@@ -25389,6 +25441,9 @@ async function simSell(
   if (shares <= 0) return null;
   const amount = round2(shares * args.price);
   const commission = realCommission(amount, SIM_FEE_DISCOUNT);
+  const slippageAmount = args.slippage
+    ? round2(shares * Math.abs(args.price - args.slippage.referencePrice))
+    : 0;
   const tax = realTax(amount, tickKindOf(args.symbol));
   const proceeds = round2(amount - commission - tax);
   const realizedPnl = round2(proceeds - pos.avgCost * shares);
@@ -25428,6 +25483,9 @@ async function simSell(
       amount,
       commission,
       tax,
+      referencePrice: args.slippage?.referencePrice ?? null,
+      slippageBps: args.slippage?.bps ?? 0,
+      slippageAmount,
       cashAfter,
       realizedPnl,
       signal: args.signal,
@@ -25436,7 +25494,10 @@ async function simSell(
     .onConflictDoNothing()
     .returning({ id: schema.simTrades.id });
   if (tradeInserted.length === 0) return null;
-  return `${account.label}：賣出 ${args.symbol} ${pos.name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}（${args.signal}）`;
+  const slipNote = args.slippage
+    ? `，含滑價 ${args.slippage.bps} bps（收盤價 ${args.slippage.referencePrice}，滑價成本 NT$${slippageAmount.toLocaleString("zh-TW")}，與手續費分開記錄）`
+    : "";
+  return `${account.label}：賣出 ${args.symbol} ${pos.name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}${slipNote}（${args.signal}）`;
 }
 
 // Daily closes for the DMAC / Bollinger sim signals (execution
@@ -25549,7 +25610,20 @@ function smaOf(values: number[], period: number): number | null {
 // Execution / valuation prices for both ETFs are TWSE STOCK_DAY
 // closes; 00631L pre-2026-03-31 closes are restated for its
 // 1-for-22 split. Costs follow the other sim accounts (real-mode:
-// commission 0.1425% x 0.6, min NT$20; ETF sell tax 0.1%).
+// commission 0.1425% x 0.6, min NT$20; ETF sell tax 0.1%), plus
+// a fixed 5 bps slippage on every rebalance leg: buys execute at
+// close x 1.0005, sells at close x 0.9995, and the slippage cost
+// is recorded per trade separately from commission
+// (sim_trades reference_price / slippage_bps /
+// slippage_amount). The pinned 2026-12-11 opening allocation
+// predates the slippage assumption and is not rewritten. Also:
+// the fixed k=3 / ATR 14 parameters stay (walk-forward
+// 2011-2026, 8 windows: fixed 17.22% vs tuned 15.42% vs DCA
+// 12.15% mean out-of-sample annualized — shown in the account
+// detail as the validation basis), and each session's signal is
+// locked after its close into sim_channel_signal_locks from
+// go-live (2026-12-14) onward, accumulating daily for a review
+// after half a year; no historical backfill is imported.
 // Paper simulation only — no trading advice.
 // ---------------------------------------------------------------------------
 
@@ -25558,6 +25632,14 @@ const CHANNEL_OPEN_DATE = "2026-12-11";
 const CHANNEL_ATR_DAYS = 14;
 const CHANNEL_K = 3;
 const CHANNEL_REBALANCE_BAND = 0.1;
+// Rebalance slippage assumption: 5 bps each way,
+// buy = close x (1 + 0.0005), sell = close x (1 - 0.0005),
+// recorded separately from commission.
+const CHANNEL_SLIPPAGE_BPS = 5;
+const CHANNEL_SLIPPAGE_RATE = CHANNEL_SLIPPAGE_BPS / 10000;
+// First session whose signal lock is recorded (go-live of the
+// signal-lock feature; earlier sessions are never backfilled).
+const CHANNEL_SIGNAL_LOCK_START = "2026-12-14";
 // 00631L 1-for-22 split effective date (see the corporate-actions
 // seed): STOCK_DAY closes before it are on the pre-split scale.
 const CHANNEL_00631L_SPLIT_DATE = "2026-03-31";
@@ -25954,6 +26036,97 @@ async function saveChannelState(
   }
 }
 
+/** Lock today's channel signal after the close (signal lock):
+ *  direction, target multiple, channel lower / S / upper and
+ *  trigger prices, frozen as computed today into
+ *  sim_channel_signal_locks. Only the current session is ever
+ *  locked, and only on/after go-live — a missed day stays
+ *  missing instead of being backfilled from history, and no
+ *  pre-go-live session is imported. Insert-if-missing on
+ *  (account, date), so the closing batch and a same-evening
+ *  page read can both attempt it safely. Returns true when a
+ *  new lock row was written. */
+async function maybeLockChannelSignal(
+  ctx: Ctx,
+  era: number,
+  signal: ChannelSignal,
+): Promise<boolean> {
+  const day = signal.latest;
+  const now = taipeiNowParts();
+  if (day.date !== now.today) return false;
+  if (day.date < CHANNEL_SIGNAL_LOCK_START) return false;
+  if (now.minutes < 13 * 60 + 30) return false;
+  const db = ctx.db<typeof schema>();
+  const inserted = await db
+    .insert(schema.simChannelSignalLocks)
+    .values({
+      accountKey: CHANNEL_KEY,
+      era,
+      date: day.date,
+      direction: day.target >= 1 ? "偏多" : "偏空",
+      targetMultiple: day.target,
+      channelLower: day.lower,
+      channelMid: day.mid,
+      channelUpper: day.upper,
+      indexClose: day.close,
+      atr: day.atr,
+      mode: day.mode,
+      triggersJson: JSON.stringify(channelTriggers(day)),
+      lockedAt: new Date(),
+    })
+    .onConflictDoNothing()
+    .returning({ id: schema.simChannelSignalLocks.id });
+  return inserted.length > 0;
+}
+
+/** Signal locks for the account detail: total count, span and
+ *  the most recent 30, newest first. */
+async function loadChannelSignalLocks(
+  ctx: Ctx,
+): Promise<z.infer<typeof simChannelOut>["signalLocks"]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.simChannelSignalLocks)
+    .where(eq(schema.simChannelSignalLocks.accountKey, CHANNEL_KEY))
+    .orderBy(desc(schema.simChannelSignalLocks.date));
+  const parseTriggers = (
+    json: string,
+  ): Array<{ condition: string; price: number; result: string }> => {
+    try {
+      const parsed = JSON.parse(json) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (
+          t,
+        ): t is { condition: string; price: number; result: string } =>
+          typeof t === "object" &&
+          t !== null &&
+          typeof (t as { condition?: unknown }).condition === "string" &&
+          typeof (t as { price?: unknown }).price === "number" &&
+          typeof (t as { result?: unknown }).result === "string",
+      );
+    } catch {
+      return [];
+    }
+  };
+  return {
+    count: rows.length,
+    firstDate: rows[rows.length - 1]?.date ?? null,
+    latestDate: rows[0]?.date ?? null,
+    recent: rows.slice(0, 30).map((r) => ({
+      date: r.date,
+      direction: r.direction,
+      targetMultiple: r.targetMultiple,
+      lower: r.channelLower,
+      mid: r.channelMid,
+      upper: r.channelUpper,
+      indexClose: r.indexClose,
+      triggers: parseTriggers(r.triggersJson),
+    })),
+  };
+}
+
 /** Rebalance the channel account to a target multiple at one
  *  session's STOCK_DAY closes. Returns action lines (possibly
  *  empty when the actual multiple is already within the 0.1 band).
@@ -25986,6 +26159,17 @@ async function rebalanceChannelAccount(
     { symbol: "0050", want: want0050 },
     { symbol: "00631L", want: want00631L },
   ];
+  // Target share counts are sized at the closes; execution
+  // prices carry the 5 bps slippage (sell below the close, buy
+  // above it), recorded per trade separately from commission.
+  const execPrice = (close: number, side: "buy" | "sell"): number =>
+    Math.round(
+      close *
+        (side === "buy"
+          ? 1 + CHANNEL_SLIPPAGE_RATE
+          : 1 - CHANNEL_SLIPPAGE_RATE) *
+        10000,
+    ) / 10000;
   for (const leg of legs) {
     const diff = held(leg.symbol) - leg.want;
     if (diff <= 0) continue;
@@ -25993,9 +26177,13 @@ async function rebalanceChannelAccount(
       date,
       checkpoint: "收盤",
       symbol: leg.symbol,
-      price: prices[leg.symbol],
+      price: execPrice(prices[leg.symbol], "sell"),
       shares: diff,
       signal: signalText,
+      slippage: {
+        bps: CHANNEL_SLIPPAGE_BPS,
+        referencePrice: prices[leg.symbol],
+      },
     });
     if (line) lines.push(line);
   }
@@ -26006,9 +26194,13 @@ async function rebalanceChannelAccount(
       date,
       checkpoint: "收盤",
       symbol: leg.symbol,
-      price: prices[leg.symbol],
+      price: execPrice(prices[leg.symbol], "buy"),
       shares: diff,
       signal: signalText,
+      slippage: {
+        bps: CHANNEL_SLIPPAGE_BPS,
+        referencePrice: prices[leg.symbol],
+      },
     });
     if (line) lines.push(line);
   }
@@ -26125,10 +26317,17 @@ async function runChannelClose(
     lastProcessedDate: processedThrough ?? undefined,
     appliedTarget: appliedTarget ?? undefined,
   });
+  // Daily signal lock: freeze today's signal (same-day only,
+  // from go-live; never backfilled).
+  const locked = await maybeLockChannelSignal(
+    ctx,
+    account.generation,
+    signal,
+  ).catch(() => false);
   const s = signal.latest;
   return {
     ok: true,
-    message: `轉折通道訊號（${s.date} 收盤 ${Math.round(s.close).toLocaleString("zh-TW")}）：通道 ${Math.round(s.lower).toLocaleString("zh-TW")}／S ${Math.round(s.mid).toLocaleString("zh-TW")}／${Math.round(s.upper).toLocaleString("zh-TW")}，目標 ${s.target} 倍${actions.length > 0 ? `，本次調整 ${actions.length} 筆` : "，無需調整"}`,
+    message: `轉折通道訊號（${s.date} 收盤 ${Math.round(s.close).toLocaleString("zh-TW")}）：通道 ${Math.round(s.lower).toLocaleString("zh-TW")}／S ${Math.round(s.mid).toLocaleString("zh-TW")}／${Math.round(s.upper).toLocaleString("zh-TW")}，目標 ${s.target} 倍${actions.length > 0 ? `，本次調整 ${actions.length} 筆` : "，無需調整"}${locked ? `，${s.date} 訊號已鎖定存檔` : ""}`,
     actions,
   };
 }
@@ -41811,7 +42010,7 @@ export const Actions = {
             trades: db.select().from(schema.portfolioTrades)
               .where(eq(schema.portfolioTrades.era, archive.era))
               .orderBy(desc(schema.portfolioTrades.id)).all()
-              .map((trade) => ({ ...trade, checkpoint: "", commission: 0, tax: 0, signal: trade.mantra })),
+              .map((trade) => ({ ...trade, checkpoint: "", commission: 0, tax: 0, referencePrice: null, slippageBps: 0, slippageAmount: 0, signal: trade.mantra })),
           }));
       }
       const archives = db.select().from(schema.simAccountArchives)
@@ -41898,6 +42097,9 @@ export const Actions = {
             amount: t.amount,
             commission: 0,
             tax: 0,
+            referencePrice: null,
+            slippageBps: 0,
+            slippageAmount: 0,
             cashAfter: t.cashAfter,
             realizedPnl: t.realizedPnl,
             signal: t.mantra
@@ -41956,6 +42158,9 @@ export const Actions = {
             amount: t.amount,
             commission: 0,
             tax: 0,
+            referencePrice: null,
+            slippageBps: 0,
+            slippageAmount: 0,
             cashAfter: t.cashAfter,
             realizedPnl: t.realizedPnl,
             signal: t.mantra ? `口訣 ${t.mantra}` : "",
@@ -41999,6 +42204,26 @@ export const Actions = {
       // from the index history (cached in-process; a failure leaves
       // the card without the signal block rather than blanking).
       const channelSignal = await loadChannelSignal(ctx).catch(() => null);
+      // Signal lock: a post-close page read on the session day
+      // also freezes today's signal (same-day only, insert-if-
+      // missing; the closing batch is the primary writer). A
+      // lock failure never blanks the page.
+      const channelAccRow = accountRows.find((r) => r.key === CHANNEL_KEY);
+      if (channelSignal && channelAccRow) {
+        await maybeLockChannelSignal(
+          ctx,
+          channelAccRow.generation,
+          channelSignal,
+        ).catch(() => false);
+      }
+      const channelSignalLocks = channelSignal
+        ? await loadChannelSignalLocks(ctx).catch(() => ({
+            count: 0,
+            firstDate: null,
+            latestDate: null,
+            recent: [],
+          }))
+        : { count: 0, firstDate: null, latestDate: null, recent: [] };
       for (const tpl of SIM_TEMPLATE_ACCOUNTS) {
         const acc = accountRows.find((r) => r.key === tpl.key);
         if (!acc) continue;
@@ -42083,6 +42308,9 @@ export const Actions = {
             amount: t.amount,
             commission: t.commission,
             tax: t.tax,
+            referencePrice: t.referencePrice,
+            slippageBps: t.slippageBps,
+            slippageAmount: t.slippageAmount,
             cashAfter: t.cashAfter,
             realizedPnl: t.realizedPnl,
             signal: t.signal,
@@ -42148,6 +42376,8 @@ export const Actions = {
                       channelSignal.switches.length - 1
                     ]?.date ?? null,
                   switches: channelSignal.switches.slice(-8),
+                  slippageBps: CHANNEL_SLIPPAGE_BPS,
+                  signalLocks: channelSignalLocks,
                 }
               : null,
         });
