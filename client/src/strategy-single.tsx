@@ -511,6 +511,7 @@ export function SingleBacktest({
         />
       )}
 
+      {runMut.isError && <p className="note-box" role="alert">本次計算失敗。{result ? "下方保留上次的結果。" : "請稍後再試。"}</p>}
       {runMut.isPending && !result && (
         <section className="card" aria-label="計算中">
           <p style={{ fontSize: 14 }}>回測計算中…（抓取歷史資料並整欄計算指標、訊號與績效）</p>
@@ -1069,6 +1070,7 @@ export function SingleBacktest({
                 {robMut.isPending ? "計算中…" : "檢查鄰近參數穩健性"}
               </button>
             )}
+            {robMut.isError && <p className="note-box" role="alert">本次穩健性檢查失敗。</p>}
             {robMut.data && !robMut.data.ok && (
               <p role="alert" style={{ fontSize: 14, marginTop: 10 }}>
                 {robMut.data.message || "穩健性檢查暫時無法執行。"}

@@ -1160,6 +1160,8 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
             {nextCheckpointLabel(new Date())}（交易日 09:05／12:10／13:20）
           </span>
         </div>
+        {seedMut.isError && <p className="note-box" role="alert">建立策略帳本失敗。</p>}
+        {runMut.isError && <p className="note-box" role="alert">本次策略檢查失敗，下方保留上次載入的帳本。</p>}
         {notice && (
           <p className="sub" style={{ marginTop: 8 }} role="status">
             {notice}

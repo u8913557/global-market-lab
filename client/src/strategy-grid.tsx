@@ -585,6 +585,7 @@ export function GridSearch({
         />
       )}
 
+      {gridMut.isError && <p className="note-box" role="alert">本次計算失敗。{result ? "下方保留上次的結果。" : "請稍後再試。"}</p>}
       {gridMut.isPending && !result && (
         <section className="card" aria-label="網格搜尋計算中">
           <p style={{ fontSize: 14 }}>

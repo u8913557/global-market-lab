@@ -158,3 +158,100 @@ test("automatic index backtest does not alter the strategy ledger or archives", 
     db.select().from(schema.strategyBacktestArchives).all(),
   ]).toEqual(previous);
 });
+
+test("a failed paper trade leaves cash and positions intact and a replay only books once", async () => {
+  const { Actions } = await import("../src/actions");
+  const sqlite = testDatabase();
+  const db = migrated(sqlite);
+  db.insert(schema.portfolioState).values({ id: 1, cash: 1000000, startingCash: 1000000 }).run();
+  const trade = Actions.recordPortfolioTrade;
+  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as Parameters<typeof trade.handler>[0];
+  const args = trade.request.parse({ symbol: "0050", date: "2026-12-14", side: "buy", price: 50, shares: 1000, mantra: "" });
+  sqlite.exec("CREATE TRIGGER reject_paper_trade BEFORE INSERT ON portfolio_trades BEGIN SELECT RAISE(ABORT,'test'); END");
+  await expect(trade.handler(ctx, args)).rejects.toThrow();
+  expect(db.select().from(schema.portfolioState).get()?.cash).toBe(1000000);
+  expect(db.select().from(schema.positions).all()).toHaveLength(0);
+  sqlite.exec("DROP TRIGGER reject_paper_trade");
+  await trade.handler(ctx, args);
+  await trade.handler(ctx, args);
+  expect(db.select().from(schema.portfolioState).get()?.cash).toBe(950000);
+  expect(db.select().from(schema.positions).get()?.shares).toBe(1000);
+  expect(db.select().from(schema.portfolioTrades).all()).toHaveLength(1);
+});
+
+test("rotation values month-end before the next open and keeps partially sold shares", async () => {
+  const { barsFromRows, simulateRotation } = await import("../src/engine");
+  const dates = ["2025-12-30", "2025-12-31", "2026-01-02", "2026-01-30", "2026-02-02", "2026-02-03"];
+  const rows = (prices: number[], opens = prices, volumes = dates.map(() => 100000)) =>
+    dates.map((date, i) => ({ date, close: prices[i]!, open: opens[i]!, high: Math.max(prices[i]!, opens[i]!), low: Math.min(prices[i]!, opens[i]!), volume: volumes[i] }));
+  const basket = [
+    { symbol: "0050", tickKind: "etf" as const, bars: barsFromRows(rows([99, 100, 101, 100, 95, 96], [99, 100, 101, 100, 95, 96], [100000, 100000, 100000, 100000, 100, 100000])) },
+    { symbol: "0056", tickKind: "etf" as const, bars: barsFromRows(rows([100, 100, 100, 110, 110, 111])) },
+  ];
+  const options = { initCash: 10000, lotSize: 1, feeRate: 0, allowOddLot: true, lookback: 1 };
+  const plain = simulateRotation(basket, dates.slice(2), options);
+  expect(plain.legs.slice(1).map(x => x.date)).toEqual(["2026-02-02", "2026-02-02"]);
+  const firstBuy = plain.legs[0]!;
+  expect(plain.equity[1]).toBeCloseTo(10000 - firstBuy.amount + firstBuy.shares * 100);
+  const real = simulateRotation(basket, dates.slice(2), {
+    ...options, realMode: { feeDiscount: 0.6, slippageBps: 0, volumeLimitPct: 5 },
+  });
+  const sale = real.legs.find(x => x.side === "sell")!;
+  expect(sale.shares).toBe(5);
+  expect(real.legs.some(x => x.symbol === "0056" && x.side === "buy")).toBe(false);
+  expect(real.equity[3]! - real.equity[2]!).toBeCloseTo(real.legs[0]!.shares - sale.shares);
+});
+
+test("non-finite indicator windows recover and flat RSI stays neutral", async () => {
+  const { smaSeries, emaSeries, rsiSeries, barsFromRows } = await import("../src/engine");
+  const values = Float64Array.of(10, 11, NaN, 13, 14, 15);
+  expect(smaSeries(values, 2)[4]).toBe(13.5);
+  expect(emaSeries(values, 2)[4]).toBe(13.5);
+  expect(rsiSeries(values, 2)[5]).toBe(100);
+  expect(rsiSeries(Float64Array.of(10, 10, 10), 2)[2]).toBe(50);
+  expect(() => barsFromRows([{ date: "2025-01-01", open: 1, high: 1, low: 1, close: NaN }])).toThrow(RangeError);
+});
+
+test("thesis ranges deduplicate and a rejected replacement retains the old thesis and ranges", async () => {
+  const { Actions } = await import("../src/actions");
+  const sqlite = testDatabase();
+  const db = migrated(sqlite);
+  const action = Actions.saveThesis;
+  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as Parameters<typeof action.handler>[0];
+  const args = { symbol: "0050", statement: "Fixture thesis", invalidation: "Fixture condition" };
+  const write = (statement: string, ranges: { metricKey: string; rangeText: string }[]) =>
+    action.handler(ctx, action.request.parse({ ...args, statement, ranges }));
+  await write(args.statement, [
+    { metricKey: "test", rangeText: "first" },
+    { metricKey: "test", rangeText: "last" },
+  ]);
+  expect(db.select().from(schema.thesisMetricRanges).all().map(row => row.rangeText)).toEqual(["last"]);
+  sqlite.exec("CREATE TRIGGER reject_test_range BEFORE INSERT ON thesis_metric_ranges BEGIN SELECT RAISE(ABORT,'test'); END");
+  await expect(write("Second thesis", [{ metricKey: "test", rangeText: "second" }])).rejects.toThrow();
+  expect(db.select().from(schema.theses).get()?.statement).toBe(args.statement);
+  expect(db.select().from(schema.thesisMetricRanges).get()?.rangeText).toBe("last");
+});
+
+test("failed simulation buys and sells preserve the comparison account", async () => {
+  const { Actions } = await import("../src/actions");
+  const sqlite = testDatabase();
+  const db = migrated(sqlite);
+  const account = { label: "Fixture", startDate: "2026-12-01", cash: 100000, startingCash: 100000 };
+  db.insert(schema.simAccounts).values([{ key: "dca", ...account }, { key: "channel", ...account }]).run();
+  db.insert(schema.simSnapshots).values(["2026-11-26", "2026-12-01"].map(date => ({
+    date, accountKey: "mantra", cash: 100000, positionsValue: 0, totalAssets: 100000,
+  }))).run();
+  db.insert(schema.simPositions).values({
+    accountKey: "dca", era: 1, symbol: "0050", name: "Fixture", shares: 100, avgCost: 45,
+  }).run();
+  sqlite.exec("CREATE TRIGGER reject_sim_trade BEFORE INSERT ON sim_trades BEGIN SELECT RAISE(ABORT,'test'); END");
+  const action = Actions.recordSimTrade;
+  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as Parameters<typeof action.handler>[0];
+  for (const side of ["buy", "sell"] as const) {
+    const args = action.request.parse({ accountKey: "dca", symbol: "0050", side, price: 50, shares: 20, date: "2026-12-14" });
+    await expect(action.handler(ctx, args)).rejects.toThrow("test");
+    expect(db.select().from(schema.simAccounts).all().find(x => x.key === "dca")?.cash).toBe(100000);
+    expect(db.select().from(schema.simPositions).get()?.shares).toBe(100);
+    expect(db.select().from(schema.simTrades).all()).toHaveLength(0);
+  }
+});

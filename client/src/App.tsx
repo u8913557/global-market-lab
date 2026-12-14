@@ -414,7 +414,7 @@ function TodayPage({
     .slice()
     .sort((a, b) => (b.chg1d ?? 0) - (a.chg1d ?? 0));
   const sectorTop = sectorsSorted.slice(0, 3);
-  const sectorBottom = sectorsSorted.slice(-3).reverse();
+  const sectorBottom = sectorsSorted.slice(Math.max(3, sectorsSorted.length - 3)).reverse();
 
   const predictions = ledger?.predictions ?? [];
   const finalPredictions = predictions.filter((p) => p.kind === "final");

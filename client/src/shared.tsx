@@ -29,7 +29,7 @@ export function fmtSigned(n: number): string {
 }
 
 export function fmtPct(v: number | null | undefined, digits = 2): string {
-  if (v == null) return "—";
+  if (v == null || !Number.isFinite(v)) return "—";
   return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(digits) + "%";
 }
 

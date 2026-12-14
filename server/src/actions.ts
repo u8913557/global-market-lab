@@ -1292,7 +1292,7 @@ function topMovers(
   });
   return {
     up: byPct.slice(0, 10).map(pick),
-    down: byPct.slice(-10).reverse().map(pick),
+    down: byPct.slice(Math.max(10, byPct.length - 10)).reverse().map(pick),
     volumeTop: [...withPct]
       .sort((a, b) => b.volume - a.volume)
       .slice(0, 10)
@@ -1516,140 +1516,136 @@ async function executeBuy(
     note?: string | null;
   },
 ): Promise<ExecResult> {
-  const db = ctx.db<typeof schema>();
-  const state = await ensurePortfolioState(ctx);
-  // Anti-replay: a trade is a fact keyed by (date, symbol, side,
-  // mantra, era) — re-running the same recorded operation (e.g. a
-  // re-recorded day's ops) returns the stored trade instead of
-  // executing twice. The unique index on that key plus
-  // onConflictDoNothing on the insert below back this pre-check
-  // against races; if a race is ever lost anyway,
-  // repairMantraLedgerIfTorn rebuilds cash / positions from the
-  // trade rows on the next read.
-  const priorBuys = await db
-    .select()
-    .from(schema.portfolioTrades)
-    .where(
-      and(
-        eq(schema.portfolioTrades.date, args.date),
-        eq(schema.portfolioTrades.symbol, args.symbol),
-        eq(schema.portfolioTrades.side, "buy"),
-        eq(schema.portfolioTrades.mantra, args.mantra),
-        eq(schema.portfolioTrades.era, state.era),
-      ),
-    )
-    .limit(1);
-  const priorBuy = priorBuys[0];
-  if (priorBuy) {
-    return {
-      ok: true,
-      message: `${args.date} 買入 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次扣款。`,
-      trade: toPortfolioTradeOut(priorBuy),
-    };
-  }
-  if (MANTRA_PICK_SYMBOLS.has(args.symbol)) {
-    const positionRows = await db
+  const result = ctx.db<typeof schema>().transaction((db) => {
+    db.insert(schema.portfolioState).values({ id: 1, cash: STARTING_CASH, startingCash: STARTING_CASH }).onConflictDoNothing().run();
+    const state = db.select().from(schema.portfolioState).where(eq(schema.portfolioState.id, 1)).get()!;
+
+    // A replay returns the existing trade before changing balances.
+    const priorBuys = db
       .select()
-      .from(schema.positions)
-      .where(eq(schema.positions.symbol, args.symbol))
-      .limit(1);
-    const alreadyHeld = (positionRows[0]?.shares ?? 0) > 0;
-    if (!alreadyHeld) {
-      const allPositions = await db.select().from(schema.positions);
-      const heldPicks = allPositions.filter(
-        (p) => MANTRA_PICK_SYMBOLS.has(p.symbol) && p.shares > 0,
-      ).length;
-      if (heldPicks >= MAX_PICK_SLOTS) {
+      .from(schema.portfolioTrades)
+      .where(
+        and(
+          eq(schema.portfolioTrades.date, args.date),
+          eq(schema.portfolioTrades.symbol, args.symbol),
+          eq(schema.portfolioTrades.side, "buy"),
+          eq(schema.portfolioTrades.mantra, args.mantra),
+          eq(schema.portfolioTrades.era, state.era),
+        ),
+      )
+      .limit(1).all();
+    const priorBuy = priorBuys[0];
+    if (priorBuy) {
+      return {
+        ok: true,
+        message: `${args.date} 買入 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次扣款。`,
+        trade: toPortfolioTradeOut(priorBuy),
+      };
+    }
+    if (MANTRA_PICK_SYMBOLS.has(args.symbol)) {
+      const positionRows = db
+        .select()
+        .from(schema.positions)
+        .where(eq(schema.positions.symbol, args.symbol))
+        .limit(1).all();
+      const alreadyHeld = (positionRows[0]?.shares ?? 0) > 0;
+      if (!alreadyHeld) {
+        const allPositions = db.select().from(schema.positions).all();
+        const heldPicks = allPositions.filter(
+          (p) => MANTRA_PICK_SYMBOLS.has(p.symbol) && p.shares > 0,
+        ).length;
+        if (heldPicks >= MAX_PICK_SLOTS) {
+          return {
+            ok: false,
+            message: `任選名額已滿（最多同時持有 ${MAX_PICK_SLOTS} 檔任選標的），買入 ${args.symbol} 前須先賣掉一檔現有任選標的的全部持股，空出名額才能換股。`,
+            trade: null,
+          };
+        }
+      }
+    }
+    if (args.shares != null && args.shares % DEFAULT_BUY_SHARES !== 0) {
+      return {
+        ok: false,
+        message: `買入股數 ${args.shares.toLocaleString("zh-TW")} 股不是整張（1 張 = 1,000 股），不買零股，本次不買入 ${args.symbol}。可等現金夠買整張再買，或先賣出現有持股換股。`,
+        trade: null,
+      };
+    }
+    let shares: number;
+    {
+      const requestedLots = Math.floor(
+        (args.shares ?? DEFAULT_BUY_SHARES) / DEFAULT_BUY_SHARES,
+      );
+      const affordableLots = Math.floor(state.cash / (args.price * DEFAULT_BUY_SHARES));
+      const lots = Math.min(requestedLots, affordableLots);
+      shares = lots * DEFAULT_BUY_SHARES;
+      if (shares <= 0) {
         return {
           ok: false,
-          message: `任選名額已滿（最多同時持有 ${MAX_PICK_SLOTS} 檔任選標的），買入 ${args.symbol} 前須先賣掉一檔現有任選標的的全部持股，空出名額才能換股。`,
+          message: `現金不足買入 1 張 ${args.symbol}（1 張約 NT$${Math.round(args.price * DEFAULT_BUY_SHARES).toLocaleString("zh-TW")}，餘額 NT$${Math.floor(state.cash).toLocaleString("zh-TW")}），本次買入 0 股。可先賣出現有持股換股，或等現金夠再買（先不買）。`,
           trade: null,
         };
       }
     }
-  }
-  if (args.shares != null && args.shares % DEFAULT_BUY_SHARES !== 0) {
-    return {
-      ok: false,
-      message: `買入股數 ${args.shares.toLocaleString("zh-TW")} 股不是整張（1 張 = 1,000 股），不買零股，本次不買入 ${args.symbol}。可等現金夠買整張再買，或先賣出現有持股換股。`,
-      trade: null,
-    };
-  }
-  let shares: number;
-  {
-    const requestedLots = Math.floor(
-      (args.shares ?? DEFAULT_BUY_SHARES) / DEFAULT_BUY_SHARES,
-    );
-    const affordableLots = Math.floor(state.cash / (args.price * DEFAULT_BUY_SHARES));
-    const lots = Math.min(requestedLots, affordableLots);
-    shares = lots * DEFAULT_BUY_SHARES;
-    if (shares <= 0) {
-      return {
-        ok: false,
-        message: `現金不足買入 1 張 ${args.symbol}（1 張約 NT$${Math.round(args.price * DEFAULT_BUY_SHARES).toLocaleString("zh-TW")}，餘額 NT$${Math.floor(state.cash).toLocaleString("zh-TW")}），本次買入 0 股。可先賣出現有持股換股，或等現金夠再買（先不買）。`,
-        trade: null,
-      };
-    }
-  }
-  const amount = round2(shares * args.price);
-  const cashAfter = round2(state.cash - amount);
-  const name = NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
-  const now = new Date();
+    const amount = round2(shares * args.price);
+    const cashAfter = round2(state.cash - amount);
+    const name = NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
+    const now = new Date();
 
-  const existing = await db
-    .select()
-    .from(schema.positions)
-    .where(eq(schema.positions.symbol, args.symbol))
-    .limit(1);
-  const pos = existing[0];
-  if (pos) {
-    const totalShares = pos.shares + shares;
-    const avgCost =
-      Math.round(
-        ((pos.avgCost * pos.shares + args.price * shares) / totalShares) *
-          10000,
-      ) / 10000;
-    await db
-      .update(schema.positions)
-      .set({ shares: totalShares, avgCost, name, updatedAt: now })
-      .where(eq(schema.positions.id, pos.id));
-  } else {
-    await db.insert(schema.positions).values({
-      symbol: args.symbol,
-      name,
-      shares,
-      avgCost: args.price,
-      updatedAt: now,
-    });
-  }
-  await db
-    .update(schema.portfolioState)
-    .set({ cash: cashAfter, updatedAt: now })
-    .where(eq(schema.portfolioState.id, 1));
-  const inserted = await db
-    .insert(schema.portfolioTrades)
-    .values({
-      date: args.date,
-      symbol: args.symbol,
-      name,
-      side: "buy",
-      shares,
-      price: args.price,
-      amount,
-      mantra: args.mantra,
-      note: args.note ?? null,
-      cashAfter,
-      realizedPnl: null,
-      era: state.era ?? 1,
-    })
-    .onConflictDoNothing()
-    .returning();
-  const row = inserted[0];
-  return {
-    ok: true,
-    message: `買入 ${args.symbol} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}，金額 NT$${amount.toLocaleString("zh-TW")}，現金餘額 NT$${cashAfter.toLocaleString("zh-TW")}。`,
-    trade: row ? toPortfolioTradeOut(row) : null,
-  };
+    const existing = db
+      .select()
+      .from(schema.positions)
+      .where(eq(schema.positions.symbol, args.symbol))
+      .limit(1).all();
+    const pos = existing[0];
+    if (pos) {
+      const totalShares = pos.shares + shares;
+      const avgCost =
+        Math.round(
+          ((pos.avgCost * pos.shares + args.price * shares) / totalShares) *
+            10000,
+        ) / 10000;
+      db
+        .update(schema.positions)
+        .set({ shares: totalShares, avgCost, name, updatedAt: now })
+        .where(eq(schema.positions.id, pos.id)).run();
+    } else {
+      db.insert(schema.positions).values({
+        symbol: args.symbol,
+        name,
+        shares,
+        avgCost: args.price,
+        updatedAt: now,
+      }).run();
+    }
+    db
+      .update(schema.portfolioState)
+      .set({ cash: cashAfter, updatedAt: now })
+      .where(eq(schema.portfolioState.id, 1)).run();
+    const inserted = db
+      .insert(schema.portfolioTrades)
+      .values({
+        date: args.date,
+        symbol: args.symbol,
+        name,
+        side: "buy",
+        shares,
+        price: args.price,
+        amount,
+        mantra: args.mantra,
+        note: args.note ?? null,
+        cashAfter,
+        realizedPnl: null,
+        era: state.era ?? 1,
+      })
+      .returning().all();
+    const row = inserted[0];
+    return {
+      ok: true,
+      message: `買入 ${args.symbol} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}，金額 NT$${amount.toLocaleString("zh-TW")}，現金餘額 NT$${cashAfter.toLocaleString("zh-TW")}。`,
+      trade: row ? toPortfolioTradeOut(row) : null,
+    };
+  }, { behavior: "immediate" });
+  return result;
 }
 
 async function executeSell(
@@ -1663,120 +1659,123 @@ async function executeSell(
     note?: string | null;
   },
 ): Promise<ExecResult> {
-  const db = ctx.db<typeof schema>();
-  const state = await ensurePortfolioState(ctx);
-  // Anti-replay, mirroring executeBuy: the same recorded sell
-  // (date, symbol, side, mantra, era) returns its stored trade
-  // instead of selling twice.
-  const priorSells = await db
-    .select()
-    .from(schema.portfolioTrades)
-    .where(
-      and(
-        eq(schema.portfolioTrades.date, args.date),
-        eq(schema.portfolioTrades.symbol, args.symbol),
-        eq(schema.portfolioTrades.side, "sell"),
-        eq(schema.portfolioTrades.mantra, args.mantra),
-        eq(schema.portfolioTrades.era, state.era),
-      ),
-    )
-    .limit(1);
-  const priorSell = priorSells[0];
-  if (priorSell) {
-    return {
-      ok: true,
-      message: `${args.date} 賣出 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次入帳。`,
-      trade: toPortfolioTradeOut(priorSell),
-    };
-  }
-  const existing = await db
-    .select()
-    .from(schema.positions)
-    .where(eq(schema.positions.symbol, args.symbol))
-    .limit(1);
-  const pos = existing[0];
-  if (!pos || pos.shares <= 0) {
-    return {
-      ok: false,
-      message: `未持有 ${args.symbol}，無法賣出。`,
-      trade: null,
-    };
-  }
-  // No day trading: shares bought today are locked until the next
-  // trading day.
-  const todayBuys = await db
-    .select()
-    .from(schema.portfolioTrades)
-    .where(eq(schema.portfolioTrades.symbol, args.symbol));
-  const boughtToday = todayBuys
-    .filter((t) => t.side === "buy" && t.date === args.date)
-    .reduce((sum, t) => sum + t.shares, 0);
-  const sellableToday = Math.max(0, pos.shares - boughtToday);
-  const isCoreHolding = CORE_SAMPLE_SYMBOLS.has(args.symbol);
-  const ruleShares = isCoreHolding
-    ? pos.shares - MIN_HOLDING_SHARES
-    : pos.shares;
-  const shares = Math.min(ruleShares, sellableToday);
-  if (shares <= 0) {
-    if (boughtToday > 0 && sellableToday <= 0) {
+  const result = ctx.db<typeof schema>().transaction((db) => {
+    db.insert(schema.portfolioState).values({ id: 1, cash: STARTING_CASH, startingCash: STARTING_CASH }).onConflictDoNothing().run();
+    const state = db.select().from(schema.portfolioState).where(eq(schema.portfolioState.id, 1)).get()!;
+
+    // Anti-replay, mirroring executeBuy: the same recorded sell
+    // (date, symbol, side, mantra, era) returns its stored trade
+    // instead of selling twice.
+    const priorSells = db
+      .select()
+      .from(schema.portfolioTrades)
+      .where(
+        and(
+          eq(schema.portfolioTrades.date, args.date),
+          eq(schema.portfolioTrades.symbol, args.symbol),
+          eq(schema.portfolioTrades.side, "sell"),
+          eq(schema.portfolioTrades.mantra, args.mantra),
+          eq(schema.portfolioTrades.era, state.era),
+        ),
+      )
+      .limit(1).all();
+    const priorSell = priorSells[0];
+    if (priorSell) {
+      return {
+        ok: true,
+        message: `${args.date} 賣出 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次入帳。`,
+        trade: toPortfolioTradeOut(priorSell),
+      };
+    }
+    const existing = db
+      .select()
+      .from(schema.positions)
+      .where(eq(schema.positions.symbol, args.symbol))
+      .limit(1).all();
+    const pos = existing[0];
+    if (!pos || pos.shares <= 0) {
       return {
         ok: false,
-        message: `${args.symbol} 目前持有 ${pos.shares.toLocaleString("zh-TW")} 股全部是今天買進的，不當沖：當日買進不能當日賣出，最快次一交易日才能賣，本次不賣出。`,
+        message: `未持有 ${args.symbol}，無法賣出。`,
         trade: null,
       };
     }
-    return {
-      ok: false,
-      message: `${args.symbol} 目前只持有 ${pos.shares.toLocaleString("zh-TW")} 股，16 檔核心持股建立部位後每檔最少保留 1 張（1,000 股），本次不賣出。`,
-      trade: null,
-    };
-  }
-  const amount = round2(shares * args.price);
-  const realizedPnl = round2((args.price - pos.avgCost) * shares);
-  const cashAfter = round2(state.cash + amount);
-  const now = new Date();
+    // No day trading: shares bought today are locked until the next
+    // trading day.
+    const todayBuys = db
+      .select()
+      .from(schema.portfolioTrades)
+      .where(eq(schema.portfolioTrades.symbol, args.symbol)).all();
+    const boughtToday = todayBuys
+      .filter((t) => t.side === "buy" && t.date === args.date && t.era === state.era)
+      .reduce((sum, t) => sum + t.shares, 0);
+    const sellableToday = Math.max(0, pos.shares - boughtToday);
+    const isCoreHolding = CORE_SAMPLE_SYMBOLS.has(args.symbol);
+    const ruleShares = isCoreHolding
+      ? pos.shares - MIN_HOLDING_SHARES
+      : pos.shares;
+    const shares = Math.min(ruleShares, sellableToday);
+    if (shares <= 0) {
+      if (boughtToday > 0 && sellableToday <= 0) {
+        return {
+          ok: false,
+          message: `${args.symbol} 目前持有 ${pos.shares.toLocaleString("zh-TW")} 股全部是今天買進的，不當沖：當日買進不能當日賣出，最快次一交易日才能賣，本次不賣出。`,
+          trade: null,
+        };
+      }
+      return {
+        ok: false,
+        message: `${args.symbol} 目前只持有 ${pos.shares.toLocaleString("zh-TW")} 股，16 檔核心持股建立部位後每檔最少保留 1 張（1,000 股），本次不賣出。`,
+        trade: null,
+      };
+    }
+    const amount = round2(shares * args.price);
+    const realizedPnl = round2((args.price - pos.avgCost) * shares);
+    const cashAfter = round2(state.cash + amount);
+    const now = new Date();
 
-  const remaining = pos.shares - shares;
-  if (remaining > 0) {
-    await db
-      .update(schema.positions)
-      .set({ shares: remaining, updatedAt: now })
-      .where(eq(schema.positions.id, pos.id));
-  } else {
-    await db.delete(schema.positions).where(eq(schema.positions.id, pos.id));
-  }
-  await db
-    .update(schema.portfolioState)
-    .set({ cash: cashAfter, updatedAt: now })
-    .where(eq(schema.portfolioState.id, 1));
-  const inserted = await db
-    .insert(schema.portfolioTrades)
-    .values({
-      date: args.date,
-      symbol: args.symbol,
-      name: pos.name,
-      side: "sell",
-      shares,
-      price: args.price,
-      amount,
-      mantra: args.mantra,
-      note: args.note ?? null,
-      cashAfter,
-      realizedPnl,
-      era: state.era ?? 1,
-    })
-    .onConflictDoNothing()
-    .returning();
-  const row = inserted[0];
-  const lockNote =
-    boughtToday > 0
-      ? `（今日買進的 ${boughtToday.toLocaleString("zh-TW")} 股不當沖，今天不賣，最快次一交易日可賣）`
-      : "";
-  return {
-    ok: true,
-    message: `賣出 ${args.symbol} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}，金額 NT$${amount.toLocaleString("zh-TW")}，已實現損益 NT$${realizedPnl.toLocaleString("zh-TW")}，現金餘額 NT$${cashAfter.toLocaleString("zh-TW")}。${lockNote}`,
-    trade: row ? toPortfolioTradeOut(row) : null,
-  };
+    const remaining = pos.shares - shares;
+    if (remaining > 0) {
+      db
+        .update(schema.positions)
+        .set({ shares: remaining, updatedAt: now })
+        .where(eq(schema.positions.id, pos.id)).run();
+    } else {
+      db.delete(schema.positions).where(eq(schema.positions.id, pos.id)).run();
+    }
+    db
+      .update(schema.portfolioState)
+      .set({ cash: cashAfter, updatedAt: now })
+      .where(eq(schema.portfolioState.id, 1)).run();
+    const inserted = db
+      .insert(schema.portfolioTrades)
+      .values({
+        date: args.date,
+        symbol: args.symbol,
+        name: pos.name,
+        side: "sell",
+        shares,
+        price: args.price,
+        amount,
+        mantra: args.mantra,
+        note: args.note ?? null,
+        cashAfter,
+        realizedPnl,
+        era: state.era ?? 1,
+      })
+      .returning().all();
+    const row = inserted[0];
+    const lockNote =
+      boughtToday > 0
+        ? `（今日買進的 ${boughtToday.toLocaleString("zh-TW")} 股不當沖，今天不賣，最快次一交易日可賣）`
+        : "";
+    return {
+      ok: true,
+      message: `賣出 ${args.symbol} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}，金額 NT$${amount.toLocaleString("zh-TW")}，已實現損益 NT$${realizedPnl.toLocaleString("zh-TW")}，現金餘額 NT$${cashAfter.toLocaleString("zh-TW")}。${lockNote}`,
+      trade: row ? toPortfolioTradeOut(row) : null,
+    };
+  }, { behavior: "immediate" });
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -4712,7 +4711,7 @@ async function fetchUsBarsBundle(): Promise<Map<string, UsYearBar[]>> {
   const map = new Map<string, UsYearBar[]>();
   const jobs: Array<Promise<void>> = US_WATCH_STOCKS.map(async (s) => {
     try {
-      map.set(s.symbol, await fetchUsYearBars(s.symbol));
+      map.set(s.symbol, completedUsBars(await fetchUsYearBars(s.symbol)).bars);
     } catch {
       map.set(s.symbol, []);
     }
@@ -4720,7 +4719,7 @@ async function fetchUsBarsBundle(): Promise<Map<string, UsYearBar[]>> {
   jobs.push(
     (async () => {
       try {
-        map.set(US_SPX_KEY, await fetchUsYearBars("%5EGSPC"));
+        map.set(US_SPX_KEY, completedUsBars(await fetchUsYearBars("%5EGSPC")).bars);
       } catch {
         map.set(US_SPX_KEY, []);
       }
@@ -4743,7 +4742,7 @@ function usWeeklyFor(
   const windowDaysList = [
     ...new Set([wp.windowA ?? 60, wp.windowB ?? 120]),
   ].sort((a, b) => a - b);
-  const days: IndexDay[] = bars.map((b) => ({
+  const days: IndexDay[] = completedUsBars(bars).bars.map((b) => ({
     date: b.date,
     close: b.close,
     changePct: 0,
@@ -5058,11 +5057,7 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
   ) {
     return usBoardsCache.value;
   }
-  const [bundle, quotes] = await Promise.all([
-    fetchUsBarsBundle(),
-    fetchUsWatchStocks(),
-  ]);
-  const quoteBySymbol = new Map(quotes.map((q) => [q.symbol, q]));
+  const bundle = await fetchUsBarsBundle();
   const spxBars = bundle.get(US_SPX_KEY) ?? [];
   const spxChange = changePctByDate(spxBars);
   const lastSpx = spxBars[spxBars.length - 1];
@@ -5092,8 +5087,7 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
     const lastBar = bars[bars.length - 1];
     if (lastBar && lastBar.date > tradeDate) tradeDate = lastBar.date;
     sessionsUsed = Math.max(sessionsUsed, bars.length);
-    const quote = quoteBySymbol.get(s.symbol);
-    if (!lastBar && !quote) continue;
+    if (!lastBar) continue;
     const prior = bars.slice(0, -1);
     const yearHigh =
       prior.length > 0
@@ -5105,10 +5099,10 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
     facts.push({
       symbol: s.symbol,
       name: s.name,
-      date: quote?.date ?? lastBar?.date ?? "",
-      close: quote?.close ?? lastBar?.close ?? 0,
-      changePct: quote?.changePct ?? lastPt?.changePct ?? 0,
-      status: quote?.status ?? "prev_close",
+      date: lastBar.date,
+      close: lastBar.close,
+      changePct: lastPt?.changePct ?? 0,
+      status: lastBar.date === tzNowParts("America/New_York").date ? "closed_today" : "prev_close",
       volume: lastBar?.volume ?? null,
       valueUsd:
         lastBar?.volume != null
@@ -5365,12 +5359,10 @@ async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
   const allParams = await loadMethodParams(ctx);
   const wp = allParams.weekly;
   const ruleState = await loadSignalRuleState(ctx, SIGNAL_MARKET);
-  const [bundle, etfBars, quotes] = await Promise.all([
+  const [bundle, etfBars] = await Promise.all([
     fetchUsBarsBundle(),
     fetchUsSectorEtfBars(),
-    fetchUsWatchStocks(),
   ]);
-  const quoteBySymbol = new Map(quotes.map((q) => [q.symbol, q]));
   const nameBySymbol = new Map(US_WATCH_STOCKS.map((s) => [s.symbol, s.name]));
   const spxCloses = (bundle.get(US_SPX_KEY) ?? []).map((b) => b.close);
   const benchmark = {
@@ -5380,7 +5372,7 @@ async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
   };
   let tradeDate = "";
   const rows: UsSectorsOut["sectors"] = US_SECTOR_DEFS.map((def) => {
-    const bars = etfBars.get(def.etf) ?? [];
+    const bars = completedUsBars(etfBars.get(def.etf) ?? []).bars;
     const closes = bars.map((b) => b.close);
     const lastBar = bars[bars.length - 1];
     if (lastBar && lastBar.date > tradeDate) tradeDate = lastBar.date;
@@ -5411,7 +5403,7 @@ async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
       return {
         symbol,
         name: nameBySymbol.get(symbol) ?? symbol,
-        changePct: quoteBySymbol.get(symbol)?.changePct ?? null,
+        changePct: pctBack(memberBars.map((bar) => bar.close), 1),
         light: light.light,
         lightDate: light.date,
         weekly:
@@ -12912,7 +12904,7 @@ async function fetchOtcDay(iso: string): Promise<Map<string, HistStock>> {
 
 const HIST_SESSIONS = 66;
 let histCache: { key: string; at: number; data: HistSession[] } | null = null;
-let histInflight: Promise<HistSession[]> | null = null;
+const histInflight = new Map<string, Promise<HistSession[]>>();
 
 // ---------------------------------------------------------------------------
 // Durable history store (history_sessions) + computed-payload cache
@@ -13153,8 +13145,9 @@ async function buildHistory(
   ) {
     return histCache.data;
   }
-  if (histInflight) return histInflight;
-  histInflight = (async () => {
+  const pending = histInflight.get(latestIso);
+  if (pending) return pending;
+  const refresh = (async () => {
     try {
       const stored = ctx
         ? await loadStoredHistSessions(ctx)
@@ -13218,10 +13211,11 @@ async function buildHistory(
       }
       return sessions;
     } finally {
-      histInflight = null;
+      histInflight.delete(latestIso);
     }
   })();
-  return histInflight;
+  histInflight.set(latestIso, refresh);
+  return refresh;
 }
 
 type AlignedStock = {
@@ -20332,6 +20326,7 @@ function adjustRowsForActions(
         r.high /= a.ratio;
         r.low /= a.ratio;
         r.close /= a.ratio;
+        if (r.volume != null) r.volume *= a.ratio;
       } else if (
         a.kind === "cash_dividend" &&
         includeCash &&
@@ -25424,117 +25419,89 @@ async function simBuy(
     slippage?: { bps: number; referencePrice: number };
   },
 ): Promise<string | null> {
-  const db = ctx.db<typeof schema>();
-  const dup = await db
-    .select()
-    .from(schema.simTrades)
-    .where(
-      and(
-        eq(schema.simTrades.accountKey, account.key),
-        eq(schema.simTrades.era, account.generation),
-        eq(schema.simTrades.date, args.date),
-        eq(schema.simTrades.checkpoint, args.checkpoint),
-        eq(schema.simTrades.symbol, args.symbol),
-        eq(schema.simTrades.side, "buy"),
-      ),
-    )
-    .limit(1);
-  if (dup[0]) return null;
-  const shares = Math.min(
-    Math.floor(args.shares),
-    maxAffordableShares(account.cash, args.price),
-  );
-  if (shares <= 0) return null;
-  const amount = round2(shares * args.price);
-  const commission = realCommission(amount, SIM_FEE_DISCOUNT);
-  const slippageAmount = args.slippage
-    ? round2(shares * Math.abs(args.price - args.slippage.referencePrice))
-    : 0;
-  const totalCost = round2(amount + commission);
-  const cashAfter = round2(account.cash - totalCost);
-  const name = SIM_NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
-  const now = new Date();
-  // Position first, then cash, then the trade row (the in-memory
-  // account.cash sync below is what later trades in the same
-  // checkpoint read, so this order must not change). The position
-  // insert cannot be an onConflictDoUpdate — the weighted average
-  // is computed from the row it folds into — so the (account, era,
-  // symbol) unique index is the race backstop: on a conflict,
-  // re-read and fold into the row that appeared, once.
-  const foldIntoPosition = async (
-    pos: typeof schema.simPositions.$inferSelect,
-  ): Promise<void> => {
-    const totalShares = pos.shares + shares;
-    const avgCost =
-      Math.round(
-        ((pos.avgCost * pos.shares + totalCost) / totalShares) * 10000,
-      ) / 10000;
-    await db
-      .update(schema.simPositions)
-      .set({ shares: totalShares, avgCost, name, updatedAt: now })
-      .where(eq(schema.simPositions.id, pos.id));
-  };
-  const positions = await simAccountPositions(ctx, account.key);
-  const pos = positions.find((p) => p.symbol === args.symbol);
-  if (pos) {
-    await foldIntoPosition(pos);
-  } else {
-    try {
-      await db.insert(schema.simPositions).values({
+  const result = ctx.db<typeof schema>().transaction((db) => {
+    const currentAccount = db.select().from(schema.simAccounts).where(eq(schema.simAccounts.id, account.id)).get();
+    if (!currentAccount || currentAccount.generation !== account.generation) return null;
+    const dup = db
+      .select()
+      .from(schema.simTrades)
+      .where(
+        and(
+          eq(schema.simTrades.accountKey, account.key),
+          eq(schema.simTrades.era, account.generation),
+          eq(schema.simTrades.date, args.date),
+          eq(schema.simTrades.checkpoint, args.checkpoint),
+          eq(schema.simTrades.symbol, args.symbol),
+          eq(schema.simTrades.side, "buy"),
+        ),
+      )
+      .limit(1).all();
+    if (dup[0]) return null;
+    const shares = Math.min(
+      Math.floor(args.shares),
+      maxAffordableShares(currentAccount.cash, args.price),
+    );
+    if (shares <= 0) return null;
+    const amount = round2(shares * args.price);
+    const commission = realCommission(amount, SIM_FEE_DISCOUNT);
+    const slippageAmount = args.slippage
+      ? round2(shares * Math.abs(args.price - args.slippage.referencePrice))
+      : 0;
+    const totalCost = round2(amount + commission);
+    const cashAfter = round2(currentAccount.cash - totalCost);
+    const name = SIM_NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
+    const now = new Date();
+    const pos = db.select().from(schema.simPositions).where(and(
+      eq(schema.simPositions.accountKey, account.key),
+      eq(schema.simPositions.era, account.generation),
+      eq(schema.simPositions.symbol, args.symbol),
+    )).get();
+    if (pos) {
+      const totalShares = pos.shares + shares;
+      const avgCost = Math.round(((pos.avgCost * pos.shares + totalCost) / totalShares) * 10000) / 10000;
+      db.update(schema.simPositions)
+        .set({ shares: totalShares, avgCost, name, updatedAt: now })
+        .where(eq(schema.simPositions.id, pos.id)).run();
+    } else {
+      db.insert(schema.simPositions).values({
+        accountKey: account.key, era: account.generation, symbol: args.symbol,
+        name, shares, avgCost: Math.round((totalCost / shares) * 10000) / 10000, updatedAt: now,
+      }).run();
+    }
+    db
+      .update(schema.simAccounts)
+      .set({ cash: cashAfter, updatedAt: now })
+      .where(eq(schema.simAccounts.id, account.id)).run();
+    db
+      .insert(schema.simTrades)
+      .values({
         accountKey: account.key,
         era: account.generation,
+        date: args.date,
+        checkpoint: args.checkpoint,
         symbol: args.symbol,
         name,
+        side: "buy",
         shares,
-        avgCost: Math.round((totalCost / shares) * 10000) / 10000,
-        updatedAt: now,
-      });
-    } catch {
-      const fresh = await simAccountPositions(ctx, account.key);
-      const appeared = fresh.find((p) => p.symbol === args.symbol);
-      if (!appeared) throw new Error("simBuy: position insert failed");
-      await foldIntoPosition(appeared);
-    }
-  }
-  await db
-    .update(schema.simAccounts)
-    .set({ cash: cashAfter, updatedAt: now })
-    .where(eq(schema.simAccounts.id, account.id));
-  account.cash = cashAfter;
-  // The trade row is a fact record — never overwritten. The unique
-  // key (account, era, date, checkpoint, symbol, side) plus
-  // onConflictDoNothing makes a concurrent duplicate a no-op; an
-  // empty RETURNING means this exact trade was already recorded.
-  const tradeInserted = await db
-    .insert(schema.simTrades)
-    .values({
-      accountKey: account.key,
-      era: account.generation,
-      date: args.date,
-      checkpoint: args.checkpoint,
-      symbol: args.symbol,
-      name,
-      side: "buy",
-      shares,
-      price: args.price,
-      amount,
-      commission,
-      tax: 0,
-      referencePrice: args.slippage?.referencePrice ?? null,
-      slippageBps: args.slippage?.bps ?? 0,
-      slippageAmount,
-      cashAfter,
-      realizedPnl: null,
-      signal: args.signal,
-      note: args.note ?? null,
-    })
-    .onConflictDoNothing()
-    .returning({ id: schema.simTrades.id });
-  if (tradeInserted.length === 0) return null;
-  const slipNote = args.slippage
-    ? `，含滑價 ${args.slippage.bps} bps（收盤價 ${args.slippage.referencePrice}，滑價成本 NT$${slippageAmount.toLocaleString("zh-TW")}，與手續費分開記錄）`
-    : "";
-  return `${account.label}：買進 ${args.symbol} ${name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}${slipNote}（${args.signal}）`;
+        price: args.price,
+        amount,
+        commission,
+        tax: 0,
+        referencePrice: args.slippage?.referencePrice ?? null,
+        slippageBps: args.slippage?.bps ?? 0,
+        slippageAmount,
+        cashAfter,
+        realizedPnl: null,
+        signal: args.signal,
+        note: args.note ?? null,
+      }).run();
+    const slipNote = args.slippage
+      ? `，含滑價 ${args.slippage.bps} bps（收盤價 ${args.slippage.referencePrice}，滑價成本 NT$${slippageAmount.toLocaleString("zh-TW")}，與手續費分開記錄）`
+      : "";
+    return { cashAfter, message: `${account.label}：買進 ${args.symbol} ${name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}${slipNote}（${args.signal}）` };
+  }, { behavior: "immediate" });
+  if (result) account.cash = result.cashAfter;
+  return result?.message ?? null;
 }
 
 /** Sell integer shares from a sim comparison account under the
@@ -25558,100 +25525,102 @@ async function simSell(
     slippage?: { bps: number; referencePrice: number };
   },
 ): Promise<string | null> {
-  const db = ctx.db<typeof schema>();
-  const dup = await db
-    .select()
-    .from(schema.simTrades)
-    .where(
-      and(
-        eq(schema.simTrades.accountKey, account.key),
-        eq(schema.simTrades.era, account.generation),
-        eq(schema.simTrades.date, args.date),
-        eq(schema.simTrades.checkpoint, args.checkpoint),
-        eq(schema.simTrades.symbol, args.symbol),
-        eq(schema.simTrades.side, "sell"),
-      ),
-    )
-    .limit(1);
-  if (dup[0]) return null;
-  const positions = await simAccountPositions(ctx, account.key);
-  const pos = positions.find((p) => p.symbol === args.symbol);
-  if (!pos || pos.shares <= 0) return null;
-  const todayBuys = await db
-    .select()
-    .from(schema.simTrades)
-    .where(
-      and(
-        eq(schema.simTrades.accountKey, account.key),
-        eq(schema.simTrades.symbol, args.symbol),
-        eq(schema.simTrades.date, args.date),
-        eq(schema.simTrades.side, "buy"),
-      ),
-    );
-  const boughtToday = todayBuys.reduce((s, t) => s + t.shares, 0);
-  const sellable = Math.max(0, pos.shares - boughtToday);
-  const shares =
-    args.shares == null ? sellable : Math.min(sellable, Math.floor(args.shares));
-  if (shares <= 0) return null;
-  const amount = round2(shares * args.price);
-  const commission = realCommission(amount, SIM_FEE_DISCOUNT);
-  const slippageAmount = args.slippage
-    ? round2(shares * Math.abs(args.price - args.slippage.referencePrice))
-    : 0;
-  const tax = realTax(amount, tickKindOf(args.symbol));
-  const proceeds = round2(amount - commission - tax);
-  const realizedPnl = round2(proceeds - pos.avgCost * shares);
-  const cashAfter = round2(account.cash + proceeds);
-  const now = new Date();
-  const remaining = pos.shares - shares;
-  if (remaining > 0) {
-    await db
-      .update(schema.simPositions)
-      .set({ shares: remaining, updatedAt: now })
-      .where(eq(schema.simPositions.id, pos.id));
-  } else {
-    await db
-      .delete(schema.simPositions)
-      .where(eq(schema.simPositions.id, pos.id));
-  }
-  await db
-    .update(schema.simAccounts)
-    .set({ cash: cashAfter, updatedAt: now })
-    .where(eq(schema.simAccounts.id, account.id));
-  account.cash = cashAfter;
-  // Fact record, never overwritten: onConflictDoNothing on the
-  // (account, era, date, checkpoint, symbol, side) unique key; an
-  // empty RETURNING means this exact trade was already recorded.
-  const tradeInserted = await db
-    .insert(schema.simTrades)
-    .values({
-      accountKey: account.key,
-      era: account.generation,
-      date: args.date,
-      checkpoint: args.checkpoint,
-      symbol: args.symbol,
-      name: pos.name,
-      side: "sell",
-      shares,
-      price: args.price,
-      amount,
-      commission,
-      tax,
-      referencePrice: args.slippage?.referencePrice ?? null,
-      slippageBps: args.slippage?.bps ?? 0,
-      slippageAmount,
-      cashAfter,
-      realizedPnl,
-      signal: args.signal,
-      note: args.note ?? null,
-    })
-    .onConflictDoNothing()
-    .returning({ id: schema.simTrades.id });
-  if (tradeInserted.length === 0) return null;
-  const slipNote = args.slippage
-    ? `，含滑價 ${args.slippage.bps} bps（收盤價 ${args.slippage.referencePrice}，滑價成本 NT$${slippageAmount.toLocaleString("zh-TW")}，與手續費分開記錄）`
-    : "";
-  return `${account.label}：賣出 ${args.symbol} ${pos.name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}${slipNote}（${args.signal}）`;
+  const result = ctx.db<typeof schema>().transaction((db) => {
+    const currentAccount = db.select().from(schema.simAccounts).where(eq(schema.simAccounts.id, account.id)).get();
+    if (!currentAccount || currentAccount.generation !== account.generation) return null;
+    const dup = db
+      .select()
+      .from(schema.simTrades)
+      .where(
+        and(
+          eq(schema.simTrades.accountKey, account.key),
+          eq(schema.simTrades.era, account.generation),
+          eq(schema.simTrades.date, args.date),
+          eq(schema.simTrades.checkpoint, args.checkpoint),
+          eq(schema.simTrades.symbol, args.symbol),
+          eq(schema.simTrades.side, "sell"),
+        ),
+      )
+      .limit(1).all();
+    if (dup[0]) return null;
+    const pos = db.select().from(schema.simPositions).where(and(
+      eq(schema.simPositions.accountKey, account.key),
+      eq(schema.simPositions.era, account.generation),
+      eq(schema.simPositions.symbol, args.symbol),
+    )).get();
+    if (!pos || pos.shares <= 0) return null;
+    const todayBuys = db
+      .select()
+      .from(schema.simTrades)
+      .where(
+        and(
+          eq(schema.simTrades.accountKey, account.key),
+          eq(schema.simTrades.era, account.generation),
+          eq(schema.simTrades.symbol, args.symbol),
+          eq(schema.simTrades.date, args.date),
+          eq(schema.simTrades.side, "buy"),
+        ),
+      ).all();
+    const boughtToday = todayBuys.reduce((s, t) => s + t.shares, 0);
+    const sellable = Math.max(0, pos.shares - boughtToday);
+    const shares =
+      args.shares == null ? sellable : Math.min(sellable, Math.floor(args.shares));
+    if (shares <= 0) return null;
+    const amount = round2(shares * args.price);
+    const commission = realCommission(amount, SIM_FEE_DISCOUNT);
+    const slippageAmount = args.slippage
+      ? round2(shares * Math.abs(args.price - args.slippage.referencePrice))
+      : 0;
+    const tax = realTax(amount, tickKindOf(args.symbol));
+    const proceeds = round2(amount - commission - tax);
+    const realizedPnl = round2(proceeds - pos.avgCost * shares);
+    const cashAfter = round2(currentAccount.cash + proceeds);
+    const now = new Date();
+    const remaining = pos.shares - shares;
+    if (remaining > 0) {
+      db
+        .update(schema.simPositions)
+        .set({ shares: remaining, updatedAt: now })
+        .where(eq(schema.simPositions.id, pos.id)).run();
+    } else {
+      db
+        .delete(schema.simPositions)
+        .where(eq(schema.simPositions.id, pos.id)).run();
+    }
+    db
+      .update(schema.simAccounts)
+      .set({ cash: cashAfter, updatedAt: now })
+      .where(eq(schema.simAccounts.id, account.id)).run();
+    db
+      .insert(schema.simTrades)
+      .values({
+        accountKey: account.key,
+        era: account.generation,
+        date: args.date,
+        checkpoint: args.checkpoint,
+        symbol: args.symbol,
+        name: pos.name,
+        side: "sell",
+        shares,
+        price: args.price,
+        amount,
+        commission,
+        tax,
+        referencePrice: args.slippage?.referencePrice ?? null,
+        slippageBps: args.slippage?.bps ?? 0,
+        slippageAmount,
+        cashAfter,
+        realizedPnl,
+        signal: args.signal,
+        note: args.note ?? null,
+      }).run();
+    const slipNote = args.slippage
+      ? `，含滑價 ${args.slippage.bps} bps（收盤價 ${args.slippage.referencePrice}，滑價成本 NT$${slippageAmount.toLocaleString("zh-TW")}，與手續費分開記錄）`
+      : "";
+    return { cashAfter, message: `${account.label}：賣出 ${args.symbol} ${pos.name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}${slipNote}（${args.signal}）` };
+  }, { behavior: "immediate" });
+  if (result) account.cash = result.cashAfter;
+  return result?.message ?? null;
 }
 
 // Daily closes for the DMAC / Bollinger sim signals (execution
@@ -26237,12 +26206,13 @@ async function maybeLockChannelSignal(
  *  the most recent 30, newest first. */
 async function loadChannelSignalLocks(
   ctx: Ctx,
+  era: number,
 ): Promise<z.infer<typeof simChannelOut>["signalLocks"]> {
   const db = ctx.db<typeof schema>();
   const rows = await db
     .select()
     .from(schema.simChannelSignalLocks)
-    .where(eq(schema.simChannelSignalLocks.accountKey, CHANNEL_KEY))
+    .where(and(eq(schema.simChannelSignalLocks.accountKey, CHANNEL_KEY), eq(schema.simChannelSignalLocks.era, era)))
     .orderBy(desc(schema.simChannelSignalLocks.date));
   const parseTriggers = (
     json: string,
@@ -42425,8 +42395,8 @@ export const Actions = {
           channelSignal,
         ).catch(() => false);
       }
-      const channelSignalLocks = channelSignal
-        ? await loadChannelSignalLocks(ctx).catch(() => ({
+      const channelSignalLocks = channelSignal && channelAccRow
+        ? await loadChannelSignalLocks(ctx, channelAccRow.generation).catch(() => ({
             count: 0,
             firstDate: null,
             latestDate: null,
@@ -43429,28 +43399,36 @@ export const Actions = {
           continue;
         }
         const snap = outcome.value;
-        await db
-          .delete(schema.etfConstituents)
-          .where(
-            and(
-              eq(schema.etfConstituents.etfCode, snap.etfCode),
-              eq(schema.etfConstituents.dataDate, snap.dataDate),
-            ),
-          );
-        const now = new Date();
-        for (let j = 0; j < snap.rows.length; j += 100) {
-          await db.insert(schema.etfConstituents).values(
-            snap.rows.slice(j, j + 100).map((r) => ({
-              etfCode: snap.etfCode,
-              issuer: snap.issuer,
-              source: snap.source,
-              constituentCode: r.code,
-              constituentName: r.name,
-              weight: r.weight,
-              dataDate: snap.dataDate,
-              fetchedAt: now,
-            })),
-          );
+        try {
+          db.transaction((tx) => {
+            tx
+              .delete(schema.etfConstituents)
+              .where(
+                and(
+                  eq(schema.etfConstituents.etfCode, snap.etfCode),
+                  eq(schema.etfConstituents.dataDate, snap.dataDate),
+                ),
+              ).run();
+            const now = new Date();
+            for (let j = 0; j < snap.rows.length; j += 100) {
+              tx.insert(schema.etfConstituents).values(
+                snap.rows.slice(j, j + 100).map((r) => ({
+                  etfCode: snap.etfCode,
+                  issuer: snap.issuer,
+                  source: snap.source,
+                  constituentCode: r.code,
+                  constituentName: r.name,
+                  weight: r.weight,
+                  dataDate: snap.dataDate,
+                  fetchedAt: now,
+                })),
+              ).run();
+            }
+          }, { behavior: "immediate" });
+        } catch (err) {
+          const reason = err instanceof Error ? err.name : "UnknownError";
+          results.push({ etfCode: meta.etfCode, issuer: meta.issuer, source: snap.source, ok: false, dataDate: snap.dataDate, count: 0, error: "快照寫入失敗：" + reason });
+          continue;
         }
         stored += 1;
         results.push({
@@ -43570,109 +43548,113 @@ export const Actions = {
           return { ok: false, message: "只能為觀察名單中的標的建立論點。" };
         }
       }
-      const now = new Date();
-      const kind = /^00/.test(args.symbol) ? "etf" : "stock";
-      const existing = await db
-        .select()
-        .from(schema.theses)
-        .where(eq(schema.theses.symbol, args.symbol))
-        .limit(1);
-      let thesisId = existing[0]?.id ?? null;
-      const values = {
-        symbol: args.symbol,
-        kind: kind as "stock" | "etf",
-        statement: args.statement,
-        keyAssumptions: args.keyAssumptions,
-        invalidation: args.invalidation,
-        invalidationTriggered: args.invalidationTriggered ? 1 : 0,
-        // Triggered with no date given defaults to today
-        // (Asia/Taipei); untriggered clears the date.
-        invalidationTriggeredDate: args.invalidationTriggered
-          ? (args.invalidationTriggeredDate ?? taipeiNowParts().today)
-          : null,
-        catalysts: args.catalysts,
-        confidence: args.confidence,
-        lastReviewedDate: args.lastReviewedDate,
-        nextReviewDate: args.nextReviewDate,
-        updatedAt: now,
-      };
-      if (thesisId != null) {
-        await db
-          .update(schema.theses)
-          .set(values)
-          .where(eq(schema.theses.id, thesisId));
-      } else {
-        const inserted = await db
-          .insert(schema.theses)
-          .values({ ...values, createdAt: now })
-          .returning({ id: schema.theses.id });
-        thesisId = inserted[0]?.id ?? null;
-      }
-      if (thesisId == null) {
-        return { ok: false, message: "論點儲存失敗，請再試一次。" };
-      }
-      const tid = thesisId;
-
-      // Pillars: update the ones whose id round-tripped, insert
-      // new ones, delete removed ones (their update-log entries
-      // fall back to the whole thesis, never deleted).
-      const oldPillars = await db
-        .select()
-        .from(schema.thesisPillars)
-        .where(eq(schema.thesisPillars.thesisId, tid));
-      const oldIds = new Set(oldPillars.map((p) => p.id));
-      const keptIds = new Set<number>();
-      for (let i = 0; i < args.pillars.length; i++) {
-        const p = args.pillars[i];
-        if (!p) continue;
-        const pValues = {
-          thesisId: tid,
-          sortOrder: i,
-          title: p.title,
-          expectation: p.expectation,
-          currentStatus: p.currentStatus,
-          trend: p.trend,
+      const { tid, kind, values } = db.transaction((tx) => {
+        const now = new Date();
+        const kind = /^00/.test(args.symbol) ? "etf" : "stock";
+        const existing = tx
+          .select()
+          .from(schema.theses)
+          .where(eq(schema.theses.symbol, args.symbol))
+          .limit(1).all();
+        let thesisId = existing[0]?.id ?? null;
+        const values = {
+          symbol: args.symbol,
+          kind: kind as "stock" | "etf",
+          statement: args.statement,
+          keyAssumptions: args.keyAssumptions,
+          invalidation: args.invalidation,
+          invalidationTriggered: args.invalidationTriggered ? 1 : 0,
+          // Triggered with no date given defaults to today
+          // (Asia/Taipei); untriggered clears the date.
+          invalidationTriggeredDate: args.invalidationTriggered
+            ? (args.invalidationTriggeredDate ?? taipeiNowParts().today)
+            : null,
+          catalysts: args.catalysts,
+          confidence: args.confidence,
+          lastReviewedDate: args.lastReviewedDate,
+          nextReviewDate: args.nextReviewDate,
           updatedAt: now,
         };
-        if (p.id != null && oldIds.has(p.id)) {
-          keptIds.add(p.id);
-          await db
-            .update(schema.thesisPillars)
-            .set(pValues)
-            .where(eq(schema.thesisPillars.id, p.id));
+        if (thesisId != null) {
+          tx
+            .update(schema.theses)
+            .set(values)
+            .where(eq(schema.theses.id, thesisId)).run();
         } else {
-          await db
-            .insert(schema.thesisPillars)
-            .values({ ...pValues, createdAt: now });
+          const inserted = tx
+            .insert(schema.theses)
+            .values({ ...values, createdAt: now })
+            .returning({ id: schema.theses.id }).all();
+          thesisId = inserted[0]?.id ?? null;
         }
-      }
-      for (const old of oldPillars) {
-        if (keptIds.has(old.id)) continue;
-        await db
-          .update(schema.thesisUpdates)
-          .set({ pillarId: null })
-          .where(eq(schema.thesisUpdates.pillarId, old.id));
-        await db
-          .delete(schema.thesisPillars)
-          .where(eq(schema.thesisPillars.id, old.id));
-      }
+        if (thesisId == null) {
+          throw new Error("論點儲存失敗，請再試一次。");
+        }
+        const tid = thesisId;
 
-      // Metric 觀察區間： replace the set wholesale (empty text
-      // rows are dropped, so clearing a range removes it).
-      await db
-        .delete(schema.thesisMetricRanges)
-        .where(eq(schema.thesisMetricRanges.thesisId, tid));
-      const rangeRows = args.ranges.filter((r) => r.rangeText.length > 0);
-      if (rangeRows.length > 0) {
-        await db.insert(schema.thesisMetricRanges).values(
-          rangeRows.map((r) => ({
+        // Pillars: update the ones whose id round-tripped, insert
+        // new ones, delete removed ones (their update-log entries
+        // fall back to the whole thesis, never deleted).
+        const oldPillars = tx
+          .select()
+          .from(schema.thesisPillars)
+          .where(eq(schema.thesisPillars.thesisId, tid)).all();
+        const oldIds = new Set(oldPillars.map((p) => p.id));
+        const keptIds = new Set<number>();
+        for (let i = 0; i < args.pillars.length; i++) {
+          const p = args.pillars[i];
+          if (!p) continue;
+          const pValues = {
             thesisId: tid,
-            metricKey: r.metricKey,
-            rangeText: r.rangeText,
+            sortOrder: i,
+            title: p.title,
+            expectation: p.expectation,
+            currentStatus: p.currentStatus,
+            trend: p.trend,
             updatedAt: now,
-          })),
-        );
-      }
+          };
+          if (p.id != null && oldIds.has(p.id)) {
+            keptIds.add(p.id);
+            tx
+              .update(schema.thesisPillars)
+              .set(pValues)
+              .where(eq(schema.thesisPillars.id, p.id)).run();
+          } else {
+            tx
+              .insert(schema.thesisPillars)
+              .values({ ...pValues, createdAt: now }).run();
+          }
+        }
+        for (const old of oldPillars) {
+          if (keptIds.has(old.id)) continue;
+          tx
+            .update(schema.thesisUpdates)
+            .set({ pillarId: null })
+            .where(eq(schema.thesisUpdates.pillarId, old.id)).run();
+          tx
+            .delete(schema.thesisPillars)
+            .where(eq(schema.thesisPillars.id, old.id)).run();
+        }
+
+        // Metric 觀察區間： replace the set wholesale (empty text
+        // rows are dropped, so clearing a range removes it).
+        tx
+          .delete(schema.thesisMetricRanges)
+          .where(eq(schema.thesisMetricRanges.thesisId, tid)).run();
+        const rangeRows = [...new Map(args.ranges.map((r) => [r.metricKey, r])).values()]
+          .filter((r) => r.rangeText.length > 0);
+        if (rangeRows.length > 0) {
+          tx.insert(schema.thesisMetricRanges).values(
+            rangeRows.map((r) => ({
+              thesisId: tid,
+              metricKey: r.metricKey,
+              rangeText: r.rangeText,
+              updatedAt: now,
+            })),
+          ).run();
+        }
+        return { tid, kind, values };
+      }, { behavior: "immediate" });
       // 模擬交易建議 follows the scorecard: recompute from the
       // just-saved pillars and append to history when changed.
       await recordSimRecommendation(
@@ -43685,7 +43667,7 @@ export const Actions = {
           invalidationTriggered: values.invalidationTriggered,
           invalidationTriggeredDate: values.invalidationTriggeredDate,
           lastReviewedDate: values.lastReviewedDate,
-          updatedAt: now,
+          updatedAt: values.updatedAt,
         },
         args.pillars,
       );

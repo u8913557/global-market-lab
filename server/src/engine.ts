@@ -69,6 +69,7 @@ export function barsFromRows(
   const volume = new Float64Array(n).fill(NaN);
   const dates: string[] = new Array(n);
   rows.forEach((r, i) => {
+    if (!Number.isFinite(r.close) || r.close <= 0) throw new RangeError("Invalid closing price: " + r.date);
     dates[i] = r.date;
     open[i] = r.open;
     high[i] = r.high;
@@ -84,66 +85,75 @@ export function barsFromRows(
 // ---------------------------------------------------------------------------
 
 /** Simple moving average column; NaN until the first full window. */
-export function smaSeries(
-  values: ArrayLike<number>,
-  period: number,
-): Float64Array {
-  const n = values.length;
-  const out = new Float64Array(n).fill(NaN);
-  if (period < 1 || n < period) return out;
+export function smaSeries(values: ArrayLike<number>, period: number): Float64Array {
+  const out = new Float64Array(values.length).fill(NaN);
+  if (!Number.isInteger(period) || period < 1) return out;
   let sum = 0;
-  for (let i = 0; i < n; i++) {
-    sum += values[i] ?? 0;
-    if (i >= period) sum -= values[i - period] ?? 0;
-    if (i >= period - 1) out[i] = sum / period;
+  let missing = 0;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i] ?? NaN;
+    if (Number.isFinite(value)) sum += value;
+    else missing++;
+    if (i >= period) {
+      const dropped = values[i - period] ?? NaN;
+      if (Number.isFinite(dropped)) sum -= dropped;
+      else missing--;
+    }
+    if (i >= period - 1 && missing === 0) out[i] = sum / period;
   }
   return out;
 }
 
-/** Exponential moving average column, SMA-seeded at index period-1. */
-export function emaSeries(
-  values: ArrayLike<number>,
-  period: number,
-): Float64Array {
-  const n = values.length;
-  const out = new Float64Array(n).fill(NaN);
-  if (period < 1 || n < period) return out;
-  let seed = 0;
-  for (let i = 0; i < period; i++) seed += values[i] ?? 0;
-  seed /= period;
-  out[period - 1] = seed;
-  const k = 2 / (period + 1);
-  let prev = seed;
-  for (let i = period; i < n; i++) {
-    prev = (values[i] ?? 0) * k + prev * (1 - k);
-    out[i] = prev;
+/** EMA restarts with an SMA seed after a break in the price series. */
+export function emaSeries(values: ArrayLike<number>, period: number): Float64Array {
+  const out = new Float64Array(values.length).fill(NaN);
+  if (!Number.isInteger(period) || period < 1) return out;
+  const weight = 2 / (period + 1);
+  let count = 0;
+  let sum = 0;
+  let previous = 0;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i] ?? NaN;
+    if (!Number.isFinite(value)) {
+      count = sum = 0;
+      continue;
+    }
+    if (++count <= period) {
+      sum += value;
+      if (count < period) continue;
+      previous = sum / period;
+    } else {
+      previous = value * weight + previous * (1 - weight);
+    }
+    out[i] = previous;
   }
   return out;
 }
 
-/** RSI column, Wilder smoothing; first value at index `period`. */
-export function rsiSeries(
-  values: ArrayLike<number>,
-  period: number,
-): Float64Array {
-  const n = values.length;
-  const out = new Float64Array(n).fill(NaN);
-  if (period < 1 || n <= period) return out;
+/** Wilder RSI; a flat window is neutral and a gap resets the seed. */
+export function rsiSeries(values: ArrayLike<number>, period: number): Float64Array {
+  const out = new Float64Array(values.length).fill(NaN);
+  if (!Number.isInteger(period) || period < 1) return out;
+  let count = 0;
   let gain = 0;
   let loss = 0;
-  for (let i = 1; i <= period; i++) {
-    const diff = (values[i] ?? 0) - (values[i - 1] ?? 0);
-    if (diff > 0) gain += diff;
-    else loss -= diff;
-  }
-  let avgGain = gain / period;
-  let avgLoss = loss / period;
-  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
-  for (let i = period + 1; i < n; i++) {
-    const diff = (values[i] ?? 0) - (values[i - 1] ?? 0);
-    avgGain = (avgGain * (period - 1) + Math.max(diff, 0)) / period;
-    avgLoss = (avgLoss * (period - 1) + Math.max(-diff, 0)) / period;
-    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = 1; i < values.length; i++) {
+    const diff = (values[i] ?? NaN) - (values[i - 1] ?? NaN);
+    if (!Number.isFinite(diff)) {
+      count = gain = loss = 0;
+      continue;
+    }
+    const up = Math.max(diff, 0);
+    const down = Math.max(-diff, 0);
+    if (++count <= period) {
+      gain += up / period;
+      loss += down / period;
+      if (count < period) continue;
+    } else {
+      gain = (gain * (period - 1) + up) / period;
+      loss = (loss * (period - 1) + down) / period;
+    }
+    out[i] = loss === 0 ? (gain === 0 ? 50 : 100) : 100 - 100 / (1 + gain / loss);
   }
   return out;
 }
@@ -4197,7 +4207,7 @@ function simulateRotationReal(
       amount: fill.amount,
       reason,
     });
-    return true;
+    return holdBox.current == null;
   };
 
   if (m > 0) {
@@ -4225,23 +4235,18 @@ function simulateRotationReal(
     if (winner) buyWinner(0, winner, "首次買進（期初評比）");
   }
 
+  let nextWinner: string | null = null;
   for (let j = 0; j < m; j++) {
     book.settle(j);
+    if (nextWinner && sellHolding(j, "輪動換股")) {
+      buyWinner(j, nextWinner, "輪動換股");
+    }
+    nextWinner = null;
     const date = axis[j] ?? "";
     const next = axis[j + 1];
-    const isMonthEnd =
-      next != null && next.slice(0, 7) !== date.slice(0, 7);
-    if (isMonthEnd) {
+    if (next != null && next.slice(0, 7) !== date.slice(0, 7)) {
       const winner = bestByReturn(date);
-      const current = holdBox.current;
-      if (winner && (!current || current.symbol !== winner)) {
-        // The switch executes at the next session's open: settle
-        // proceeds due by that session before sizing its buy.
-        book.settle(j + 1);
-        if (sellHolding(j + 1, "輪動換股")) {
-          buyWinner(j + 1, winner, "輪動換股");
-        }
-      }
+      if (winner && holdBox.current?.symbol !== winner) nextWinner = winner;
     }
     let v = book.total();
     const heldNow = holdBox.current;
@@ -4428,19 +4433,17 @@ export function simulateRotation(
     if (winner) buyWinner(0, winner, "首次買進（期初評比）");
   }
 
+  let nextWinner: string | null = null;
   for (let j = 0; j < m; j++) {
+    if (nextWinner && sellHolding(j, "輪動換股")) {
+      buyWinner(j, nextWinner, "輪動換股");
+    }
+    nextWinner = null;
     const date = axis[j] ?? "";
     const next = axis[j + 1];
-    const isMonthEnd =
-      next != null && next.slice(0, 7) !== date.slice(0, 7);
-    if (isMonthEnd) {
+    if (next != null && next.slice(0, 7) !== date.slice(0, 7)) {
       const winner = bestByReturn(date);
-      const current = holdBox.current;
-      if (winner && (!current || current.symbol !== winner)) {
-        if (sellHolding(j + 1, "輪動換股")) {
-          buyWinner(j + 1, winner, "輪動換股");
-        }
-      }
+      if (winner && holdBox.current?.symbol !== winner) nextWinner = winner;
     }
     let v = cash;
     const heldNow = holdBox.current;

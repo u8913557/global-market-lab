@@ -299,6 +299,7 @@ export function StrategyComparison({
         </p>
       </section>
 
+      {cmpMut.isError && <p className="note-box" role="alert">本次計算失敗。{result ? "下方保留上次的結果。" : "請稍後再試。"}</p>}
       {cmpMut.isPending && !result && (
         <section className="card" aria-label="策略比較計算中">
           <p style={{ fontSize: 14 }}>

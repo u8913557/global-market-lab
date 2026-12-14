@@ -1856,10 +1856,8 @@ export function HoldingsPage({
     totalMV != null
       ? totalMV - (allQuoted ? twFullCost : quotedCost)
       : null;
-  const totalPnlPct =
-    totalPnl != null
-      ? (totalPnl / (allQuoted ? twFullCost : quotedCost)) * 100
-      : null;
+  const pnlCost = allQuoted ? twFullCost : quotedCost;
+  const totalPnlPct = totalPnl != null && pnlCost > 0 ? (totalPnl / pnlCost) * 100 : null;
 
   // Value account 2 positions separately.
   // main account — live quote × its OWN shares and average cost —
@@ -1953,10 +1951,8 @@ export function HoldingsPage({
     account2TotalMV != null
       ? account2TotalMV - (account2AllQuoted ? account2FullCost : account2QuotedCost)
       : null;
-  const account2TotalPnlPct =
-    account2TotalPnl != null
-      ? (account2TotalPnl / (account2AllQuoted ? account2FullCost : account2QuotedCost)) * 100
-      : null;
+  const account2PnlCost = account2AllQuoted ? account2FullCost : account2QuotedCost;
+  const account2TotalPnlPct = account2TotalPnl != null && account2PnlCost > 0 ? (account2TotalPnl / account2PnlCost) * 100 : null;
 
   // 損益貢獻分解 (added 2026-12-11): per-stock unrealised P/L
   // across BOTH accounts combined for the decomposition card
@@ -2110,6 +2106,8 @@ export function HoldingsPage({
       >
       <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
       {/* Holdings overview by account. */}
+      {tradesQ.isError && <p className="note-box" role="alert">{tradesQ.data
+        ? "交易紀錄更新失敗，目前顯示上次載入的持股。": "無法讀取交易紀錄，以下數字不含手動交易及同步持股。"}</p>}
       <section className="card" id="holdings" aria-label="我的持有總覽">
         {(Object.keys(REAL_HOLDINGS_1).length > 0 || Object.keys(REAL_HOLDINGS_2).length > 0) && (
           <div>
