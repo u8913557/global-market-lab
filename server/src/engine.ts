@@ -410,7 +410,99 @@ export class IndicatorFactory {
 //      20-session return > 0.
 //   4. watch （觀望）: everything else.
 // Fewer than 60 bars (MA60 undefined) -> "insufficient" （資料不足）.
+//
+// v2 candidate structures (added 2026-12-13, user: 「修規則 +
+// 計分方式 燈號也只是參考 不要太離譜即可」): the v1 replay showed
+// the buy leg is fine but avoid is a counter-indicator (it fires
+// after a fall that then rebounds) and bottom_watch's rebound
+// test is too strict, and tuning %b/RSI caps in-sample never won
+// out-of-sample — so the fix is structural, not parametric.
+// SIGNAL_LIGHT_THRESHOLDS values are NOT changed. Three
+// pre-declared candidates, each adding a 跌勢延續確認 (downtrend-
+// continuation confirmation) to the avoid leg and relaxing the
+// bottom_watch rebound SCORING (window / downside barrier; the
+// bottom light itself is unchanged):
+//   v2a 避開加「近 5 日報酬 < 0」；抄底反彈窗口 10 → 15 日
+//       （+5% 先到、未先破 −5%）。
+//   v2b 避開加「收盤跌破前 20 日收盤低點」；抄底窗口維持 10 日、
+//       容忍中途小幅破底（先破 −7.5% 才算錯）。
+//   v2c 避開加「近 5 日報酬 < 0 且 MA20 五日斜率 < 0」（動能＋趨勢
+//       雙確認；不用「或／且新低」——跌破前 20 日低點必然近 5 日
+//       報酬為負，與 v2a/v2b 巢狀等同，測不到不同結構）；
+//       抄底窗口 15 日且容忍破 −7.5%。
+// Candidates are selected on the replay's in-sample segment and
+// must beat v1 on the out-of-sample segment before the daily
+// writer switches a market to v2 (see actions.ts); until then
+// computeSignalLight defaults to v1 exactly as shipped.
 // ---------------------------------------------------------------------------
+
+export type SignalRuleCandidateKey = "v2a" | "v2b" | "v2c";
+/** "v1" = shipped rules; a candidate key = that v2 structure. */
+export type SignalRuleKey = "v1" | SignalRuleCandidateKey;
+
+export type SignalRuleCandidate = {
+  key: SignalRuleCandidateKey;
+  label: string;
+  /** Extra condition the avoid leg must also satisfy. */
+  avoidConfirm: "ret5" | "newLow20" | "ret5AndMa20Slope";
+  avoidRule: string;
+  /** bottom_watch rebound scoring: sessions allowed to reach +5%. */
+  bottomWindow: number;
+  /** bottom_watch downside barrier (%): breaking it first = wrong. */
+  bottomDownPct: number;
+  bottomRule: string;
+};
+
+export const SIGNAL_RULE_CANDIDATES: SignalRuleCandidate[] = [
+  {
+    key: "v2a",
+    label: "候選 A（近 5 日仍跌＋反彈窗口 15 日）",
+    avoidConfirm: "ret5",
+    avoidRule: "避開另加跌勢延續確認：近 5 日報酬 < 0（近一週仍在跌）。",
+    bottomWindow: 15,
+    bottomDownPct: -5,
+    bottomRule: "抄底反彈判定放寬窗口：15 個交易日內先反彈 +5%（中途未先破 −5%）算對。",
+  },
+  {
+    key: "v2b",
+    label: "候選 B（跌破前 20 日低點＋容忍小幅破底）",
+    avoidConfirm: "newLow20",
+    avoidRule: "避開另加跌勢延續確認：收盤跌破前 20 日收盤低點（創 20 日新低）。",
+    bottomWindow: 10,
+    bottomDownPct: -7.5,
+    bottomRule: "抄底反彈判定容忍小幅破底：10 個交易日內先反彈 +5%（中途未先破 −7.5%）算對。",
+  },
+  {
+    key: "v2c",
+    label: "候選 C（動能＋趨勢雙確認＋窗口與破底雙放寬）",
+    avoidConfirm: "ret5AndMa20Slope",
+    avoidRule:
+      "避開另加跌勢延續雙確認：近 5 日報酬 < 0 且 MA20 五日斜率 < 0（近一週仍跌、且月線本身還在下彎）。",
+    bottomWindow: 15,
+    bottomDownPct: -7.5,
+    bottomRule:
+      "抄底反彈判定雙放寬：15 個交易日內先反彈 +5%（中途未先破 −7.5%）算對。",
+  },
+];
+
+export function signalRuleCandidate(
+  key: SignalRuleKey,
+): SignalRuleCandidate | null {
+  return SIGNAL_RULE_CANDIDATES.find((c) => c.key === key) ?? null;
+}
+
+/** Whether one day's snapshot passes a candidate's avoid-leg
+ *  downtrend-continuation confirmation. */
+export function avoidConfirmationPassed(
+  candidate: SignalRuleCandidate,
+  ret5: number,
+  isNew20Low: boolean,
+  ma20Slope5: number,
+): boolean {
+  if (candidate.avoidConfirm === "ret5") return ret5 < 0;
+  if (candidate.avoidConfirm === "newLow20") return isNew20Low;
+  return ret5 < 0 && ma20Slope5 < 0;
+}
 
 export const SIGNAL_LIGHT_THRESHOLDS = {
   maFast: 20,
@@ -479,6 +571,12 @@ export type SignalIndicators = {
   d: number;
   ret20: number;
   dd60: number;
+  /** 5-session return % (v2 avoid confirmation input). */
+  ret5: number;
+  /** Lowest close of the 20 sessions before today. */
+  prior20LowClose: number;
+  /** Today's close is below that prior-20-session low. */
+  isNew20Low: boolean;
   trendUp: boolean;
   trendDown: boolean;
   macdBull: boolean;
@@ -487,6 +585,10 @@ export type SignalIndicators = {
 
 export type SignalLightResult = {
   light: SignalLightKind;
+  /** Rule version this light was computed under (v1 / v2). */
+  ruleVersion: "v1" | "v2";
+  /** v2 candidate key when ruleVersion is "v2", else null. */
+  candidateKey: SignalRuleCandidateKey | null;
   /** Session date of the last bar (the light's basis date). */
   date: string | null;
   barsUsed: number;
@@ -505,12 +607,18 @@ function fmtPctN(v: number): string {
     : "—";
 }
 
-export function computeSignalLight(bars: Bars): SignalLightResult {
+export function computeSignalLight(
+  bars: Bars,
+  rule: SignalRuleKey = "v1",
+): SignalLightResult {
   const T = SIGNAL_LIGHT_THRESHOLDS;
+  const candidate = signalRuleCandidate(rule);
   const n = bars.close.length;
   const lastDate = n > 0 ? (bars.dates[n - 1] ?? null) : null;
   const insufficient: SignalLightResult = {
     light: "insufficient",
+    ruleVersion: candidate ? "v2" : "v1",
+    candidateKey: candidate?.key ?? null,
     date: lastDate,
     barsUsed: n,
     indicators: null,
@@ -556,7 +664,36 @@ export function computeSignalLight(bars: Bars): SignalLightResult {
     Number.isFinite(close) && Number.isFinite(high60) && high60 > 0
       ? (close / high60 - 1) * 100
       : NaN;
-  const all = [close, ma20, ma60, ma20Slope5, rsi, dif, dea, pctB, k, ret20, dd60];
+  const ret5 = returnsSeries(bars.close, 5)[i] ?? NaN;
+  let prior20LowClose = NaN;
+  for (let j = Math.max(0, i - 20); j < i; j++) {
+    const c = bars.close[j] ?? NaN;
+    if (
+      Number.isFinite(c) &&
+      (!Number.isFinite(prior20LowClose) || c < prior20LowClose)
+    ) {
+      prior20LowClose = c;
+    }
+  }
+  const isNew20Low =
+    Number.isFinite(close) &&
+    Number.isFinite(prior20LowClose) &&
+    close < prior20LowClose;
+  const all = [
+    close,
+    ma20,
+    ma60,
+    ma20Slope5,
+    rsi,
+    dif,
+    dea,
+    pctB,
+    k,
+    ret20,
+    dd60,
+    ret5,
+    prior20LowClose,
+  ];
   if (!all.every((v) => Number.isFinite(v))) return insufficient;
 
   const trendUp = close > ma20 && ma20 > ma60;
@@ -577,6 +714,9 @@ export function computeSignalLight(bars: Bars): SignalLightResult {
     d,
     ret20,
     dd60,
+    ret5,
+    prior20LowClose,
+    isNew20Low,
     trendUp,
     trendDown,
     macdBull,
@@ -587,7 +727,14 @@ export function computeSignalLight(bars: Bars): SignalLightResult {
     pctB < T.pctBBottomMax || rsi < T.rsiOversold || k < T.kOversold;
   const deepPullback = dd60 <= T.ddBottomPct || ret20 <= T.retBottomPct;
   const bottomMatched = oversold && deepPullback && !trendUp;
-  const avoidMatched = trendDown && (macdBear || rsi < T.rsiWeak) && ret20 < 0;
+  const avoidBaseMatched =
+    trendDown && (macdBear || rsi < T.rsiWeak) && ret20 < 0;
+  // v2: the avoid leg additionally needs downtrend continuation —
+  // not merely "already fell a lot" (the v1 counter-indicator).
+  const avoidConfirmPassed = candidate
+    ? avoidConfirmationPassed(candidate, ret5, isNew20Low, ma20Slope5)
+    : true;
+  const avoidMatched = avoidBaseMatched && avoidConfirmPassed;
   const buyTrendLeg =
     ma20 > ma60 || (ma20Slope5 >= T.maSlopeMinPct && close > ma60);
   const buyConditions: SignalCondition[] = [
@@ -678,7 +825,9 @@ export function computeSignalLight(bars: Bars): SignalLightResult {
     {
       light: "avoid",
       label: "避開",
-      rule: "收盤價 < MA20 < MA60，且（MACD 空頭或 RSI < 45），且 20 日報酬 < 0。",
+      rule: candidate
+        ? `收盤價 < MA20 < MA60，且（MACD 空頭或 RSI < 45），且 20 日報酬 < 0；${candidate.avoidRule}（規則 v2・${candidate.label}）`
+        : "收盤價 < MA20 < MA60，且（MACD 空頭或 RSI < 45），且 20 日報酬 < 0。（規則 v1）",
       matched: avoidMatched,
       conditions: [
         {
@@ -711,6 +860,22 @@ export function computeSignalLight(bars: Bars): SignalLightResult {
           passed: ret20 < 0,
           detail: `20 日報酬 ${fmtPctN(ret20)}`,
         },
+        ...(candidate
+          ? [
+              {
+                key: "avoid_continuation",
+                label: `跌勢延續確認（v2）：${
+                  candidate.avoidConfirm === "ret5"
+                    ? "近 5 日報酬 < 0"
+                    : candidate.avoidConfirm === "newLow20"
+                      ? "收盤跌破前 20 日收盤低點"
+                      : "近 5 日報酬 < 0 且 MA20 五日斜率 < 0"
+                }`,
+                passed: avoidConfirmPassed,
+                detail: `近 5 日報酬 ${fmtPctN(ret5)}；前 20 日收盤低點 ${fmtN(prior20LowClose)}（收盤 ${fmtN(close)}${isNew20Low ? "，已跌破" : "，未跌破"}）`,
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -736,7 +901,15 @@ export function computeSignalLight(bars: Bars): SignalLightResult {
       : buyMatched
         ? "buy"
         : "watch";
-  return { light, date: lastDate, barsUsed: n, indicators, groups };
+  return {
+    light,
+    ruleVersion: candidate ? "v2" : "v1",
+    candidateKey: candidate?.key ?? null,
+    date: lastDate,
+    barsUsed: n,
+    indicators,
+    groups,
+  };
 }
 
 // ---------------------------------------------------------------------------
