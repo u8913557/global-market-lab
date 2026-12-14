@@ -230,10 +230,10 @@ export function BacktestArchiveTab({
           );
         }
         setRunNotice(
-          `已完成${vars.strategyLabel}・${vars.period.label}，存檔 #${newId}，矩陣已更新。`,
+          `已完成${vars.strategyLabel}・${vars.period.label}，存檔 #${newId}，矩陣已更新。${data.ledgerWarning ?? ""}`,
         );
       } else {
-        setRunNotice(data.archiveNote || "執行完成，但存檔未寫入。");
+        setRunNotice((data.archiveNote || "執行完成，但存檔未寫入。") + (data.ledgerWarning ?? ""));
       }
       void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
     },

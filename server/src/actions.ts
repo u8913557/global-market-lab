@@ -1,3 +1,4 @@
+import { persistBacktestArchive, persistStrategyRun, STRATEGY_ORDER_RETENTION, type BacktestArchiveInput as ArchiveInput } from "./strategy-persistence";
 // Actions for 我的台股 Live — one page, two independent tracks:
 //
 //   A. Dashboard data: refreshQuote caches TWSE MIS quotes for the watchlist
@@ -21544,6 +21545,7 @@ const strategyBacktestResponse = z.object({
   // write failed), plus a plain-language note saying which.
   archiveId: z.number().nullable(),
   archiveNote: z.string(),
+  ledgerWarning: z.string().optional(),
 });
 
 type StrategyBacktestOut = z.infer<typeof strategyBacktestResponse>;
@@ -22579,7 +22581,6 @@ const ORDER_SOURCE_LABELS: Record<OrderSource, string> = {
   walk_forward: "Walk-Forward",
 };
 
-const STRATEGY_ORDER_RETENTION = 1000;
 
 type NormalizedOrder = {
   signalDate: string;
@@ -22810,87 +22811,63 @@ async function recordStrategyRun(
     paramsNote: string;
     orders: NormalizedOrder[];
   },
-): Promise<void> {
+): Promise<boolean> {
   try {
-    const db = ctx.db<typeof schema>();
     const now = new Date();
     const r2 = (v: number): number => Math.round(v * 100) / 100;
     const r4 = (v: number): number => Math.round(v * 10000) / 10000;
-    if (args.orders.length > 0) {
-      await db.insert(schema.strategyOrders).values(
-        args.orders.map((o) => ({
-          strategy: args.strategy,
-          strategyLabel: STRATEGY_LABELS[args.strategy],
-          symbol: o.symbol,
-          symbolName: strategySymbolName(o.symbol),
-          side: o.side,
-          status: o.status,
-          reason: o.reason,
-          orderedShares: r4(o.orderedShares),
-          filledShares: r4(o.filledShares),
-          orderDate: o.signalDate,
-          fillDate: o.fillDate,
-          price: o.price == null ? null : r2(o.price),
-          amount: r2(o.amount),
-          commission: r2(o.commission),
-          tax: r2(o.tax),
-          slippageCost: r2(o.slippageCost),
-          source: args.source,
-          note: o.note,
-        })),
-      );
-      // Retention: keep only the newest STRATEGY_ORDER_RETENTION.
-      const boundary = await db
-        .select({ id: schema.strategyOrders.id })
-        .from(schema.strategyOrders)
-        .orderBy(desc(schema.strategyOrders.id))
-        .limit(1)
-        .offset(STRATEGY_ORDER_RETENTION - 1);
-      const cutoff = boundary[0]?.id;
-      if (cutoff != null) {
-        await db
-          .delete(schema.strategyOrders)
-          .where(lt(schema.strategyOrders.id, cutoff));
-      }
-    }
     const positions = replayPositions(args.orders);
-    await db
-      .delete(schema.strategyPositions)
-      .where(eq(schema.strategyPositions.strategy, args.strategy));
-    if (positions.length > 0) {
-      await db.insert(schema.strategyPositions).values(
-        positions.map((p) => ({
-          strategy: args.strategy,
-          strategyLabel: STRATEGY_LABELS[args.strategy],
-          symbol: p.symbol,
-          symbolName: strategySymbolName(p.symbol),
-          shares: p.shares,
-          avgCost: p.avgCost,
-          source: args.source,
-          runSymbol: args.runSymbol,
-          runFrom: args.runFrom,
-          runTo: args.runTo,
-          updatedAt: now,
-        })),
-      );
-    }
-    await db
-      .delete(schema.strategyLatestRuns)
-      .where(eq(schema.strategyLatestRuns.strategy, args.strategy));
-    await db.insert(schema.strategyLatestRuns).values({
-      strategy: args.strategy,
-      strategyLabel: STRATEGY_LABELS[args.strategy],
-      source: args.source,
-      runSymbol: args.runSymbol,
-      runFrom: args.runFrom,
-      runTo: args.runTo,
-      paramsNote: args.paramsNote,
-      orderCount: args.orders.length,
-      updatedAt: now,
+    persistStrategyRun(ctx.db<typeof schema>(), {
+      orders: args.orders.map((o) => ({
+        strategy: args.strategy,
+        strategyLabel: STRATEGY_LABELS[args.strategy],
+        symbol: o.symbol,
+        symbolName: strategySymbolName(o.symbol),
+        side: o.side,
+        status: o.status,
+        reason: o.reason,
+        orderedShares: r4(o.orderedShares),
+        filledShares: r4(o.filledShares),
+        orderDate: o.signalDate,
+        fillDate: o.fillDate,
+        price: o.price == null ? null : r2(o.price),
+        amount: r2(o.amount),
+        commission: r2(o.commission),
+        tax: r2(o.tax),
+        slippageCost: r2(o.slippageCost),
+        source: args.source,
+        note: o.note,
+      })),
+      positions: positions.map((p) => ({
+        strategy: args.strategy,
+        strategyLabel: STRATEGY_LABELS[args.strategy],
+        symbol: p.symbol,
+        symbolName: strategySymbolName(p.symbol),
+        shares: p.shares,
+        avgCost: p.avgCost,
+        source: args.source,
+        runSymbol: args.runSymbol,
+        runFrom: args.runFrom,
+        runTo: args.runTo,
+        updatedAt: now,
+      })),
+      latest: {
+        strategy: args.strategy,
+        strategyLabel: STRATEGY_LABELS[args.strategy],
+        source: args.source,
+        runSymbol: args.runSymbol,
+        runFrom: args.runFrom,
+        runTo: args.runTo,
+        paramsNote: args.paramsNote,
+        orderCount: args.orders.length,
+        updatedAt: now,
+      },
     });
     ctx.invalidateQueries();
-  } catch {
-    // Bookkeeping must never break or alter a backtest response.
+    return true;
+  } catch (err) {
+    console.error("Strategy ledger write failed:", err instanceof Error ? err.name : "UnknownError");
+    return false;
   }
 }
 
@@ -22934,16 +22911,6 @@ const backtestRangeKeyArg = z
 /** Annualize a total-return % over tradingDays (252/year), the
  *  engine's convention — used for the benchmark leg when only its
  *  total return is at hand (strategy comparison rows). */
-function annualizePct(
-  totalReturnPct: number | null,
-  tradingDays: number,
-): number | null {
-  if (totalReturnPct == null || tradingDays <= 0) return null;
-  const frac = totalReturnPct / 100;
-  if (frac <= -1) return -100;
-  return (Math.pow(1 + frac, 252 / tradingDays) - 1) * 100;
-}
-
 /** One-line configuration note that makes two archive rows
  *  comparable at a glance （起始資金／手續費／零股／還原價／真實模式）. */
 function backtestConfigNote(args: {
@@ -22966,88 +22933,14 @@ function backtestConfigNote(args: {
   return parts.join("・");
 }
 
-type BacktestArchiveInput = {
-  strategy: StrategyId;
-  symbol: string;
-  symbolName: string;
-  source: "single" | "compare";
-  rangeKey: BacktestRangeKey;
-  requestedFrom: string;
-  requestedTo: string;
-  runFrom: string;
-  runTo: string;
-  sessions: number;
-  paramsNote: string;
-  configNote: string;
-  initCash: number;
-  stats: PerfStats;
-  /** Benchmark total return %; defaults to stats.benchmarkReturnPct. */
-  benchmarkTotalReturnPct?: number | null;
-  benchmarkAnnualReturnPct?: number | null;
-  tradeCount: number;
-  rewardScore: number | null;
-};
-
 /** Appends one archive row; returns its id, or null on failure. */
-async function recordBacktestArchive(
-  ctx: Ctx,
-  input: BacktestArchiveInput,
-): Promise<number | null> {
-  try {
-    const db = ctx.db<typeof schema>();
-    const r2 = (v: number | null): number | null =>
-      v == null || !Number.isFinite(v) ? null : Math.round(v * 100) / 100;
-    const r4 = (v: number | null): number | null =>
-      v == null || !Number.isFinite(v) ? null : Math.round(v * 10000) / 10000;
-    const s = input.stats;
-    const benchTotal =
-      input.benchmarkTotalReturnPct ?? s.benchmarkReturnPct;
-    const benchAnnual =
-      input.benchmarkAnnualReturnPct ??
-      annualizePct(benchTotal, s.tradingDays);
-    const inserted = await db
-      .insert(schema.strategyBacktestArchives)
-      .values({
-        strategy: input.strategy,
-        strategyLabel: STRATEGY_LABELS[input.strategy],
-        symbol: input.symbol,
-        symbolName: input.symbolName,
-        source: input.source,
-        rangeKey: input.rangeKey,
-        rangeLabel: BACKTEST_RANGE_LABELS[input.rangeKey],
-        requestedFrom: input.requestedFrom,
-        requestedTo: input.requestedTo,
-        runFrom: input.runFrom,
-        runTo: input.runTo,
-        sessions: input.sessions,
-        periodDays: s.periodDays,
-        paramsNote: input.paramsNote,
-        configNote: input.configNote,
-        initCash: Math.round(input.initCash * 100) / 100,
-        startValue: Math.round(s.startValue * 100) / 100,
-        endValue: Math.round(s.endValue * 100) / 100,
-        totalReturnPct: r2(s.totalReturnPct) ?? 0,
-        annualReturnPct: r2(s.annualReturnPct),
-        benchmarkTotalReturnPct: r2(benchTotal),
-        benchmarkAnnualReturnPct: r2(benchAnnual),
-        maxDrawdownPct: r2(s.maxDrawdownPct) ?? 0,
-        maxDrawdownDays: s.maxDrawdownDays,
-        sharpe: r4(s.sharpe),
-        sortino: r4(s.sortino),
-        calmar: r4(s.calmar),
-        winRatePct: r2(s.winRatePct),
-        tradeCount: input.tradeCount,
-        profitFactor: r4(s.profitFactor),
-        bestTradePct: r2(s.bestTradePct),
-        worstTradePct: r2(s.worstTradePct),
-        rewardScore: r2(input.rewardScore),
-      })
-      .returning({ id: schema.strategyBacktestArchives.id });
-    ctx.invalidateQueries();
-    return inserted[0]?.id ?? null;
-  } catch {
-    return null;
-  }
+type BacktestArchiveInput = Omit<ArchiveInput, "strategy" | "rangeKey"> & { strategy: StrategyId; rangeKey: BacktestRangeKey };
+
+function recordBacktestArchive(ctx: Ctx, input: BacktestArchiveInput) {
+  return persistBacktestArchive(ctx, input, {
+    strategy: STRATEGY_LABELS[input.strategy],
+    range: BACKTEST_RANGE_LABELS[input.rangeKey],
+  });
 }
 
 const backtestArchiveRowOut = z.object({
@@ -36131,6 +36024,7 @@ export const Actions = {
       "Daily lock for the INDEPENDENT index-prediction model （方法 1， the gp-style track): first grades every still-ungraded market_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes the model's current forecast from the latest completed close (computePredictionPreview — the same disclosed signal weights, including the TAIFEX night session for the 07:30 final) and upserts the market_predictions row for the next weekday session under the given kind (preliminary = 21:30 lock, final = 07:30 lock). Refuses to lock when the computed target date is already in the past (stale preview). Idempotent per (date, kind): re-running replaces that row. This replaces the old agent-cron flow (getPredictionPreview + recordPrediction by hand) that missed the 2026-11-30 preliminary because the goal-owned agent cron was only created on 2026-11-28 and never ran before that target's lock window.",
     request: z.object({
       kind: z.enum(["preliminary", "final"]).default("final"),
+      scheduledTargetDate: z.iso.date().optional(),
     }),
     response: lockPredictionResponse,
     async handler(
@@ -36218,6 +36112,15 @@ export const Actions = {
         };
       }
       const targetDate = nextWeekdayIso(preview.asOf);
+      const canWriteScheduled = () => {
+        if (!args.scheduledTargetDate) return true;
+        const time = taipeiNowParts();
+        return args.kind === "final" && targetDate === args.scheduledTargetDate &&
+          time.today === targetDate && time.minutes >= 450 && time.minutes < 540;
+      };
+      if (!canWriteScheduled()) {
+        return { ok: false, message: "已超出當日盤前排程鎖定範圍。", targetDate, graded, locked: false };
+      }
       if (targetDate < todayTaipei) {
         return {
           ok: false,
@@ -36249,6 +36152,9 @@ export const Actions = {
       // fields to null (a fresh lock is ungraded by definition) —
       // recordPrediction above uses a different set on the same
       // key, so the two never share an upsert call.
+      if (!canWriteScheduled()) {
+        return { ok: false, message: "已超出當日盤前排程鎖定範圍。", targetDate, graded, locked: false };
+      }
       await db
         .insert(schema.marketPredictions)
         .values({ date: targetDate, ...values })
@@ -36377,6 +36283,7 @@ export const Actions = {
       "Daily lock for the three added comparison tracks （技術指標投票 / ARIMAX / LSTM): first grades every still-ungraded method_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes fresh forecasts for the next weekday session from the latest completed close and upserts one row per method for the given kind (preliminary = 21:30 lock, final = 07:30 lock). The tech track votes with 5 TAIEX technical indicators plus 3 international index votes (US majors mean, Nikkei, KOSPI); the arima track is ARIMAX with the US and KOSPI/Nikkei mean changes as exogenous regressors. The LSTM row is an AI sequence forecast produced by ctx.inference over the last 30 sessions of index/indicator data plus institutional flow, margin change and the TX night session; if the AI call fails, the tech and arima rows still lock and lstm is simply absent from lockedMethods. Idempotent per (date, method, kind): re-running replaces that row. Two freshness gates protect the lock (added after the 2026-12-01 preliminary incident, where the trials' own history fetch silently lost a month and stale numbers locked under a fresh target): the run refuses entirely when its latest completed session is more than 14 calendar days before today (Asia/Taipei), and the tech/arima trials only lock when their own asOf equals this run's latest session — on mismatch those two tracks stay unlocked （待更新） while grading and the LSTM lock proceed. Rows flagged with data_quality (see flagStaleMethodLocks) are never graded and never overwritten by a re-lock.",
     request: z.object({
       kind: z.enum(["preliminary", "final"]).default("final"),
+      scheduledTargetDate: z.iso.date().optional(),
     }),
     response: lockMethodsResponse,
     async handler(
@@ -36446,6 +36353,15 @@ export const Actions = {
 
       // 2) Lock fresh forecasts for the next weekday session.
       const targetDate = nextWeekdayIso(last.date);
+      const canWriteScheduled = () => {
+        if (!args.scheduledTargetDate) return true;
+        const time = taipeiNowParts();
+        return args.kind === "final" && targetDate === args.scheduledTargetDate &&
+          time.today === targetDate && time.minutes >= 450 && time.minutes < 540;
+      };
+      if (!canWriteScheduled()) {
+        return { ok: false, message: "已超出當日盤前排程鎖定範圍。", targetDate, graded, lockedMethods: [] };
+      }
       if (targetDate < todayTaipei) {
         return {
           ok: false,
@@ -36506,6 +36422,7 @@ export const Actions = {
         // deliberately excludes the grading fields (actualClose /
         // actualChangePct / outcome), exactly like the update this
         // replaces: re-locking must not erase a graded result.
+        if (!canWriteScheduled()) return;
         await db
           .insert(schema.methodPredictions)
           .values({
@@ -38622,7 +38539,7 @@ export const Actions = {
             ? `ETF 輪動組合（${basketSymbols.join("、")}）`
             : `再平衡組合（${config.weights.map((w) => `${w.symbol} ${w.weightPct}%`).join("、")}）`;
         // Layer 4: record this run's orders + end positions.
-        await recordStrategyRun(ctx, {
+        const ledgerSaved = !shouldArchive || await recordStrategyRun(ctx, {
           strategy,
           source: "single",
           runSymbol: "basket",
@@ -38767,6 +38684,7 @@ export const Actions = {
             : basketArchiveId != null
               ? `已自動存檔到回測比較（存檔 #${basketArchiveId}）。`
               : "存檔失敗，本次結果未記到回測比較，請稍後重新執行。",
+          ledgerWarning: ledgerSaved ? undefined : "策略帳本寫入失敗；本次回測數字仍可查看。",
         };
       }
 
@@ -38969,7 +38887,7 @@ export const Actions = {
         : await getCorporateActions(ctx, args.symbol);
 
       // Layer 4: record this run's orders + end positions.
-      await recordStrategyRun(ctx, {
+      const ledgerSaved = !shouldArchive || await recordStrategyRun(ctx, {
         strategy,
         source: "single",
         runSymbol: args.symbol,
@@ -39173,6 +39091,7 @@ export const Actions = {
           : archiveId != null
             ? `已自動存檔到回測比較（存檔 #${archiveId}）。`
             : "存檔失敗，本次結果未記到回測比較，請稍後重新執行。",
+        ledgerWarning: ledgerSaved ? undefined : "策略帳本寫入失敗；本次回測數字仍可查看。",
       };
     },
   }),

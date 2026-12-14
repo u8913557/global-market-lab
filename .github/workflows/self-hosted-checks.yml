@@ -1,0 +1,33 @@
+name: Self-hosted checks
+
+on:
+  pull_request:
+    branches: [self-hosted]
+  push:
+    branches: [self-hosted]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - run: bun install --frozen-lockfile
+      - run: bun test server/test
+      - name: Build self-hosted image
+        run: docker build -t global-market-lab-ci .
+      - name: Verify fresh container startup
+        shell: bash
+        run: |
+          docker run -d --name market-lab-ci -e ENABLE_SCHEDULER=0 -p 127.0.0.1:33128:3000 global-market-lab-ci
+          if ! curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 1 --max-time 3 http://127.0.0.1:33128/healthz; then
+            docker logs market-lab-ci
+            exit 1
+          fi

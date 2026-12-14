@@ -9,7 +9,7 @@ import { inference } from "./inference";
 import * as schema from "./schema";
 import { startScheduler } from "./scheduler";
 import { z, type Ctx } from "./runtime";
-import { personalSync } from "./personal-sync";
+import { DividendSyncConflict, personalSync } from "./personal-sync";
 
 const dbPath = process.env.DATABASE_PATH || "data/app.db";
 mkdirSync(dirname(dbPath), { recursive: true });
@@ -76,9 +76,16 @@ const server = Bun.serve({
       }
       const update = sync.updates.safeParse(await req.json().catch(() => null));
       if (!update.success) return error("Invalid personal records", 400);
-      const result = sync.write(update.data);
-      if (!result) return error("Holding changed since last sync", 409);
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      try {
+        const result = sync.write.immediate(update.data);
+        if (!result) return error("Holding changed since last sync", 409);
+        return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      } catch (err) {
+        if (err instanceof DividendSyncConflict) {
+          return error(`Dividend conflict: ${err.symbol} (${err.payDate})`, 409);
+        }
+        throw err;
+      }
     }
 
     if (pathname === "/actions") {
@@ -110,5 +117,5 @@ const server = Bun.serve({
   },
 });
 
-if (process.env.ENABLE_SCHEDULER !== "0") startScheduler(invoke);
+if (process.env.ENABLE_SCHEDULER !== "0") startScheduler(invoke, sqlite);
 console.log("Global Market Lab listening on port", server.port);

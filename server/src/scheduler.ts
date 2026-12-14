@@ -1,17 +1,24 @@
+import type { Database } from "bun:sqlite";
 import { Cron } from "croner";
 import type { Actions } from "./actions";
 
 type Job = [name: keyof typeof Actions, args: object];
 type Invoke = (name: Job[0], args: Job[1]) => Promise<Response>;
 
-export function startScheduler(invoke: Invoke) {
+export function startScheduler(invoke: Invoke, sqlite: Database) {
+  const morning = createMorningScheduler(invoke, sqlite);
+  const tickMorning = () => morning().catch((err: unknown) =>
+    console.error("Morning scheduler failed:", err instanceof Error ? err.name : "UnknownError"));
+  new Cron("*/5 7-8 * * 1-5", { timezone: "Asia/Taipei", protect: true }, tickMorning);
+  void tickMorning();
   function schedule(expression: string, jobs: Job[]) {
     new Cron(expression, { timezone: "Asia/Taipei", protect: true }, async () => {
       for (const [name, args] of jobs) {
         try {
           const response = await invoke(name, args);
           if (!response.ok) console.error("Scheduled action failed:", name, response.status);
-          await response.body?.cancel();
+          const body = await response.json() as { ok?: boolean };
+          if (response.ok && body.ok === false) console.warn("Scheduled action returned no result:", name);
         } catch (error) {
           console.error("Scheduled action failed:", name, error instanceof Error ? error.name : "UnknownError");
         }
@@ -24,11 +31,6 @@ export function startScheduler(invoke: Invoke) {
   schedule("10 12 * * 1-5", [["runSimCheckpoint", { checkpoint: "12:10" }]]);
   schedule("20 13 * * 1-5", [["runSimCheckpoint", { checkpoint: "13:20" }]]);
   schedule("10 14 * * 1-5", [["warmMarketData", {}]]);
-  schedule("30 7 * * 1-5", [
-    ["lockPrediction", { kind: "final" }],
-    ["lockMethodPredictions", { kind: "final" }],
-  ]);
-  schedule("45 7 * * 1-5", [["generateDailyReport", {}]]);
   schedule("30 21 * * 1-5", [
     ["lockPrediction", { kind: "preliminary" }],
     ["lockMethodPredictions", { kind: "preliminary" }],
@@ -39,21 +41,13 @@ export function startScheduler(invoke: Invoke) {
   // Asia/Taipei — computes each US ticker's light from completed
   // sessions and stores one signal_lights row per ticker per day.
   schedule("45 5 * * *", [["updateSignalLights", {}]]);
-  // Daily 台股燈號 history writer (Phase 3): after the Taiwan
-  // close, 14:05 Asia/Taipei — computes each watchlist stock's
-  // light from completed Taiwan sessions and stores one
-  // signal_lights row per stock per day (market TW).
-  schedule("5 14 * * *", [["updateTwSignalLights", {}]]);
-  // Daily 型態與背離掃描 history writer: same 14:05 Asia/Taipei
-  // post-close slot as the Taiwan signal lights — recomputes
-  // scanPatterns for the 32 watchlist stocks and stores one
-  // pattern_signals row per detected hit.
-  schedule("5 14 * * *", [["updatePatternScan", {}]]);
-  // Daily 支撐壓力與波動提醒 history writer: same 14:05
-  // Asia/Taipei post-close slot — recomputes scanSrVol for the
-  // 32 watchlist stocks and stores one sr_vol_signals row per
-  // detected fact.
-  schedule("5 14 * * *", [["updateSrVolScan", {}]]);
+  // Share one slot and run these sequentially to avoid competing
+  // for the same market-data sources at the close.
+  schedule("5 14 * * *", [
+    ["updateTwSignalLights", {}],
+    ["updatePatternScan", {}],
+    ["updateSrVolScan", {}],
+  ]);
   // Daily closing five-level order-book snapshots: weekday 13:40
   // Asia/Taipei, right after the close — stores one
   // order_book_snapshots row per watchlist stock (one MIS
@@ -81,4 +75,62 @@ export function startScheduler(invoke: Invoke) {
   schedule("20 14 * * 1-5", [["refreshDataBatch", { batch: "closing" }]]);
   schedule("10 15 * * 1-5", [["refreshDataBatch", { batch: "boards" }]]);
   schedule("5 6 * * *", [["refreshDataBatch", { batch: "intl" }]]);
+}
+
+const taipeiClock = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+  weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+export function createMorningScheduler(invoke: Invoke, sqlite: Database, clock = () => new Date()) {
+  const completed = sqlite.query<{ done: number }, [string, string]>(
+    "SELECT 1 AS done FROM scheduled_morning_runs WHERE date = ? AND job = ?",
+  );
+  const save = sqlite.query("INSERT OR IGNORE INTO scheduled_morning_runs (date, job) VALUES (?, ?)");
+  const report = sqlite.query<{ done: number }, [string]>("SELECT 1 AS done FROM daily_reports WHERE date = ?");
+  const gp = sqlite.query<{ done: number }, [string]>(
+    "SELECT 1 AS done FROM market_predictions WHERE date = ? AND kind = 'final' AND probability IS NOT NULL",
+  );
+  const methods = sqlite.query<{ done: number }, [string]>(
+    "SELECT 1 AS done FROM method_predictions WHERE date = ? AND kind = 'final' AND probability IS NOT NULL AND data_quality IS NULL",
+  );
+  const getTime = () => {
+    const p = Object.fromEntries(taipeiClock.formatToParts(clock()).map(part => [part.type, part.value]));
+    return { date: [p.year, p.month, p.day].join("-"), weekday: p.weekday, minute: Number(p.hour) * 60 + Number(p.minute) };
+  };
+  let running = false;
+  async function attempt(job: Job[0], args: Job[1], date: string) {
+    if (completed.get(date, job)) return;
+    try {
+      const response = await invoke(job, args);
+      const body = await response.json() as { ok?: boolean; date?: string; targetDate?: string };
+      if (response.ok && body.ok === true && (body.targetDate ?? body.date) === date) save.run(date, job);
+      else console.warn("Morning action not completed:", job, response.status);
+    } catch (err) {
+      console.error("Morning action failed:", job, err instanceof Error ? err.name : "UnknownError");
+    }
+  }
+  return async () => {
+    const now = getTime();
+    if (running || !["Mon","Tue","Wed","Thu","Fri"].includes(now.weekday ?? "") ||
+      now.minute < 450 || now.minute >= 540) return;
+    running = true;
+    try {
+      // Leave a buffer for market data and inference. An old lock from
+      // this date is reused after restarts and is never overwritten here.
+      const beforeCutoff = () => {
+        const current = getTime();
+        return current.date === now.date && current.minute < 510;
+      };
+      if (!gp.get(now.date) && beforeCutoff()) await attempt("lockPrediction", { kind: "final", scheduledTargetDate: now.date }, now.date);
+      if (!methods.get(now.date) && beforeCutoff()) await attempt("lockMethodPredictions", { kind: "final", scheduledTargetDate: now.date }, now.date);
+      const current = getTime();
+      if (current.date === now.date && current.minute >= 465 && current.minute < 540 &&
+        !report.get(now.date) && gp.get(now.date) && methods.get(now.date)) {
+        await attempt("generateDailyReport", {}, now.date);
+      }
+    } finally {
+      running = false;
+    }
+  };
 }

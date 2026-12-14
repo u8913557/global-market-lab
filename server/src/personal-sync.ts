@@ -30,6 +30,12 @@ type Holding = z.infer<typeof holding>;
 type Trade = { id: number; account: string; symbol: string; name: string; side: string; shares: number; price: number; feeCents: number };
 type StoredHolding = Holding & { through: number; buyFeeCents: number };
 
+export class DividendSyncConflict extends Error {
+  constructor(readonly symbol: string, readonly payDate: string) {
+    super("Dividend values differ from the existing receipt");
+  }
+}
+
 export function personalSync(db: Database) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS synced_holdings (
@@ -59,6 +65,9 @@ export function personalSync(db: Database) {
     INSERT INTO dividend_records (symbol, account, name, ex_date, pay_date, units, per_unit,
       gross_amount, net_amount, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  const findDividends = db.query<{ units: number; perUnit: number; grossAmount: number; netAmount: number }, [string, string, string, string, string]>(
+    "SELECT units, per_unit AS perUnit, gross_amount AS grossAmount, net_amount AS netAmount FROM dividend_records WHERE symbol=? AND ex_date=? AND pay_date=? AND account IN (?, ?)",
+  );
   const deleteDividend = db.query("DELETE FROM dividend_records WHERE id = ?");
   const normalize = (value: string) =>
     value === "主要帳戶" ? "帳號一" : value === "第二帳戶" ? "帳號二" : value;
@@ -68,11 +77,11 @@ export function personalSync(db: Database) {
     ...(value.buyFeeCents ? [value.buyFeeCents] : []),
   ])).digest("hex");
 
-  function holdings() {
+  function holdings(tradeRows = trades.all()) {
     const positions = new Map(checkpoints.all().map(row => [key(row.account, row.code), row]));
     const storedKeys = new Set(positions.keys());
     let lastTrade = 0;
-    for (const trade of trades.all()) {
+    for (const trade of tradeRows) {
       lastTrade = Math.max(lastTrade, trade.id);
       const parsed = account.safeParse(normalize(trade.account));
       if (!parsed.success || !symbol.safeParse(trade.symbol).success) continue;
@@ -152,7 +161,8 @@ export function personalSync(db: Database) {
       through: row.through,
     }));
   const write = db.transaction((body: z.infer<typeof updates>) => {
-    const current = holdings();
+    const tradeRows = trades.all();
+    const current = holdings(tradeRows);
     const indexed = new Map(current.values.map(row => [key(row.account, row.code), row]));
     const incoming = body.holdings.map(row => {
       const previous = indexed.get(key(row.account, row.code));
@@ -177,12 +187,20 @@ export function personalSync(db: Database) {
     }
     for (const row of body.dividends) {
       if (!registerDividend.run(row.key).changes) continue;
+      const legacyAccount = row.account === "帳號一" ? "主要帳戶" :
+        row.account === "帳號二" ? "第二帳戶" : "";
+      const existing = findDividends.all(row.symbol, row.exDate, row.payDate, row.account, legacyAccount);
+      if (existing.length > 0) {
+        if (existing.every(receipt => receipt.units === row.units && receipt.perUnit === row.perUnit &&
+          receipt.grossAmount === row.grossAmount && receipt.netAmount === row.netAmount)) continue;
+        throw new DividendSyncConflict(row.symbol, row.payDate);
+      }
       const now = Date.now();
       saveDividend.run(row.symbol, row.account, row.name, row.exDate, row.payDate, row.units,
         row.perUnit, row.grossAmount, row.netAmount, now, now);
     }
     for (const rowId of body.deletedDividends) deleteDividend.run(rowId);
-    return snapshot();
+    return { holdingFees: true, holdings: holdings(tradeRows).values, dividends: dividendRows.all() };
   });
 
   return { snapshot, positionSnapshot, checkpointThrough, checkpointRows, write, updates };
