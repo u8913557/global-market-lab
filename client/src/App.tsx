@@ -1126,7 +1126,11 @@ function TodayPage({
                   ? `${rotationOk.tradeDate} 收盤・與板塊頁同一份類股輪動資料・漲幅前 3 與後 3`
                   : "類股輪動資料（尚待更新）"}
               </p>
-              {rotationOk ? (
+              {rotationOk && sectorTop.length === 0 ? (
+                <p style={{ fontSize: 14, marginTop: 6 }}>
+                  類股資料尚待更新，按「更新行情」後再看。
+                </p>
+              ) : rotationOk ? (
                 <>
                   <h4 className="sim-h" style={{ marginTop: 2 }}>
                     {sectorTop.length > 0 &&
@@ -1625,15 +1629,109 @@ function GlobalSearch({
 }
 
 // ---------------------------------------------------------------------------
+// Navigation resume (2026-12-14, user: 「背景更新時可以不要一直跳回今日
+// 頁面嗎」). The current page used to live only in React state, so any
+// reload of the webview — the shell refreshing the frame after a
+// background data update, or the OS recreating a backgrounded webview —
+// remounted the app on its initial state: the 今日 page, wherever the
+// user actually was. The nav state (page, 排行 tab, 觀察名單 group and
+// expanded stock, 行情／ETF focus, scroll position) is now persisted to
+// sessionStorage + localStorage on every navigation, scroll, hide and
+// once a minute while visible, and restored on mount. A saved state
+// older than 4 hours is treated as a fresh open and lands on 今日 as
+// before, so the daily landing page is unchanged; within that window a
+// background reload returns to exactly where the user left off.
+// ---------------------------------------------------------------------------
+
+const NAV_STATE_KEY = "taigu-nav-state-v1";
+const NAV_STATE_MAX_AGE_MS = 4 * 60 * 60 * 1000;
+const BOARD_TAB_KEYS: readonly BoardTabKey[] = [
+  "up",
+  "down",
+  "facts",
+  "factors",
+  "quotes",
+  "etf",
+];
+
+type PersistedNav = {
+  page: PageKey;
+  boardTab: BoardTabKey;
+  watchlistGroup: WatchlistGroupKey;
+  detailCode: string | null;
+  stockFocus: string;
+  stockMarket: "listed" | "otc";
+  etfFocus: string;
+  scrollY: number;
+  savedAt: number;
+};
+
+function loadPersistedNav(): PersistedNav | null {
+  try {
+    const raw =
+      window.sessionStorage.getItem(NAV_STATE_KEY) ??
+      window.localStorage.getItem(NAV_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedNav>;
+    const savedAt = parsed.savedAt;
+    if (typeof savedAt !== "number" || !Number.isFinite(savedAt)) return null;
+    const age = Date.now() - savedAt;
+    if (age < 0 || age > NAV_STATE_MAX_AGE_MS) return null;
+    const page = PAGES.find((p) => p.key === parsed.page)?.key;
+    if (!page) return null;
+    return {
+      page,
+      boardTab: BOARD_TAB_KEYS.includes(parsed.boardTab as BoardTabKey)
+        ? (parsed.boardTab as BoardTabKey)
+        : "up",
+      watchlistGroup: parsed.watchlistGroup === "us" ? "us" : "tw",
+      detailCode:
+        typeof parsed.detailCode === "string" && parsed.detailCode
+          ? parsed.detailCode
+          : null,
+      stockFocus:
+        typeof parsed.stockFocus === "string" ? parsed.stockFocus : "",
+      stockMarket: parsed.stockMarket === "otc" ? "otc" : "listed",
+      etfFocus: typeof parsed.etfFocus === "string" ? parsed.etfFocus : "",
+      scrollY:
+        typeof parsed.scrollY === "number" &&
+        Number.isFinite(parsed.scrollY)
+          ? Math.max(0, parsed.scrollY)
+          : 0,
+      savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedNav(state: Omit<PersistedNav, "savedAt">) {
+  try {
+    const raw = JSON.stringify({ ...state, savedAt: Date.now() });
+    window.sessionStorage.setItem(NAV_STATE_KEY, raw);
+    window.localStorage.setItem(NAV_STATE_KEY, raw);
+  } catch {
+    // Storage unavailable; navigation just won't resume after a reload.
+  }
+}
+
+// ---------------------------------------------------------------------------
 // App shell
 // ---------------------------------------------------------------------------
 
 export function App() {
-  const [page, setPage] = useState<PageKey>("today");
-  const [boardTab, setBoardTab] = useState<BoardTabKey>("up");
-  const [stockFocus, setStockFocus] = useState("");
-  const [stockMarket, setStockMarket] = useState<"listed" | "otc">("listed");
-  const [etfFocus, setEtfFocus] = useState("");
+  // Restored once on mount; null (first open, or last use over 4 hours
+  // ago) keeps the original defaults, starting on 今日.
+  const [restoredNav] = useState(loadPersistedNav);
+  const [page, setPage] = useState<PageKey>(restoredNav?.page ?? "today");
+  const [boardTab, setBoardTab] = useState<BoardTabKey>(
+    restoredNav?.boardTab ?? "up",
+  );
+  const [stockFocus, setStockFocus] = useState(restoredNav?.stockFocus ?? "");
+  const [stockMarket, setStockMarket] = useState<"listed" | "otc">(
+    restoredNav?.stockMarket ?? "listed",
+  );
+  const [etfFocus, setEtfFocus] = useState(restoredNav?.etfFocus ?? "");
   const queryClient = useQueryClient();
   const { favs, toggle: toggleFav } = useFavorites();
 
@@ -1645,24 +1743,141 @@ export function App() {
   });
 
   // Merged 觀察名單 page (2026-12-12): the 深入區 selection. Null =
-  // summary only — the page always opens that way, even though the
-  // last selection is still recorded in focus_state (setFocusSymbol
-  // below); focus_state is never read back to auto-expand. The
-  // nonce re-triggers the scroll-to-detail when an external jump
-  // names the stock whose detail is already open. Collapsing keeps
-  // the focus_state record (it is the last-selected stock, not a
-  // visibility flag).
+  // summary only — opening the page from the nav always starts that
+  // way (goPage below), even though the last selection is still
+  // recorded in focus_state (setFocusSymbol below); focus_state is
+  // never read back to auto-expand. The one exception is a reload
+  // resume (2026-12-14): if the webview was recreated by a background
+  // update while a detail was open, that same detail is restored so
+  // the user stays where they were. The nonce re-triggers the
+  // scroll-to-detail when an external jump names the stock whose
+  // detail is already open. Collapsing keeps the focus_state record
+  // (it is the last-selected stock, not a visibility flag).
   const [detailSel, setDetailSel] = useState<{
     code: string;
     nonce: number;
-  } | null>(null);
+  } | null>(() =>
+    restoredNav?.detailCode
+      ? { code: restoredNav.detailCode, nonce: 0 }
+      : null,
+  );
 
   // 觀察名單 summary group （台股摘要／美股摘要 button switcher,
   // 2026-12-12, same treatment as Today / 持股）. Owned here so
   // external jumps land on the right group; switching groups
   // never touches the 深入區 selection above.
-  const [watchlistGroup, setWatchlistGroup] =
-    useState<WatchlistGroupKey>("tw");
+  const [watchlistGroup, setWatchlistGroup] = useState<WatchlistGroupKey>(
+    restoredNav?.watchlistGroup ?? "tw",
+  );
+
+  // Persist the nav state for reload resume (see loadPersistedNav).
+  // The ref always holds the latest values so the scroll / hide /
+  // heartbeat listeners below never save a stale page.
+  const navStateRef = useRef<Omit<PersistedNav, "savedAt" | "scrollY">>({
+    page,
+    boardTab,
+    watchlistGroup,
+    detailCode: detailSel?.code ?? null,
+    stockFocus,
+    stockMarket,
+    etfFocus,
+  });
+  navStateRef.current = {
+    page,
+    boardTab,
+    watchlistGroup,
+    detailCode: detailSel?.code ?? null,
+    stockFocus,
+    stockMarket,
+    etfFocus,
+  };
+  // Save on every navigation change. The first run is skipped: on a
+  // resumed mount it would overwrite the saved scroll position with
+  // the not-yet-restored 0 and refresh the timestamp of a state the
+  // user may not actually return to.
+  const navSaveReady = useRef(false);
+  useEffect(() => {
+    if (!navSaveReady.current) {
+      navSaveReady.current = true;
+      return;
+    }
+    savePersistedNav({ ...navStateRef.current, scrollY: window.scrollY });
+  }, [page, boardTab, watchlistGroup, detailSel, stockFocus, stockMarket, etfFocus]);
+  // Save the scroll position as it moves (throttled), when the page is
+  // hidden or unloaded (the moment a background update may recreate
+  // the webview), and once a minute while visible so a long read
+  // without scrolling still counts as current use.
+  useEffect(() => {
+    const save = () =>
+      savePersistedNav({ ...navStateRef.current, scrollY: window.scrollY });
+    let timer: number | null = null;
+    const onScroll = () => {
+      if (timer != null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        save();
+      }, 400);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") save();
+    };
+    const heartbeat = window.setInterval(() => {
+      if (!document.hidden) save();
+    }, 60_000);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timer != null) window.clearTimeout(timer);
+      window.clearInterval(heartbeat);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pagehide", save);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+  // Restore the saved scroll position once after a resumed mount.
+  // Content height grows as queries land and lazy chunks load, so the
+  // position is re-aimed a few times over the first two seconds; any
+  // touch, wheel or key press cancels it immediately so the user is
+  // never yanked away from something they started doing. When a
+  // 觀察名單 detail was restored, that page scrolls the detail into
+  // view itself, so no scroll restore runs here.
+  useEffect(() => {
+    const target = restoredNav?.scrollY ?? 0;
+    if (
+      target <= 0 ||
+      (restoredNav?.page === "watchlist" && restoredNav?.detailCode)
+    ) {
+      return;
+    }
+    if ("scrollRestoration" in window.history) {
+      window.history.scrollRestoration = "manual";
+    }
+    let cancelled = false;
+    const cancel = () => {
+      cancelled = true;
+    };
+    const restore = () => {
+      if (!cancelled) window.scrollTo({ top: target });
+    };
+    const raf = window.requestAnimationFrame(restore);
+    const timers = [300, 900, 1800].map((ms) =>
+      window.setTimeout(restore, ms),
+    );
+    window.addEventListener("touchstart", cancel, { passive: true });
+    window.addEventListener("wheel", cancel, { passive: true });
+    window.addEventListener("keydown", cancel);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+      timers.forEach((t) => window.clearTimeout(t));
+      window.removeEventListener("touchstart", cancel);
+      window.removeEventListener("wheel", cancel);
+      window.removeEventListener("keydown", cancel);
+    };
+    // Runs once on mount; restoredNav never changes afterwards.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // External jump carrying a designated stock (global search, 持股，
   // 排行…): counts as selected — land on the merged page with the
@@ -1687,7 +1902,7 @@ export function App() {
   };
 
   // Nav entries: opening 觀察名單 from the nav always starts from
-  // the summary alone (no auto-expanded 深入區）.
+  // the 台股摘要 group alone (no auto-expanded 深入區）.
   const goPage = (key: PageKey) => {
     if (key === "watchlist") {
       setDetailSel(null);
@@ -1778,12 +1993,12 @@ export function App() {
         return;
       }
       setRefreshError(null);
-      queryClient.invalidateQueries({ queryKey: ["holding-quotes"] });
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
       queryClient.invalidateQueries({ queryKey: ["sector-rotation"] });
       queryClient.invalidateQueries({ queryKey: ["prediction-preview"] });
       queryClient.invalidateQueries({ queryKey: ["usMarket"] });
+      queryClient.invalidateQueries({ queryKey: ["index-chart"] });
     },
     onError: (err) => {
       setRefreshError(
@@ -1795,7 +2010,7 @@ export function App() {
     mutationFn: (vars?: { force?: boolean }) =>
       api.refreshMarketData({ force: vars?.force }),
     onSuccess: (res) => {
-      if (!res.market) return;
+      if (!res.ok) return;
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
     },
