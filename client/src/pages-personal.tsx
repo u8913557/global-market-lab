@@ -1005,6 +1005,8 @@ function PnlContributionCard({
 type UsStock = ApiResponse<typeof api, "getUsWatchlist">["stocks"][number];
 
 type SignalStock = ApiResponse<typeof api, "getSignalLights">["stocks"][number];
+type SignalHistoryStock =
+  ApiResponse<typeof api, "getSignalLightHistory">["stocks"][number];
 
 const SIGNAL_LIGHT_LABEL: Record<SignalStock["light"], string> = {
   buy: "買進",
@@ -1013,6 +1015,23 @@ const SIGNAL_LIGHT_LABEL: Record<SignalStock["light"], string> = {
   bottom_watch: "抄底觀察",
   insufficient: "資料不足",
 };
+
+/** Rule-version label of a stored/computed light (v1/v2 不混算）. */
+function signalRuleLabel(
+  ruleVersion: string | null | undefined,
+  candidateKey: string | null | undefined,
+): string {
+  if (ruleVersion !== "v2") return "v1";
+  const name =
+    candidateKey === "v2a"
+      ? "候選 A"
+      : candidateKey === "v2b"
+        ? "候選 B"
+        : candidateKey === "v2c"
+          ? "候選 C"
+          : "";
+  return name ? `v2・${name}` : "v2";
+}
 
 function signalTagClass(light: SignalStock["light"]): string {
   if (light === "buy") return "tag good";
@@ -1090,18 +1109,209 @@ function SignalLightCell({
   );
 }
 
+/** Stored 燈號 history for one stock (added 2026-12-13): the daily
+ *  lights the writers archived in signal_lights, oldest first,
+ *  with flip events between consecutive stored sessions and any
+ *  coverage dates where this stock has no stored row (named, not
+ *  hidden). Read-only — getSignalLightHistory never recomputes. */
+function SignalLightHistoryBlock({
+  history,
+  missingDates,
+  loading,
+}: {
+  history?: SignalHistoryStock | null;
+  missingDates?: string[];
+  loading?: boolean;
+}) {
+  const entries = history?.entries ?? [];
+  const flips = history?.flips ?? [];
+  return (
+    <div
+      style={{
+        marginTop: 10,
+        paddingTop: 8,
+        borderTop: "1px solid var(--border)",
+      }}
+    >
+      <div style={{ fontWeight: 700 }}>
+        燈號歷史（已存紀錄）
+        {history?.latestLight ? (
+          <span style={{ fontWeight: 400, color: "var(--dim)" }}>
+            ：目前「{SIGNAL_LIGHT_LABEL[history.latestLight]}」（
+            {signalRuleLabel(
+              history.latestRuleVersion,
+              history.latestCandidateKey,
+            )}
+            ）已持續 {history.runDays} 個已存交易日（最新基準日{" "}
+            {history.latestDate ?? "—"}），期間翻燈 {flips.length}{" "}
+            次；逐日標規則版本，v1／v2 不混算、持續天數不跨版本。
+          </span>
+        ) : null}
+      </div>
+      {loading && entries.length === 0 ? (
+        <p style={{ margin: "2px 0 0", color: "var(--dim)", fontSize: 12.5 }}>
+          歷史讀取中…
+        </p>
+      ) : entries.length === 0 ? (
+        <p style={{ margin: "2px 0 0", color: "var(--dim)", fontSize: 12.5 }}>
+          尚無已存歷史——燈號自每日收盤後逐日累積，存了才看得到，不回推造數。
+        </p>
+      ) : (
+        <>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 6,
+              marginTop: 6,
+            }}
+            aria-label="逐日已存燈號"
+          >
+            {entries.map((e) => (
+              <span
+                key={e.date}
+                className={signalTagClass(e.light)}
+                title={`${e.date} ${SIGNAL_LIGHT_LABEL[e.light]}・規則 ${signalRuleLabel(e.ruleVersion, e.candidateKey)}${e.close != null ? `・收盤 ${e.close}` : ""}`}
+                style={{ fontSize: 11 }}
+              >
+                {e.date.slice(5).replace("-", "/")}{" "}
+                {SIGNAL_LIGHT_LABEL[e.light]}
+                <span style={{ opacity: 0.75 }}>
+                  {" "}
+                  {signalRuleLabel(e.ruleVersion, e.candidateKey)}
+                </span>
+              </span>
+            ))}
+          </div>
+          <p style={{ margin: "6px 0 0", fontSize: 12.5 }}>
+            {flips.length === 0
+              ? "已存期間內未翻燈。"
+              : `翻燈：${flips
+                  .map(
+                    (f) =>
+                      `${f.date.slice(5).replace("-", "/")} ${SIGNAL_LIGHT_LABEL[f.from]}→${SIGNAL_LIGHT_LABEL[f.to]}${f.versionChanged ? `（規則 ${f.fromRuleVersion}→${f.toRuleVersion} 切換）` : ""}`,
+                  )
+                  .join("；")}。`}
+          </p>
+        </>
+      )}
+      {missingDates && missingDates.length > 0 ? (
+        <p
+          style={{
+            margin: "4px 0 0",
+            color: "var(--warn-text)",
+            fontSize: 12.5,
+          }}
+        >
+          缺存：{missingDates.join("、")}
+          （該日無已存燈號，歷史只列已存紀錄、不補造；翻燈以相鄰已存紀錄判定）
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+
+/** One-line stored-history coverage summary under a watchlist
+ *  card's subtitle: how many daily lights are archived and which
+ *  dates are still partial (missing symbols named in each stock's
+ *  expanded detail). Renders nothing until history loads. */
+function SignalCoverageLine({
+  data,
+}: {
+  data?: ApiResponse<typeof api, "getSignalLightHistory">;
+}) {
+  if (!data || data.totalRows === 0) return null;
+  const partial = data.coverage.filter((c) => c.missing.length > 0);
+  return (
+    <p className="sub" style={{ marginTop: -4 }} role="status">
+      燈號歷史已存 {data.totalRows} 筆（{data.firstDate ?? "—"} ～{" "}
+      {data.lastDate ?? "—"}，共 {data.poolTotal} 檔）；
+      {partial.length === 0
+        ? "各已存日期皆齊全。"
+        : `缺口：${partial
+            .map((c) => `${c.date} 缺 ${c.missing.length} 檔`)
+            .join("、")}（缺哪幾檔見各檔燈號展開明細，不補造）。`}
+      點燈號看逐日歷史與翻燈。
+      {data.ruleState.decided
+        ? data.ruleState.ruleVersion === "v2"
+          ? data.ruleState.pending
+            ? `日常燈號已判定採用 v2，自 ${data.ruleState.effectiveFrom} 起生效。`
+            : `日常燈號目前為${data.ruleState.activeLabel}。`
+          : "日常燈號維持規則 v1。"
+        : ""}
+    </p>
+  );
+}
+
+/** 燈號 query status line (added 2026-12-13, 燈號資料出不來修復）:
+ *  a failed live-lights query used to render as a silent "—" in
+ *  every cell. Now the failure (or the server's stored-light
+ *  fallback notice) is stated under the coverage line with a
+ *  retry button; the 15-minute refetch also keeps trying. */
+function SignalStatusLine({
+  marketLabel,
+  data,
+  isError,
+  isFetching,
+  onRetry,
+}: {
+  marketLabel: string;
+  data?: ApiResponse<typeof api, "getTwSignalLights">;
+  isError: boolean;
+  isFetching: boolean;
+  onRetry: () => void;
+}) {
+  const notice =
+    isError && !data
+      ? `${marketLabel}燈號暫時無法取得（即時日線查詢失敗）；已存燈號歷史見上方覆蓋摘要。`
+      : data && !data.ok
+        ? data.message
+        : data && data.message.includes("暫時無法取得")
+          ? data.message
+          : null;
+  if (!notice) return null;
+  return (
+    <p className="sub" style={{ marginTop: -4 }} role="status">
+      {notice}{" "}
+      <button
+        type="button"
+        className="refresh-btn"
+        aria-label={`重新取得${marketLabel}燈號`}
+        disabled={isFetching}
+        onClick={onRetry}
+      >
+        {isFetching ? "取得中…" : "重試"}
+      </button>
+    </p>
+  );
+}
+
 /** Expanded 燈號 detail: the indicator snapshot plus every
  *  condition group's pass/fail, in evaluation order. */
 function SignalLightDetail({
   entry,
   market = "us",
+  history,
+  missingDates,
+  historyLoading,
 }: {
   entry: SignalStock;
   market?: "us" | "tw";
+  history?: SignalHistoryStock | null;
+  missingDates?: string[];
+  historyLoading?: boolean;
 }) {
   const ind = entry.indicators;
   return (
     <div style={{ textAlign: "left", fontSize: 13, lineHeight: 1.7 }}>
+      <p style={{ margin: "0 0 6px" }}>
+        規則版本：
+        <b>{signalRuleLabel(entry.ruleVersion, entry.candidateKey)}</b>
+        {entry.ruleVersion === "v2"
+          ? "（避開另加跌勢延續確認；抄底觀察仍是觀察旗標）"
+          : "（v2 候選未採用或尚未生效時維持 v1）"}
+      </p>
       {ind ? (
         <p style={{ margin: "0 0 6px" }}>
           指標快照（基準日 {entry.date ?? "—"}
@@ -1112,6 +1322,14 @@ function SignalLightDetail({
           %b {ind.pctB.toFixed(2)}／K {ind.k.toFixed(1)}／D {ind.d.toFixed(1)}／
           20 日報酬 {ind.ret20 >= 0 ? "+" : ""}{ind.ret20.toFixed(1)}%／
           60 日高點回落 {ind.dd60.toFixed(1)}%
+          {ind.ret5 != null && ind.prior20LowClose != null ? (
+            <>
+              ／近 5 日報酬 {ind.ret5 >= 0 ? "+" : ""}
+              {ind.ret5.toFixed(1)}%／前 20 日收盤低點{" "}
+              {ind.prior20LowClose.toFixed(2)}
+              {ind.isNew20Low ? "（收盤已跌破）" : ""}
+            </>
+          ) : null}
         </p>
       ) : null}
       {entry.groups.map((g) => (
@@ -1140,7 +1358,12 @@ function SignalLightDetail({
           ) : null}
         </div>
       ))}
-      <p style={{ margin: 0, color: "var(--dim)", fontSize: 12.5 }}>
+      <SignalLightHistoryBlock
+        history={history}
+        missingDates={missingDates}
+        loading={historyLoading}
+      />
+      <p style={{ margin: "8px 0 0", color: "var(--dim)", fontSize: 12.5 }}>
         判定順序：抄底觀察 → 避開 → 買進，先符合先贏，其餘為觀望。
         {market === "us"
           ? "燈號每天美股收盤後計算一次，當天不變"
@@ -1150,7 +1373,6 @@ function SignalLightDetail({
     </div>
   );
 }
-
 
 // "2026-12-03T02:42:35.423Z" -> "12/3 10:42"（Asia/Taipei).
 function quoteAgeLabel(iso: string | null, nowMs: number): string {
@@ -2644,6 +2866,35 @@ export function WatchlistPage({
   }, [signalQ.data]);
   const [expandedLight, setExpandedLight] = useState<string | null>(null);
 
+  // Stored 燈號 history (added 2026-12-13): read-only
+  // getSignalLightHistory over signal_lights — per-stock daily
+  // lights, flips and coverage gaps shown in the expanded detail.
+  const usHistoryQ = useQuery({
+    queryKey: ["signalLightHistory", "US"],
+    queryFn: () => api.getSignalLightHistory({ market: "US" }),
+    enabled: group === "us",
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+  });
+  const usHistoryBySymbol = useMemo(() => {
+    const map = new Map<string, SignalHistoryStock>();
+    for (const s of usHistoryQ.data?.stocks ?? []) map.set(s.symbol, s);
+    return map;
+  }, [usHistoryQ.data]);
+  const usMissingBySymbol = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const c of usHistoryQ.data?.coverage ?? []) {
+      for (const sym of c.missing) {
+        const arr = map.get(sym) ?? [];
+        arr.push(c.date);
+        map.set(sym, arr);
+      }
+    }
+    for (const arr of map.values()) arr.sort();
+    return map;
+  }, [usHistoryQ.data]);
+
+
   // Taiwan signal lights （燈號 Phase 3): the same engine's light
   // for each watchlist stock, computed server-side from
   // completed Taiwan sessions only (getTwSignalLights). Its own
@@ -2652,6 +2903,7 @@ export function WatchlistPage({
   const twSignalQ = useQuery({
     queryKey: ["twSignalLights"],
     queryFn: () => api.getTwSignalLights({}),
+    enabled: group === "tw",
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
@@ -2662,6 +2914,33 @@ export function WatchlistPage({
     return map;
   }, [twSignalQ.data]);
   const [expandedTwLight, setExpandedTwLight] = useState<string | null>(null);
+
+  // Taiwan stored 燈號 history — same read-only query, market TW.
+  const twHistoryQ = useQuery({
+    queryKey: ["signalLightHistory", "TW"],
+    queryFn: () => api.getSignalLightHistory({ market: "TW" }),
+    enabled: group === "tw",
+    staleTime: 5 * 60 * 1000,
+    placeholderData: keepPreviousData,
+  });
+  const twHistoryBySymbol = useMemo(() => {
+    const map = new Map<string, SignalHistoryStock>();
+    for (const s of twHistoryQ.data?.stocks ?? []) map.set(s.symbol, s);
+    return map;
+  }, [twHistoryQ.data]);
+  const twMissingBySymbol = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const c of twHistoryQ.data?.coverage ?? []) {
+      for (const sym of c.missing) {
+        const arr = map.get(sym) ?? [];
+        arr.push(c.date);
+        map.set(sym, arr);
+      }
+    }
+    for (const arr of map.values()) arr.sort();
+    return map;
+  }, [twHistoryQ.data]);
+
 
   // 標注 (added 2026-12-11): per-stock tags from the same two
   // daily scans — identical query keys, so React Query shares
@@ -2902,6 +3181,14 @@ export function WatchlistPage({
             {WATCHLIST.length - SNAPSHOT_HOLDINGS.length}{" "}
             檔自選觀察股・最新價與漲跌幅隨即時行情更新・點台股列在下方展開深入區（再點一次收起），美股只有摘要；下週預測、燈號、標注的算法說明見標題旁 ⓘ。
           </p>
+          <SignalCoverageLine data={twHistoryQ.data} />
+          <SignalStatusLine
+            marketLabel="台股"
+            data={twSignalQ.data}
+            isError={twSignalQ.isError}
+            isFetching={twSignalQ.isFetching}
+            onRetry={() => void twSignalQ.refetch()}
+          />
           <div className="mkt-scroll">
           <table className="hold wl-table">
             <thead className="band-real">
@@ -3009,7 +3296,13 @@ export function WatchlistPage({
                 {expanded && sig && sig.light !== "insufficient" ? (
                   <tr className="wl-detail">
                     <td colSpan={8}>
-                      <SignalLightDetail entry={sig} market="tw" />
+                      <SignalLightDetail
+                        entry={sig}
+                        market="tw"
+                        history={twHistoryBySymbol.get(r.code) ?? null}
+                        missingDates={twMissingBySymbol.get(r.code) ?? []}
+                        historyLoading={twHistoryQ.isLoading}
+                      />
                     </td>
                   </tr>
                 ) : null}
@@ -3113,7 +3406,13 @@ export function WatchlistPage({
                   </div>
                 </div>
                 {expanded && sig && sig.light !== "insufficient" ? (
-                  <SignalLightDetail entry={sig} market="tw" />
+                  <SignalLightDetail
+                        entry={sig}
+                        market="tw"
+                        history={twHistoryBySymbol.get(r.code) ?? null}
+                        missingDates={twMissingBySymbol.get(r.code) ?? []}
+                        historyLoading={twHistoryQ.isLoading}
+                      />
                 ) : null}
               </div>
               );
@@ -3162,6 +3461,14 @@ export function WatchlistPage({
           <p className="sub wl-sub">
             美股 {US_WATCHLIST.length} 檔・最新價為美元・資料日期與狀態依美東時間標示；下週預測、燈號的算法說明見標題旁 ⓘ。台股表的標注欄（型態／支撐壓力掃描）只涵蓋台股，美股不列。
           </p>
+          <SignalCoverageLine data={usHistoryQ.data} />
+          <SignalStatusLine
+            marketLabel="美股"
+            data={signalQ.data}
+            isError={signalQ.isError}
+            isFetching={signalQ.isFetching}
+            onRetry={() => void signalQ.refetch()}
+          />
           {usLoading ? (
             <p style={{ fontSize: 14 }}>美股報價載入中…</p>
           ) : (
@@ -3236,7 +3543,12 @@ export function WatchlistPage({
                   {expanded && sig && sig.light !== "insufficient" ? (
                     <tr className="wl-detail">
                       <td colSpan={7}>
-                        <SignalLightDetail entry={sig} />
+                        <SignalLightDetail
+                        entry={sig}
+                        history={usHistoryBySymbol.get(r.code) ?? null}
+                        missingDates={usMissingBySymbol.get(r.code) ?? []}
+                        historyLoading={usHistoryQ.isLoading}
+                      />
                       </td>
                     </tr>
                   ) : null}
@@ -3302,7 +3614,12 @@ export function WatchlistPage({
                     </div>
                   </div>
                   {expanded && sig && sig.light !== "insufficient" ? (
-                    <SignalLightDetail entry={sig} />
+                    <SignalLightDetail
+                        entry={sig}
+                        history={usHistoryBySymbol.get(r.code) ?? null}
+                        missingDates={usMissingBySymbol.get(r.code) ?? []}
+                        historyLoading={usHistoryQ.isLoading}
+                      />
                   ) : null}
                 </div>
                 );

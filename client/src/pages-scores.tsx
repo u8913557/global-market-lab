@@ -20,6 +20,7 @@ fmtSigned
 import { MANTRAS, MANTRA_NOTES, SNAPSHOT_HOLDINGS, WATCHLIST } from "./data";
 import { SCORE_METHOD_LABELS, SnapshotsSection, type ScoreMethod } from "./snapshots";
 import { ConsensusSection } from "./consensus";
+import { SignalReplayLatestSection } from "./signal-replay";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Preview = ApiResponse<typeof api, "getPredictionPreview">;
@@ -3045,12 +3046,15 @@ function CompareSummary({
 //   方法成績：八張方法卡（鎖定／回測視圖）與八種方法比較表
 //   八法共識：八法共識區
 //   個股驗證：個股模型榜驗證
+//   燈號回放：美股／台股燈號回放最近一次存檔結論與執行時間
+//     （2026-12-13；只讀 signal_replay_runs，不重算）
 //   參數優化：參數與自動優化區
 //   鎖定快照：鎖定輸入快照
 const SCORE_GROUPS = [
   { key: "methods", label: "方法成績" },
   { key: "consensus", label: "八法共識" },
   { key: "stock", label: "個股驗證" },
+  { key: "lights", label: "燈號回放" },
   { key: "params", label: "參數優化" },
   { key: "snapshots", label: "鎖定快照" },
 ] as const;
@@ -3348,6 +3352,7 @@ export function ScoresPage({
         </>
         ))}
       {group === "stock" && <StockBoardValidation />}
+      {group === "lights" && <SignalReplayLatestSection />}
       {group === "params" && <ParamsHub method={selMethod} />}
       {group === "snapshots" && (
         <SnapshotsSection methodFilter={selMethod} />
