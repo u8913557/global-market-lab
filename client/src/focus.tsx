@@ -20,6 +20,7 @@ type TechBar,
 } from "./tech-chart";
 import { IntradayCard, OrderBookCard, TradeDetailCard } from "./intraday";
 import { FundamentalsCards } from "./fundamentals";
+import { EtfDetailCards } from "./etf-detail";
 import { PeerComparisonCard } from "./peer-comparison";
 import { ThesisCard } from "./thesis";
 import { EarningsCommentaryCard } from "./earnings-commentary";
@@ -82,8 +83,11 @@ function KeyLevelRow({
 // 融券餘額、券資比，MI_MARGN）、月營收一行（最新月營收、年增、
 // 月增，t187ap05_L）。讀本站資料庫（getFocusTwseExtras，最新快照
 // 自動同步、歷史背景回補）；每處註明資料來源（證交所）與資料日期，
-// ETF／上櫃／庫裡尚無的顯示缺資料與原因，不補造。
+// 上櫃／庫裡尚無的顯示缺資料與原因，不補造。ETF（00 開頭）沒有
+// 估值與月營收，整列不放、卡片只留融資融券（2026-12-14 使用者：
+// 「那 ETF 乾脆不要放這些區塊」）。
 function TwseExtrasCard({ symbol }: { symbol: string }) {
+  const isEtf = symbol.startsWith("00");
   const query = useQuery({
     queryKey: ["focus-twse-extras", symbol],
     queryFn: () => api.getFocusTwseExtras({ symbol }),
@@ -93,8 +97,11 @@ function TwseExtrasCard({ symbol }: { symbol: string }) {
   const signedLots = (v: number | null): string =>
     v == null ? "—" : `${fmtSigned(v)} 張`;
   return (
-    <section className="card" aria-label="估值、融資融券與月營收">
-      <h3>估值・融資融券・月營收（證交所）</h3>
+    <section
+      className="card"
+      aria-label={isEtf ? "融資融券" : "估值、融資融券與月營收"}
+    >
+      <h3>{isEtf ? "融資融券（證交所）" : "估值・融資融券・月營收（證交所）"}</h3>
       {query.isPending ? (
         <p style={{ fontSize: 14 }}>證交所資料載入中…（讀本站資料庫）</p>
       ) : !d ? (
@@ -111,40 +118,42 @@ function TwseExtrasCard({ symbol }: { symbol: string }) {
         </p>
       ) : (
         <>
-          <p className="kv" style={{ margin: "2px 0 8px" }}>
-            <b>估值</b>：
-            {d.valuation ? (
-              <>
-                本益比{" "}
-                <b className="num">
-                  {d.valuation.pe != null
-                    ? d.valuation.pe.toFixed(2)
-                    : "—（證交所未公布）"}
-                </b>
-                ・殖利率{" "}
-                <b className="num">
-                  {d.valuation.dividendYield != null
-                    ? `${d.valuation.dividendYield.toFixed(2)}%`
-                    : "—"}
-                </b>
-                ・股價淨值比{" "}
-                <b className="num">
-                  {d.valuation.pb != null ? d.valuation.pb.toFixed(2) : "—"}
-                </b>
-                <span className="sub">
-                  （{d.valuation.date}・{d.valuationNote}
-                  {d.valuation.storedDays > 1
-                    ? `・本站已存 ${d.valuation.storedDays} 個交易日歷史`
-                    : ""}
-                  ）
-                </span>
-              </>
-            ) : (
-              <span>{d.valuationNote}</span>
-            )}
-          </p>
+          {!isEtf && (
+            <p className="kv" style={{ margin: "2px 0 8px" }}>
+              <b>估值</b>：
+              {d.valuation ? (
+                <>
+                  本益比{" "}
+                  <b className="num">
+                    {d.valuation.pe != null
+                      ? d.valuation.pe.toFixed(2)
+                      : "—（證交所未公布）"}
+                  </b>
+                  ・殖利率{" "}
+                  <b className="num">
+                    {d.valuation.dividendYield != null
+                      ? `${d.valuation.dividendYield.toFixed(2)}%`
+                      : "—"}
+                  </b>
+                  ・股價淨值比{" "}
+                  <b className="num">
+                    {d.valuation.pb != null ? d.valuation.pb.toFixed(2) : "—"}
+                  </b>
+                  <span className="sub">
+                    （{d.valuation.date}・{d.valuationNote}
+                    {d.valuation.storedDays > 1
+                      ? `・本站已存 ${d.valuation.storedDays} 個交易日歷史`
+                      : ""}
+                    ）
+                  </span>
+                </>
+              ) : (
+                <span>{d.valuationNote}</span>
+              )}
+            </p>
+          )}
 
-          <h4 className="sim-h">融資融券</h4>
+          {!isEtf && <h4 className="sim-h">融資融券</h4>}
           {d.margin ? (
             <>
               <div className="tiles">
@@ -199,40 +208,42 @@ function TwseExtrasCard({ symbol }: { symbol: string }) {
             <p style={{ fontSize: 14 }}>{d.marginNote}</p>
           )}
 
-          <p className="kv" style={{ margin: "2px 0 8px" }}>
-            <b>月營收</b>：
-            {d.revenue ? (
-              <>
-                {d.revenue.yearMonth} 營收{" "}
-                <b className="num">
-                  {d.revenue.revenueYi != null
-                    ? `${d.revenue.revenueYi.toLocaleString("en-US", { maximumFractionDigits: 2 })} 億元`
-                    : "—"}
-                </b>
-                ・年增{" "}
-                <b className={`num ${chgCls(d.revenue.yoyPct)}`}>
-                  {fmtPct(d.revenue.yoyPct, 1)}
-                </b>
-                ・月增{" "}
-                <b className={`num ${chgCls(d.revenue.momPct)}`}>
-                  {fmtPct(d.revenue.momPct, 1)}
-                </b>
-                ・累計年增{" "}
-                <span className={`num ${chgCls(d.revenue.cumYoyPct)}`}>
-                  {fmtPct(d.revenue.cumYoyPct, 1)}
-                </span>
-                <span className="sub">
-                  （資料年月 {d.revenue.yearMonth}
-                  {d.revenue.reportDate
-                    ? `・出表日期 ${d.revenue.reportDate}`
-                    : ""}
-                  ・{d.revenueNote}）
-                </span>
-              </>
-            ) : (
-              <span>{d.revenueNote}</span>
-            )}
-          </p>
+          {!isEtf && (
+            <p className="kv" style={{ margin: "2px 0 8px" }}>
+              <b>月營收</b>：
+              {d.revenue ? (
+                <>
+                  {d.revenue.yearMonth} 營收{" "}
+                  <b className="num">
+                    {d.revenue.revenueYi != null
+                      ? `${d.revenue.revenueYi.toLocaleString("en-US", { maximumFractionDigits: 2 })} 億元`
+                      : "—"}
+                  </b>
+                  ・年增{" "}
+                  <b className={`num ${chgCls(d.revenue.yoyPct)}`}>
+                    {fmtPct(d.revenue.yoyPct, 1)}
+                  </b>
+                  ・月增{" "}
+                  <b className={`num ${chgCls(d.revenue.momPct)}`}>
+                    {fmtPct(d.revenue.momPct, 1)}
+                  </b>
+                  ・累計年增{" "}
+                  <span className={`num ${chgCls(d.revenue.cumYoyPct)}`}>
+                    {fmtPct(d.revenue.cumYoyPct, 1)}
+                  </span>
+                  <span className="sub">
+                    （資料年月 {d.revenue.yearMonth}
+                    {d.revenue.reportDate
+                      ? `・出表日期 ${d.revenue.reportDate}`
+                      : ""}
+                    ・{d.revenueNote}）
+                  </span>
+                </>
+              ) : (
+                <span>{d.revenueNote}</span>
+              )}
+            </p>
+          )}
         </>
       )}
     </section>
@@ -690,11 +701,19 @@ export function FocusDetail({
           {/* ======= 前十筆成交明細 (分鐘彙整, 即時/歷史) ======= */}
           <TradeDetailCard symbol={symbol} />
 
-          {/* ======= 估值・融資融券・月營收 (證交所官方資料) ======= */}
+          {/* ======= 估值・融資融券・月營收 (證交所官方資料；ETF 只留融資融券) ======= */}
           <TwseExtrasCard symbol={symbol} />
 
-          {/* ======= 基本面三圖：近三年月營收／毛利率／EPS ======= */}
-          <FundamentalsCards symbol={symbol} />
+          {/* ======= 基本面三圖：近三年月營收／毛利率／EPS（普通股
+              才顯示；ETF 為受益憑證、沒有公司財報與月營收，整組
+              不掛載，不放缺資料空卡，改放 ETF 專屬七區塊：
+              成分股明細、配息紀錄、淨值與折溢價、績效表現、
+              費用率、追蹤誤差、基金規模變化） ======= */}
+          {symbol.startsWith("00") ? (
+            <EtfDetailCards symbol={symbol} />
+          ) : (
+            <FundamentalsCards symbol={symbol} />
+          )}
 
           {/* ======= 財報前瞻（基本面三圖與財報短評之間；與行事曆
               財報／法說會事件卡同一份前瞻，普通股才顯示，ETF

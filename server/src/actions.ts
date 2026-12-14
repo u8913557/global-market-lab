@@ -12269,15 +12269,24 @@ async function computeYearBoards(ctx: Ctx): Promise<YearBoards> {
 
 const ETF_BASICS_URL =
   "https://openapi.twse.com.tw/v1/opendata/t187ap47_L";
+type EtfBasicDetail = {
+  indexName: string;
+  fundType: string;
+  listingDate: string;
+  units: number | null;
+};
+
 let etfBasicsCache: {
   at: number;
   tradeDate: string;
   map: Map<string, number>;
+  details: Map<string, EtfBasicDetail>;
 } | null = null;
 
 async function fetchEtfBasics(): Promise<{
   tradeDate: string;
   map: Map<string, number>;
+  details: Map<string, EtfBasicDetail>;
 }> {
   if (etfBasicsCache && Date.now() - etfBasicsCache.at < 6 * 60 * 60 * 1000) {
     return etfBasicsCache;
@@ -12286,14 +12295,22 @@ async function fetchEtfBasics(): Promise<{
     Record<string, string>
   >;
   const map = new Map<string, number>();
+  const details = new Map<string, EtfBasicDetail>();
   for (const r of rows) {
     const code = (r["基金代號"] ?? "").trim();
+    if (!code) continue;
     const units = parseNum(r["發行單位數/轉換數"]);
-    if (code && units != null) map.set(code, units);
+    if (units != null) map.set(code, units);
+    details.set(code, {
+      indexName: (r["標的指數/追蹤指數名稱"] ?? "").trim(),
+      fundType: (r["基金類型"] ?? "").trim(),
+      listingDate: r["上市日期"] ? rocToIso(r["上市日期"].trim()) : "",
+      units,
+    });
   }
   const first = rows[0];
   const tradeDate = first?.["出表日期"] ? rocToIso(first["出表日期"]) : "";
-  etfBasicsCache = { at: Date.now(), tradeDate, map };
+  etfBasicsCache = { at: Date.now(), tradeDate, map, details };
   return etfBasicsCache;
 }
 
@@ -25808,6 +25825,999 @@ async function loadFocusFundamentals(
   };
 }
 
+// --- ETF 專屬區塊 (focus page, added 2026-12-14) --------------------------
+// User request: ETF 深入區不放月營收／基本面空卡，改放 ETF 才有
+// 的七個區塊 — 成分股明細、配息紀錄、淨值與折溢價、績效表現、
+// 費用率、追蹤誤差、基金規模變化。Sources, 證交所 first:
+//   成分股: stored etf_constituents snapshots (issuer official
+//     sites, monthly refresh; 00713 元大 / 00929 復華 added
+//     2026-12-14 so all 16 watchlist ETFs are covered), industry
+//     from the official company tables (fetchCompanyProfiles).
+//   配息: Yahoo Finance chart events=div history (證交所無歷次
+//     配息彙總來源） merged with upcoming calendar ex-dividend
+//     forecasts; amounts are Yahoo's split-adjusted figures.
+//   淨值與折溢價: current estimate from 證交所 MIS all_etf.txt
+//     (單位數／預估淨值／折溢價／前日淨值，盤中約 15 秒更新）;
+//     daily NAV + premium history from 證交所 ETF e添富
+//     ajaxEtfInfoChart (fundPric, ~3 years; listed ETFs only —
+//     OTC bond ETFs have no e添富 history, stated as 缺資料）.
+//   績效: Yahoo adjclose (含息還原） 1/3/5 年報酬；對照基準 —
+//     00646 ^GSPC / 00662・009800 ^NDX are the actual tracking
+//     indices on Yahoo, Taiwan equity ETFs compare against
+//     加權指數 ^TWII labelled 對照基準（非追蹤指數，custom TW
+//     indices have no Yahoo series), bond ETFs have no benchmark
+//     series and say so. Index name from t187ap47_L.
+//   費用率: no 證交所/Yahoo aggregate source exists (probed
+//     2026-12-14: t187ap47_L has no fee fields, e添富 etfInfo
+//     has none, Yahoo quoteSummary needs auth, issuer constituent
+//     endpoints carry none) — the card states 缺資料 and where
+//     the contractual tiers / realised expense ratio live
+//     （公開說明書／投信投顧公會）, never a substitute number.
+//   追蹤誤差: approximation from daily return differences
+//     (ETF adjclose vs benchmark close), annualised stdev,
+//     labelled 近似 — formal tracking error needs NAV vs index.
+//   規模: MIS units × 前日淨值 (current estimate) + e添富月規模
+//     series (last 12 months, listed only).
+
+const focusEtfDetailResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  isEtf: z.boolean(),
+  basics: z.object({
+    indexName: z.string(),
+    fundType: z.string(),
+    listingDate: z.string(),
+    note: z.string(),
+  }),
+  constituents: z.object({
+    dataDate: z.string().nullable(),
+    source: z.string(),
+    count: z.number(),
+    top10Weight: z.number().nullable(),
+    top: z.array(
+      z.object({
+        code: z.string(),
+        name: z.string(),
+        weight: z.number(),
+        industry: z.string(),
+      }),
+    ),
+    industries: z.array(
+      z.object({ name: z.string(), weight: z.number() }),
+    ),
+    note: z.string(),
+  }),
+  dividends: z.object({
+    rows: z.array(
+      z.object({
+        date: z.string(),
+        amountPerShare: z.number().nullable(),
+        upcoming: z.boolean(),
+      }),
+    ),
+    totalCount: z.number(),
+    trailing12mCash: z.number().nullable(),
+    trailing12mCount: z.number(),
+    trailingYieldPct: z.number().nullable(),
+    frequencyLabel: z.string(),
+    note: z.string(),
+  }),
+  nav: z.object({
+    current: z
+      .object({
+        date: z.string(),
+        time: z.string(),
+        price: z.number().nullable(),
+        estNav: z.number().nullable(),
+        premiumPct: z.number().nullable(),
+        prevNav: z.number().nullable(),
+        units: z.number().nullable(),
+        unitsDelta: z.number().nullable(),
+      })
+      .nullable(),
+    history: z.array(
+      z.object({
+        date: z.string(),
+        nav: z.number(),
+        premiumPct: z.number().nullable(),
+      }),
+    ),
+    premiumAvg1y: z.number().nullable(),
+    premiumMax1y: z.number().nullable(),
+    premiumMin1y: z.number().nullable(),
+    note: z.string(),
+  }),
+  performance: z.object({
+    indexName: z.string(),
+    benchmarkLabel: z.string(),
+    isTrackingIndex: z.boolean(),
+    periods: z.array(
+      z.object({
+        label: z.string(),
+        years: z.number(),
+        fromDate: z.string(),
+        toDate: z.string(),
+        actualYears: z.number(),
+        etfReturnPct: z.number().nullable(),
+        annualizedPct: z.number().nullable(),
+        benchmarkReturnPct: z.number().nullable(),
+        diffPct: z.number().nullable(),
+      }),
+    ),
+    note: z.string(),
+  }),
+  fees: z.object({
+    managementFeePct: z.number().nullable(),
+    custodyFeePct: z.number().nullable(),
+    totalExpensePct: z.number().nullable(),
+    note: z.string(),
+  }),
+  tracking: z.object({
+    benchmarkLabel: z.string(),
+    isTrackingIndex: z.boolean(),
+    difference1yPct: z.number().nullable(),
+    errorAnnualizedPct: z.number().nullable(),
+    windowDays: z.number(),
+    note: z.string(),
+  }),
+  scale: z.object({
+    currentYi: z.number().nullable(),
+    units: z.number().nullable(),
+    unitsDelta: z.number().nullable(),
+    unitsDeltaPct: z.number().nullable(),
+    monthly: z.array(
+      z.object({ label: z.string(), scaleYi: z.number() }),
+    ),
+    monthlyChangePct: z.number().nullable(),
+    note: z.string(),
+  }),
+});
+
+type FocusEtfDetail = z.infer<typeof focusEtfDetailResponse>;
+
+type MisEtfNavRow = {
+  date: string;
+  time: string;
+  price: number | null;
+  estNav: number | null;
+  premiumPct: number | null;
+  prevNav: number | null;
+  units: number | null;
+  unitsDelta: number | null;
+};
+
+let misEtfNavCache: { at: number; map: Map<string, MisEtfNavRow> } | null =
+  null;
+
+/** 證交所 MIS ETF 發行單位變動及淨值揭露 (all_etf.txt): every
+ *  listed + OTC ETF's units outstanding, unit change vs the
+ *  previous day, last price, issuer estimated NAV, premium % and
+ *  previous-day NAV. Cached 60 s (the feed updates ~15 s
+ *  intraday; the card shows the feed's own date/time). */
+async function fetchMisEtfNav(): Promise<Map<string, MisEtfNavRow>> {
+  if (misEtfNavCache && Date.now() - misEtfNavCache.at < 60 * 1000) {
+    return misEtfNavCache.map;
+  }
+  const body = (await fetchJson(
+    "https://mis.twse.com.tw/stock/data/all_etf.txt",
+    20000,
+  )) as {
+    a1?: Array<{ msgArray?: Array<Record<string, string | number>> }>;
+  };
+  const map = new Map<string, MisEtfNavRow>();
+  const numOf = (v: string | number | undefined): number | null => {
+    if (v == null) return null;
+    // Some issuers send units as "5,177,645,000" — strip commas
+    // before parsing or parseFloat stops at the first comma.
+    const n =
+      typeof v === "number" ? v : Number.parseFloat(v.replaceAll(",", ""));
+    return Number.isFinite(n) ? n : null;
+  };
+  for (const group of body.a1 ?? []) {
+    for (const r of group.msgArray ?? []) {
+      const code = String(r["a"] ?? "").trim();
+      if (!code) continue;
+      const rawDate = String(r["i"] ?? "").trim();
+      map.set(code, {
+        date:
+          rawDate.length === 8
+            ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
+            : rawDate,
+        time: String(r["j"] ?? "").trim(),
+        price: numOf(r["e"]),
+        estNav: numOf(r["f"]),
+        premiumPct: numOf(r["g"]),
+        prevNav: numOf(r["h"]),
+        units: numOf(r["c"]),
+        unitsDelta: numOf(r["d"]),
+      });
+    }
+  }
+  if (map.size > 0) misEtfNavCache = { at: Date.now(), map };
+  return map.size > 0 ? map : (misEtfNavCache?.map ?? map);
+}
+
+type EtfNavPoint = { date: string; nav: number; premiumPct: number | null };
+
+const etfNavHistoryCache = new Map<
+  string,
+  { at: number; points: EtfNavPoint[] }
+>();
+
+/** Daily NAV + premium history from 證交所 ETF e添富
+ *  (ajaxEtfInfoChart type=fundPric; netPrice + atmps premium %).
+ *  The endpoint caps history at ~3 years and covers listed ETFs
+ *  only. Cached 6 h per symbol; failures return [] so the card
+ *  states the gap. */
+async function fetchEtfNavHistory(symbol: string): Promise<EtfNavPoint[]> {
+  const cached = etfNavHistoryCache.get(symbol);
+  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
+    return cached.points;
+  }
+  const today = taipeiNowParts().today;
+  const start = addDaysIso(today, -365 * 3 - 30);
+  const slash = (iso: string) => iso.replaceAll("-", "/");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const res = await fetch(
+      "https://www.twse.com.tw/zh/ETFortune/ajaxEtfInfoChart",
+      {
+        method: "POST",
+        headers: {
+          "User-Agent": "Mozilla/5.0",
+          "Content-Type": "application/x-www-form-urlencoded",
+          Referer: `https://www.twse.com.tw/zh/ETFortune/etfInfo?id=${symbol}`,
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: new URLSearchParams({
+          id: symbol,
+          startDate: slash(start),
+          endDate: slash(today),
+          type: "fundPric",
+        }).toString(),
+        signal: ctrl.signal,
+      },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json()) as {
+      netPrice?: Array<{ date?: string; count?: number }>;
+      atmps?: Array<{ date?: string; count?: number }>;
+    };
+    const premiumByDate = new Map<string, number>();
+    for (const p of body.atmps ?? []) {
+      if (p.date && typeof p.count === "number") {
+        premiumByDate.set(p.date.replaceAll("/", "-"), p.count);
+      }
+    }
+    const points: EtfNavPoint[] = [];
+    for (const p of body.netPrice ?? []) {
+      if (!p.date || typeof p.count !== "number" || !(p.count > 0)) continue;
+      const date = p.date.replaceAll("/", "-");
+      points.push({
+        date,
+        nav: p.count,
+        premiumPct: premiumByDate.get(date) ?? null,
+      });
+    }
+    points.sort((a, b) => a.date.localeCompare(b.date));
+    if (points.length > 0) {
+      etfNavHistoryCache.set(symbol, { at: Date.now(), points });
+    }
+    return points;
+  } catch {
+    return cached?.points ?? [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const etfScaleMonthlyCache = new Map<
+  string,
+  {
+    at: number;
+    monthly: Array<{ label: string; scaleYi: number }>;
+    currentYi: number | null;
+    dataDate: string;
+  }
+>();
+
+/** Monthly fund scale （億元， last 12 complete months) + current
+ *  資產規模 from the 證交所 e添富 etfInfo page's embedded
+ *  chartData.totalMonthAv. Month labels in the payload are bare
+ *  English month names; years are reconstructed by anchoring the
+ *  last point to the month before the page's 資料日期 and only
+ *  accepted when the label matches. Listed ETFs only. */
+async function fetchEtfScaleMonthly(symbol: string): Promise<{
+  monthly: Array<{ label: string; scaleYi: number }>;
+  currentYi: number | null;
+  dataDate: string;
+}> {
+  const cached = etfScaleMonthlyCache.get(symbol);
+  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) return cached;
+  const empty = { monthly: [], currentYi: null, dataDate: "" };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const res = await fetch(
+      `https://www.twse.com.tw/zh/ETFortune/etfInfo?id=${symbol}`,
+      { headers: { "User-Agent": "Mozilla/5.0" }, signal: ctrl.signal },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const html = await res.text();
+    const dataDate =
+      /資料日期[:：]?\s*(\d{4}-\d{2}-\d{2})/.exec(html)?.[1] ?? "";
+    const currentYiRaw = parseNum(
+      /資產規模\(億元\)\s*([0-9,]+(?:\.[0-9]+)?)/.exec(html)?.[1],
+    );
+    const currentYi =
+      currentYiRaw != null && currentYiRaw > 0 ? currentYiRaw : null;
+    const rawMonthly =
+      /"totalMonthAv":(\[.*?\])/.exec(html)?.[1] ?? "[]";
+    const parsed = JSON.parse(rawMonthly) as Array<{
+      count?: number;
+      date?: string;
+    }>;
+    const monthNames = [
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const monthly: Array<{ label: string; scaleYi: number }> = [];
+    if (dataDate && parsed.length > 0) {
+      // Anchor: last point = month before 資料日期's month.
+      let year = Number(dataDate.slice(0, 4));
+      let month = Number(dataDate.slice(5, 7)) - 1;
+      if (month === 0) {
+        month = 12;
+        year -= 1;
+      }
+      const lastLabel = parsed[parsed.length - 1]?.date ?? "";
+      if (monthNames[month - 1] === lastLabel) {
+        const labels: string[] = [];
+        let y = year;
+        let m = month;
+        for (let i = 0; i < parsed.length; i++) {
+          labels.unshift(`${y}/${String(m).padStart(2, "0")}`);
+          m -= 1;
+          if (m === 0) {
+            m = 12;
+            y -= 1;
+          }
+        }
+        parsed.forEach((p, i) => {
+          if (typeof p.count === "number" && p.count > 0) {
+            monthly.push({
+              label: labels[i] ?? p.date ?? "",
+              scaleYi: round2(p.count),
+            });
+          }
+        });
+      }
+    }
+    const out = { monthly, currentYi, dataDate };
+    if (monthly.length > 0 || currentYi != null) {
+      etfScaleMonthlyCache.set(symbol, { at: Date.now(), ...out });
+    }
+    return out;
+  } catch {
+    return cached ?? empty;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type YahooDailySeries = {
+  dates: string[];
+  close: Array<number | null>;
+  adjClose: Array<number | null>;
+  dividends: Array<{ date: string; amount: number }>;
+};
+
+const yahooDailyCache = new Map<
+  string,
+  { at: number; series: YahooDailySeries }
+>();
+
+/** Yahoo Finance chart daily series (10 y, close + adjclose +
+ *  dividend events) for one ticker — ETF performance/dividends
+ *  and benchmark indices. Cached 6 h; failures return an empty
+ *  series so callers state 缺資料 instead of substituting. */
+async function fetchYahooDailySeries(
+  ticker: string,
+  tz: string,
+): Promise<YahooDailySeries> {
+  const cached = yahooDailyCache.get(ticker);
+  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
+    return cached.series;
+  }
+  const empty: YahooDailySeries = {
+    dates: [],
+    close: [],
+    adjClose: [],
+    dividends: [],
+  };
+  try {
+    const body = (await fetchJson(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=10y&interval=1d&events=div,split`,
+      25000,
+    )) as {
+      chart?: {
+        result?: Array<{
+          timestamp?: number[];
+          indicators?: {
+            quote?: Array<{ close?: Array<number | null> }>;
+            adjclose?: Array<{ adjclose?: Array<number | null> }>;
+          };
+          events?: {
+            dividends?: Record<
+              string,
+              { amount?: number; date?: number }
+            >;
+          };
+        }>;
+      };
+    };
+    const result = body.chart?.result?.[0];
+    const timestamps = result?.timestamp ?? [];
+    const closes = result?.indicators?.quote?.[0]?.close ?? [];
+    const adjs = result?.indicators?.adjclose?.[0]?.adjclose ?? [];
+    const series: YahooDailySeries = {
+      dates: timestamps.map((t) => tzDateIso(t, tz)),
+      close: timestamps.map((_, i) => closes[i] ?? null),
+      adjClose: timestamps.map((_, i) => adjs[i] ?? closes[i] ?? null),
+      dividends: Object.values(result?.events?.dividends ?? {})
+        .filter(
+          (d): d is { amount: number; date: number } =>
+            d.amount != null && d.amount > 0 && d.date != null,
+        )
+        .map((d) => ({ date: tzDateIso(d.date, tz), amount: d.amount }))
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    };
+    // Yahoo TW split-adjustment seams: after a split (00662 1拆5
+    // in 2026-11) Yahoo sometimes adjusts only the recent segment,
+    // leaving a fabricated ~-80% day where the unadjusted history
+    // meets the adjusted tail. Repair like the seasonality loader:
+    // a >40% jump whose implied factor snaps to a whole number
+    // 2–10 within 5% and whose new level persists rescales the
+    // earlier segment by that factor. Real crashes in this
+    // watchlist stay well under 40% a day.
+    const repairSeams = (values: Array<number | null>) => {
+      for (let i = 1; i < values.length; i++) {
+        const prev = values[i - 1];
+        const cur = values[i];
+        if (prev == null || cur == null || !(prev > 0) || !(cur > 0)) {
+          continue;
+        }
+        const ratio = cur / prev;
+        if (ratio >= 0.6 && ratio <= 1.67) continue;
+        const factor = ratio < 1 ? 1 / ratio : ratio;
+        const snapped = Math.round(factor);
+        if (snapped < 2 || snapped > 10) continue;
+        if (Math.abs(factor - snapped) / snapped > 0.05) continue;
+        const later = values[Math.min(i + 5, values.length - 1)];
+        if (later == null || !(later > 0)) continue;
+        const persist = later / cur;
+        if (persist < 0.7 || persist > 1.43) continue;
+        for (let j = 0; j < i; j++) {
+          const v = values[j];
+          if (v != null) {
+            values[j] = ratio < 1 ? v / snapped : v * snapped;
+          }
+        }
+      }
+    };
+    repairSeams(series.adjClose);
+    repairSeams(series.close);
+    if (series.dates.length > 0) {
+      yahooDailyCache.set(ticker, { at: Date.now(), series });
+    }
+    return series;
+  } catch {
+    return cached?.series ?? empty;
+  }
+}
+
+/** Return % of a dated series over the last `years`, anchored to
+ *  the latest point; when history is shorter, the return covers
+ *  the whole available span and actualYears says so. */
+function seriesReturn(
+  dates: string[],
+  values: Array<number | null>,
+  years: number,
+): {
+  fromDate: string;
+  toDate: string;
+  actualYears: number;
+  returnPct: number;
+} | null {
+  let endIdx = -1;
+  for (let i = dates.length - 1; i >= 0; i--) {
+    const v = values[i];
+    if (v != null && v > 0) {
+      endIdx = i;
+      break;
+    }
+  }
+  if (endIdx < 0) return null;
+  const endDate = dates[endIdx] ?? "";
+  const endValue = values[endIdx] ?? 0;
+  const targetFrom = addDaysIso(endDate, -Math.round(years * 365.25));
+  let startIdx = -1;
+  for (let i = 0; i <= endIdx; i++) {
+    const v = values[i];
+    if (v == null || !(v > 0)) continue;
+    if ((dates[i] ?? "") >= targetFrom) {
+      startIdx = i;
+      break;
+    }
+    startIdx = i; // last point before the window, refined below
+  }
+  if (startIdx < 0 || startIdx >= endIdx) return null;
+  // Prefer the first point inside the window when one exists.
+  for (let i = startIdx; i <= endIdx; i++) {
+    const v = values[i];
+    if (v != null && v > 0 && (dates[i] ?? "") >= targetFrom) {
+      startIdx = i;
+      break;
+    }
+  }
+  const fromDate = dates[startIdx] ?? "";
+  const startValue = values[startIdx] ?? 0;
+  if (!(startValue > 0) || !fromDate) return null;
+  const days =
+    (Date.parse(`${endDate}T00:00:00Z`) -
+      Date.parse(`${fromDate}T00:00:00Z`)) /
+    86400000;
+  return {
+    fromDate,
+    toDate: endDate,
+    actualYears: round2(days / 365.25),
+    returnPct: round2((endValue / startValue - 1) * 100),
+  };
+}
+
+/** Benchmark mapping for ETF performance / tracking cards. Only
+ *  00646 / 00662 / 009800 track an index Yahoo carries (^GSPC /
+ *  ^NDX, USD price return — the TWD ETF return also carries FX,
+ *  stated on the card); Taiwan equity ETFs compare against
+ *  加權指數 ^TWII as a labelled 對照基準， not their custom
+ *  tracking index; bond ETFs have no usable benchmark series. */
+const ETF_BENCHMARKS: Record<
+  string,
+  { ticker: string; label: string; isTrackingIndex: boolean }
+> = {
+  "00646": { ticker: "^GSPC", label: "標普500指數（^GSPC）", isTrackingIndex: true },
+  "00662": { ticker: "^NDX", label: "NASDAQ-100 指數（^NDX）", isTrackingIndex: true },
+  "009800": { ticker: "^NDX", label: "NASDAQ-100 指數（^NDX）", isTrackingIndex: true },
+};
+const TW_EQUITY_ETF_BENCHMARK = {
+  ticker: "^TWII",
+  label: "加權指數（^TWII，對照基準）",
+  isTrackingIndex: false,
+};
+const BOND_ETFS = new Set(["00679B", "00687B", "00937B"]);
+
+async function loadFocusEtfDetail(
+  ctx: Ctx,
+  symbol: string,
+): Promise<FocusEtfDetail> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const isEtf = /^00/.test(symbol);
+  const today = taipeiNowParts().today;
+  const emptyNote = "ETF 專屬區塊只在 ETF 深入區顯示。";
+  if (!isEtf) {
+    return {
+      ok: true,
+      message: emptyNote,
+      symbol,
+      name,
+      isEtf: false,
+      basics: { indexName: "", fundType: "", listingDate: "", note: emptyNote },
+      constituents: {
+        dataDate: null, source: "", count: 0, top10Weight: null,
+        top: [], industries: [], note: emptyNote,
+      },
+      dividends: {
+        rows: [], totalCount: 0, trailing12mCash: null,
+        trailing12mCount: 0, trailingYieldPct: null,
+        frequencyLabel: "", note: emptyNote,
+      },
+      nav: {
+        current: null, history: [], premiumAvg1y: null,
+        premiumMax1y: null, premiumMin1y: null, note: emptyNote,
+      },
+      performance: {
+        indexName: "", benchmarkLabel: "", isTrackingIndex: false,
+        periods: [], note: emptyNote,
+      },
+      fees: {
+        managementFeePct: null, custodyFeePct: null,
+        totalExpensePct: null, note: emptyNote,
+      },
+      tracking: {
+        benchmarkLabel: "", isTrackingIndex: false,
+        difference1yPct: null, errorAnnualizedPct: null,
+        windowDays: 0, note: emptyNote,
+      },
+      scale: {
+        currentYi: null, units: null, unitsDelta: null,
+        unitsDeltaPct: null, monthly: [], monthlyChangePct: null,
+        note: emptyNote,
+      },
+    };
+  }
+
+  const isOtc = OTC_SYMBOLS.has(symbol);
+  const benchmark =
+    ETF_BENCHMARKS[symbol] ??
+    (BOND_ETFS.has(symbol) ? null : TW_EQUITY_ETF_BENCHMARK);
+  const yahooTicker = `${symbol}${isOtc ? ".TWO" : ".TW"}`;
+
+  const [
+    basics,
+    misNav,
+    navHistory,
+    scaleMonthly,
+    etfSeries,
+    benchSeries,
+    constRows,
+    calRows,
+    profiles,
+  ] = await Promise.all([
+    fetchEtfBasics().catch(() => null),
+    fetchMisEtfNav().catch(() => new Map<string, MisEtfNavRow>()),
+    isOtc ? Promise.resolve([] as EtfNavPoint[]) : fetchEtfNavHistory(symbol),
+    isOtc
+      ? Promise.resolve({ monthly: [], currentYi: null, dataDate: "" })
+      : fetchEtfScaleMonthly(symbol),
+    fetchYahooDailySeries(yahooTicker, "Asia/Taipei"),
+    benchmark
+      ? fetchYahooDailySeries(
+          benchmark.ticker,
+          benchmark.isTrackingIndex ? "America/New_York" : "Asia/Taipei",
+        )
+      : Promise.resolve(null),
+    db
+      .select()
+      .from(schema.etfConstituents)
+      .where(eq(schema.etfConstituents.etfCode, symbol))
+      .orderBy(desc(schema.etfConstituents.dataDate)),
+    db
+      .select()
+      .from(schema.calendarEvents)
+      .where(eq(schema.calendarEvents.symbol, symbol))
+      .orderBy(asc(schema.calendarEvents.date)),
+    fetchCompanyProfiles().catch(
+      () => new Map<string, CompanyProfile>(),
+    ),
+  ]);
+
+  const detail = basics?.details.get(symbol) ?? null;
+  const indexName = detail?.indexName ?? "";
+  const current = misNav.get(symbol) ?? null;
+
+  // --- 成分股明細 ---
+  const constDate = constRows[0]?.dataDate ?? null;
+  const latestConst = constDate
+    ? constRows
+        .filter((r) => r.dataDate === constDate)
+        .sort((a, b) => b.weight - a.weight)
+    : [];
+  const industryOf = (code: string): string => {
+    const listed = profiles.get(`listed:${code}`);
+    if (listed) return listed.industryName;
+    const otc = profiles.get(`otc:${code}`);
+    if (otc) return otc.industryName;
+    if (/^\d{4,6}[A-Z]?$/.test(code)) return "台股（產業別查不到）";
+    if (/^UST-|^\d/.test(code) || code.length > 8) return "債券";
+    return "海外股票";
+  };
+  const industryWeights = new Map<string, number>();
+  for (const r of latestConst) {
+    const ind = industryOf(r.constituentCode);
+    industryWeights.set(ind, (industryWeights.get(ind) ?? 0) + r.weight);
+  }
+  const industries = [...industryWeights.entries()]
+    .map(([indName, weight]) => ({ name: indName, weight: round2(weight) }))
+    .sort((a, b) => b.weight - a.weight);
+  const top10 = latestConst.slice(0, 10);
+
+  // --- 配息紀錄 ---
+  const divByDate = new Map<
+    string,
+    { date: string; amountPerShare: number | null; upcoming: boolean }
+  >();
+  for (const d of etfSeries.dividends) {
+    divByDate.set(d.date, {
+      date: d.date,
+      amountPerShare: round2(d.amount * 1000) / 1000,
+      upcoming: d.date > today,
+    });
+  }
+  for (const r of calRows) {
+    if (r.kind !== "exdiv" || r.date <= today) continue;
+    if (r.title.includes("發放")) continue;
+    if (!r.title.includes("除息") && !r.title.includes("除權息")) continue;
+    if (divByDate.has(r.date)) continue;
+    const mm = r.detail.match(/NT\$\s*([0-9]+(?:\.[0-9]+)?)/);
+    const parsed = mm?.[1] ? Number.parseFloat(mm[1]) : null;
+    divByDate.set(r.date, {
+      date: r.date,
+      amountPerShare:
+        parsed != null && Number.isFinite(parsed) && parsed > 0
+          ? parsed
+          : null,
+      upcoming: true,
+    });
+  }
+  const allDivs = [...divByDate.values()].sort((a, b) =>
+    b.date.localeCompare(a.date),
+  );
+  const pastDivs = allDivs.filter((d) => !d.upcoming);
+  const yearAgo = addDaysIso(today, -365);
+  const trailing = pastDivs.filter(
+    (d) => d.date > yearAgo && d.amountPerShare != null,
+  );
+  const trailing12mCash =
+    trailing.length > 0
+      ? round2(trailing.reduce((s, d) => s + (d.amountPerShare ?? 0), 0))
+      : null;
+  const latestPrice =
+    current?.price ??
+    [...etfSeries.close].reverse().find((v) => v != null && v > 0) ??
+    null;
+  const trailingYieldPct =
+    trailing12mCash != null && latestPrice != null && latestPrice > 0
+      ? round2((trailing12mCash / latestPrice) * 100)
+      : null;
+  const frequencyLabel =
+    trailing.length >= 10
+      ? "月配（近 12 個月除息次數推算）"
+      : trailing.length >= 3
+        ? "季配（近 12 個月除息次數推算）"
+        : trailing.length === 2
+          ? "半年配（近 12 個月除息次數推算）"
+          : trailing.length === 1
+            ? "年配（近 12 個月除息次數推算）"
+            : "近 12 個月無除息紀錄";
+
+  // --- 淨值與折溢價 ---
+  const premium1y = navHistory
+    .filter((p) => p.date > yearAgo && p.premiumPct != null)
+    .map((p) => p.premiumPct ?? 0);
+  const premiumAvg1y =
+    premium1y.length > 0
+      ? round2(premium1y.reduce((s, v) => s + v, 0) / premium1y.length)
+      : null;
+
+  // --- 績效 + 追蹤誤差 ---
+  const periods = [1, 3, 5].map((years) => {
+    const etfRet = seriesReturn(etfSeries.dates, etfSeries.adjClose, years);
+    const benchRet = benchSeries
+      ? seriesReturn(benchSeries.dates, benchSeries.close, years)
+      : null;
+    return {
+      label: `近 ${years} 年`,
+      years,
+      fromDate: etfRet?.fromDate ?? "",
+      toDate: etfRet?.toDate ?? "",
+      actualYears: etfRet?.actualYears ?? 0,
+      etfReturnPct: etfRet?.returnPct ?? null,
+      annualizedPct:
+        etfRet && etfRet.actualYears >= 0.5
+          ? round2(
+              (Math.pow(1 + etfRet.returnPct / 100, 1 / etfRet.actualYears) -
+                1) *
+                100,
+            )
+          : null,
+      benchmarkReturnPct: benchRet?.returnPct ?? null,
+      diffPct:
+        etfRet && benchRet
+          ? round2(etfRet.returnPct - benchRet.returnPct)
+          : null,
+    };
+  });
+  // Daily return differences over the last year (aligned by date;
+  // US benchmark dates lag one session, matched by nearest prior
+  // benchmark date via the shared date key when present).
+  let trackingError: number | null = null;
+  let trackingWindowDays = 0;
+  if (benchSeries) {
+    const benchByDate = new Map<string, number>();
+    benchSeries.dates.forEach((d, i) => {
+      const v = benchSeries.close[i];
+      if (v != null && v > 0) benchByDate.set(d, v);
+    });
+    const diffs: number[] = [];
+    // US benchmarks: a Taiwan trading day reflects the previous US
+    // session, so the benchmark return is the last US session
+    // strictly before the ETF date (same-date alignment would
+    // fabricate a huge tracking error from the timezone lag).
+    const benchDates = benchSeries.dates.filter(
+      (d) => (benchByDate.get(d) ?? 0) > 0,
+    );
+    for (let i = 1; i < etfSeries.dates.length; i++) {
+      const date = etfSeries.dates[i] ?? "";
+      if (date <= yearAgo) continue;
+      const prevDate = etfSeries.dates[i - 1] ?? "";
+      const adj = etfSeries.adjClose[i];
+      const adjPrev = etfSeries.adjClose[i - 1];
+      let bench: number | undefined;
+      let benchPrev: number | undefined;
+      if (benchmark?.isTrackingIndex) {
+        let idx = benchDates.length - 1;
+        while (idx >= 0 && (benchDates[idx] ?? "") >= date) idx--;
+        if (idx >= 1) {
+          bench = benchByDate.get(benchDates[idx] ?? "");
+          benchPrev = benchByDate.get(benchDates[idx - 1] ?? "");
+        }
+      } else {
+        bench = benchByDate.get(date);
+        benchPrev = benchByDate.get(prevDate);
+      }
+      if (
+        adj == null || adjPrev == null || !(adjPrev > 0) ||
+        bench == null || benchPrev == null || !(benchPrev > 0)
+      ) {
+        continue;
+      }
+      diffs.push(adj / adjPrev - 1 - (bench / benchPrev - 1));
+    }
+    trackingWindowDays = diffs.length;
+    if (diffs.length >= 60) {
+      const mean = diffs.reduce((s, v) => s + v, 0) / diffs.length;
+      const variance =
+        diffs.reduce((s, v) => s + (v - mean) ** 2, 0) / (diffs.length - 1);
+      trackingError = round2(Math.sqrt(variance) * Math.sqrt(252) * 100);
+    }
+  }
+  const diff1y = periods[0]?.diffPct ?? null;
+
+  // --- 基金規模 ---
+  const units = current?.units ?? detail?.units ?? null;
+  const scaleFromUnits =
+    units != null && current?.prevNav != null
+      ? round2((units * current.prevNav) / 1e8)
+      : null;
+  const currentScaleYi = scaleMonthly.currentYi ?? scaleFromUnits;
+  const monthly = scaleMonthly.monthly;
+  const monthlyChangePct =
+    monthly.length >= 2
+      ? round2(
+          ((monthly[monthly.length - 1]?.scaleYi ?? 0) /
+            (monthly[0]?.scaleYi ?? 1) -
+            1) *
+            100,
+        )
+      : null;
+
+  return {
+    ok: true,
+    message: "ETF 專屬區塊資料已載入",
+    symbol,
+    name,
+    isEtf: true,
+    basics: {
+      indexName,
+      fundType: detail?.fundType ?? "",
+      listingDate: detail?.listingDate ?? "",
+      note: detail
+        ? `追蹤指數與上市日期來源：證交所 t187ap47_L 上市 ETF 基本資料彙總表（出表日期 ${basics?.tradeDate ?? "—"}）。`
+        : "證交所 t187ap47_L 為上市 ETF 基本資料彙總表，上櫃 ETF 未涵蓋，追蹤指數名稱與上市日期缺資料。",
+    },
+    constituents: {
+      dataDate: constDate,
+      source: latestConst[0]?.source || "",
+      count: latestConst.length,
+      top10Weight:
+        top10.length > 0
+          ? round2(top10.reduce((s, r) => s + r.weight, 0))
+          : null,
+      top: top10.map((r) => ({
+        code: r.constituentCode,
+        name: r.constituentName,
+        weight: round2(r.weight),
+        industry: industryOf(r.constituentCode),
+      })),
+      industries,
+      note:
+        latestConst.length === 0
+          ? "本站尚無這檔 ETF 的成分股快照（每月排程更新觀察名單 ETF 成分股，也可至持股頁按「更新成分股」），成分股缺資料。"
+          : `成分股來源：${latestConst[0]?.source || "投信官網"}（資料日期 ${constDate}，本站每月更新快照）；權重為投信公布占基金淨資產比例。產業別依證交所／櫃買中心公司基本資料產業別歸類台股成分，海外股票與債券無官方產業別、另列一類。`,
+    },
+    dividends: {
+      rows: allDivs.slice(0, 12),
+      totalCount: allDivs.length,
+      trailing12mCash,
+      trailing12mCount: trailing.length,
+      trailingYieldPct,
+      frequencyLabel,
+      note:
+        allDivs.length === 0
+          ? "Yahoo Finance 股利事件與行事曆除權息預告皆無這檔 ETF 的配息紀錄，配息缺資料。"
+          : "歷次除息來源：Yahoo Finance chart 股利事件（證交所無歷次配息彙總來源；金額為 Yahoo 分割還原後數字，分割前的公告金額與此不同），未來日期為行事曆除權息預告（證交所／櫃買中心）。殖利率為推算值：近 12 個月已除息合計 ÷ 最新價，證交所無 ETF 官方殖利率彙總。",
+    },
+    nav: {
+      current: current
+        ? {
+            date: current.date,
+            time: current.time,
+            price: current.price,
+            estNav: current.estNav,
+            premiumPct: current.premiumPct,
+            prevNav: current.prevNav,
+            units: current.units,
+            unitsDelta: current.unitsDelta,
+          }
+        : null,
+      history: navHistory,
+      premiumAvg1y,
+      premiumMax1y:
+        premium1y.length > 0 ? round2(Math.max(...premium1y)) : null,
+      premiumMin1y:
+        premium1y.length > 0 ? round2(Math.min(...premium1y)) : null,
+      note: isOtc
+        ? "即時預估淨值與折溢價來源：證交所 MIS ETF 淨值揭露（投信盤中估算，非正式淨值）；證交所 e添富淨值走勢僅涵蓋上市 ETF，上櫃 ETF 歷史淨值缺資料。"
+        : navHistory.length === 0
+          ? "即時預估淨值與折溢價來源：證交所 MIS ETF 淨值揭露（投信盤中估算，非正式淨值）；證交所 e添富歷史淨值暫時無法取得，淨值走勢缺資料。"
+          : "即時預估淨值與折溢價來源：證交所 MIS ETF 淨值揭露（投信盤中估算，非正式淨值）；淨值走勢與歷史折溢價來源：證交所 ETF e添富每日淨值（近三年）。折溢價＝（市價÷淨值−1）×100%，正值溢價、負值折價。",
+    },
+    performance: {
+      indexName,
+      benchmarkLabel: benchmark?.label ?? "",
+      isTrackingIndex: benchmark?.isTrackingIndex ?? false,
+      periods,
+      note:
+        etfSeries.dates.length === 0
+          ? "Yahoo Finance 日線暫時無法取得，績效缺資料。"
+          : benchmark == null
+            ? "ETF 報酬為 Yahoo Finance 還原收盤（含配息再投資與分割調整，分割接縫已依整數倍率還原）；債券 ETF 追蹤指數無 Yahoo 歷史序列，與指數的差距缺資料，不以其他指數冒充。"
+            : benchmark.isTrackingIndex
+              ? `ETF 報酬為 Yahoo Finance 還原收盤（含配息再投資與分割調整，台幣計價）；追蹤指數報酬為 ${benchmark.label} 價格報酬（美元計價、未含息），兩者差距含匯率與配息口徑差異，不是純追蹤差距。歷史不足的期間以實際涵蓋年數標示。`
+              : `ETF 報酬為 Yahoo Finance 還原收盤（含配息再投資與分割調整，分割接縫已依整數倍率還原）；追蹤指數${indexName ? `「${indexName}」` : ""}無 Yahoo 歷史序列，對照基準改用加權指數價格報酬（未含息），差距僅供對照、不是與追蹤指數的差距。歷史不足的期間以實際涵蓋年數標示。`,
+    },
+    fees: {
+      managementFeePct: null,
+      custodyFeePct: null,
+      totalExpensePct: null,
+      note: "證交所與 Yahoo Finance 皆無 ETF 經理費／保管費／總費用率彙總來源，本站缺資料，不以他欄冒充。約定費率（含規模級距）見各投信公開說明書「受益人應負擔費用」，實際已發生費用率見投信投顧公會「各項費用比率」；費用由基金資產負擔、已反映在淨值裡。",
+    },
+    tracking: {
+      benchmarkLabel: benchmark?.label ?? "",
+      isTrackingIndex: benchmark?.isTrackingIndex ?? false,
+      difference1yPct: diff1y,
+      errorAnnualizedPct: trackingError,
+      windowDays: trackingWindowDays,
+      note:
+        benchmark == null
+          ? "債券 ETF 追蹤指數無 Yahoo 歷史序列，追蹤誤差缺資料，不以其他指數冒充。"
+          : trackingError == null
+            ? `與${benchmark.label}可對齊的交易日不足（${trackingWindowDays} 日），追蹤誤差缺資料。`
+            : `近似值：近一年 ETF 還原收盤（含息）與${benchmark.label}價格報酬的日報酬差異年化標準差（${trackingWindowDays} 個交易日）。正式追蹤誤差以基金淨值對追蹤指數計算，本站無逐日指數淨值序列，此為市價口徑近似${benchmark.isTrackingIndex ? "，且含匯率與配息口徑差異" : "，對照基準非追蹤指數"}。`,
+    },
+    scale: {
+      currentYi: currentScaleYi,
+      units,
+      unitsDelta: current?.unitsDelta ?? null,
+      unitsDeltaPct:
+        current?.unitsDelta != null && units != null && units > 0
+          ? round2((current.unitsDelta / units) * 10000) / 100
+          : null,
+      monthly,
+      monthlyChangePct,
+      note: isOtc
+        ? "規模估算：已發行單位數 × 前日淨值（證交所 MIS ETF 淨值揭露）；單位數增減為較前一日的淨申購／買回。證交所 e添富月規模僅涵蓋上市 ETF，上櫃 ETF 規模變化歷史缺資料。"
+        : monthly.length === 0
+          ? "規模估算：已發行單位數 × 前日淨值（證交所 MIS ETF 淨值揭露）；單位數增減為較前一日的淨申購／買回。證交所 e添富月規模暫時無法取得，規模變化歷史缺資料。"
+          : `目前規模來源：證交所 e添富資產規模${scaleMonthly.dataDate ? `（資料日期 ${scaleMonthly.dataDate}）` : ""}；月規模為 e添富近 12 個完整月份。單位數與增減來源：證交所 MIS ETF 淨值揭露，增減為較前一日的淨申購／買回。`,
+    },
+  };
+}
+
 // --- 同業比較 (focus page, added 2026-12-13) ------------------------------
 // Peer comparison card in the 觀察名單深入區, shown only for a
 // selected Taiwan ordinary share (ETFs never mount it client-side
@@ -39308,6 +40318,16 @@ export const Actions = {
       };
     },
   }),
+  getFocusEtfDetail: defineAction({
+    description:
+      "Returns the seven ETF-only sections for one ETF in the 觀察名單深入區 (ordinary shares return isEtf=false with empty sections; the client mounts these cards only for 00-prefixed symbols): 成分股明細 (top 10 holdings + weights + industry distribution from the stored etf_constituents snapshots — issuer official sites refreshed monthly, industry from the official TWSE/TPEx company tables), 配息紀錄 (Yahoo Finance chart dividend-event history merged with upcoming calendar ex-dividend forecasts, trailing-12-month cash/count, inferred frequency, trailing yield estimate), 淨值與折溢價 (current issuer estimated NAV / premium % / previous NAV / units from TWSE MIS all_etf.txt, plus ~3 years of daily NAV + premium history from TWSE ETF e添富 for listed ETFs — OTC bond ETFs state the history gap), 績效表現 (1/3/5-year total return from Yahoo adjclose with annualised figures and actual covered years; benchmark diff vs ^GSPC/^NDX where that is the real tracking index, vs 加權指數 ^TWII labelled 對照基準 for Taiwan equity ETFs whose custom indices have no Yahoo series, none for bond ETFs), 費用率 (no TWSE/Yahoo aggregate source exists — returns nulls with an explicit 缺資料 note pointing at the prospectus fee tiers and SITCA expense ratios, never a substitute), 追蹤誤差 (approximation: annualised stdev of daily ETF-vs-benchmark return differences over the last year, labelled 近似 with its口徑 limits), and 基金規模變化 (current scale + last-12-months monthly scale from e添富 for listed ETFs, units outstanding and day change from MIS). Tracking-index name and listing date come from TWSE t187ap47_L. Every section carries source and data date; missing data is null with a reason. Read-only; no buy/sell advice.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: focusEtfDetailResponse,
+    async handler(ctx, args): Promise<FocusEtfDetail> {
+      return loadFocusEtfDetail(ctx, args.symbol);
+    },
+  }),
+
   getFocusPeerComparison: defineAction({
     description:
       "Returns the 同業比較 (peer comparison) card data for one Taiwan ordinary share in the 觀察名單深入區: the target row first plus 3–6 peers from the same market only （上市/上櫃 never mixed), chosen business-model first via a curated subgroup per watchlist stock （晶圓代工/封測, IC 設計, 電子代工, 金控, 貨櫃航運, 散熱, 電源, 記憶體, 網通設備…; same-industry market-cap-closest fallback), validated at read time against the official company basic-data tables (t187ap03_L / mopsfin_t187ap03_O, which also supply each row's official industry and shares outstanding). Columns: PE / PB / cash dividend yield from the BWIBBU store (listed only — OTC cells stay null with the reason), latest monthly revenue (NT$ 億） and YoY from the revenue store (t187ap05_L / mopsfin_t187ap05_O), single-quarter gross margin % and EPS for the last 12 stored quarters derived exactly like the 基本面三圖 (cumulative minus previous cumulative, null with a reason when the previous quarter is not stored — cumulative is never shown as single-quarter), and market cap = shares outstanding × latest close (whole-market daily-close table, Yahoo daily bars fallback, source labeled per row). Statistics (max / Q3 / median / Q1 / min, linear-interpolation quartiles, target + peers, missing excluded) cover the comparable metrics per quarter where applicable; revenue and market cap carry no statistics. Every metric carries source and data date; missing cells are null with a reason, never zero-filled. ETFs return isEtf with no rows (the client does not mount the card for them); US tickers have no 深入區 and never call this. Read-only apart from the existing latest-snapshot syncs; no buy/sell advice.",

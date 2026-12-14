@@ -7,9 +7,14 @@
 // sites; it reads the stored snapshot.
 //
 // Endpoint shapes were probed live on 2026-12-12:
-//   元大 (0050 / 0056 / 00679B / 00646): etfapi bridge PCF/Daily —
-//     verified, returns FundWeights stock/bond rows with the
-//     published weight % and PCF.trandate.
+//   元大 (0050 / 0056 / 00713 / 00679B / 00646): etfapi bridge
+//     PCF/Daily — verified, returns FundWeights stock/bond rows
+//     with the published weight % and PCF.trandate.
+//   復華 (00929, added 2026-12-14 for the ETF 深入區成分股卡):
+//     fhtrust api/assets?fundID=ETF21&qDate=YYYY/MM/DD — verified,
+//     detail rows with stockid/stockname/prate_addaccint weight %;
+//     qDate must be a past business day (today/weekends return a
+//     null row), so the fetcher walks back up to 10 days.
 //   群益 (00919 / 00927 / 00937B): CFWeb api/etf/buyback by fundId
 //     — verified, stocks/bonds rows with weight %, data.pcf.date2
 //     is the data date.
@@ -69,6 +74,8 @@ export type EtfConstituentSnapshot = {
 export const ETF_ISSUERS: Array<{ etfCode: string; issuer: string }> = [
   { etfCode: "0050", issuer: "元大投信" },
   { etfCode: "0056", issuer: "元大投信" },
+  { etfCode: "00713", issuer: "元大投信" },
+  { etfCode: "00929", issuer: "復華投信" },
   { etfCode: "006208", issuer: "富邦投信" },
   { etfCode: "00646", issuer: "元大投信" },
   { etfCode: "00662", issuer: "富邦投信" },
@@ -687,9 +694,59 @@ function withCmoneyFallback(
 
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 復華投信 — api/assets (00929)
+// ---------------------------------------------------------------------------
+
+const FUHWA_FUND_IDS: Record<string, string> = {
+  "00929": "ETF21",
+};
+
+async function fetchFuhwa(etfCode: string): Promise<EtfConstituentSnapshot> {
+  const fundId = FUHWA_FUND_IDS[etfCode];
+  if (!fundId) throw new Error(`${etfCode} 無復華 fundID 對照`);
+  // qDate must be a past business day; today and non-business days
+  // return a single all-null row, so walk back until a real
+  // snapshot appears (bounded).
+  for (let back = 0; back <= 10; back++) {
+    const d = new Date(Date.now() + 8 * 60 * 60 * 1000 - back * 86400000);
+    const qDate = `${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${String(d.getUTCDate()).padStart(2, "0")}`;
+    const body = asRecord(
+      await fetchJsonLoose(
+        `https://www.fhtrust.com.tw/api/assets?fundID=${fundId}` +
+          `&qDate=${encodeURIComponent(qDate)}`,
+        { headers: { Referer: "https://www.fhtrust.com.tw/" } },
+      ),
+    );
+    const first = asRecord(asArray(body["result"])[0]);
+    if (str(first["etf002"]) !== etfCode) continue;
+    const rows = asArray(first["detail"])
+      .map(asRecord)
+      .filter((r) => {
+        const kind = str(r["ftype"]);
+        return kind === "股票" || kind === "債券";
+      })
+      .map((r) => ({
+        code: str(r["stockid"]),
+        name: str(r["stockname"]),
+        weight: num(r["prate_addaccint"]),
+      }));
+    return validateSnapshot({
+      etfCode,
+      issuer: "復華投信",
+      source: "復華投信官網",
+      dataDate: toIsoDate(str(first["dDate"])),
+      rows: cleanRows(rows),
+    });
+  }
+  throw new Error(`復華投信官網近 10 日無 ${etfCode} 成分股資料`);
+}
+
 const FETCHERS: Record<string, (etfCode: string) => Promise<EtfConstituentSnapshot>> = {
   "0050": fetchYuanta,
   "0056": fetchYuanta,
+  "00713": fetchYuanta,
+  "00929": fetchFuhwa,
   "00646": fetchYuanta,
   "00679B": fetchYuanta,
   "006208": fetchFubon,

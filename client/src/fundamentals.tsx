@@ -5,7 +5,8 @@ import { chgCls, fmtPct } from "./shared";
 // 基本面三圖 (added 2026-12-12, user request: 「三張基本面圖都做」
 // — 近三年月營收走勢圖、近三年毛利率走勢圖、近三年 EPS 走勢圖，
 // 放在深入區「估值・融資融券・月營收」卡下方，上市與上櫃都要能
-// 看，ETF 顯示缺資料原因）。資料讀本站資料庫
+// 看；ETF 為受益憑證、沒有公司財報與月營收，整組不顯示、不放
+// 缺資料空卡，2026-12-14 使用者要求）。資料讀本站資料庫
 // (getFocusFundamentals): 月營收上市證交所 t187ap05_L／上櫃櫃買
 // 中心 mopsfin_t187ap05_O；財報綜合損益表 t187ap06_L_*／
 // mopsfin_t187ap06_O_*。官方 OpenAPI 只給最新一月／一季，歷史靠
@@ -690,12 +691,18 @@ function EpsCard({ d }: { d: IncomeData }) {
 }
 
 export function FundamentalsCards({ symbol }: { symbol: string }) {
+  const isEtf = symbol.startsWith("00");
   const query = useQuery({
     queryKey: ["focus-fundamentals", symbol],
     queryFn: () => api.getFocusFundamentals({ symbol }),
     staleTime: 5 * 60 * 1000,
+    enabled: !isEtf,
   });
   const d = query.data;
+
+  // ETF（0050、0056、00878、00919 等）為受益憑證，沒有公司財報
+  // 與月營收：三張圖整組不顯示（深入區亦不掛載，這裡再擋一次）。
+  if (isEtf) return null;
 
   if (query.isPending) {
     return (
