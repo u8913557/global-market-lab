@@ -23245,6 +23245,267 @@ async function loadBasketCoverage(ctx: Ctx): Promise<BasketCoverage[]> {
   });
 }
 
+// --- 再平衡成分歷史回補 (2026-12-14, user request) ---------------------------
+//
+// The 再平衡 basket (0050 60% / 00679B 40%) could not genuinely run
+// any preset period: 00679B had only the TPEx loader's ~66 sessions
+// and 0050's stored STOCK_DAY bars start 2023-01-03, so even a
+// 00679B-only backfill would leave the 60% leg missing before 2023
+// (the basket axis is the union of member dates, so a 近 5 年 run
+// would silently hold only the bond leg + cash for its first year).
+// This backfill therefore extends BOTH members to 00679B's listing:
+//   - 00679B: Yahoo Finance daily bars (00679B.TWO, period1/period2
+//     form — range=max downgrades to monthly bars) from 2017-01-17,
+//     its TPEx listing date. Yahoo's pre-listing synthetic rows
+//     (2017-01-11..13, zero volume) and null rows are dropped, and
+//     today's still-forming bar is never stored. Raw (unadjusted)
+//     OHLCV, verified identical to the TPEx daily table on
+//     2026-12-11 (O 26.67 / H 26.81 / L 26.66 / C 26.79, volume
+//     38,668,000 shares); the TPEx official tables are not usable
+//     for a 9-year per-stock history from this host.
+//   - 0050: TWSE STOCK_DAY monthly reports 2017-01..2022-12 (the
+//     official source the rest of its stored bars come from),
+//     fetched through the shared STOCK_DAY semaphore; months
+//     already stored complete are skipped without a request.
+// Insert-missing only (unique (date, code) index): re-running is a
+// no-op once complete and later runs top up 00679B's tail. After
+// the backfill the basket genuinely spans 近 1 / 3 / 5 年； 近 10 /
+// 20 年 and 完整歷史 still cannot complete because 00679B listed
+// in 2017 — the matrix labels and disables those cells.
+
+const REBALANCE_HISTORY_FROM = "2017-01-17";
+
+type RebalanceHistoryMember = {
+  symbol: string;
+  name: string;
+  source: string;
+  fetched: number;
+  inserted: number;
+  from: string | null;
+  to: string | null;
+  sessions: number;
+  note: string;
+};
+
+async function storedBarSpan(
+  ctx: Ctx,
+  symbol: string,
+): Promise<{ from: string | null; to: string | null; sessions: number }> {
+  const db = ctx.db<typeof schema>();
+  const agg = await db
+    .select({
+      from: sql<string | null>`min(${schema.twseDailyBars.date})`,
+      to: sql<string | null>`max(${schema.twseDailyBars.date})`,
+      n: sql<number>`count(*)`,
+    })
+    .from(schema.twseDailyBars)
+    .where(eq(schema.twseDailyBars.code, symbol));
+  const a = agg[0];
+  return { from: a?.from ?? null, to: a?.to ?? null, sessions: a?.n ?? 0 };
+}
+
+async function backfillRebalanceHistory(ctx: Ctx): Promise<{
+  ok: boolean;
+  message: string;
+  members: RebalanceHistoryMember[];
+}> {
+  const members: RebalanceHistoryMember[] = [];
+
+  // 00679B from Yahoo Finance daily bars.
+  {
+    const symbol = "00679B";
+    let fetched = 0;
+    let inserted = 0;
+    let note = "";
+    try {
+      const period2 = Math.floor(Date.now() / 1000) + 86400;
+      const payload = (await fetchJson(
+        `https://query1.finance.yahoo.com/v8/finance/chart/00679B.TWO?period1=1483228800&period2=${period2}&interval=1d`,
+        30000,
+      )) as {
+        chart?: {
+          result?: Array<{
+            timestamp?: number[];
+            indicators?: {
+              quote?: Array<{
+                open?: Array<number | null>;
+                high?: Array<number | null>;
+                low?: Array<number | null>;
+                close?: Array<number | null>;
+                volume?: Array<number | null>;
+              }>;
+            };
+          }>;
+        };
+      };
+      const result = payload.chart?.result?.[0];
+      const stamps = result?.timestamp ?? [];
+      const quote = result?.indicators?.quote?.[0];
+      const today = taipeiTodayIso();
+      const round2 = (v: number): number => Math.round(v * 100) / 100;
+      const inserts: DailyBarInsert[] = [];
+      for (let i = 0; i < stamps.length; i++) {
+        const ts = stamps[i];
+        if (ts == null) continue;
+        const date = tzDateIso(ts, "Asia/Taipei");
+        // Listing date floor (drops Yahoo's pre-listing synthetic
+        // rows) and never store today's still-forming bar.
+        if (date < REBALANCE_HISTORY_FROM || date >= today) continue;
+        const close = quote?.close?.[i];
+        if (close == null || !Number.isFinite(close) || close <= 0) continue;
+        const open = quote?.open?.[i];
+        const high = quote?.high?.[i];
+        const low = quote?.low?.[i];
+        const volume = quote?.volume?.[i];
+        inserts.push({
+          date,
+          code: symbol,
+          name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+          open: open != null && Number.isFinite(open) ? round2(open) : round2(close),
+          high: high != null && Number.isFinite(high) ? round2(high) : round2(close),
+          low: low != null && Number.isFinite(low) ? round2(low) : round2(close),
+          close: round2(close),
+          volumeShares:
+            volume != null && Number.isFinite(volume) ? Math.round(volume) : null,
+          source: "YAHOO",
+        });
+      }
+      fetched = inserts.length;
+      inserted = await insertChunked(ctx, schema.twseDailyBars, inserts);
+    } catch (err) {
+      note = `Yahoo Finance 抓取失敗（${err instanceof Error ? err.message : String(err)}），可重跑本回補續補`;
+    }
+    const span = await storedBarSpan(ctx, symbol);
+    members.push({
+      symbol,
+      name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+      source: "Yahoo Finance 日線（00679B.TWO）",
+      fetched,
+      inserted,
+      from: span.from,
+      to: span.to,
+      sessions: span.sessions,
+      note,
+    });
+  }
+
+  // 0050 from TWSE STOCK_DAY monthly reports, 2017-01..2022-12.
+  {
+    const symbol = "0050";
+    let fetchedMonths = 0;
+    let inserted = 0;
+    const failedMonths: string[] = [];
+    const months: string[] = [];
+    for (let y = 2017; y <= 2022; y++) {
+      for (let m = 1; m <= 12; m++) {
+        months.push(`${y}${String(m).padStart(2, "0")}`);
+      }
+    }
+    const db = ctx.db<typeof schema>();
+    const stored = await db
+      .select({
+        ym: sql<string>`substr(${schema.twseDailyBars.date}, 1, 7)`,
+        n: sql<number>`count(*)`,
+      })
+      .from(schema.twseDailyBars)
+      .where(eq(schema.twseDailyBars.code, symbol))
+      .groupBy(sql`substr(${schema.twseDailyBars.date}, 1, 7)`);
+    const storedCount = new Map(
+      stored.map((s) => [s.ym.replace("-", ""), s.n]),
+    );
+    const missing = months.filter(
+      (month) => (storedCount.get(month) ?? 0) < 10,
+    );
+    await Promise.all(
+      missing.map(async (month) => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const data = (await withStockDaySlot(() =>
+              fetchJson(STOCK_DAY_URL(month, symbol), 20000),
+            )) as { stat?: string; data?: string[][] };
+            if (data.stat !== "OK" || !data.data) {
+              if (attempt === 0) {
+                await twseSleep(400);
+                continue;
+              }
+              failedMonths.push(month);
+              return;
+            }
+            const inserts: DailyBarInsert[] = [];
+            for (const r of data.data) {
+              const iso = r[0] ? rocSlashToIso(r[0]) : "";
+              const close = parseNum(r[6]);
+              if (!iso || close == null || close <= 0) continue;
+              inserts.push({
+                date: iso,
+                code: symbol,
+                name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+                volumeShares: parseNum(r[1]),
+                value: parseNum(r[2]),
+                open: parseNum(r[3]),
+                high: parseNum(r[4]),
+                low: parseNum(r[5]),
+                close,
+                changePoints: parseNum((r[7] ?? "").trim()),
+                trades: parseNum(r[8]),
+                source: "STOCK_DAY",
+              });
+            }
+            fetchedMonths += 1;
+            inserted += await insertChunked(
+              ctx,
+              schema.twseDailyBars,
+              inserts,
+            );
+            return;
+          } catch {
+            if (attempt === 0) {
+              await twseSleep(400);
+              continue;
+            }
+            failedMonths.push(month);
+          }
+        }
+      }),
+    );
+    const span = await storedBarSpan(ctx, symbol);
+    members.push({
+      symbol,
+      name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+      source: "證交所 STOCK_DAY 月報（2017-01～2022-12）",
+      fetched: fetchedMonths,
+      inserted,
+      from: span.from,
+      to: span.to,
+      sessions: span.sessions,
+      note:
+        failedMonths.length > 0
+          ? `${failedMonths.length} 個月份抓取失敗（${failedMonths.sort().join("、")}），可重跑本回補續補`
+          : "",
+    });
+  }
+
+  const bond = members[0];
+  const stock = members[1];
+  const ok =
+    bond != null &&
+    stock != null &&
+    bond.from != null &&
+    bond.from <= REBALANCE_HISTORY_FROM &&
+    stock.from != null &&
+    stock.from <= REBALANCE_HISTORY_FROM &&
+    members.every((m) => m.note === "");
+  const message = ok
+    ? `再平衡成分歷史已回補：00679B 日線 ${bond?.from} → ${bond?.to}（${bond?.sessions} 個交易日，Yahoo Finance，本次新增 ${bond?.inserted} 筆）、0050 日線 ${stock?.from} → ${stock?.to}（${stock?.sessions} 個交易日，證交所 STOCK_DAY，本次新增 ${stock?.inserted} 筆）。再平衡近 1／3／5 年可完整執行；近 10／20 年因 00679B 2017-01-17 才掛牌，仍顯示資料不足。`
+    : `再平衡成分歷史回補未完整：${members
+        .map(
+          (m) =>
+            `${m.symbol} ${m.from ?? "無資料"} → ${m.to ?? "—"}（${m.sessions} 個交易日，本次新增 ${m.inserted} 筆${m.note ? `；${m.note}` : ""}）`,
+        )
+        .join("；")}。重跑本回補可續補缺漏。`;
+  return { ok, message, members };
+}
+
 const deleteBacktestArchiveResponse = z.object({
   ok: z.boolean(),
   deleted: z.number(),
@@ -37892,6 +38153,35 @@ export const Actions = {
     },
   }),
 
+  backfillRebalanceHistory: defineAction({
+    description:
+      "Backfills the 再平衡 basket members' daily bars into twse_daily_bars back to 00679B's 2017-01-17 TPEx listing, so the basket (0050 60% / 00679B 40%) can genuinely run 近 1 / 3 / 5 年 backtests: 00679B from Yahoo Finance daily bars (00679B.TWO; raw OHLCV verified identical to the TPEx daily table; pre-listing synthetic rows and today's still-forming bar are dropped) and 0050 from TWSE STOCK_DAY monthly reports 2017-01..2022-12 (without it the 60% leg would be missing before 2023). Insert-missing only and idempotent — re-running tops up 00679B's tail and retries any failed 0050 months, never rewriting stored rows or archives. 近 10 / 20 年 remain impossible (00679B listed in 2017) and the 回測比較 matrix keeps labeling them 資料不足. Returns per-member source, fetched/inserted counts and the stored span.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      members: z.array(
+        z.object({
+          symbol: z.string(),
+          name: z.string(),
+          source: z.string(),
+          fetched: z.number(),
+          inserted: z.number(),
+          from: z.string().nullable(),
+          to: z.string().nullable(),
+          sessions: z.number(),
+          note: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const result = await backfillRebalanceHistory(ctx);
+      if (result.members.some((m) => m.inserted > 0)) {
+        ctx.invalidateQueries();
+      }
+      return result;
+    },
+  }),
 
   getIndexChart: defineAction({
     description:

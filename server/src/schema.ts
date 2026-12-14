@@ -1485,8 +1485,11 @@ export const twseDailyBars = sqliteTable("twse_daily_bars", {
   // 成交金額 (NT$).
   value: real("value"),
   trades: real("trades"),
-  // "STOCK_DAY" (per-stock monthly report, watchlist first) or
-  // "MI_INDEX" (whole-market daily report).
+  // "STOCK_DAY" (per-stock monthly report, watchlist first),
+  // "MI_INDEX" (whole-market daily report), or "YAHOO" (00679B
+  // daily bars backfilled from Yahoo Finance to its 2017-01-17
+  // listing by backfillRebalanceHistory, 2026-12-14; 0050's
+  // 2017-2022 STOCK_DAY months live here too).
   source: text("source").notNull().default(""),
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
