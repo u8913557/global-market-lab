@@ -56,6 +56,32 @@ export const REAL_HOLDINGS_2: Record<
 
 export const BROKER_ACCOUNTS = ["帳號一", "帳號二"] as const;
 
+/** One manual-trade step on a position state: buys add shares and
+ *  re-weight the average cost; sells remove shares at the running
+ *  average (an oversell flattens the position). Same rule as the
+ *  server's askAdjustPosition loop, so client timelines agree
+ *  with the server's per-call adjustment. */
+export function applyTrade(
+  state: { shares: number; cost: number },
+  t: { side: "buy" | "sell"; shares: number; price: number },
+): { shares: number; cost: number } {
+  let { shares, cost } = state;
+  if (t.side === "buy") {
+    cost += t.shares * t.price;
+    shares += t.shares;
+  } else {
+    const avg = shares > 0 ? cost / shares : 0;
+    const sold = Math.min(t.shares, shares);
+    cost -= sold * avg;
+    shares -= sold;
+    if (shares <= 0) {
+      shares = 0;
+      cost = 0;
+    }
+  }
+  return { shares, cost };
+}
+
 // Published defaults omit user records.
 export const REAL_TOTAL_COST_2 = 0;
 
@@ -76,14 +102,17 @@ export const MANTRAS = [
 // Published defaults omit user records.
 export const MANTRA_NOTES: Record<string, string> = {};
 
-// Research watchlist — the 16 real holdings, the 5 original picks,
+// The watchlist: the 16 real holdings, the 5 original picks,
 // the 11 stocks added 2026-12-03, and 7805 威聯通科技 added
 // 2026-12-11. The list is variable — its size is always derived
-// from WATCHLIST.length, never written out as a fixed count. When
-// it changes, everything derived from it follows. The sim accounts
-// keep trading the original 21 (16 holdings + 5 picks); the mantra
-// ledger's free-pick pool is derived as the watchlist minus the 16
-// core holdings, at most 10 held at once.
+// from WATCHLIST.length / WATCHLIST_STOCKS.length, never written
+// out as a fixed count. When it changes, everything derived from
+// it follows. The sim accounts keep trading the original 21 (16
+// holdings + 5 picks); since 2026-12-10 the mantra ledger trades
+// the whole watchlist (its free-pick pool is derived as the
+// watchlist minus the 16 core holdings, at most 10 held at
+// once). The server enforces that split (WATCHLIST_STOCKS vs
+// ALL_STOCKS in server/src/actions.ts).
 // Used by the top-bar global search (watchlist hits route to the
 // watchlist page with that stock's 深入區 expanded), the watchlist
 // page and the strategy pages' symbol scopes. `cat` is the
@@ -151,18 +180,26 @@ export const US_WATCHLIST: Array<{ code: string; name: string; cat: string }> = 
 // below that only appears after a Taiwan stock is selected (never
 // expanded on page open; US rows have no detail). The merged page
 // keeps the single 觀察名單 nav entry.
+// 2026-12-16: 作戰室 page added after AI研判 — 台指期面板＋三維
+// 多空評分＋綜合方向評分 (getWarRoom, read-only aggregation).
+// 2026-12-14: 道氏 page added after 板塊 — Dow Theory explanation
+// plus a live tool judging the TAIEX primary / secondary / minor
+// trend and stage (getDowTheory).
+// 2026-12-16 方案二整併：13 頁 → 11 頁。排行＋板塊合併為「市場」
+// （9 組按鈕切換、按組才載入）；道氏併入今日為第 6 組（舊道氏
+// 連結／保存狀態導向今日道氏組，見 App.tsx loadPersistedNav）。
 export const PAGES = [
   { key: "today", label: "今日", icon: "☀" },
   { key: "holdings", label: "持股", icon: "▥" },
   { key: "watchlist", label: "觀察名單", icon: "▧" },
-  { key: "boards", label: "排行", icon: "☰" },
-  { key: "sectors", label: "板塊", icon: "▩" },
-  { key: "dow", label: "道氏", icon: "〜" },
+  { key: "market", label: "市場", icon: "☰" },
   { key: "calendar", label: "行事曆", icon: "▦" },
   { key: "scores", label: "成績", icon: "✓" },
   { key: "report", label: "日報", icon: "▤" },
   { key: "backtest", label: "回測", icon: "∿" },
   { key: "sim", label: "模擬交易", icon: "▣" },
+  { key: "ai", label: "AI研判", icon: "◎" },
+  { key: "warroom", label: "作戰室", icon: "◉" },
 ] as const;
 
 export type PageKey = (typeof PAGES)[number]["key"];

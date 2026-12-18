@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { chgCls, fmtPct } from "./shared";
+import { chgCls, fmtMd, fmtPct } from "./shared";
 import { FIELDS } from "./fields.generated";
+
 
 // 論點卡 (added 2026-12-13): 觀察名單深入區、同業比較卡之後。
 // 論點是使用者自己的判斷——空狀態只給引導，請使用者輸入一句話
@@ -68,6 +69,13 @@ const ETF_METRICS: Array<{ key: string; label: string }> = [
 
 type PillarForm = {
   id: number | null;
+  // Client-generated pillar identity, created once with the
+  // form entry and round-tripped on save so a blind re-send
+  // (id still null) upserts instead of duplicating the pillar.
+  // Null only for a stored row that predates client keys; the
+  // server keeps/generates its key on save and the refetch
+  // brings it back.
+  clientKey: string | null;
   title: string;
   expectation: string;
   currentStatus: string;
@@ -90,6 +98,7 @@ type ThesisForm = {
 
 const emptyPillar = (): PillarForm => ({
   id: null,
+  clientKey: crypto.randomUUID(),
   title: "",
   expectation: "",
   currentStatus: "",
@@ -111,6 +120,7 @@ function formFromData(d: ThesisData): ThesisForm {
     nextReviewDate: d.thesis?.nextReviewDate ?? "",
     pillars: d.pillars.map((p) => ({
       id: p.id,
+      clientKey: p.clientKey,
       title: p.title,
       expectation: p.expectation,
       currentStatus: p.currentStatus,
@@ -236,6 +246,7 @@ export function ThesisCard({
           )
           .map((p) => ({
             id: p.id,
+            clientKey: p.clientKey,
             title: p.title.trim(),
             expectation: p.expectation.trim(),
             currentStatus: p.currentStatus.trim(),
@@ -299,6 +310,7 @@ export function ThesisCard({
         ...form,
         pillars: res.pillars.map((p) => ({
           id: null,
+          clientKey: crypto.randomUUID(),
           title: p.title,
           expectation: p.expectation,
           currentStatus: "",
@@ -1246,7 +1258,7 @@ export function ThesisCard({
               {d.catalysts.map((e) => (
                 <li key={e.id}>
                   <span className="ev-date">
-                    {e.date.slice(5).replace("-", "/")}
+                    {fmtMd(e.date)}
                   </span>
                   <span className="tag" style={{ marginRight: 6 }}>
                     {e.kindLabel}
@@ -1292,7 +1304,7 @@ export function ThesisCard({
               {d.deadlines.map((dl) => (
                 <li key={`${dl.date}-${dl.label}`}>
                   <span className="ev-date">
-                    {dl.date.slice(5).replace("-", "/")}
+                    {fmtMd(dl.date)}
                   </span>
                   <span className="tag" style={{ marginRight: 6 }}>
                     申報期限
@@ -1326,7 +1338,7 @@ export function ThesisCard({
                   {d.updates.map((u) => (
                     <li key={u.id}>
                       <span className="ev-date">
-                        {u.date.slice(5).replace("-", "/")}
+                        {fmtMd(u.date)}
                       </span>
                       <span className={IMPACT_TAG[u.impact]} style={{ marginRight: 6 }}>
                         {IMPACT_LABEL[u.impact]}
@@ -1561,7 +1573,7 @@ export function ThesisCard({
                   {d.simHistory.map((h) => (
                     <li key={h.id}>
                       <span className="ev-date">
-                        {h.date.slice(5).replace("-", "/")}
+                        {fmtMd(h.date)}
                       </span>
                       <span
                         className={

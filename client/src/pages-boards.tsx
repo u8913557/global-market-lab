@@ -1,5 +1,8 @@
-// 排行 page module (boards / facts / quotes / ETF browser + the
-// shared BoardGuide). Split out of pages.tsx; pages.tsx re-exports.
+// 市場頁排行組 module (boards / facts / quotes / ETF browser + the
+// shared BoardGuide). 2026-12-16 整併：排行＋板塊合併為市場頁，
+// 本檔提供 BoardsContent（六組內容）與 BoardGuide，市場頁的
+// 九組按鈕列在 market.tsx；個股模型榜驗證自成績頁移入連漲／
+// 連空組下方（它驗證的正是這兩張榜）。
 //
 // 2026-12-12 功能分類按鈕切換 (same pattern as 今日／持股／觀察名單／
 // 板塊／行事曆／成績／日報／回測／模擬交易）: the six tabs （連漲榜／
@@ -15,7 +18,14 @@
 // exactly as before, keeping their 市場／檢視 choices across the
 // up/down switch. Grouping changes presentation only, never
 // numbers or content.
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+Fragment,
+useEffect,
+useMemo,
+useRef,
+useState,
+type ReactNode,
+} from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
@@ -32,6 +42,7 @@ fmtPct,
 fmtPrice,
 fmtSigned,
 fmtUsdValue,
+fmtYiSigned2,
 type Mover
 } from "./shared";
 import { WATCHLIST } from "./data";
@@ -68,21 +79,95 @@ export function LabeledSeg({
 
 export function BoardGuide({
   onGoShortScreen,
+  openPending = false,
+  onOpenConsumed,
 }: {
   onGoShortScreen: () => void;
+  /** Pending 「看模型說明」 intent from App: while true, expand and
+   *  scroll here as soon as this guide is mounted, then report
+   *  consumption so the intent is cleared. */
+  openPending?: boolean;
+  onOpenConsumed?: () => void;
 }) {
   // Collapsed by default: the full definitions live here exactly
   // once, and each board above keeps only a one-line pointer. The
-  // 深入區's 「看模型說明」 link dispatches "open-board-guide"
-  // (App.tsx) so following it lands on the expanded guide.
+  // 深入區's 「看模型說明」 link records a pending intent in App
+  // (passed down as openPending) so following it lands on the
+  // expanded guide whenever this page mounts — no fixed delay and
+  // no one-shot event for a not-yet-mounted listener to miss. The
+  // manual 展開／收合 button below is unaffected.
   const [open, setOpen] = useState(false);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  // Latest consumption callback without making it an effect
+  // dependency: App passes an inline closure, and re-running the
+  // effect on its identity change would cancel the pending frame.
+  const onOpenConsumedRef = useRef(onOpenConsumed);
+  onOpenConsumedRef.current = onOpenConsumed;
   useEffect(() => {
-    const onOpen = () => setOpen(true);
-    window.addEventListener("open-board-guide", onOpen);
-    return () => window.removeEventListener("open-board-guide", onOpen);
-  }, []);
+    if (!openPending) return;
+    setOpen(true);
+    // Expand, then keep the guide aligned while the board above it
+    // is still loading: that content grows after mount and would
+    // push the guide far below wherever a single scroll landed.
+    // Re-aim on every layout resize of the page container until
+    // the layout has been stable for a few seconds (or a generous
+    // cap), and stop at once if the reader touches, wheels or
+    // keys — their scroll wins. The intent is reported consumed
+    // when aiming stops, so clearing it in App cannot cancel the
+    // aiming session halfway.
+    const section = sectionRef.current;
+    let stopped = false;
+    let stableTimer: number | undefined;
+    let capTimer: number | undefined;
+    const stop = (consume: boolean) => {
+      if (stopped) return;
+      stopped = true;
+      observer.disconnect();
+      window.clearTimeout(stableTimer);
+      window.clearTimeout(capTimer);
+      window.removeEventListener("touchstart", cancel);
+      window.removeEventListener("pointerdown", cancel);
+      window.removeEventListener("wheel", cancel);
+      window.removeEventListener("keydown", cancel);
+      if (consume) onOpenConsumedRef.current?.();
+    };
+    const cancel = () => stop(true);
+    const scheduleStop = () => {
+      window.clearTimeout(stableTimer);
+      stableTimer = window.setTimeout(cancel, 3000);
+    };
+    const observer = new ResizeObserver(() => {
+      if (stopped) return;
+      section?.scrollIntoView({ behavior: "auto" });
+      scheduleStop();
+    });
+    if (section?.parentElement) observer.observe(section.parentElement);
+    window.addEventListener("touchstart", cancel, { passive: true });
+    window.addEventListener("pointerdown", cancel);
+    window.addEventListener("wheel", cancel, { passive: true });
+    window.addEventListener("keydown", cancel);
+    // First scroll after the expansion has painted (next frame,
+    // not a guessed delay).
+    const raf = window.requestAnimationFrame(() => {
+      if (stopped) return;
+      section?.scrollIntoView({ behavior: "smooth" });
+      scheduleStop();
+    });
+    capTimer = window.setTimeout(cancel, 15000);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      // Unmounting mid-aim does not consume the intent: if this
+      // guide mounts again with it still pending, it re-runs.
+      stop(false);
+    };
+  }, [openPending]);
   return (
-    <section className="card" id="board-guide" aria-label="榜單與篩選說明">
+    <section
+      className="card"
+      id="board-guide"
+      aria-label="榜單與篩選說明"
+      ref={sectionRef}
+    >
       <div
         style={{
           display: "flex",
@@ -642,11 +727,6 @@ type InstRowData = ApiResponse<typeof api, "getInstBoards">["netBuy"][number];
 type InstBuyRowData = ApiResponse<typeof api, "getInstBoards">["topBuy"][number];
 type MarginRowData = ApiResponse<typeof api, "getInstBoards">["marginUp"][number];
 
-/** Signed NT$ 億 with two decimals, for the 法人買超金額 board. */
-function fmtYi(v: number): string {
-  const s = Math.abs(v).toFixed(2);
-  return v > 0 ? `+${s}` : v < 0 ? `−${s}` : s;
-}
 type YearRowData = ApiResponse<typeof api, "getYearBoards">["highs"][number];
 
 function UsFactRow({
@@ -1147,7 +1227,6 @@ function TwseBoardsContent({
   );
 }
 
-
 function FactsContent({
   ledger,
   favs,
@@ -1334,7 +1413,7 @@ function FactsContent({
                           </span>
                         </span>
                         <span className="stk-right">
-                          <span className="p num up">{fmtYi(r.totalYi)} 億</span>
+                          <span className="p num up">{fmtYiSigned2(r.totalYi)} 億</span>
                           <br />
                           <span className={`c num ${chgCls(r.changePct)}`}>
                             {arrow(r.changePct)}
@@ -1350,17 +1429,17 @@ function FactsContent({
                         <tr>
                           <th>外資買超</th>
                           <td className={`r num ${chgCls(r.foreignYi)}`}>
-                            {fmtYi(r.foreignYi)} 億
+                            {fmtYiSigned2(r.foreignYi)} 億
                           </td>
                           <th>投信買超</th>
                           <td className={`r num ${chgCls(r.trustYi)}`}>
-                            {fmtYi(r.trustYi)} 億
+                            {fmtYiSigned2(r.trustYi)} 億
                           </td>
                         </tr>
                         <tr>
                           <th>合計買超</th>
                           <td className="r num">
-                            <b>{fmtYi(r.totalYi)} 億</b>
+                            <b>{fmtYiSigned2(r.totalYi)} 億</b>
                           </td>
                           <th>今日漲跌幅</th>
                           <td className={`r num ${chgCls(r.changePct)}`}>
@@ -1633,26 +1712,94 @@ type BoardUnit = "strength" | "facts" | "factors" | "quotes" | "etf";
 const unitOf = (t: BoardTabKey): BoardUnit =>
   t === "up" || t === "down" ? "strength" : t;
 
-export function BoardsPage({
+// --- 個股模型榜驗證（獨立區塊，非方法成績） -------------------------------
+// Moved out of the 方法1 card (2026-12-11), then from 成績頁 to
+// here (2026-12-16 整併）: it validates the 連漲／連空榜， not any
+// of the eight prediction methods.
+function StockBoardValidation() {
+  const boards = useQuery({
+    queryKey: ["stock-boards"],
+    queryFn: () => api.getStockBoards({}),
+  });
+  return (
+    <section className="card" aria-label="個股模型榜驗證">
+      <h2>個股模型榜驗證（連漲／連空・相對大盤）</h2>
+      <p className="sub">本頁連漲／連空榜的歷史回放驗證，不屬於八種預測方法任何一法的成績。</p>
+      {boards.isPending ? (
+        <p style={{ fontSize: 14 }}>個股驗證資料計算中…</p>
+      ) : !boards.data?.ok || !boards.data.validation ? (
+        <p style={{ fontSize: 14 }}>
+          {boards.data?.message ?? "個股驗證資料暫時無法取得。"}
+        </p>
+      ) : (
+        <>
+          <div className="stat-grid">
+            <div className="stat">
+              <div className="v num">
+                {boards.data.validation.upHitRate != null
+                  ? `${boards.data.validation.upHitRate}%`
+                  : "—"}
+              </div>
+              <div className="l">
+                連漲榜・次日贏過大盤（{boards.data.validation.upSamples} 檔次）
+              </div>
+            </div>
+            <div className="stat">
+              <div className="v num">
+                {boards.data.validation.downHitRate != null
+                  ? `${boards.data.validation.downHitRate}%`
+                  : "—"}
+              </div>
+              <div className="l">
+                連空榜・次日輸給大盤（{boards.data.validation.downSamples} 檔次）
+              </div>
+            </div>
+            <div className="stat">
+              <div className="v num">
+                {fmtPct(boards.data.validation.upAvgExcess)}
+              </div>
+              <div className="l">連漲榜・平均次日相對漲跌</div>
+            </div>
+            <div className="stat">
+              <div className="v num">
+                {fmtPct(boards.data.validation.downAvgExcess)}
+              </div>
+              <div className="l">連空榜・平均次日相對漲跌</div>
+            </div>
+          </div>
+          <p className="sub">
+            驗證方法：以個股模型榜同一套規則回放最近{" "}
+            {boards.data.validation.evalDays}{" "}
+            個交易日，每日榜單（相對機率排序前段，連漲／連空各前 20
+            名）看次一交易日相對加權指數的表現；樣本為檔次合計。
+            這是歷史回放；個股層級不做每日定案／初估鎖定，榜單每日依最新收盤重算（市場頁）。
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+export function BoardsContent({
   ledger,
   favs,
   toggleFav,
   tab,
-  onTabChange,
   focusCode,
   focusMarket,
   etfFocusCode,
+  etfJump = 0,
   onGoDetail,
 }: {
   ledger: Ledger | undefined;
   tab: BoardTabKey;
-  onTabChange: (tab: BoardTabKey) => void;
   focusCode?: string;
   focusMarket?: "listed" | "otc";
   etfFocusCode?: string;
+  /** Incremented by the market page footer's BoardGuide shortcut. */
+  etfJump?: number;
   onGoDetail?: (code: string) => void;
 } & FavProps) {
-  const [etfJump, setEtfJump] = useState(0);
   // A tab mounts on first visit only, then stays mounted hidden,
   // so switching back neither refetches nor loses the inner
   // switch state. The initial tab may come from an external jump
@@ -1664,45 +1811,9 @@ export function BoardsPage({
     const unit = unitOf(tab);
     setVisited((v) => (v.has(unit) ? v : new Set(v).add(unit)));
   }, [tab]);
-  const groupBarRef = useRef<HTMLElement | null>(null);
-  const selectTab = (t: BoardTabKey) => {
-    onTabChange(t);
-    const unit = unitOf(t);
-    setVisited((v) => (v.has(unit) ? v : new Set(v).add(unit)));
-    // If the button bar is already stuck to the top (the reader
-    // scrolled deep into the previous tab), align the new tab's
-    // top under it instead of leaving the viewport stranded
-    // mid-page; near the top, leave the scroll untouched.
-    const bar = groupBarRef.current;
-    if (!bar) return;
-    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
-    const target =
-      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
-    if (window.scrollY > target) window.scrollTo({ top: target });
-  };
   const activeUnit = unitOf(tab);
   return (
-    <div className="wrap">
-      {/* Functional group switcher: sticky under the top bar so it
-          stays reachable while scrolling; horizontally scrollable
-          on phones. The 榜單與篩選說明 card below never switches. */}
-      <nav
-        className="boards-groupbar"
-        aria-label="排行頁分類"
-        ref={groupBarRef}
-      >
-        {BOARD_TABS.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            className={tab === t.key ? "on" : ""}
-            aria-pressed={tab === t.key}
-            onClick={() => selectTab(t.key)}
-          >
-            {t.label}
-          </button>
-        ))}
-      </nav>
+    <>
       <section className="card">
         <h2>{BOARD_TITLES[tab]}</h2>
         {visited.has("strength") && (
@@ -1762,6 +1873,10 @@ export function BoardsPage({
           </div>
         )}
       </section>
+      {/* 個股模型榜驗證 (moved from 成績頁 2026-12-16): it validates
+          the 連漲／連空榜 above, so it sits under those two groups
+          only — same getStockBoards query/cache as the boards. */}
+      {activeUnit === "strength" && <StockBoardValidation />}
       {/* 選股篩選流程 (2026-12-13): four fact screens beside the
           事實榜 — shown with the facts tab only, each screen its
           own card below the board. */}
@@ -1776,13 +1891,7 @@ export function BoardsPage({
           <StockScreensSection />
         </Suspense>
       )}
-      <BoardGuide
-        onGoShortScreen={() => {
-          selectTab("etf");
-          setEtfJump((n) => n + 1);
-        }}
-      />
-    </div>
+    </>
   );
 }
 

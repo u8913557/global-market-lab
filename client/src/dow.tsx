@@ -304,9 +304,16 @@ function LayerCard({
 /* ---------- explanation (user-supplied text) ---------- */
 
 function DowExplanation() {
+  // Static theory long-form, collapsed by default (2026-12-16
+  // 整併：道氏併入今日頁為一組，長文預設收合不拉長今日頁）.
   return (
     <section className="card" aria-label="道氏理論說明">
-      <h2>道氏理論說明</h2>
+      <details className="bt-fold">
+        <summary>
+          道氏理論說明
+          <span className="bt-fold-note">三種趨勢層級・六大核心原則・用法與限制</span>
+        </summary>
+        <div className="bt-fold-body">
       <p style={{ fontSize: 14.5, lineHeight: 1.8 }}>
         道氏理論（Dow
         Theory）是現代技術分析的源頭，由《華爾街日報》創辦人查爾斯・道（Charles
@@ -373,13 +380,15 @@ function DowExplanation() {
           ：因為強調「等確認才動作」，進出場訊號通常比最高點、最低點晚一段，震盪盤容易反覆進出，且只看大盤方向，不負責挑個股或估值。
         </li>
       </ul>
+        </div>
+      </details>
     </section>
   );
 }
 
-/* ---------- page ---------- */
+/* ---------- 今日頁道氏組 ---------- */
 
-export function DowPage() {
+export function DowSection() {
   const [range, setRange] = useState<RangeKey>("2y");
   const query = useQuery({
     queryKey: ["dow-theory"],
@@ -823,7 +832,7 @@ export function DowPage() {
           3.5%、道瓊兩指數 5%，價格反向移動達門檻才確認轉折，最近的極值標示為「進行中」。方向由最近兩個高低點結構判定（頭頭高底底高＝多頭、頭頭低底底低＝空頭，否則盤整）；小型趨勢看近
           5／10 日漲跌與 5／10
           日線位置。階段為評分推估（趨勢漲跌幅、歷時、兩年區間位置、200
-          日線乖離、成交金額趨勢），僅供判讀輔助。道氏理論強調等確認才動作，訊號本來就比高低點晚一段；本頁只判大盤方向，不挑個股、不估值，也不是買賣建議。
+          日線乖離、成交金額趨勢），僅供判讀輔助。道氏理論強調等確認才動作，訊號本來就比高低點晚一段；本組只判大盤方向，不挑個股、不估值，也不是買賣建議。
         </p>
       </section>
     </>

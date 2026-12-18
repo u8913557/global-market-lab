@@ -1,4 +1,3 @@
-// Self-hosted port: the US tab (Phase 1b) and the Taiwan tab (Phase 3).
 // 燈號回放 tabs (Phase 1b, added 2026-12-10; Phase 3 Taiwan tab
 // added the same day) — historical replay + walk-forward
 // validation of the signal-light rules v1 (computeSignalLight,
@@ -1046,5 +1045,63 @@ export function SignalReplayLatestSection() {
         );
       })}
     </>
+  );
+}
+
+/** 成績頁燈號回放摘要卡 (2026-12-16 整併）: one line per market —
+ *  近 1 年買進／避開 20 日命中率＋每筆期望值 from the same stored
+ *  runs (getLatestSignalReplayRuns, same query key as the full
+ *  section) — plus a jump to the 回測 page's 燈號回放 group, where
+ *  execution, 3-year diagnostics and the gate verdict live. */
+export function SignalReplaySummaryCard({
+  onGoFull,
+}: {
+  onGoFull: () => void;
+}) {
+  const latestQ = useQuery({
+    queryKey: ["signalReplayLatest"],
+    queryFn: () => api.getLatestSignalReplayRuns({}),
+    staleTime: 5 * 60 * 1000,
+  });
+  const rows: Array<{ label: string; run: Replay | null }> = [
+    { label: "台股", run: latestQ.data?.tw ?? null },
+    { label: "美股", run: latestQ.data?.us ?? null },
+  ];
+  return (
+    <section className="card" aria-label="燈號回放摘要">
+      <h2 style={{ fontSize: 19 }}>燈號回放・近 1 年摘要</h2>
+      {latestQ.isLoading ? (
+        <p className="sub" style={{ marginBottom: 0 }}>
+          讀取存檔結論中…
+        </p>
+      ) : (
+        rows.map(({ label, run }) => (
+          <p className="sub" key={label} style={{ marginBottom: 4 }}>
+            {label}：
+            {run ? (
+              <>
+                買進 20 日命中率 {fmtRate(run.totals.scores.buy20.hitRate)}
+                ・避開 20 日命中率 {fmtRate(run.totals.scores.avoid20.hitRate)}
+                ・每筆期望值{" "}
+                <b className={chgCls(run.totals.scores.expectancy?.overallAvgPnl)}>
+                  {fmtPnl(run.totals.scores.expectancy?.overallAvgPnl)}
+                </b>
+                （基準日 {run.asOf ?? "—"}・執行 {fmtExecutedAt(run.executedAt)}）
+              </>
+            ) : (
+              "尚無存檔結論，請到回測頁燈號回放組執行一次。"
+            )}
+          </p>
+        ))
+      )}
+      <button
+        type="button"
+        className="params-link-btn"
+        onClick={onGoFull}
+        style={{ marginTop: 6 }}
+      >
+        看完整回放 → 回測頁燈號回放組
+      </button>
+    </section>
   );
 }

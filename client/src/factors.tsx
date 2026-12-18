@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtInt, fmtPct, fmtPrice, fmtUsdValue } from "./shared";
+import { WATCHLIST } from "./data";
 
 
 type FactorData = ApiResponse<typeof api, "getFactorScreener">;
@@ -83,7 +84,7 @@ function FactorDetail({
   );
   return (
     <div>
-      <h3 style={{ marginTop: 2 }}>家族分數（32 檔橫斷面百分位，0–100）</h3>
+      <h3 style={{ marginTop: 2 }}>家族分數（{WATCHLIST.length} 檔橫斷面百分位，0–100）</h3>
       <div className="stat-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))" }}>
         {FAMILY_KEYS.map((k) => {
           const score = row.familyScores[k];
@@ -107,7 +108,6 @@ function FactorDetail({
       </div>
       <p className="sub" style={{ margin: "6px 0 12px" }}>
         複合分數＝有參與家族的分數以權重平均（不可用的家族不計入，權重以可用家族重新歸一化）。
-        品質（ROE／ROA）與成長（EPS／營收成長）目前無財報來源，固定為待接資料、不參與計分。
       </p>
 
       <h3>因子明細</h3>
@@ -212,8 +212,7 @@ function UsFactorDetail({ row }: { row: UsFactorRow }) {
         })}
       </div>
       <p className="sub" style={{ margin: "6px 0 12px" }}>
-        波動家族以低波動為高分（ATR 占收盤比與 20 日歷史波動率越低分數越高）；
-        價值／品質／成長／新聞情緒沒有美股資料來源，不在此版計算。
+        波動家族以低波動為高分（ATR 占收盤比與 20 日歷史波動率越低分數越高）。
       </p>
       <h3>因子明細</h3>
       <div
@@ -415,7 +414,7 @@ function UsFactorScreenerContent() {
             計分方式：每個家族的組成因子先在 14 檔之間換成百分位分數（0–100，並列同分），
             家族分數為其組成因子的平均——動能＝20／60／120 日報酬；波動＝ATR
             占收盤比與 20 日年化歷史波動率（越低越高分）；技術面＝RSI（14）、MACD
-            柱、股價相對 MA20／MA60 的乖離。RSI、MACD 與專注頁使用同一指標工廠實作，數值一致。
+            柱、股價相對 MA20／MA60 的乖離。RSI、MACD 與深入區使用同一指標工廠實作，數值一致。
           </div>
         </>
       ) : null}
@@ -464,23 +463,28 @@ export function FactorScreenerContent() {
   const weightsDirty = FAMILY_KEYS.some((k) => draftWeights[k] !== weights[k]);
 
   const marketSeg = (
-    <div className="seg" role="group" aria-label="市場切換">
-      <button
-        type="button"
-        className={market === "tw" ? "on" : ""}
-        aria-pressed={market === "tw"}
-        onClick={() => setMarket("tw")}
-      >
-        台股（32 檔）
-      </button>
-      <button
-        type="button"
-        className={market === "us" ? "on" : ""}
-        aria-pressed={market === "us"}
-        onClick={() => setMarket("us")}
-      >
-        美股（14 檔）
-      </button>
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+      <span className="seg-lab" aria-hidden="true">
+        市場
+      </span>
+      <div className="seg" role="group" aria-label="市場切換">
+        <button
+          type="button"
+          className={market === "tw" ? "on" : ""}
+          aria-pressed={market === "tw"}
+          onClick={() => setMarket("tw")}
+        >
+          台股（{WATCHLIST.length} 檔）
+        </button>
+        <button
+          type="button"
+          className={market === "us" ? "on" : ""}
+          aria-pressed={market === "us"}
+          onClick={() => setMarket("us")}
+        >
+          美股（14 檔）
+        </button>
+      </div>
     </div>
   );
   if (market === "us") {
@@ -496,15 +500,15 @@ export function FactorScreenerContent() {
     <>
       {marketSeg}
       <p className="sub">
-        因子 Pipeline：32 檔觀察名單（研究清單）逐檔計算同一組因子，
-        各因子家族以 32 檔橫斷面百分位排名標準化後加權成複合分數。資料日期{" "}
+        因子 Pipeline：{WATCHLIST.length} 檔觀察名單（16 檔持有＋{WATCHLIST.length - 16} 檔自選觀察股）逐檔計算同一組因子，
+        各因子家族以 {WATCHLIST.length} 檔橫斷面百分位排名標準化後加權成複合分數。資料日期{" "}
         {data?.asOfDate ? data.asOfDate : "—"}
         {data?.bwibbuDate ? `・BWIBBU ${data.bwibbuDate}` : ""}
         ・因子結果快取 30 分鐘
       </p>
       <div className="disclaimer">
         權重只是架構示範，未經回測驗證。品質與成長因子目前無財報來源（待接資料），不參與計分；
-        其餘家族不可用時也不計入，複合分數以實際參與的家族權重重新歸一化，每檔有參與的家族列在明細中。
+        計分與權重歸一化方式見下方「計分方式」說明，每檔有參與的家族列在明細中。
         本頁為紙上研究與選股參考，不做真實交易、不給買賣建議。
       </div>
 
@@ -695,13 +699,13 @@ export function FactorScreenerContent() {
             })
           )}
           <div className="note-box">
-            計分方式：每個家族的組成因子先在 32 檔之間換成百分位分數（0–100，並列同分），
+            計分方式：每個家族的組成因子先在 {WATCHLIST.length} 檔之間換成百分位分數（0–100，並列同分），
             家族分數為其組成因子的平均——價值＝PE（越低越高分）、PB（越低越高分）、BWIBBU 殖利率；
             動能＝20／60／120 日報酬；股息＝行事曆近一年殖利率與配息穩定度（變異係數越小越高分）；
             新聞情緒＝近 45 天 MOPS 公告的 AI 情緒分數平均（無公告即不可用，不是 0 分）；
             風險＝最大回撤（越淺越高分）與 Beta 偏離 1 的程度（越接近越高分）。
             波動（ATR、歷史波動率）、流動性與技術因子只列明細、不在七大家族權重內。
-            RSI、MACD 與專注頁使用同一指標工廠實作，數值一致。
+            RSI、MACD 與深入區使用同一指標工廠實作，數值一致。
           </div>
         </>
       ) : null}

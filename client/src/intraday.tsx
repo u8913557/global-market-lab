@@ -375,7 +375,10 @@ export function TradeDetailCard({ symbol }: { symbol: string }) {
   const [expanded, setExpanded] = useState(false);
   // Live mode shares IntradayCard's query key: one fetch feeds
   // both cards and the once-a-minute refresh updates them
-  // together. History mode fetches that past session's minutes.
+  // together. The refetchInterval lives only on IntradayCard's
+  // observer — setting it here too would give the shared key a
+  // second per-observer timer and up to two fetches a minute.
+  // History mode fetches that past session's minutes.
   const q = useQuery({
     queryKey:
       mode === "live"
@@ -385,7 +388,6 @@ export function TradeDetailCard({ symbol }: { symbol: string }) {
       mode === "live"
         ? api.getFocusIntraday({ symbol })
         : api.getFocusIntraday({ symbol, date: histDate }),
-    refetchInterval: mode === "live" ? 60 * 1000 : false,
   });
   const d = q.data;
   const isUs = /^[A-Za-z]/.test(symbol);

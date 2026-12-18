@@ -23,7 +23,8 @@
 // folds). The sticky toolbar under the top bar holds the group
 // buttons, the 範本 selector (hidden in 回測比較， which always
 // shows all templates) and the current group's own tab switch, so
-// the nine tabs stay a within-group switch and never fight the group buttons. One group shows at a time (default
+// the nine tabs stay a within-group switch and never
+// fight the group buttons. One group shows at a time (default
 // 回測工具）; a tool mounts on first visit only (its queries load
 // then, not on page open) and stays mounted hidden afterwards, so
 // form state, run results and the query cache survive switching —
@@ -60,7 +61,24 @@
 // while 季節性 is historical month statistics, not a strategy
 // backtest (no template params, no orders/positions, no archive
 // rows). Labels only; no numbers or calibers change.
-import { useRef, useState, type ReactNode } from "react";
+//
+// 2026-12-14 回測比較固定看全部： the page-level 範本 selector is
+// hidden in the archive group, whose matrix and side-by-side
+// comparison always show all 12 templates. A template locked in
+// another group stays locked there and reappears on return; it
+// simply has no control or status line in 回測比較. The archive
+// list keeps its own clearly scoped 存檔範本 filter.
+//
+// 2026-12-16 轉折通道分段明細 group (channel-tracking.tsx): the
+// history half of the channel strategy's 預設建議（預測）, split by
+// user decision 「改成拆開放」 the same day — the live half
+// （預設建議頭條、現在這一段） sits in the 作戰室 as
+// 「轉折通道即時追蹤」; this page keeps P&L vs buy-and-hold 0050,
+// per-segment detail and the index/channel chart, all from the
+// existing signal + sim ledger via getChannelTracking. Template
+// selector hidden here too (the channel is not a backtest
+// template); default landing group stays 回測工具.
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
 DEFAULT_SHARED_SETTINGS,
@@ -81,13 +99,15 @@ import { OrderBookTab, PositionsTab, StrategyScheduleCard } from "./strategy-ord
 import { SeasonalityTab } from "./strategy-seasonality";
 import { SignalLightReplay, TwSignalLightReplay } from "./signal-replay";
 import { BacktestArchiveTab } from "./strategy-archive";
+import { ChannelSegmentsTab } from "./channel-tracking";
 
 type BacktestTab =
+  | "channel"
+  | "archive"
   | "single"
   | "grid"
   | "wf"
   | "compare"
-  | "archive"
   | "orders"
   | "positions"
   | "seasonality"
@@ -95,11 +115,12 @@ type BacktestTab =
   | "twlights";
 
 const TABS: Array<{ key: BacktestTab; label: string }> = [
+  { key: "channel", label: "轉折通道分段明細" },
   { key: "archive", label: "回測比較" },
   { key: "single", label: "單一回測" },
   { key: "grid", label: "網格搜尋" },
   { key: "wf", label: "Walk-Forward" },
-  { key: "compare", label: "策略比較" },
+  { key: "compare", label: "回測結果比較" },
   { key: "orders", label: "訂單簿" },
   { key: "positions", label: "回測部位" },
   { key: "seasonality", label: "季節性" },
@@ -111,6 +132,7 @@ const TABS: Array<{ key: BacktestTab; label: string }> = [
 const SHARED_TABS = new Set<BacktestTab>(["single", "grid", "wf", "compare"]);
 
 type BacktestGroup =
+  | "channel"
   | "tools"
   | "archive"
   | "orders"
@@ -128,12 +150,20 @@ const GROUPS: Array<{
   note: string;
 }> = [
   {
+    key: "channel",
+    label: "轉折通道分段明細",
+    tabs: ["channel"],
+    nature: "歷史分段・損益對照",
+    natureClass: "tag ok",
+    note: "轉折通道（0050／00631L）歷史每段明細、策略對買進持有 0050 的損益對照與通道走勢圖；即時的預設建議與下一步觸發條件在作戰室「轉折通道即時追蹤」。數字來自既有通道訊號與模擬帳本，不新增判斷方法。",
+  },
+  {
     key: "tools",
     label: "回測工具",
     tabs: ["single", "grid", "wf", "compare"],
     nature: "策略回測・執行",
     natureClass: "tag ok",
-    note: "選範本與期間執行歷史實驗。單一回測、策略比較的結果自動存檔到「回測比較」；紙上訂單與期末部位在「訂單部位」。不寫入真實或模擬帳戶。",
+    note: "選範本與期間執行歷史實驗。單一回測、回測結果比較的結果自動存檔到「回測比較」；紙上訂單與期末部位在「訂單部位」。不寫入真實或模擬帳戶。",
   },
   {
     key: "archive",
@@ -178,7 +208,6 @@ const GROUPS: Array<{
 ];
 
 /** One 參數說明 fold: a tappable heading plus term/meaning rows. */
-
 function GuideFold({
   title,
   note,
@@ -307,7 +336,7 @@ function ParamGuideCard({ tab }: { tab: BacktestTab }) {
           [
             "預設期間",
             <>
-              單一回測／網格搜尋／策略比較預設<b>近 1 年</b>；Walk-Forward
+              單一回測／網格搜尋／回測結果比較預設<b>近 1 年</b>；Walk-Forward
               預設<b>近 5 年</b>（訓練＋測試窗口需要較長歷史）。
             </>,
           ],
@@ -380,7 +409,7 @@ function ParamGuideCard({ tab }: { tab: BacktestTab }) {
             "預設值",
             <>
               預設<b>關</b>；開啟後停損 <b>8%</b>／停利 <b>15%</b>
-              ，以盤中高低點觸發、於停損／停利價執行。策略比較會對訊號策略強制套用
+              ，以盤中高低點觸發、於停損／停利價執行。回測結果比較會對訊號策略強制套用
               8%／15%，比較時要記得這一點。
             </>,
           ],
@@ -475,7 +504,7 @@ function ParamGuideCard({ tab }: { tab: BacktestTab }) {
       <GuideFold
         key="compare"
         open={first === "compare"}
-        title="策略比較專屬"
+        title="回測結果比較專屬"
         note="同標的同期間跑全部範本"
         items={[
           [
@@ -546,7 +575,21 @@ function ParamGuideCard({ tab }: { tab: BacktestTab }) {
   );
 }
 
-export function BacktestPage() {
+export function BacktestPage({
+  openLightsPending = false,
+  onOpenLightsConsumed,
+  openChannelPending = false,
+  onOpenChannelConsumed,
+}: {
+  /** Pending 「看完整回放」 intent from the 成績 page summary card:
+   *  land on the 燈號回放 group whenever this page mounts. */
+  openLightsPending?: boolean;
+  onOpenLightsConsumed?: () => void;
+  /** Pending 「看每段明細與損益對照」 intent from the 作戰室
+   *  「轉折通道即時追蹤」 group: land on 轉折通道分段明細. */
+  openChannelPending?: boolean;
+  onOpenChannelConsumed?: () => void;
+} = {}) {
   const queryClient = useQueryClient();
   // Selected functional group (see GROUPS); each group remembers
   // the tab last open in it, so returning to a group lands where
@@ -554,7 +597,14 @@ export function BacktestPage() {
   const [group, setGroup] = useState<BacktestGroup>("tools");
   const [tabByGroup, setTabByGroup] = useState<
     Partial<Record<BacktestGroup, BacktestTab>>
-  >({ tools: "single", archive: "archive", orders: "orders", seasonality: "seasonality", lights: "lights" });
+  >({
+    channel: "channel",
+    tools: "single",
+    archive: "archive",
+    orders: "orders",
+    seasonality: "seasonality",
+    lights: "lights",
+  });
   const currentGroup = GROUPS.find((g) => g.key === group);
   const groupTabs = currentGroup?.tabs ?? [];
   const tab: BacktestTab | null =
@@ -581,6 +631,22 @@ export function BacktestPage() {
   };
   const markVisited = (t: BacktestTab) =>
     setVisited((v) => (v.has(t) ? v : new Set(v).add(t)));
+  useEffect(() => {
+    if (!openLightsPending) return;
+    setGroup("lights");
+    markVisited(tabByGroup.lights ?? "lights");
+    onOpenLightsConsumed?.();
+    // tabByGroup read once per pending intent; re-running on its
+    // changes would yank the reader back to 燈號回放.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openLightsPending]);
+  useEffect(() => {
+    if (!openChannelPending) return;
+    setGroup("channel");
+    markVisited("channel");
+    onOpenChannelConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openChannelPending]);
   const [applied, setApplied] = useState<AppliedParams | null>(null);
   const [shared, setShared] =
     useState<SharedBacktestSettings>(DEFAULT_SHARED_SETTINGS);
@@ -698,9 +764,9 @@ export function BacktestPage() {
             </button>
           ))}
         </nav>
-        {(group !== "archive" || groupTabs.length > 1) && (
+        {((group !== "archive" && group !== "channel") || groupTabs.length > 1) && (
           <div className="backtest-controls">
-            {group !== "archive" && (
+            {group !== "archive" && group !== "channel" && (
               <label
                 style={{
                   display: "inline-flex",
@@ -764,7 +830,7 @@ export function BacktestPage() {
           <span>{currentGroup.note}</span>
         </p>
       )}
-      {group !== "archive" && lockedLabel && (
+      {group !== "archive" && group !== "channel" && lockedLabel && (
         <p className="sub" role="status" style={{ margin: "0 2px 12px" }}>
           已鎖定範本：<b>{lockedLabel}</b>
           ——各工具只顯示這個範本，選「全部範本」解除。季節性、燈號回放與回測比較不受範本過濾影響（回測比較固定顯示全部範本）。
@@ -779,6 +845,11 @@ export function BacktestPage() {
         />
       )}
       {tab != null && SHARED_TABS.has(tab) && <ParamGuideCard tab={tab} />}
+      {visited.has("channel") && (
+        <div style={{ display: tab === "channel" ? undefined : "none" }}>
+          <ChannelSegmentsTab />
+        </div>
+      )}
       {visited.has("single") && (
         <div style={{ display: tab === "single" ? undefined : "none" }}>
         <SingleBacktest

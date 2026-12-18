@@ -2,9 +2,9 @@
 // 2026-12-11; list section + levels table removed 2026-12-11 per
 // user request) — the daily support/resistance + volatility scan
 // over the Taiwan watchlist stocks (getSrVolScan, computed
-// server-side by scanSrVol from Yahoo Finance daily bars) is
-// surfaced per stock in the watchlist table's scan column (alert
-// tags + nearest support / resistance prices) and on the 專注
+// server-side by scanSrVol from TWSE STOCK_DAY daily bars (Yahoo for TPEx names)) is
+// surfaced per stock in the watchlist table's 標注 column (alert
+// tags + nearest support / resistance prices) and in the 深入區
 // page (支撐與壓力 card + K線圖 annotations), so this module now
 // only publishes the kind labels + the 7 definitions / thresholds
 // (the exact rules the server applies) as a collapsed disclosure
@@ -14,20 +14,19 @@
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { SCAN_KINDS } from "./scan-kinds";
 
 type SrVolScan = ApiResponse<typeof api, "getSrVolScan">;
 type Thresholds = SrVolScan["thresholds"];
 
-/** Exported for the watchlist table's per-stock scan column. */
-export const KIND_LABEL: Record<string, string> = {
-  break_support: "跌破支撐",
-  break_resistance: "突破壓力",
-  bias_extreme: "乖離過大",
-  bb_squeeze: "布林帶寬壓縮",
-  bb_expand: "布林帶寬擴張",
-  atr_surge: "波動放大（ATR）",
-  drawdown_60: "自高點回檔",
-};
+/** Derived from the shared scan-kind table (scan-kinds.ts), the
+ *  single source for every scan kind's label. The definitions below
+ *  embed live thresholds, so they stay here as kindDefs(t).
+ *  Exported for the watchlist table's per-stock 標注 column. */
+export const KIND_LABEL: Record<string, string> = {};
+for (const [kind, info] of Object.entries(SCAN_KINDS)) {
+  if (info.family === "sr-vol") KIND_LABEL[kind] = info.label;
+}
 
 function kindDefs(t: Thresholds): Array<{ kind: string; def: string }> {
   return [
@@ -72,12 +71,12 @@ const VOL_KINDS = [
 ];
 
 /** The 7 種定義與門檻說明 as a collapsed disclosure, rendered at
- *  the bottom of the 觀察名單 card next to the per-stock scan
+ *  the bottom of the 觀察名單 card next to the per-stock 標注
  *  column (user request 2026-12-11: the per-item alert list and
  *  the per-stock levels table below the watchlist duplicated the
- *  scan column, so only the definitions stay, folded so they
+ *  標注 column, so only the definitions stay, folded so they
  *  take no layout space until opened). The thresholds come from
- *  the same getSrVolScan response the scan column already
+ *  the same getSrVolScan response the 標注 column already
  *  fetches — same query key, so React Query shares one fetch. */
 export function SrVolDefsDisclosure() {
   const scanQ = useQuery({
@@ -100,9 +99,9 @@ export function SrVolDefsDisclosure() {
         支撐壓力與波動提醒定義與門檻說明（7 種）
       </summary>
       <p className="sub">
-        每天台股收盤後（14:05）以 Yahoo Finance 日線掃描觀察名單 32
-        檔：支撐壓力由近 120
-        日波段高低點群聚算出，結果標在上方每檔（型態／背離／量價異常／波動提醒小標籤列在每檔燈號右邊一欄、最近支撐與壓力價位在最新價右邊同一行）與專注頁上；以下為各項的判定定義與門檻，只標示事實，不提供買賣建議。
+        每天台股收盤後（14:05）以證交所 STOCK_DAY
+        官方日線（上櫃標的改用 Yahoo Finance 日線）掃描觀察名單：支撐壓力由近 120
+        日波段高低點群聚算出，結果標在上方每檔（波動小標籤在標注欄、最近支撐與壓力價位在最新價右邊同一行）與下方深入區；以下為各項的判定定義與門檻，只標示事實，不提供買賣建議。
         {data?.asOf ? `目前基準日 ${data.asOf}（最新完成交易日）。` : ""}
       </p>
       {t ? (

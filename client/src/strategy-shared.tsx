@@ -4,12 +4,36 @@
 // (single backtest, grid search, walk-forward, comparison), the
 // charts, and the trading-rules card. Split out of strategy.tsx so
 // each tool lives in its own module and imports these once.
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiRequest, type ApiResponse } from "./api";
 import { WATCHLIST } from "./data";
-import { fmtInt, fmtPct, fmtPrice } from "./shared";
+import { fmtInt, fmtPct, fmtPrice, fmtSigned } from "./shared";
 import { FIELDS } from "./fields.generated";
+
+/** NT$ 萬 amount for chart axis labels. Two legacy roundings exist
+ *  and differ exactly at negative half-萬 (e.g. −125000): the
+ *  default Intl form rounds ties away from zero ("-13 萬", the
+ *  strategy equity charts), while rounding: "math" keeps
+ *  Math.round's ties-toward-+∞ ("-12 萬", the 持股走勢圖高／低
+ *  labels). The parameter exists so neither surface's displayed
+ *  numbers move; new callers should take the default. */
+export function fmtWan(
+  v: number,
+  opts?: { rounding?: "intl" | "math" },
+): string {
+  return opts?.rounding === "math"
+    ? `${fmtInt(Math.round(v / 10000))} 萬`
+    : `${(v / 10000).toLocaleString("en-US", { maximumFractionDigits: 0 })} 萬`;
+}
+
+/** Signed NT$ 萬 ("+13 萬" / "−12 萬"), Math.round ties as in
+ *  fmtWan's "math" form — its only legacy caller is the 持股走勢圖
+ *  損益高／低 labels. */
+export function fmtWanSigned(v: number): string {
+  return `${fmtSigned(Math.round(v / 10000))} 萬`;
+}
+
 export { FIELDS };
 
 export type Backtest = ApiResponse<typeof api, "runStrategyBacktest">;
@@ -431,12 +455,32 @@ export const OVERLAY_COLORS: Record<string, string> = {
   gpProb: NAVY,
 };
 
-export function PriceChart({ result }: { result: Backtest }) {
+/** Price + overlay lines + entry/exit markers. Takes only the four
+ *  series it draws so non-backtest surfaces （轉折通道即時追蹤： index
+ *  close, channel bounds/S, switch markers) reuse the same chart;
+ *  legend labels default to the backtest wording. */
+export function PriceChart({
+  result,
+  closeLabel = "收盤價",
+  entryLabel = "進場（次日開盤執行）",
+  exitLabel = "出場（次日開盤執行）",
+}: {
+  result: Pick<Backtest, "dates" | "closes" | "overlays" | "trades">;
+  closeLabel?: string;
+  entryLabel?: string;
+  exitLabel?: string;
+}) {
   const W = 720;
   const H = 264;
   const PAD = 6;
   const n = result.dates.length;
-  const priceOverlays = result.overlays.filter((o) => o.panel === "price");
+  // Memoized so the min/max memo below (which depends on it)
+  // only recomputes when the backtest result actually changes,
+  // not on every render's fresh filter array.
+  const priceOverlays = useMemo(
+    () => result.overlays.filter((o) => o.panel === "price"),
+    [result],
+  );
   const { min, max } = useMemo(() => {
     let lo = Infinity;
     let hi = -Infinity;
@@ -513,7 +557,7 @@ export function PriceChart({ result }: { result: Backtest }) {
       </svg>
       <div className="legend" style={{ marginTop: 2 }}>
         <span>
-          <span style={{ color: NAVY }}>——</span> 收盤價
+          <span style={{ color: NAVY }}>——</span> {closeLabel}
         </span>
         {priceOverlays.map((o) => (
           <span key={o.key}>
@@ -521,10 +565,10 @@ export function PriceChart({ result }: { result: Backtest }) {
           </span>
         ))}
         <span>
-          <span style={{ color: UP }}>▲</span> 進場（次日開盤執行）
+          <span style={{ color: UP }}>▲</span> {entryLabel}
         </span>
         <span>
-          <span style={{ color: DOWN }}>▼</span> 出場（次日開盤執行）
+          <span style={{ color: DOWN }}>▼</span> {exitLabel}
         </span>
       </div>
     </div>
@@ -532,7 +576,13 @@ export function PriceChart({ result }: { result: Backtest }) {
 }
 
 export function OscChart({ result }: { result: Backtest }) {
-  const oscOverlays = result.overlays.filter((o) => o.panel === "osc");
+  // Memoized (keyed on result) so the min/max memo below only
+  // recomputes when the backtest result actually changes, not
+  // on every render's fresh filter array.
+  const oscOverlays = useMemo(
+    () => result.overlays.filter((o) => o.panel === "osc"),
+    [result],
+  );
   const isRsi = result.strategy === "rsi";
   // RSI and the gp_model probability both live on a fixed 0-100
   // scale with entry/exit threshold guides.
@@ -618,10 +668,6 @@ export function OscChart({ result }: { result: Backtest }) {
       </div>
     </div>
   );
-}
-
-export function fmtWan(v: number): string {
-  return `${(v / 10000).toLocaleString("en-US", { maximumFractionDigits: 0 })} 萬`;
 }
 
 export function EquityChart({ result }: { result: Backtest }) {
@@ -1340,7 +1386,7 @@ export function RewardExplainerCard({ embedded = false }: { embedded?: boolean }
         </li>
         <li>
           顯示位置：單一回測（分數＋逐項拆解）、網格搜尋（「獎勵分數」排序選項）、
-          Walk-Forward（樣本外摘要的平均獎勵分數）、策略比較（可排序的獎勵分數欄，
+          Walk-Forward（樣本外摘要的平均獎勵分數）、回測結果比較（可排序的獎勵分數欄，
           點列進單一回測看拆解）。
         </li>
       </ul>
@@ -1859,7 +1905,7 @@ export function SharedSettingsCard({
     <section className="card" aria-label="回測共用設定">
       <h2>共用設定</h2>
       <p className="sub">
-        單一回測、網格搜尋、Walk-Forward、策略比較共用，改一次全部套用；
+        單一回測、網格搜尋、Walk-Forward、回測結果比較共用，改一次全部套用；
         策略、參數與日期範圍在下方各工具設定。組合策略（ETF 輪動／再平衡）以成分標的為準。
       </p>
       <div className="strat-grid">
@@ -2106,5 +2152,93 @@ export function StaleResultCard({
         」即可產生這個範本的結果。
       </p>
     </section>
+  );
+}
+
+/** Page-level 範本 lock guard shared by the single / grid /
+ *  walk-forward tools: a result computed for another template
+ *  before the lock changed is hidden (result undefined) rather
+ *  than shown under the locked template. The comparison tab has
+ *  no single .strategy on its result and filters rows instead,
+ *  so it does not use this. */
+export function useLockedResult<
+  T extends {
+    strategy?: string;
+    strategyLabel?: string;
+    ok: boolean;
+    message?: string;
+  },
+>({
+  lockedStrategy,
+  rawResult,
+}: {
+  lockedStrategy: StrategyKey | null;
+  rawResult: T | undefined;
+}): { result: T | undefined; resultStale: boolean } {
+  const resultStale =
+    lockedStrategy != null &&
+    rawResult != null &&
+    rawResult.strategy !== lockedStrategy;
+  return { result: resultStale ? undefined : rawResult, resultStale };
+}
+
+/** The pending / cannot-run state cards shared by all four
+ *  strategy tools, in their original order: the stale-result
+ *  card (single / grid / walk-forward, passed in as `stale`),
+ *  the 計算中 card while a run is pending with no result on
+ *  screen (a stale-hidden result counts as no result, so the
+ *  card shows during the re-run), an optional error card
+ *  (comparison's cmpError), then the 尚無法… card for a
+ *  not-ok result, with grid's skipped list / single's data
+ *  range note kept inside it via `skipped` / `failDetail`. */
+export function ResultStateCards({
+  isPending,
+  result,
+  stale,
+  pendingLabel,
+  pendingDetail,
+  failLabel,
+  failTitle,
+  skipped,
+  errorCard,
+  failDetail,
+}: {
+  isPending: boolean;
+  result: { ok: boolean; message?: string } | undefined;
+  stale?: ReactNode;
+  pendingLabel: string;
+  pendingDetail: string;
+  failLabel: string;
+  failTitle: string;
+  skipped?: Array<{ symbol: string; name: string; message: string }>;
+  errorCard?: ReactNode;
+  failDetail?: ReactNode;
+}) {
+  return (
+    <>
+      {stale}
+      {isPending && !result && (
+        <section className="card" aria-label={pendingLabel}>
+          <p style={{ fontSize: 14 }}>{pendingDetail}</p>
+        </section>
+      )}
+      {errorCard}
+      {result && !result.ok && (
+        <section className="card" aria-label={failLabel}>
+          <h3>{failTitle}</h3>
+          <p style={{ fontSize: 14 }}>{result.message || "資料待更新。"}</p>
+          {skipped && skipped.length > 0 && (
+            <ul className="plain">
+              {skipped.map((s) => (
+                <li key={s.symbol}>
+                  {s.name}（{s.symbol}）：{s.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          {failDetail}
+        </section>
+      )}
+    </>
   );
 }

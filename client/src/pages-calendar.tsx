@@ -2,17 +2,23 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { REAL_HOLDINGS_1, REAL_HOLDINGS_2, US_WATCHLIST, WATCHLIST } from "./data";
+import { GroupBar, fmtMd, useScrollableGroupScroll } from "./shared";
+import {
+REAL_HOLDINGS_1,
+REAL_HOLDINGS_2,
+US_WATCHLIST,
+WATCHLIST,
+} from "./data";
 import { EarningsPreviewSection } from "./earnings-preview";
 import {
-  ImpactFrameworkSection,
-  type ImpactRelation,
+ImpactFrameworkSection,
+type ImpactRelation,
 } from "./impact-framework";
 
 type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
 
 // US watchlist tickers: their events jump to the 觀察名單 page's US
-// block (US tickers are not in the 專注 page's scope).
+// block (US tickers have no 深入區 detail).
 const US_CODES = new Set(US_WATCHLIST.map((w) => w.code));
 
 // The user's real holdings across both broker accounts — the
@@ -101,9 +107,9 @@ function calWeekday(iso: string): string {
 }
 
 function calDateLabel(e: CalEvent): string {
-  const base = `${e.date.slice(5).replace("-", "/")}（${calWeekday(e.date)}）`;
+  const base = `${fmtMd(e.date)}（${calWeekday(e.date)}）`;
   return e.endDate && e.endDate !== e.date
-    ? `${base} – ${e.endDate.slice(5).replace("-", "/")}（${calWeekday(e.endDate)}）`
+    ? `${base} – ${fmtMd(e.endDate)}（${calWeekday(e.endDate)}）`
     : base;
 }
 
@@ -213,24 +219,12 @@ export function CalendarPage({
   // the sticky toolbar stays reachable while scrolling the long
   // event list; switching only changes which category's events
   // show — filtering logic and content are unchanged.
+  // Container-scroll variant (useScrollableGroupScroll), NOT the
+  // window one: this page scrolls inside the SDK root container.
+  const alignToBar = useScrollableGroupScroll(toolbarRef);
   const selectKind = (key: string) => {
     setKind(key);
-    // If the toolbar is already stuck to the top (the user scrolled
-    // deep into the previous category), align the new list's top
-    // under it instead of leaving the viewport stranded mid-page;
-    // near the top, leave the scroll untouched. The toolbar's own
-    // rect is useless once stuck (its top is pinned at stickyTop),
-    // so derive its natural position from the title card above it,
-    // which never sticks. Self-hosted scrolls the window (Space
-    // walks up to its SDK scroll container instead).
-    const bar = toolbarRef.current;
-    if (!bar) return;
-    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
-    const prev = bar.previousElementSibling;
-    if (!prev) return;
-    const target =
-      prev.getBoundingClientRect().bottom + window.scrollY - stickyTop;
-    if (window.scrollY > target + 4) window.scrollTo({ top: target });
+    alignToBar();
   };
   const query = useQuery({
     queryKey: ["calendar"],
@@ -246,13 +240,11 @@ export function CalendarPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query.data]);
 
-  const todayIso = useMemo(() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, "0");
-    const d = String(now.getDate()).padStart(2, "0");
-    return `${y}-${m}-${d}`;
-  }, []);
+  const todayIso = useMemo(
+    () =>
+      new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" }),
+    [],
+  );
 
   const events = query.data?.events ?? [];
   const catCount = (key: string) =>
@@ -338,7 +330,7 @@ export function CalendarPage({
           color: "var(--navy-2)",
         }}
       >
-        {date.slice(5).replace("-", "/")}（{calWeekday(date)}）
+        {fmtMd(date)}（{calWeekday(date)}）
         {date === todayIso ? (
           <span className="tag ok" style={{ marginLeft: 8 }}>
             今天
@@ -424,10 +416,6 @@ export function CalendarPage({
                   }
                 />
               ) : null}
-              {/* 影響框架 (Space 2026-12-13): one section per card.
-                  項目 5 財報前瞻 mounts its EarningsPreviewSection
-                  directly above this line; that mount is not this
-                  item's — see notes. */}
               <ImpactFrameworkSection
                 event={e}
                 relation={impactRelation(e)}
@@ -464,24 +452,21 @@ export function CalendarPage({
       </section>
       {/* Category switcher: sticky under the top bar so it stays
           reachable while scrolling the event list; horizontally
-          scrollable on phones. 「只看持股」、keyword search,
+          scrollable on phones. 「只看持股」、keyword search and
           回到今天 stay resident in the same toolbar; refreshing is
           the top bar's 更新資料 button. One category's events show
           at a time; default 全部. */}
       <div className="calendar-toolbar" ref={toolbarRef}>
-        <nav className="calendar-groupbar" aria-label="事件類型篩選">
-          {CAL_KINDS.map((k) => (
-            <button
-              key={k.key}
-              type="button"
-              className={kind === k.key ? "on" : ""}
-              aria-pressed={kind === k.key}
-              onClick={() => selectKind(k.key)}
-            >
-              {k.label} {catCount(k.key)}
-            </button>
-          ))}
-        </nav>
+        <GroupBar
+          groups={CAL_KINDS.map((k) => ({
+            key: k.key,
+            label: `${k.label} ${catCount(k.key)}`,
+          }))}
+          value={kind}
+          onSelect={selectKind}
+          ariaLabel="事件類型篩選"
+          className="calendar-groupbar"
+        />
         <div className="calendar-controls">
           <button
             type="button"
@@ -560,7 +545,8 @@ export function CalendarPage({
                   aria-expanded={showPast}
                   onClick={() => setShowPast((v) => !v)}
                 >
-                  {showPast ? "收合" : "展開"}已過事件（近 7 天，{pastCount}{" "}筆）
+                  {showPast ? "收合" : "展開"}已過事件（近 7 天，{pastCount}{" "}
+                  筆）
                 </button>
                 {showPast ? pastGroups.map((g) => renderGroup(g, false)) : null}
               </div>

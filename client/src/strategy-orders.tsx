@@ -153,8 +153,13 @@ export function OrderBookTab({
     <section className="card" aria-label="訂單簿">
       <h2>
         訂單簿
-        <InfoTip text="四個回測工具執行時自動記錄的紙上模擬訂單：單一回測與策略比較全部記錄；網格搜尋只記錄排名第一的最佳組合、Walk-Forward 只記錄最常勝出組合，避免資料爆炸。真實模式開啟時，訂單狀態、手續費、證交稅與滑價成本直接採用引擎的訂單紀錄。" />
+        <span className="tag ok nature-tag">回測結果・紙上訂單</span>
+        <InfoTip text="四個回測工具執行時自動記錄的紙上模擬訂單：單一回測與回測結果比較全部記錄；網格搜尋只記錄排名第一的最佳組合、Walk-Forward 只記錄最常勝出組合，避免資料爆炸。真實模式開啟時，訂單狀態、手續費、證交稅與滑價成本直接採用引擎的訂單紀錄。" />
       </h2>
+      <p className="sub">
+        四個回測工具執行時自動記錄的紙上模擬訂單：單一回測與回測結果比較全部記錄；網格搜尋只記排名第一的最佳組合、Walk-Forward
+        只記最常勝出組合。
+      </p>
       <p className="sub">
         訂單簿保留最近 {fmtInt(d?.retentionLimit ?? 1000)}
         筆，超過時自動刪除最舊的。目前共 {fmtInt(d?.total ?? 0)} 筆
@@ -245,7 +250,7 @@ export function OrderBookTab({
         <p className="sub">訂單資料讀取失敗，請稍後再試。</p>
       ) : orders.length === 0 ? (
         <p className="sub">
-          尚無訂單紀錄 — 先到「單一回測」「網格搜尋」「Walk-Forward」或「策略比較」執行一次，訂單會自動記錄在這裡。
+          尚無訂單紀錄 — 先到「單一回測」「網格搜尋」「Walk-Forward」或「回測結果比較」執行一次，訂單會自動記錄在這裡。
         </p>
       ) : (
         <div className="tbl-scroll">
@@ -334,7 +339,7 @@ export function PositionsTab({
   return (
     <div>
       <div className="disclaimer" role="note">
-        以下為策略回測的<b>紙上模擬部位</b>（每個範本最新一次回測的期末持股快照；回測跑完就結束，不延續、不寫入任何帳戶），與今日頁的持有、模擬交易頁的各策略帳本完全分開計算，<b>不可混算</b>。最新價為即時報價快照，市值與未實現損益於開啟頁面時即時計算。
+        <b>回測結果・期末快照：</b>以下為策略回測的<b>紙上模擬部位</b>（每個範本最新一次回測的期末持股快照；回測跑完就結束，不延續、不寫入任何帳戶），與今日頁的持有、模擬交易頁的各策略帳本完全分開計算，<b>不可混算</b>。股數與平均成本是回測期末的快照；最新價為即時報價，市值與未實現損益於開啟頁面時以即時報價重算，不是回測結束當天的凍結值。
       </div>
       {q.isLoading ? (
         <section className="card">

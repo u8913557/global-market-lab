@@ -7,6 +7,7 @@ const outdir = publicDemo ? "client/pages-dist" : "client/dist";
 
 const actions = {
   addDividendRecord: Actions.addDividendRecord,
+  addPriceAlert: Actions.addPriceAlert,
   addRealTrade: Actions.addRealTrade,
   addThesisUpdate: Actions.addThesisUpdate,
   addToWatchlistFromScreen: Actions.addToWatchlistFromScreen,

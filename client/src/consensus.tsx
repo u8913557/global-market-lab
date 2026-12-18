@@ -8,16 +8,11 @@
 // scoring reuses the shared ±0.3% flat band. Facts only, no trading advice.
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { OutcomeTag, chgCls, fmtPct } from "./shared";
+import { OutcomeTag, chgCls, dirLabel, fmtPct } from "./shared";
 
 type Consensus = ApiResponse<typeof api, "getConsensusAnalysis">;
 type Vote = Consensus["timeline"][number]["votes"][number];
 
-const DIR_TEXT: Record<string, string> = {
-  up: "漲",
-  down: "跌",
-  flat: "盤整",
-};
 const DIR_CLS: Record<string, string> = {
   up: "up",
   down: "down",
@@ -44,10 +39,10 @@ function VoteChips({ votes, showProb }: { votes: Vote[]; showProb?: boolean }) {
         <span
           key={v.method}
           className={`cons-vote ${v.direction ? DIR_CLS[v.direction] : "none"}`}
-          title={`${v.label}${v.direction ? `：${DIR_TEXT[v.direction]}` : "：當日尚無鎖定"}`}
+          title={`${v.label}${v.direction ? `：${dirLabel(v.direction, "short")}` : "：當日尚無鎖定"}`}
         >
           {SHORT_LABEL[v.method] ?? v.method}{" "}
-          {v.direction ? DIR_TEXT[v.direction] : "—"}
+          {v.direction ? dirLabel(v.direction, "short") : "—"}
           {showProb && v.probability != null
             ? ` ${v.probability.toFixed(0)}%`
             : ""}
@@ -66,7 +61,7 @@ function consensusText(
 ): string {
   if (voters === 0) return "尚無投票";
   if (tied || !direction) return `並列（最高 ${count}／${voters} 票）`;
-  return `${count}／${voters} 票${DIR_TEXT[direction]}（${pct.toFixed(1)}%）`;
+  return `${count}／${voters} 票${dirLabel(direction, "short")}（${pct.toFixed(1)}%）`;
 }
 
 export function ConsensusSection() {
@@ -165,7 +160,7 @@ export function ConsensusSection() {
               {data.weeklyLatest.rows
                 .map(
                   (r) =>
-                    `${r.windowDays} 日窗${DIR_TEXT[r.direction] ?? r.direction}（期望 ${fmtPct(r.expectedPct)}）`,
+                    `${r.windowDays} 日窗${dirLabel(r.direction, "short")}（期望 ${fmtPct(r.expectedPct)}）`,
                 )
                 .join("、")}
               。其他方法沒有週方向紀錄，不湊週共識。

@@ -19,6 +19,7 @@
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { fmtYiFixed2Yuan } from "./shared";
 
 type Preview = ApiResponse<typeof api, "getEarningsPreview">;
 
@@ -27,12 +28,6 @@ function fmtGm(v: number): string {
 }
 function fmtEps(v: number): string {
   return `${v.toFixed(2)} 元`;
-}
-function fmtYi(v: number): string {
-  return `${v.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })} 億元`;
 }
 function fmtYoy(v: number): string {
   return `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}%`;
@@ -211,7 +206,7 @@ function PreviewBody({
         {rev.latestYearMonth ? (
           <>
             {rev.latestYearMonth}{" "}
-            {rev.latestYi != null ? fmtYi(rev.latestYi) : "查不到"}，年增率{" "}
+            {rev.latestYi != null ? fmtYiFixed2Yuan(rev.latestYi) : "查不到"}，年增率{" "}
             {rev.latestYoyPct != null ? fmtYoy(rev.latestYoyPct) : "查不到"}
             {rev.reportDate ? `（出表日期 ${rev.reportDate}）` : ""}
           </>
@@ -236,7 +231,7 @@ function PreviewBody({
                 <tr key={p.yearMonth}>
                   <td className="num">{p.yearMonth}</td>
                   <td className="r num">
-                    {p.revenueYi != null ? fmtYi(p.revenueYi) : "查不到"}
+                    {p.revenueYi != null ? fmtYiFixed2Yuan(p.revenueYi) : "查不到"}
                   </td>
                   <td className="r num">
                     {p.yoyPct != null ? fmtYoy(p.yoyPct) : "查不到"}

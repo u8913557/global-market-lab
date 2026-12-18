@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { chgCls, fmtPct } from "./shared";
+import { chgCls, fmtPct, fmtYiTiered, footnote } from "./shared";
 
 // 基本面三圖 (added 2026-12-12, user request: 「三張基本面圖都做」
 // — 近三年月營收走勢圖、近三年毛利率走勢圖、近三年 EPS 走勢圖，
@@ -31,26 +31,10 @@ const MARGIN_COLOR = "#0e7c6b";
 const EPS_COLOR = "#1565c0";
 const EPS_BAR = "#8fc1ee";
 
-function fmtYi(v: number | null): string {
-  if (v == null) return "—";
-  if (Math.abs(v) >= 100)
-    return `${v.toLocaleString("en-US", { maximumFractionDigits: 0 })}億`;
-  if (Math.abs(v) >= 1) return `${v.toFixed(1)}億`;
-  return `${v.toFixed(2)}億`;
-}
-
 function quarterEnd(year: number, quarter: number): string {
   const month = quarter * 3;
   const day = month === 3 || month === 12 ? 31 : 30;
   return `${year}-${String(month).padStart(2, "0")}-${day}`;
-}
-
-function footnote(text: string) {
-  return (
-    <p className="sub" style={{ margin: "8px 0 0", fontSize: 11, lineHeight: 1.55 }}>
-      {text}
-    </p>
-  );
 }
 
 // Split a point series into polyline segments, breaking wherever a
@@ -127,7 +111,7 @@ function RevenueCard({ d }: { d: RevenueData }) {
                   width: 9,
                   height: 9,
                   borderRadius: "50%",
-                  background: YEAR_COLORS[i],
+                  background: YEAR_COLORS[i % YEAR_COLORS.length],
                   marginRight: 4,
                 }}
               />
@@ -173,14 +157,14 @@ function RevenueCard({ d }: { d: RevenueData }) {
                           width: 8,
                           height: 8,
                           borderRadius: "50%",
-                          background: YEAR_COLORS[i],
+                          background: YEAR_COLORS[i % YEAR_COLORS.length],
                           marginRight: 4,
                         }}
                       />
                       {c.year}年
                     </div>
                     <div className="num" style={{ fontSize: 18 }}>
-                      {fmtYi(c.revenueYi)}
+                      {fmtYiTiered(c.revenueYi)}
                     </div>
                   </div>
                 ))}
@@ -192,7 +176,7 @@ function RevenueCard({ d }: { d: RevenueData }) {
             viewBox={`0 0 ${W} ${H}`}
             style={{ width: "100%", height: "auto", display: "block", marginTop: 6 }}
             role="img"
-            aria-label={`近三年月營收走勢圖，最新資料年月 ${d.latestYearMonth ?? "—"}，${compareMonth ?? ""}月營收 ${d.compare.map((c) => `${c.year}年 ${fmtYi(c.revenueYi)}`).join("、")}`}
+            aria-label={`近三年月營收走勢圖，最新資料年月 ${d.latestYearMonth ?? "—"}，${compareMonth ?? ""}月營收 ${d.compare.map((c) => `${c.year}年 ${fmtYiTiered(c.revenueYi)}`).join("、")}`}
           >
             {gridLines(y, [yMax / 1.15, yMax / 2.3])}
             <line
@@ -204,10 +188,10 @@ function RevenueCard({ d }: { d: RevenueData }) {
               strokeWidth={1}
             />
             <text x={PAD_L - 6} y={y(max) + 4} textAnchor="end" fontSize={11} fill="var(--dim)">
-              {fmtYi(max)}
+              {fmtYiTiered(max)}
             </text>
             <text x={PAD_L - 6} y={y(max / 2) + 4} textAnchor="end" fontSize={11} fill="var(--dim)">
-              {fmtYi(max / 2)}
+              {fmtYiTiered(max / 2)}
             </text>
             {compareMonth != null && (
               <line
@@ -241,7 +225,7 @@ function RevenueCard({ d }: { d: RevenueData }) {
                           .map((p) => `${x(p.month)},${y(p.revenueYi ?? 0)}`)
                           .join(" ")}
                         fill="none"
-                        stroke={YEAR_COLORS[i]}
+                        stroke={YEAR_COLORS[i % YEAR_COLORS.length]}
                         strokeWidth={2.5}
                         strokeLinejoin="round"
                         strokeLinecap="round"
@@ -254,7 +238,7 @@ function RevenueCard({ d }: { d: RevenueData }) {
                         cx={x(p.month)}
                         cy={y(p.revenueYi)}
                         r={p.month === compareMonth ? 5.5 : 4}
-                        fill={YEAR_COLORS[i]}
+                        fill={YEAR_COLORS[i % YEAR_COLORS.length]}
                         stroke="var(--surface)"
                         strokeWidth={1.5}
                       />
@@ -298,7 +282,7 @@ function RevenueCard({ d }: { d: RevenueData }) {
                       <td className="num">
                         {p.year}-{String(p.month).padStart(2, "0")}
                       </td>
-                      <td className="r num">{fmtYi(p.revenueYi)}</td>
+                      <td className="r num">{fmtYiTiered(p.revenueYi)}</td>
                       <td className={`r num ${chgCls(p.yoyPct)}`}>
                         {fmtPct(p.yoyPct, 1)}
                       </td>

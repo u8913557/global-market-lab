@@ -40,6 +40,8 @@ DateRangeControls,
 rangeDates,
 sharedArgsOf,
 StaleResultCard,
+useLockedResult,
+ResultStateCards,
 type SharedBacktestSettings,
 OrdersTable,
 type AppliedParams,
@@ -85,13 +87,25 @@ export function SingleBacktest({
   const runMut = useMutation({
     mutationFn: async (args: RunArgs) => await api.runStrategyBacktest(args),
     onSuccess: (data) => {
+      setFormError("");
       if (data.archiveId != null) {
         void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
       }
     },
+    // A failed re-run must not silently keep the previous numbers
+    // looking freshly computed: surface the error under the form.
+    onError: (e) =>
+      setFormError(
+        `回測執行失敗：${e instanceof Error ? e.message : "請稍後再試。"}下方若仍有數字，為上一次的結果。`,
+      ),
   });
+  const [robError, setRobError] = useState("");
   const robMut = useMutation({
     mutationFn: async (args: RobArgs) => await api.runRobustnessCheck(args),
+    onMutate: () => setRobError(""),
+    onSuccess: () => setRobError(""),
+    onError: (e) =>
+      setRobError(e instanceof Error ? e.message : "請稍後再試。"),
   });
 
   // A fresh backtest invalidates any robustness result computed for
@@ -282,11 +296,13 @@ export function SingleBacktest({
   // Page-level 範本 lock: a result computed for another template
   // before the lock changed is hidden rather than shown under the
   // locked template (same guard as the grid / walk-forward tabs).
-  const resultStale =
-    lockedStrategy != null &&
-    rawResult != null &&
-    rawResult.strategy !== lockedStrategy;
-  const result = resultStale ? undefined : rawResult;
+  const { result, resultStale } = useLockedResult({
+    lockedStrategy,
+    rawResult,
+  });
+  // Captured outside the isError branch (which narrows data away):
+  // whether a previous robustness result is still on screen.
+  const robHasPrevResult = robMut.data?.ok === true;
   const ok = result?.ok && result.stats && result.benchmarkStats;
   const stratDef = STRATEGIES.find((s) => s.key === strategy);
   const fieldSpread = FIELDS.runStrategyBacktest as unknown as Record<
@@ -499,37 +515,35 @@ export function SingleBacktest({
         )}
       </section>
 
-      {resultStale && rawResult && (
-        <StaleResultCard
-          toolLabel="回測"
-          runLabel="執行回測"
-          resultLabel={rawResult.strategyLabel}
-          lockedLabel={
-            STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
-            String(lockedStrategy)
-          }
-        />
-      )}
-
-      {runMut.isError && <p className="note-box" role="alert">本次計算失敗。{result ? "下方保留上次的結果。" : "請稍後再試。"}</p>}
-      {runMut.isPending && !result && (
-        <section className="card" aria-label="計算中">
-          <p style={{ fontSize: 14 }}>回測計算中…（抓取歷史資料並整欄計算指標、訊號與績效）</p>
-        </section>
-      )}
-
-      {result && !result.ok && (
-        <section className="card" aria-label="回測無法執行">
-          <h3>尚無法執行回測</h3>
-          <p style={{ fontSize: 14 }}>{result.message || "資料待更新。"}</p>
-          {result.dataFrom && result.dataTo && (
+      <ResultStateCards
+        isPending={runMut.isPending}
+        result={result}
+        stale={
+          resultStale && rawResult ? (
+            <StaleResultCard
+              toolLabel="回測"
+              runLabel="執行回測"
+              resultLabel={rawResult.strategyLabel}
+              lockedLabel={
+                STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
+                String(lockedStrategy)
+              }
+            />
+          ) : undefined
+        }
+        pendingLabel="計算中"
+        pendingDetail="回測計算中…（抓取歷史資料並整欄計算指標、訊號與績效）"
+        failLabel="回測無法執行"
+        failTitle="尚無法執行回測"
+        failDetail={
+          result?.dataFrom && result.dataTo ? (
             <p className="sub">
               此標的目前可用的資料範圍：{result.dataFrom} 至 {result.dataTo}。
               {result.historyNote}
             </p>
-          )}
-        </section>
-      )}
+          ) : undefined
+        }
+      />
 
       {ok && result.stats && result.benchmarkStats && (
         <>
@@ -1070,10 +1084,18 @@ export function SingleBacktest({
                 {robMut.isPending ? "計算中…" : "檢查鄰近參數穩健性"}
               </button>
             )}
-            {robMut.isError && <p className="note-box" role="alert">本次穩健性檢查失敗。</p>}
             {robMut.data && !robMut.data.ok && (
               <p role="alert" style={{ fontSize: 14, marginTop: 10 }}>
                 {robMut.data.message || "穩健性檢查暫時無法執行。"}
+              </p>
+            )}
+            {robMut.isError && (
+              <p
+                role="alert"
+                style={{ fontSize: 14, color: "var(--up)", marginTop: 10 }}
+              >
+                穩健性檢查失敗：{robError || "請稍後再試。"}
+                {robHasPrevResult && "下方為上一次的檢查結果。"}
               </p>
             )}
             {robMut.data?.ok && robMut.data.summary && robMut.data.base && (
