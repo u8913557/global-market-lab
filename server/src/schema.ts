@@ -34,7 +34,14 @@
 // Whole lots only, zero fees, long-only, no day trading (shares
 // bought on a day cannot be sold that day, enforced server-side).
 
-import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import {
+  index,
+  integer,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 
 export const days = sqliteTable("days", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -148,23 +155,40 @@ export const improvedMantras = sqliteTable("improved_mantras", {
     .$defaultFn(() => new Date()),
 });
 
-export const quoteSnapshots = sqliteTable("quote_snapshots", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  // "t00" for the TAIEX index, otherwise a stock symbol.
-  symbol: text("symbol").notNull().default("0050"),
-  name: text("name").notNull().default(""),
-  // The exchange's own trade date (YYYY-MM-DD) and time (HH:MM:SS).
-  tradeDate: text("trade_date").notNull(),
-  tradeTime: text("trade_time").notNull().default(""),
-  open: real("open"),
-  high: real("high"),
-  low: real("low"),
-  latest: real("latest"),
-  prevClose: real("prev_close"),
-  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+export const quoteSnapshots = sqliteTable(
+  "quote_snapshots",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    // "t00" for the TAIEX index, otherwise a stock symbol.
+    symbol: text("symbol").notNull().default("0050"),
+    name: text("name").notNull().default(""),
+    // The exchange's own trade date (YYYY-MM-DD) and time (HH:MM:SS).
+    tradeDate: text("trade_date").notNull(),
+    tradeTime: text("trade_time").notNull().default(""),
+    open: real("open"),
+    high: real("high"),
+    low: real("low"),
+    latest: real("latest"),
+    prevClose: real("prev_close"),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  // Indexes (migration 0057): the table had none, so every
+  // latest-quote read scanned it. (symbol, id) serves
+  // latestQuoteBySymbol's per-symbol MAX(id) subqueries and
+  // latestIndexQuoteRow; (symbol, trade_date, id) serves the
+  // prune's per-(symbol, day) MAX(id) keep-set and
+  // loadHoldingsValueHistory's per-symbol history read.
+  (table) => [
+    index("quote_snapshots_symbol_id_idx").on(table.symbol, table.id),
+    index("quote_snapshots_symbol_trade_date_id_idx").on(
+      table.symbol,
+      table.tradeDate,
+      table.id,
+    ),
+  ],
+);
 
 // market_predictions: the INDEPENDENT index-prediction track (separate
 // from the mantra simulation). One row per day the prediction model
@@ -316,6 +340,12 @@ export const weeklyPredictions = sqliteTable("weekly_predictions", {
   direction: text("direction").notNull().default(""),
   // The stated basis (window, weeks used, mean weekly change).
   basis: text("basis").notNull().default(""),
+  // Flat-band snapshot taken at lock time (percent): grading uses
+  // this row's own band, so a later parameter change never flips a
+  // locked week's outcome. Null on rows locked before this column
+  // existed — those grade under the then-current band, marked in
+  // basis at grading time.
+  flatBand: real("flat_band"),
   // Grading fields, filled once the target week has ended.
   actualChangePct: real("actual_change_pct"),
   outcome: text("outcome", { enum: ["right", "wrong", "unclear"] }),
@@ -981,20 +1011,36 @@ export const methodParams = sqliteTable("method_params", {
     .$defaultFn(() => new Date()),
 });
 
-export const methodParamLog = sqliteTable("method_param_log", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  method: text("method").notNull(),
-  // manual | auto | pending | approve | reject
-  source: text("source").notNull(),
-  // Parameter JSON before / after the change.
-  before: text("before").notNull().default("{}"),
-  after: text("after").notNull().default("{}"),
-  // Evidence / reason note (walk-forward rates for optimizer rows).
-  note: text("note").notNull().default(""),
-  createdAt: integer("created_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+export const methodParamLog = sqliteTable(
+  "method_param_log",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    method: text("method").notNull(),
+    // manual | auto | pending | approve | reject
+    source: text("source").notNull(),
+    // Parameter JSON before / after the change.
+    before: text("before").notNull().default("{}"),
+    after: text("after").notNull().default("{}"),
+    // Evidence / reason note (walk-forward rates for optimizer rows).
+    note: text("note").notNull().default(""),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  // 防重（migration 0056）：patchMethodParamsWithLog 的 log insert
+  // 失敗會重試一次，若第一筆其實已落地，重試的第二筆會命中此
+  // 唯一鍵衝突而被 onConflictDoNothing 跳過，不再多一列重複紀錄。
+  // 鍵不含 created_at（重試時由 $defaultFn 重新產生、必然不同）。
+  (table) => [
+    uniqueIndex("method_param_log_unique").on(
+      table.method,
+      table.source,
+      table.before,
+      table.after,
+      table.note,
+    ),
+  ],
+);
 
 // prediction_snapshots: the LOCK-TIME INPUT SNAPSHOTS (added
 // 2026-12-08, user request: 鎖定輸入快照）. Every time a prediction
@@ -1038,7 +1084,21 @@ export const predictionSnapshots = sqliteTable("prediction_snapshots", {
   // mantra (they have a single lock per target).
   kind: text("kind").notNull().default(""),
   // Weekly only: the trailing window in sessions (60 / 120).
-  windowDays: integer("window_days"),
+  // Stored -1 is the "no window" sentinel for every other method:
+  // window_days is part of the (method, target_date, kind,
+  // window_days) unique index, and SQLite treats NULLs as distinct
+  // in a unique index, so a stored NULL would let duplicate
+  // no-window rows coexist. Migration 0030 therefore rewrote the
+  // historical NULLs (UPDATE ... SET window_days = -1 WHERE
+  // window_days IS NULL) before creating that unique index.
+  // savePredictionSnapshot writes snap.windowDays ?? -1, and the
+  // read actions (getPredictionSnapshots / getPredictionSnapshot)
+  // map windowDays === -1 back to null, so the client only ever
+  // sees null — the -1 never leaks past the API. The column is
+  // declared .notNull().default(-1) to match the DB: migration
+  // 0059 rebuilt the table with `window_days` integer DEFAULT -1
+  // NOT NULL, closing the drift left by 0030.
+  windowDays: integer("window_days").notNull().default(-1),
   // Latest completed session the inputs were computed from.
   asOf: text("as_of").notNull().default(""),
   // The locked result, denormalized for the list view: up-probability
@@ -1510,6 +1570,40 @@ export const twseBackfillState = sqliteTable("twse_backfill_state", {
     .$defaultFn(() => new Date()),
 });
 
+// Confirmed-short STOCK_DAY months (refactor item 21, 2026-12-15):
+// a past month whose official STOCK_DAY report itself came back
+// stat === "OK" with fewer than STOCK_DAY_MONTH_MIN_SESSIONS (10)
+// rows — e.g. a mid-month listing/delisting or a long suspension.
+// Without this marker every completeness check (< 10 stored
+// sessions = missing) refetched such a month forever. A marker is
+// written only from a complete official reply for an already-ended
+// month (never from a fetch failure, a non-OK stat, or the current
+// partial month), and monthIsComplete treats a marked month as
+// complete. rowCount/fetchedAt keep the evidence auditable;
+// clearStockDayShortMonth removes markers manually if one is ever
+// suspected wrong (the month then refetches and re-marks only if
+// the official reply is still short).
+export const twseStockDayShortMonths = sqliteTable(
+  "twse_stock_day_short_months",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    code: text("code").notNull(),
+    // YYYYMM, matching the STOCK_DAY request month.
+    yearMonth: text("year_month").notNull(),
+    // Rows in the official reply that confirmed the short month.
+    rowCount: integer("row_count").notNull(),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("twse_stock_day_short_months_code_ym_idx").on(
+      table.code,
+      table.yearMonth,
+    ),
+  ],
+);
+
 // ---------------------------------------------------------------------------
 // 基本面財報 store (added 2026-12-12, user request: 「三張基本面圖
 // 都做」近三年月營收／毛利率／EPS 走勢圖，上市與上櫃都要能看）.
@@ -1656,30 +1750,55 @@ export const theses = sqliteTable("theses", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
+  // Deletion marker (方案 B): deleteThesis stamps this first, so
+  // readers filtering deleted_at IS NULL stop showing the thesis
+  // immediately, then deletes children and the parent row last.
+  // Null = live. saveThesis clears it on upsert so re-saving the
+  // same symbol revives the row instead of leaving it marked.
+  deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
 });
 
-export const thesisPillars = sqliteTable("thesis_pillars", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  thesisId: integer("thesis_id").notNull(),
-  sortOrder: integer("sort_order").notNull().default(0),
-  // 支柱標題 (e.g. 營收成長 / 毛利率守穩； ETF: 配息穩定性）.
-  title: text("title").notNull(),
-  // 原始預期 — what the user expected when the pillar was set.
-  expectation: text("expectation").notNull().default(""),
-  // 目前狀態 — where it stands at the last review.
-  currentStatus: text("current_status").notNull().default(""),
-  // 趨勢： on_track （符合預期） | lagging （落後） |
-  // watching （待觀察）.
-  trend: text("trend", { enum: ["on_track", "lagging", "watching"] })
-    .notNull()
-    .default("watching"),
-  createdAt: integer("created_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+export const thesisPillars = sqliteTable(
+  "thesis_pillars",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    thesisId: integer("thesis_id").notNull(),
+    // Client-generated identity for a pillar (crypto.randomUUID()
+    // in the editor, round-tripped on save). The title is
+    // user-editable text and content/order are not identity, so
+    // this key is what makes a blind re-send of the same payload
+    // (pillar id still null) upsert instead of duplicating.
+    clientKey: text("client_key"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    // 支柱標題 (e.g. 營收成長 / 毛利率守穩； ETF: 配息穩定性）.
+    title: text("title").notNull(),
+    // 原始預期 — what the user expected when the pillar was set.
+    expectation: text("expectation").notNull().default(""),
+    // 目前狀態 — where it stands at the last review.
+    currentStatus: text("current_status").notNull().default(""),
+    // 趨勢： on_track （符合預期） | lagging （落後） |
+    // watching （待觀察）.
+    trend: text("trend", { enum: ["on_track", "lagging", "watching"] })
+      .notNull()
+      .default("watching"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  // 防重（migration 0054）：支柱 id 為 null 時盲目重送同一
+  // payload，saveThesis 以 onConflictDoUpdate 上
+  // (thesis_id, client_key) 寫入，同一根支柱只存一列、不會
+  // 重複新增；標題是使用者可改文字，不作身份。
+  (table) => [
+    uniqueIndex("thesis_pillars_client_key_unique").on(
+      table.thesisId,
+      table.clientKey,
+    ),
+  ],
+);
 
 export const thesisUpdates = sqliteTable("thesis_updates", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -1753,6 +1872,17 @@ export const thesisSimRecommendations = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
+  // 防重（migration 0052）：同一論點同一天同一建議同一依據只存一列，
+  // recordSimRecommendation 以 onConflictDoNothing 寫入，併發呼叫
+  // （讀取路徑與存檔路徑同時觸發）不會重複 insert。
+  (table) => [
+    uniqueIndex("thesis_sim_recommendations_unique").on(
+      table.thesisId,
+      table.date,
+      table.recommendation,
+      table.basis,
+    ),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -1913,3 +2043,237 @@ export const watchlistAdditions = sqliteTable("watchlist_additions", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+// ---------------------------------------------------------------------------
+// 到價提醒 + AI 五因子跡象 + 每日研判 + 預測帳本 (added 2026-12-15).
+//
+// price_alerts: one row per alert level on a watchlist symbol.
+// kind "cost_pct" = default four levels vs the CURRENT adjusted
+// average cost (all accounts combined, weighted) — pct is
+// -10 / -20 / 0 / +15 and the target price is derived at read/check
+// time so a later trade moves the level with the cost. kind
+// "reference_pct" = the same four levels vs a fixed reference price
+// captured at creation (watchlist names with no holding / no cost).
+// kind "custom" = a user-entered absolute target_price. state is the
+// anti-spam latch: "armed" fires once on crossing and flips to
+// "triggered"; it re-arms silently only after the price recovers
+// past the level by a 0.5% buffer, so the same trigger never
+// notifies twice. Alerts created while the condition already holds
+// start "triggered" without an event (no retroactive notification).
+// price_alert_events: append-only trigger log (price, level, quote
+// date/time, whether the proactive notification was dispatched).
+//
+// ai_model_state: single row (id = 1) — the five-factor model's
+// active weights / direction thresholds / expected-range width /
+// confidence cap, its version (bumped only when the user approves
+// an adjustment proposal), whether the default cost alerts were
+// seeded, and whether daily judgments proactively notify.
+//
+// ai_daily_judgments: one row per (date, phase) — phase "pre"
+// （盤前研判） / "post" （盤後復盤） / "weekly" （週五準確率週報）.
+// payload is the full judgment JSON (market tiles with dates and
+// sources, news, per-stock 跡象 + 今日觀察價位， ledger score
+// summary); headline/summary denormalized; ai_ok = 0 when the
+// inference rewrite failed and the deterministic fact draft is
+// shown instead. Regenerating the same (date, phase) replaces it —
+// judgments are reports, not locked records.
+//
+// ai_prediction_ledger: the immutable pre-market prediction book.
+// One row per (target_date, symbol), written once before the open
+// (onConflictDoNothing, never updated afterwards): direction,
+// composite, confidence, base close/date, expected range, key
+// levels, invalidation text, the five factor scores, the weights
+// and model version in force. ai_prediction_grades is the mutable
+// scoring side (actual close, direction outcome with the >0.3%
+// amplitude rule, range hit, T+1 / T+5 follow-through) filled in as
+// closes arrive — grading never touches the prediction row.
+//
+// ai_adjustment_proposals: systematic-bias findings from the graded
+// ledger (hit-rate / calibration / range-width rules) waiting for
+// the user's decision. Nothing applies until approved; approval
+// writes ai_model_state and bumps its version, rejection just
+// closes the proposal. Pending proposals dedupe by param_key.
+// ---------------------------------------------------------------------------
+
+export const priceAlerts = sqliteTable("price_alerts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull().default(""),
+  // "cost_pct" | "reference_pct" | "custom"
+  kind: text("kind", { enum: ["cost_pct", "reference_pct", "custom"] })
+    .notNull()
+    .default("custom"),
+  // "below" （跌到） | "above" （漲到）
+  direction: text("direction", { enum: ["below", "above"] })
+    .notNull()
+    .default("below"),
+  // Percent vs cost / reference for the pct kinds (-10, -20, 0, 15).
+  pct: real("pct"),
+  // Absolute level for kind "custom".
+  targetPrice: real("target_price"),
+  // Fixed reference price for kind "reference_pct".
+  referencePrice: real("reference_price"),
+  label: text("label").notNull().default(""),
+  enabled: integer("enabled").notNull().default(1),
+  // "armed" | "triggered" — the notify-once latch.
+  state: text("state", { enum: ["armed", "triggered"] })
+    .notNull()
+    .default("armed"),
+  lastPrice: real("last_price"),
+  lastCheckedAt: integer("last_checked_at", { mode: "timestamp_ms" }),
+  lastTriggeredAt: integer("last_triggered_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  index("price_alerts_symbol_idx").on(table.symbol, table.enabled),
+]);
+
+export const priceAlertEvents = sqliteTable("price_alert_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  alertId: integer("alert_id").notNull(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull().default(""),
+  label: text("label").notNull().default(""),
+  direction: text("direction", { enum: ["below", "above"] })
+    .notNull()
+    .default("below"),
+  price: real("price").notNull(),
+  targetPrice: real("target_price").notNull(),
+  // The MIS quote's own trade date/time behind the trigger price.
+  tradeDate: text("trade_date").notNull().default(""),
+  tradeTime: text("trade_time").notNull().default(""),
+  // 1 when the proactive notification was dispatched to the agent.
+  notified: integer("notified").notNull().default(0),
+  message: text("message").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  index("price_alert_events_created_idx").on(table.createdAt),
+]);
+
+export const aiModelState = sqliteTable("ai_model_state", {
+  id: integer("id").primaryKey(),
+  version: integer("version").notNull().default(1),
+  // JSON {trend, valuation, market, volatility, news} weights.
+  weightsJson: text("weights_json").notNull().default("{}"),
+  upThreshold: real("up_threshold").notNull().default(58),
+  downThreshold: real("down_threshold").notNull().default(42),
+  // Expected-range half-width in ATR multiples.
+  rangeK: real("range_k").notNull().default(1),
+  confidenceCap: real("confidence_cap").notNull().default(85),
+  alertsSeeded: integer("alerts_seeded").notNull().default(0),
+  judgmentNotify: integer("judgment_notify").notNull().default(0),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+export const aiDailyJudgments = sqliteTable("ai_daily_judgments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Judgment date, YYYY-MM-DD (Asia/Taipei).
+  date: text("date").notNull(),
+  // "pre" （盤前） | "post" （盤後） | "weekly" （週五週報）
+  phase: text("phase", { enum: ["pre", "post", "weekly"] }).notNull(),
+  headline: text("headline").notNull().default(""),
+  summary: text("summary").notNull().default(""),
+  aiOk: integer("ai_ok").notNull().default(0),
+  payload: text("payload").notNull(),
+  generatedAt: integer("generated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  uniqueIndex("ai_daily_judgments_date_phase_unique").on(
+    table.date,
+    table.phase,
+  ),
+]);
+
+export const aiPredictionLedger = sqliteTable("ai_prediction_ledger", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Session the prediction is for, YYYY-MM-DD (Asia/Taipei).
+  targetDate: text("target_date").notNull(),
+  symbol: text("symbol").notNull(),
+  name: text("name").notNull().default(""),
+  direction: text("direction", { enum: ["up", "down", "flat"] }).notNull(),
+  composite: real("composite"),
+  // Estimated direction-hit probability, percent (calibrated).
+  confidence: real("confidence").notNull(),
+  baseClose: real("base_close").notNull(),
+  baseDate: text("base_date").notNull(),
+  expectedLow: real("expected_low"),
+  expectedHigh: real("expected_high"),
+  support: real("support"),
+  resistance: real("resistance"),
+  stopRef: real("stop_ref"),
+  invalidation: text("invalidation").notNull().default(""),
+  // JSON {trend, valuation, market, volatility, news} scores (null =
+  // 資料不足 at write time, kept as written).
+  factorsJson: text("factors_json").notNull().default("{}"),
+  weightsJson: text("weights_json").notNull().default("{}"),
+  modelVersion: integer("model_version").notNull().default(1),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  uniqueIndex("ai_prediction_ledger_target_symbol_unique").on(
+    table.targetDate,
+    table.symbol,
+  ),
+  index("ai_prediction_ledger_target_idx").on(table.targetDate),
+]);
+
+export const aiPredictionGrades = sqliteTable("ai_prediction_grades", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ledgerId: integer("ledger_id").notNull(),
+  actualClose: real("actual_close"),
+  actualChangePct: real("actual_change_pct"),
+  // "hit" | "miss" | "flat_actual" （方向對但幅度 ≤0.3%，未達命中門檻）
+  outcome: text("outcome", { enum: ["hit", "miss", "flat_actual"] }),
+  rangeHit: integer("range_hit"),
+  t1Close: real("t1_close"),
+  t1ChangePct: real("t1_change_pct"),
+  t1Outcome: text("t1_outcome", { enum: ["hit", "miss", "flat_actual"] }),
+  t5Close: real("t5_close"),
+  t5ChangePct: real("t5_change_pct"),
+  t5Outcome: text("t5_outcome", { enum: ["hit", "miss", "flat_actual"] }),
+  gradedAt: integer("graded_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  uniqueIndex("ai_prediction_grades_ledger_unique").on(table.ledgerId),
+]);
+
+export const aiAdjustmentProposals = sqliteTable(
+  "ai_adjustment_proposals",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    paramKey: text("param_key").notNull(),
+    title: text("title").notNull(),
+    evidence: text("evidence").notNull(),
+    fromValue: text("from_value").notNull().default(""),
+    toValue: text("to_value").notNull().default(""),
+    // JSON patch applied to ai_model_state on approval.
+    payloadJson: text("payload_json").notNull().default("{}"),
+    status: text("status", { enum: ["pending", "approved", "rejected"] })
+      .notNull()
+      .default("pending"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    decidedAt: integer("decided_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [
+    index("ai_adjustment_proposals_status_idx").on(
+      table.status,
+      table.createdAt,
+    ),
+  ],
+);
