@@ -1,3 +1,4 @@
+import { persistBacktestArchive, persistStrategyRun, STRATEGY_ORDER_RETENTION, type BacktestArchiveInput as ArchiveInput } from "./strategy-persistence";
 // Actions for 我的台股 Live — one page, two independent tracks:
 //
 //   A. Dashboard data: refreshQuote caches TWSE MIS quotes for the watchlist
@@ -63,7 +64,9 @@ barsFromRows,
 bbandsSeries,
 buildStrategySignals,
 computeDrawdowns,
+avoidConfirmationPassed,
 computeSignalLight,
+signalRuleCandidate,
 scanPatterns,
 scanSrVol,
 computeStats,
@@ -75,6 +78,7 @@ prevTradingDay,
 realCommission,
 realTax,
 SIGNAL_LIGHT_THRESHOLDS,
+SIGNAL_RULE_CANDIDATES,
 SR_VOL_THRESHOLDS,
 simulateBasketBuyHold,
 simulateBuyHold,
@@ -101,6 +105,9 @@ type SrVolResult,
 type RealModeOptions,
 type SignalLightKind,
 type SignalLightResult,
+type SignalRuleCandidate,
+type SignalRuleCandidateKey,
+type SignalRuleKey,
 type SimOptions,
 type SimOrder,
 type SimResult,
@@ -1285,7 +1292,7 @@ function topMovers(
   });
   return {
     up: byPct.slice(0, 10).map(pick),
-    down: byPct.slice(-10).reverse().map(pick),
+    down: byPct.slice(Math.max(10, byPct.length - 10)).reverse().map(pick),
     volumeTop: [...withPct]
       .sort((a, b) => b.volume - a.volume)
       .slice(0, 10)
@@ -1509,140 +1516,136 @@ async function executeBuy(
     note?: string | null;
   },
 ): Promise<ExecResult> {
-  const db = ctx.db<typeof schema>();
-  const state = await ensurePortfolioState(ctx);
-  // Anti-replay: a trade is a fact keyed by (date, symbol, side,
-  // mantra, era) — re-running the same recorded operation (e.g. a
-  // re-recorded day's ops) returns the stored trade instead of
-  // executing twice. The unique index on that key plus
-  // onConflictDoNothing on the insert below back this pre-check
-  // against races; if a race is ever lost anyway,
-  // repairMantraLedgerIfTorn rebuilds cash / positions from the
-  // trade rows on the next read.
-  const priorBuys = await db
-    .select()
-    .from(schema.portfolioTrades)
-    .where(
-      and(
-        eq(schema.portfolioTrades.date, args.date),
-        eq(schema.portfolioTrades.symbol, args.symbol),
-        eq(schema.portfolioTrades.side, "buy"),
-        eq(schema.portfolioTrades.mantra, args.mantra),
-        eq(schema.portfolioTrades.era, state.era),
-      ),
-    )
-    .limit(1);
-  const priorBuy = priorBuys[0];
-  if (priorBuy) {
-    return {
-      ok: true,
-      message: `${args.date} 買入 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次扣款。`,
-      trade: toPortfolioTradeOut(priorBuy),
-    };
-  }
-  if (MANTRA_PICK_SYMBOLS.has(args.symbol)) {
-    const positionRows = await db
+  const result = ctx.db<typeof schema>().transaction((db) => {
+    db.insert(schema.portfolioState).values({ id: 1, cash: STARTING_CASH, startingCash: STARTING_CASH }).onConflictDoNothing().run();
+    const state = db.select().from(schema.portfolioState).where(eq(schema.portfolioState.id, 1)).get()!;
+
+    // A replay returns the existing trade before changing balances.
+    const priorBuys = db
       .select()
-      .from(schema.positions)
-      .where(eq(schema.positions.symbol, args.symbol))
-      .limit(1);
-    const alreadyHeld = (positionRows[0]?.shares ?? 0) > 0;
-    if (!alreadyHeld) {
-      const allPositions = await db.select().from(schema.positions);
-      const heldPicks = allPositions.filter(
-        (p) => MANTRA_PICK_SYMBOLS.has(p.symbol) && p.shares > 0,
-      ).length;
-      if (heldPicks >= MAX_PICK_SLOTS) {
+      .from(schema.portfolioTrades)
+      .where(
+        and(
+          eq(schema.portfolioTrades.date, args.date),
+          eq(schema.portfolioTrades.symbol, args.symbol),
+          eq(schema.portfolioTrades.side, "buy"),
+          eq(schema.portfolioTrades.mantra, args.mantra),
+          eq(schema.portfolioTrades.era, state.era),
+        ),
+      )
+      .limit(1).all();
+    const priorBuy = priorBuys[0];
+    if (priorBuy) {
+      return {
+        ok: true,
+        message: `${args.date} 買入 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次扣款。`,
+        trade: toPortfolioTradeOut(priorBuy),
+      };
+    }
+    if (MANTRA_PICK_SYMBOLS.has(args.symbol)) {
+      const positionRows = db
+        .select()
+        .from(schema.positions)
+        .where(eq(schema.positions.symbol, args.symbol))
+        .limit(1).all();
+      const alreadyHeld = (positionRows[0]?.shares ?? 0) > 0;
+      if (!alreadyHeld) {
+        const allPositions = db.select().from(schema.positions).all();
+        const heldPicks = allPositions.filter(
+          (p) => MANTRA_PICK_SYMBOLS.has(p.symbol) && p.shares > 0,
+        ).length;
+        if (heldPicks >= MAX_PICK_SLOTS) {
+          return {
+            ok: false,
+            message: `任選名額已滿（最多同時持有 ${MAX_PICK_SLOTS} 檔任選標的），買入 ${args.symbol} 前須先賣掉一檔現有任選標的的全部持股，空出名額才能換股。`,
+            trade: null,
+          };
+        }
+      }
+    }
+    if (args.shares != null && args.shares % DEFAULT_BUY_SHARES !== 0) {
+      return {
+        ok: false,
+        message: `買入股數 ${args.shares.toLocaleString("zh-TW")} 股不是整張（1 張 = 1,000 股），不買零股，本次不買入 ${args.symbol}。可等現金夠買整張再買，或先賣出現有持股換股。`,
+        trade: null,
+      };
+    }
+    let shares: number;
+    {
+      const requestedLots = Math.floor(
+        (args.shares ?? DEFAULT_BUY_SHARES) / DEFAULT_BUY_SHARES,
+      );
+      const affordableLots = Math.floor(state.cash / (args.price * DEFAULT_BUY_SHARES));
+      const lots = Math.min(requestedLots, affordableLots);
+      shares = lots * DEFAULT_BUY_SHARES;
+      if (shares <= 0) {
         return {
           ok: false,
-          message: `任選名額已滿（最多同時持有 ${MAX_PICK_SLOTS} 檔任選標的），買入 ${args.symbol} 前須先賣掉一檔現有任選標的的全部持股，空出名額才能換股。`,
+          message: `現金不足買入 1 張 ${args.symbol}（1 張約 NT$${Math.round(args.price * DEFAULT_BUY_SHARES).toLocaleString("zh-TW")}，餘額 NT$${Math.floor(state.cash).toLocaleString("zh-TW")}），本次買入 0 股。可先賣出現有持股換股，或等現金夠再買（先不買）。`,
           trade: null,
         };
       }
     }
-  }
-  if (args.shares != null && args.shares % DEFAULT_BUY_SHARES !== 0) {
-    return {
-      ok: false,
-      message: `買入股數 ${args.shares.toLocaleString("zh-TW")} 股不是整張（1 張 = 1,000 股），不買零股，本次不買入 ${args.symbol}。可等現金夠買整張再買，或先賣出現有持股換股。`,
-      trade: null,
-    };
-  }
-  let shares: number;
-  {
-    const requestedLots = Math.floor(
-      (args.shares ?? DEFAULT_BUY_SHARES) / DEFAULT_BUY_SHARES,
-    );
-    const affordableLots = Math.floor(state.cash / (args.price * DEFAULT_BUY_SHARES));
-    const lots = Math.min(requestedLots, affordableLots);
-    shares = lots * DEFAULT_BUY_SHARES;
-    if (shares <= 0) {
-      return {
-        ok: false,
-        message: `現金不足買入 1 張 ${args.symbol}（1 張約 NT$${Math.round(args.price * DEFAULT_BUY_SHARES).toLocaleString("zh-TW")}，餘額 NT$${Math.floor(state.cash).toLocaleString("zh-TW")}），本次買入 0 股。可先賣出現有持股換股，或等現金夠再買（先不買）。`,
-        trade: null,
-      };
-    }
-  }
-  const amount = round2(shares * args.price);
-  const cashAfter = round2(state.cash - amount);
-  const name = NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
-  const now = new Date();
+    const amount = round2(shares * args.price);
+    const cashAfter = round2(state.cash - amount);
+    const name = NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
+    const now = new Date();
 
-  const existing = await db
-    .select()
-    .from(schema.positions)
-    .where(eq(schema.positions.symbol, args.symbol))
-    .limit(1);
-  const pos = existing[0];
-  if (pos) {
-    const totalShares = pos.shares + shares;
-    const avgCost =
-      Math.round(
-        ((pos.avgCost * pos.shares + args.price * shares) / totalShares) *
-          10000,
-      ) / 10000;
-    await db
-      .update(schema.positions)
-      .set({ shares: totalShares, avgCost, name, updatedAt: now })
-      .where(eq(schema.positions.id, pos.id));
-  } else {
-    await db.insert(schema.positions).values({
-      symbol: args.symbol,
-      name,
-      shares,
-      avgCost: args.price,
-      updatedAt: now,
-    });
-  }
-  await db
-    .update(schema.portfolioState)
-    .set({ cash: cashAfter, updatedAt: now })
-    .where(eq(schema.portfolioState.id, 1));
-  const inserted = await db
-    .insert(schema.portfolioTrades)
-    .values({
-      date: args.date,
-      symbol: args.symbol,
-      name,
-      side: "buy",
-      shares,
-      price: args.price,
-      amount,
-      mantra: args.mantra,
-      note: args.note ?? null,
-      cashAfter,
-      realizedPnl: null,
-      era: state.era ?? 1,
-    })
-    .onConflictDoNothing()
-    .returning();
-  const row = inserted[0];
-  return {
-    ok: true,
-    message: `買入 ${args.symbol} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}，金額 NT$${amount.toLocaleString("zh-TW")}，現金餘額 NT$${cashAfter.toLocaleString("zh-TW")}。`,
-    trade: row ? toPortfolioTradeOut(row) : null,
-  };
+    const existing = db
+      .select()
+      .from(schema.positions)
+      .where(eq(schema.positions.symbol, args.symbol))
+      .limit(1).all();
+    const pos = existing[0];
+    if (pos) {
+      const totalShares = pos.shares + shares;
+      const avgCost =
+        Math.round(
+          ((pos.avgCost * pos.shares + args.price * shares) / totalShares) *
+            10000,
+        ) / 10000;
+      db
+        .update(schema.positions)
+        .set({ shares: totalShares, avgCost, name, updatedAt: now })
+        .where(eq(schema.positions.id, pos.id)).run();
+    } else {
+      db.insert(schema.positions).values({
+        symbol: args.symbol,
+        name,
+        shares,
+        avgCost: args.price,
+        updatedAt: now,
+      }).run();
+    }
+    db
+      .update(schema.portfolioState)
+      .set({ cash: cashAfter, updatedAt: now })
+      .where(eq(schema.portfolioState.id, 1)).run();
+    const inserted = db
+      .insert(schema.portfolioTrades)
+      .values({
+        date: args.date,
+        symbol: args.symbol,
+        name,
+        side: "buy",
+        shares,
+        price: args.price,
+        amount,
+        mantra: args.mantra,
+        note: args.note ?? null,
+        cashAfter,
+        realizedPnl: null,
+        era: state.era ?? 1,
+      })
+      .returning().all();
+    const row = inserted[0];
+    return {
+      ok: true,
+      message: `買入 ${args.symbol} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}，金額 NT$${amount.toLocaleString("zh-TW")}，現金餘額 NT$${cashAfter.toLocaleString("zh-TW")}。`,
+      trade: row ? toPortfolioTradeOut(row) : null,
+    };
+  }, { behavior: "immediate" });
+  return result;
 }
 
 async function executeSell(
@@ -1656,120 +1659,123 @@ async function executeSell(
     note?: string | null;
   },
 ): Promise<ExecResult> {
-  const db = ctx.db<typeof schema>();
-  const state = await ensurePortfolioState(ctx);
-  // Anti-replay, mirroring executeBuy: the same recorded sell
-  // (date, symbol, side, mantra, era) returns its stored trade
-  // instead of selling twice.
-  const priorSells = await db
-    .select()
-    .from(schema.portfolioTrades)
-    .where(
-      and(
-        eq(schema.portfolioTrades.date, args.date),
-        eq(schema.portfolioTrades.symbol, args.symbol),
-        eq(schema.portfolioTrades.side, "sell"),
-        eq(schema.portfolioTrades.mantra, args.mantra),
-        eq(schema.portfolioTrades.era, state.era),
-      ),
-    )
-    .limit(1);
-  const priorSell = priorSells[0];
-  if (priorSell) {
-    return {
-      ok: true,
-      message: `${args.date} 賣出 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次入帳。`,
-      trade: toPortfolioTradeOut(priorSell),
-    };
-  }
-  const existing = await db
-    .select()
-    .from(schema.positions)
-    .where(eq(schema.positions.symbol, args.symbol))
-    .limit(1);
-  const pos = existing[0];
-  if (!pos || pos.shares <= 0) {
-    return {
-      ok: false,
-      message: `未持有 ${args.symbol}，無法賣出。`,
-      trade: null,
-    };
-  }
-  // No day trading: shares bought today are locked until the next
-  // trading day.
-  const todayBuys = await db
-    .select()
-    .from(schema.portfolioTrades)
-    .where(eq(schema.portfolioTrades.symbol, args.symbol));
-  const boughtToday = todayBuys
-    .filter((t) => t.side === "buy" && t.date === args.date)
-    .reduce((sum, t) => sum + t.shares, 0);
-  const sellableToday = Math.max(0, pos.shares - boughtToday);
-  const isCoreHolding = CORE_SAMPLE_SYMBOLS.has(args.symbol);
-  const ruleShares = isCoreHolding
-    ? pos.shares - MIN_HOLDING_SHARES
-    : pos.shares;
-  const shares = Math.min(ruleShares, sellableToday);
-  if (shares <= 0) {
-    if (boughtToday > 0 && sellableToday <= 0) {
+  const result = ctx.db<typeof schema>().transaction((db) => {
+    db.insert(schema.portfolioState).values({ id: 1, cash: STARTING_CASH, startingCash: STARTING_CASH }).onConflictDoNothing().run();
+    const state = db.select().from(schema.portfolioState).where(eq(schema.portfolioState.id, 1)).get()!;
+
+    // Anti-replay, mirroring executeBuy: the same recorded sell
+    // (date, symbol, side, mantra, era) returns its stored trade
+    // instead of selling twice.
+    const priorSells = db
+      .select()
+      .from(schema.portfolioTrades)
+      .where(
+        and(
+          eq(schema.portfolioTrades.date, args.date),
+          eq(schema.portfolioTrades.symbol, args.symbol),
+          eq(schema.portfolioTrades.side, "sell"),
+          eq(schema.portfolioTrades.mantra, args.mantra),
+          eq(schema.portfolioTrades.era, state.era),
+        ),
+      )
+      .limit(1).all();
+    const priorSell = priorSells[0];
+    if (priorSell) {
+      return {
+        ok: true,
+        message: `${args.date} 賣出 ${args.symbol}（口訣 ${args.mantra || "—"}）已記錄，重複執行已略過，未再次入帳。`,
+        trade: toPortfolioTradeOut(priorSell),
+      };
+    }
+    const existing = db
+      .select()
+      .from(schema.positions)
+      .where(eq(schema.positions.symbol, args.symbol))
+      .limit(1).all();
+    const pos = existing[0];
+    if (!pos || pos.shares <= 0) {
       return {
         ok: false,
-        message: `${args.symbol} 目前持有 ${pos.shares.toLocaleString("zh-TW")} 股全部是今天買進的，不當沖：當日買進不能當日賣出，最快次一交易日才能賣，本次不賣出。`,
+        message: `未持有 ${args.symbol}，無法賣出。`,
         trade: null,
       };
     }
-    return {
-      ok: false,
-      message: `${args.symbol} 目前只持有 ${pos.shares.toLocaleString("zh-TW")} 股，16 檔核心持股建立部位後每檔最少保留 1 張（1,000 股），本次不賣出。`,
-      trade: null,
-    };
-  }
-  const amount = round2(shares * args.price);
-  const realizedPnl = round2((args.price - pos.avgCost) * shares);
-  const cashAfter = round2(state.cash + amount);
-  const now = new Date();
+    // No day trading: shares bought today are locked until the next
+    // trading day.
+    const todayBuys = db
+      .select()
+      .from(schema.portfolioTrades)
+      .where(eq(schema.portfolioTrades.symbol, args.symbol)).all();
+    const boughtToday = todayBuys
+      .filter((t) => t.side === "buy" && t.date === args.date && t.era === state.era)
+      .reduce((sum, t) => sum + t.shares, 0);
+    const sellableToday = Math.max(0, pos.shares - boughtToday);
+    const isCoreHolding = CORE_SAMPLE_SYMBOLS.has(args.symbol);
+    const ruleShares = isCoreHolding
+      ? pos.shares - MIN_HOLDING_SHARES
+      : pos.shares;
+    const shares = Math.min(ruleShares, sellableToday);
+    if (shares <= 0) {
+      if (boughtToday > 0 && sellableToday <= 0) {
+        return {
+          ok: false,
+          message: `${args.symbol} 目前持有 ${pos.shares.toLocaleString("zh-TW")} 股全部是今天買進的，不當沖：當日買進不能當日賣出，最快次一交易日才能賣，本次不賣出。`,
+          trade: null,
+        };
+      }
+      return {
+        ok: false,
+        message: `${args.symbol} 目前只持有 ${pos.shares.toLocaleString("zh-TW")} 股，16 檔核心持股建立部位後每檔最少保留 1 張（1,000 股），本次不賣出。`,
+        trade: null,
+      };
+    }
+    const amount = round2(shares * args.price);
+    const realizedPnl = round2((args.price - pos.avgCost) * shares);
+    const cashAfter = round2(state.cash + amount);
+    const now = new Date();
 
-  const remaining = pos.shares - shares;
-  if (remaining > 0) {
-    await db
-      .update(schema.positions)
-      .set({ shares: remaining, updatedAt: now })
-      .where(eq(schema.positions.id, pos.id));
-  } else {
-    await db.delete(schema.positions).where(eq(schema.positions.id, pos.id));
-  }
-  await db
-    .update(schema.portfolioState)
-    .set({ cash: cashAfter, updatedAt: now })
-    .where(eq(schema.portfolioState.id, 1));
-  const inserted = await db
-    .insert(schema.portfolioTrades)
-    .values({
-      date: args.date,
-      symbol: args.symbol,
-      name: pos.name,
-      side: "sell",
-      shares,
-      price: args.price,
-      amount,
-      mantra: args.mantra,
-      note: args.note ?? null,
-      cashAfter,
-      realizedPnl,
-      era: state.era ?? 1,
-    })
-    .onConflictDoNothing()
-    .returning();
-  const row = inserted[0];
-  const lockNote =
-    boughtToday > 0
-      ? `（今日買進的 ${boughtToday.toLocaleString("zh-TW")} 股不當沖，今天不賣，最快次一交易日可賣）`
-      : "";
-  return {
-    ok: true,
-    message: `賣出 ${args.symbol} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}，金額 NT$${amount.toLocaleString("zh-TW")}，已實現損益 NT$${realizedPnl.toLocaleString("zh-TW")}，現金餘額 NT$${cashAfter.toLocaleString("zh-TW")}。${lockNote}`,
-    trade: row ? toPortfolioTradeOut(row) : null,
-  };
+    const remaining = pos.shares - shares;
+    if (remaining > 0) {
+      db
+        .update(schema.positions)
+        .set({ shares: remaining, updatedAt: now })
+        .where(eq(schema.positions.id, pos.id)).run();
+    } else {
+      db.delete(schema.positions).where(eq(schema.positions.id, pos.id)).run();
+    }
+    db
+      .update(schema.portfolioState)
+      .set({ cash: cashAfter, updatedAt: now })
+      .where(eq(schema.portfolioState.id, 1)).run();
+    const inserted = db
+      .insert(schema.portfolioTrades)
+      .values({
+        date: args.date,
+        symbol: args.symbol,
+        name: pos.name,
+        side: "sell",
+        shares,
+        price: args.price,
+        amount,
+        mantra: args.mantra,
+        note: args.note ?? null,
+        cashAfter,
+        realizedPnl,
+        era: state.era ?? 1,
+      })
+      .returning().all();
+    const row = inserted[0];
+    const lockNote =
+      boughtToday > 0
+        ? `（今日買進的 ${boughtToday.toLocaleString("zh-TW")} 股不當沖，今天不賣，最快次一交易日可賣）`
+        : "";
+    return {
+      ok: true,
+      message: `賣出 ${args.symbol} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}，金額 NT$${amount.toLocaleString("zh-TW")}，已實現損益 NT$${realizedPnl.toLocaleString("zh-TW")}，現金餘額 NT$${cashAfter.toLocaleString("zh-TW")}。${lockNote}`,
+      trade: row ? toPortfolioTradeOut(row) : null,
+    };
+  }, { behavior: "immediate" });
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -3686,7 +3692,8 @@ async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
 // US watchlist stocks — DISPLAY ONLY (added 2026-12-08 at the user's
 // direction: add NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META /
 // TSLA / AMD / AVGO / TSM to the watchlist; BIIB / FTNT added
-// 2026-12-09). Thirteen US-listed names
+// 2026-12-09; QQQ — the Invesco Nasdaq-100 ETF — added
+// 2026-12-14). Fourteen US-listed names
 // shown as a quote-only block on the 觀察名單 page. Source: Yahoo
 // Finance chart API (daily bars, 1y, via the shared bar-store
 // fetchYearBars) — the same source as the international indices
@@ -3712,6 +3719,7 @@ const US_WATCH_STOCKS: Array<{ symbol: string; name: string }> = [
   { symbol: "TSM", name: "台積電 ADR" },
   { symbol: "BIIB", name: "百健 Biogen" },
   { symbol: "FTNT", name: "飛塔 Fortinet" },
+  { symbol: "QQQ", name: "Invesco QQQ" },
 ];
 
 type UsWatchStockData = {
@@ -3783,7 +3791,7 @@ type UsYearBar = {
 // ---------------------------------------------------------------------------
 // Single bar-store for Yahoo 1-year daily bars (architecture fix
 // #3, 2026-12-10). Before this, the same 1y series was fetched
-// 3–4 times for the 13 US tickers (watch quotes, signal lights,
+// 3–4 times for the 14 US tickers (watch quotes, signal lights,
 // weekly expectations, boards bundle) and 2–3 times for the
 // Taiwan tickers, each fetcher carrying its own copy of the parse
 // loop and its own (or no) cache. Now every 1y consumer reads
@@ -3936,8 +3944,66 @@ const usWatchlistResponse = z.object({
 });
 
 // ---------------------------------------------------------------------------
+// Long-history bars for the 3-year diagnostic replay (added
+// 2026-12-13): the same sources as the 1-year replay, only a longer
+// window — Yahoo Finance daily bars via period1/period2 (US tickers
+// and TPEx names) and TWSE STOCK_DAY monthly reports (listed
+// names, fetchTwLongBars below). The fetch starts
+// REPLAY_WARMUP_DAYS before the 3-calendar-year signal window so
+// the engine's 60-bar minimum and its recursive indicators (RSI /
+// MACD / KD, seeded at the series start) are warmed up before the
+// first signal day; warmup bars feed indicators only and never
+// count as signal days (computeSignalReplay trims to the window).
+// Cached in the same bar-store maps under a "|3y" key, same TTL.
+// ---------------------------------------------------------------------------
+
+const REPLAY_DIAGNOSTIC_YEARS = 3;
+const REPLAY_WARMUP_DAYS = 120;
+
+/** Yahoo daily OHLCV bars covering the last 3 calendar years plus
+ *  indicator warmup, for one raw Yahoo ticker. */
+async function fetchLongBars(
+  yahooTicker: string,
+  tz: "America/New_York" | "Asia/Taipei",
+): Promise<UsYearBar[]> {
+  const key = `${yahooTicker}|3y`;
+  const cached = yearBarsCache.get(key);
+  if (cached && Date.now() - cached.at < INTL_CACHE_MS) return cached.bars;
+  const inflight = yearBarsInflight.get(key);
+  if (inflight) return inflight;
+  const promise = (async () => {
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const period1 =
+        nowSec -
+        Math.round(
+          (REPLAY_DIAGNOSTIC_YEARS * 365.25 + REPLAY_WARMUP_DAYS) * 86_400,
+        );
+      const payload = (await fetchJson(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${yahooTicker}?period1=${period1}&period2=${nowSec}&interval=1d`,
+        20000,
+      )) as YahooChartPayload;
+      const bars = parseYahooChartBars(payload, tz);
+      if (bars.length > 0) {
+        yearBarsCache.set(key, { at: Date.now(), bars });
+      }
+      return bars;
+    } finally {
+      yearBarsInflight.delete(key);
+    }
+  })();
+  yearBarsInflight.set(key, promise);
+  return promise;
+}
+
+/** Yahoo long-history bars for one US ticker (diagnostic replay). */
+async function fetchUsLongBars(symbol: string): Promise<UsYearBar[]> {
+  return fetchLongBars(symbol, "America/New_York");
+}
+
+// ---------------------------------------------------------------------------
 // Signal lights （燈號引擎 Phase 1, added 2026-12-09) — the
-// market-agnostic computeSignalLight (engine.ts) applied to the 13
+// market-agnostic computeSignalLight (engine.ts) applied to the 14
 // US watchlist tickers only. Lights are computed from COMPLETED US
 // sessions: a bar dated today (America/New_York) counts only once
 // the 16:00 ET close has passed; before that it is an intraday bar
@@ -3953,6 +4019,141 @@ const usWatchlistResponse = z.object({
 // ---------------------------------------------------------------------------
 
 const SIGNAL_MARKET = "US";
+
+// ---------------------------------------------------------------------------
+// Signal rule version state (added 2026-12-13, v2 candidates):
+// each market's daily lights run v1 until evaluateSignalLightV2Adoption
+// records a decision in signal_rule_state — v2 (one of the three
+// pre-declared structure candidates in engine.ts) only when the
+// in-sample-selected candidate beat v1 out-of-sample in BOTH the
+// 1-year and 3-year replays, effective from the session after the
+// decision so stored v1 history is never rewritten and v1/v2 rows
+// never mix. No decision row = v1. A recorded v1 decision is final
+// for this evaluation: later manual replays do not silently flip
+// the daily writer.
+// ---------------------------------------------------------------------------
+
+type SignalRuleState = {
+  market: "US" | "TW";
+  decided: boolean;
+  /** The recorded decision's version (v2 may still be pending). */
+  ruleVersion: "v1" | "v2";
+  candidateKey: SignalRuleCandidateKey | null;
+  effectiveFrom: string | null;
+  decidedAt: string | null;
+  /** Rule in force for a session dated today (market timezone). */
+  activeRule: SignalRuleKey;
+  /** v2 decided but its effective date has not arrived yet. */
+  pending: boolean;
+  evidence: Record<string, unknown> | null;
+};
+
+function signalRuleLabel(rule: SignalRuleKey): string {
+  const candidate = signalRuleCandidate(rule);
+  return candidate ? `規則 v2・${candidate.label}` : "規則 v1";
+}
+
+function signalMarketToday(market: "US" | "TW"): string {
+  return market === "TW"
+    ? taipeiNowParts().today
+    : tzNowParts("America/New_York").date;
+}
+
+/** The rule a session date falls under for one market's decision:
+ *  v2 only on/after its effective date, v1 before it (backfill of
+ *  a pre-adoption gap stays v1 — history is not restated). */
+function signalRuleForDate(
+  state: SignalRuleState,
+  date: string | null,
+): SignalRuleKey {
+  if (
+    state.ruleVersion === "v2" &&
+    state.candidateKey &&
+    state.effectiveFrom &&
+    date != null &&
+    date >= state.effectiveFrom
+  ) {
+    return state.candidateKey;
+  }
+  return "v1";
+}
+
+async function loadSignalRuleState(
+  ctx: Ctx,
+  market: "US" | "TW",
+): Promise<SignalRuleState> {
+  const fallback: SignalRuleState = {
+    market,
+    decided: false,
+    ruleVersion: "v1",
+    candidateKey: null,
+    effectiveFrom: null,
+    decidedAt: null,
+    activeRule: "v1",
+    pending: false,
+    evidence: null,
+  };
+  try {
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.signalRuleState)
+      .where(eq(schema.signalRuleState.market, market))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return fallback;
+    let evidence: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(row.evidenceJson) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        evidence = parsed as Record<string, unknown>;
+      }
+    } catch {
+      evidence = null;
+    }
+    const state: SignalRuleState = {
+      ...fallback,
+      decided: true,
+      ruleVersion: row.ruleVersion,
+      candidateKey: row.candidateKey,
+      effectiveFrom: row.effectiveFrom,
+      decidedAt: row.decidedAt.toISOString(),
+      evidence,
+    };
+    state.activeRule = signalRuleForDate(state, signalMarketToday(market));
+    state.pending =
+      state.ruleVersion === "v2" && state.activeRule === "v1";
+    return state;
+  } catch {
+    return fallback;
+  }
+}
+
+const signalRuleStateOut = z.object({
+  market: z.enum(["US", "TW"]),
+  decided: z.boolean(),
+  ruleVersion: z.enum(["v1", "v2"]),
+  candidateKey: z.enum(["v2a", "v2b", "v2c"]).nullable(),
+  effectiveFrom: z.string().nullable(),
+  decidedAt: z.string().nullable(),
+  activeRule: z.enum(["v1", "v2a", "v2b", "v2c"]),
+  activeLabel: z.string(),
+  pending: z.boolean(),
+});
+
+function signalRuleStateOutOf(state: SignalRuleState) {
+  return {
+    market: state.market,
+    decided: state.decided,
+    ruleVersion: state.ruleVersion,
+    candidateKey: state.candidateKey,
+    effectiveFrom: state.effectiveFrom,
+    decidedAt: state.decidedAt,
+    activeRule: state.activeRule,
+    activeLabel: signalRuleLabel(state.activeRule),
+    pending: state.pending,
+  };
+}
 
 type SignalLightStockResult = {
   symbol: string;
@@ -3980,7 +4181,9 @@ function completedUsBars(bars: UsYearBar[]): {
   return { bars: usable, stale: ageDays > 6 };
 }
 
-async function computeUsSignalLights(): Promise<SignalLightStockResult[]> {
+async function computeUsSignalLights(
+  ruleState: SignalRuleState,
+): Promise<SignalLightStockResult[]> {
   return Promise.all(
     US_WATCH_STOCKS.map(async (s) => {
       let bars: UsYearBar[] = [];
@@ -3990,24 +4193,47 @@ async function computeUsSignalLights(): Promise<SignalLightStockResult[]> {
         bars = [];
       }
       const { bars: usable, stale } = completedUsBars(bars);
+      const basisDate = usable[usable.length - 1]?.date ?? null;
+      const rule = signalRuleForDate(ruleState, basisDate);
       if (stale || usable.length === 0) {
         return {
           symbol: s.symbol,
           stale: true,
           result: {
             light: "insufficient" as const,
-            date: usable[usable.length - 1]?.date ?? null,
+            ruleVersion: rule === "v1" ? ("v1" as const) : ("v2" as const),
+            candidateKey: rule === "v1" ? null : rule,
+            date: basisDate,
             barsUsed: usable.length,
             indicators: null,
             groups: [],
           },
         };
       }
-      return {
-        symbol: s.symbol,
-        stale: false,
-        result: computeSignalLight(barsFromRows(usable)),
-      };
+      try {
+        return {
+          symbol: s.symbol,
+          stale: false,
+          result: computeSignalLight(barsFromRows(usable), rule),
+        };
+      } catch {
+        // One stock's malformed bars must not sink the whole
+        // pool's lights (Promise.all would reject and the read
+        // path would return no stocks at all).
+        return {
+          symbol: s.symbol,
+          stale: true,
+          result: {
+            light: "insufficient" as const,
+            ruleVersion: rule === "v1" ? ("v1" as const) : ("v2" as const),
+            candidateKey: rule === "v1" ? null : rule,
+            date: basisDate,
+            barsUsed: usable.length,
+            indicators: null,
+            groups: [],
+          },
+        };
+      }
     }),
   );
 }
@@ -4041,6 +4267,13 @@ const signalIndicatorsOut = z.object({
   d: z.number(),
   ret20: z.number(),
   dd60: z.number(),
+  // Nullable: lights served from a stored signal_lights snapshot
+  // written before these three fields existed carry null here —
+  // the stored snapshot is shown as stored, never backfilled with
+  // invented numbers (2026-12-13 燈號出不來修復）.
+  ret5: z.number().nullable(),
+  prior20LowClose: z.number().nullable(),
+  isNew20Low: z.boolean().nullable(),
   trendUp: z.boolean(),
   trendDown: z.boolean(),
   macdBull: z.boolean(),
@@ -4052,6 +4285,9 @@ const signalLightStockOut = z.object({
   // Basis session date (America/New_York), null when no usable bar.
   date: z.string().nullable(),
   light: z.enum(["buy", "watch", "avoid", "bottom_watch", "insufficient"]),
+  // Rule version this stock's light was computed under.
+  ruleVersion: z.enum(["v1", "v2"]),
+  candidateKey: z.enum(["v2a", "v2b", "v2c"]).nullable(),
   barsUsed: z.number(),
   indicators: signalIndicatorsOut.nullable(),
   groups: z.array(signalGroupOut),
@@ -4060,8 +4296,10 @@ const signalLightStockOut = z.object({
 const signalLightsResponse = z.object({
   ok: z.boolean(),
   message: z.string(),
-  // The freshest basis date across the 13 tickers (YYYY-MM-DD, ET).
+  // The freshest basis date across the 14 tickers (YYYY-MM-DD, ET).
   asOf: z.string().nullable(),
+  // This market's v2 adoption decision / rule in force.
+  ruleState: signalRuleStateOut,
   stocks: z.array(signalLightStockOut),
 });
 
@@ -4087,6 +4325,9 @@ function roundSignal(value: SignalLightResult): SignalLightResult {
       d: r2(ind.d),
       ret20: r2(ind.ret20),
       dd60: r2(ind.dd60),
+      ret5: r2(ind.ret5),
+      prior20LowClose: r2(ind.prior20LowClose),
+      isNew20Low: ind.isNew20Low,
       trendUp: ind.trendUp,
       trendDown: ind.trendDown,
       macdBull: ind.macdBull,
@@ -4119,10 +4360,14 @@ async function storeSignalLightIfMissing(
       market,
       symbol,
       light: result.light,
+      ruleVersion: result.ruleVersion,
+      candidateKey: result.candidateKey,
       snapshot: JSON.stringify({
         indicators: result.indicators,
         groups: result.groups,
         barsUsed: result.barsUsed,
+        ruleVersion: result.ruleVersion,
+        candidateKey: result.candidateKey,
       }),
     })
     .onConflictDoNothing()
@@ -4130,52 +4375,296 @@ async function storeSignalLightIfMissing(
   return inserted.length > 0;
 }
 
-let signalLightsCache: { at: number; value: SignalLightsOut } | null = null;
+/** The latest completed session date expected right now in a
+ *  market timezone: today on a weekday once the close has
+ *  passed, otherwise the previous weekday. Holidays are not
+ *  known here — on a holiday after the close this expects
+ *  today, the stored lights (last session) do not cover it,
+ *  and the read path falls through to the live computation,
+ *  which discovers the holiday from the bars themselves. */
+function expectedLatestSessionDate(
+  tz: "America/New_York" | "Asia/Taipei",
+  closeMinutes: number,
+): string {
+  const now = tzNowParts(tz);
+  const wd = isoWeekday(now.date);
+  if (wd >= 1 && wd <= 5 && now.minutes >= closeMinutes) return now.date;
+  return prevWeekdayIso(now.date);
+}
 
-async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
-  if (
-    signalLightsCache &&
-    Date.now() - signalLightsCache.at < INTL_CACHE_MS
-  ) {
-    return signalLightsCache.value;
+/** Latest stored light per symbol for one market, rebuilt into
+ *  the response shape from the signal_lights snapshot (added
+ *  2026-12-13, 燈號資料出不來修復）: the read path used to depend
+ *  entirely on a live daily-bar fetch, so a slow/failed STOCK_DAY
+ *  or Yahoo round left every 燈號 cell blank even though the
+ *  daily writers had already stored that session's lights. Now a
+ *  stock whose live computation is stale/insufficient (or whose
+ *  live basis date lags the stored one) falls back to its latest
+ *  stored row — same light, same snapshot, basis date shown as
+ *  stored. Rows older than the market's freshness bound (the
+ *  same bound the live path uses) are not served: an old lamp is
+ *  never lit as if current. Snapshot fields added after a row
+ *  was stored read back as null, never invented. */
+async function loadLatestStoredSignalStocks(
+  ctx: Ctx,
+  market: string,
+  maxAgeDays: number,
+  tz: "America/New_York" | "Asia/Taipei",
+): Promise<Map<string, SignalLightsOut["stocks"][number]>> {
+  const out = new Map<string, SignalLightsOut["stocks"][number]>();
+  try {
+    const db = ctx.db<typeof schema>();
+    const rows = await db
+      .select()
+      .from(schema.signalLights)
+      .where(eq(schema.signalLights.market, market))
+      .orderBy(desc(schema.signalLights.date));
+    const today = tzNowParts(tz).date;
+    const num = (v: unknown): number | null =>
+      typeof v === "number" && Number.isFinite(v) ? v : null;
+    for (const row of rows) {
+      if (out.has(row.symbol)) continue;
+      const ageDays =
+        (new Date(`${today}T00:00:00Z`).getTime() -
+          new Date(`${row.date}T00:00:00Z`).getTime()) /
+        86_400_000;
+      if (ageDays > maxAgeDays || row.light === "insufficient") continue;
+      let snap: {
+        indicators?: Record<string, unknown> | null;
+        groups?: unknown;
+        barsUsed?: unknown;
+      } = {};
+      try {
+        snap = JSON.parse(row.snapshot) as typeof snap;
+      } catch {
+        snap = {};
+      }
+      const raw = snap.indicators ?? null;
+      const required = raw
+        ? ([
+            "close",
+            "ma20",
+            "ma60",
+            "ma20Slope5",
+            "rsi",
+            "dif",
+            "dea",
+            "hist",
+            "pctB",
+            "k",
+            "d",
+            "ret20",
+            "dd60",
+          ] as const)
+        : [];
+      const indicators =
+        raw && required.every((k) => num(raw[k]) != null)
+          ? {
+              close: num(raw.close) ?? 0,
+              ma20: num(raw.ma20) ?? 0,
+              ma60: num(raw.ma60) ?? 0,
+              ma20Slope5: num(raw.ma20Slope5) ?? 0,
+              rsi: num(raw.rsi) ?? 0,
+              dif: num(raw.dif) ?? 0,
+              dea: num(raw.dea) ?? 0,
+              hist: num(raw.hist) ?? 0,
+              pctB: num(raw.pctB) ?? 0,
+              k: num(raw.k) ?? 0,
+              d: num(raw.d) ?? 0,
+              ret20: num(raw.ret20) ?? 0,
+              dd60: num(raw.dd60) ?? 0,
+              ret5: num(raw.ret5),
+              prior20LowClose: num(raw.prior20LowClose),
+              isNew20Low:
+                typeof raw.isNew20Low === "boolean" ? raw.isNew20Low : null,
+              trendUp: raw.trendUp === true,
+              trendDown: raw.trendDown === true,
+              macdBull: raw.macdBull === true,
+              macdBear: raw.macdBear === true,
+            }
+          : null;
+      const groups = Array.isArray(snap.groups)
+        ? (snap.groups as SignalLightsOut["stocks"][number]["groups"]).filter(
+            (g) =>
+              g != null &&
+              typeof g === "object" &&
+              typeof g.label === "string" &&
+              Array.isArray(g.conditions),
+          )
+        : [];
+      out.set(row.symbol, {
+        symbol: row.symbol,
+        date: row.date,
+        light: row.light,
+        ruleVersion: row.ruleVersion,
+        candidateKey: row.candidateKey,
+        barsUsed: num(snap.barsUsed) ?? 0,
+        indicators,
+        groups,
+      });
+    }
+  } catch {
+    // Stored fallback is best-effort; the live result stands alone.
   }
-  const computed = await computeUsSignalLights();
+  return out;
+}
+
+/** Assemble one market's 燈號 response stocks from the live
+ *  computation, substituting the latest stored light wherever
+ *  the live round came back stale/insufficient or lags the
+ *  stored session (see loadLatestStoredSignalStocks). Fresh
+ *  live results are stored if missing, exactly as before. */
+/** Stored-first read (added 2026-12-13, 燈號資料出不來修復）:
+ *  燈號 is computed once after each close and does not change
+ *  that day, so when the stored rows already cover every pool
+ *  symbol through the latest completed session, serve them
+ *  directly instead of refetching a year of daily bars for the
+ *  whole pool — that cold fetch (33 × 14 STOCK_DAY month
+ *  reports) is what left the column blank/timing out on page
+ *  open. Returns null when coverage is incomplete or behind
+ *  the expected session (post-close before the daily writer,
+ *  holidays, writer failure): the caller then computes live,
+ *  exactly as before, and stores what it computes. */
+async function storedSignalStocksIfCurrent(
+  ctx: Ctx,
+  market: string,
+  symbols: string[],
+  maxAgeDays: number,
+  tz: "America/New_York" | "Asia/Taipei",
+  closeMinutes: number,
+): Promise<SignalLightsOut["stocks"] | null> {
+  const stored = await loadLatestStoredSignalStocks(
+    ctx,
+    market,
+    maxAgeDays,
+    tz,
+  );
+  const expected = expectedLatestSessionDate(tz, closeMinutes);
+  const stocks: SignalLightsOut["stocks"] = [];
+  for (const symbol of symbols) {
+    const entry = stored.get(symbol);
+    if (!entry || !entry.date || entry.date < expected) return null;
+    stocks.push(entry);
+  }
+  return stocks;
+}
+
+async function assembleSignalStocks(
+  ctx: Ctx,
+  market: string,
+  computed: SignalLightStockResult[],
+  maxAgeDays: number,
+  tz: "America/New_York" | "Asia/Taipei",
+): Promise<{
+  stocks: SignalLightsOut["stocks"];
+  asOf: string | null;
+  fallbackCount: number;
+}> {
+  const stored = await loadLatestStoredSignalStocks(
+    ctx,
+    market,
+    maxAgeDays,
+    tz,
+  );
   const stocks: SignalLightsOut["stocks"] = [];
   let asOf: string | null = null;
+  let fallbackCount = 0;
   for (const entry of computed) {
     const rounded = roundSignal(entry.result);
     if (!entry.stale) {
       try {
-        await storeSignalLightIfMissing(ctx, SIGNAL_MARKET, entry.symbol, rounded);
+        await storeSignalLightIfMissing(ctx, market, entry.symbol, rounded);
       } catch {
         // History is best-effort on the read path; the cron action
         // is the durable writer and reports its own failures.
       }
-      if (rounded.date && (asOf == null || rounded.date > asOf)) {
-        asOf = rounded.date;
-      }
     }
-    stocks.push({
+    const live: SignalLightsOut["stocks"][number] = {
       symbol: entry.symbol,
       date: entry.stale ? null : rounded.date,
       light: entry.stale ? "insufficient" : rounded.light,
+      ruleVersion: rounded.ruleVersion,
+      candidateKey: rounded.candidateKey,
       barsUsed: rounded.barsUsed,
       indicators: entry.stale ? null : rounded.indicators,
       groups: entry.stale ? [] : rounded.groups,
-    });
+    };
+    const fallback = stored.get(entry.symbol);
+    const useFallback =
+      fallback != null &&
+      (live.light === "insufficient" ||
+        (fallback.date != null &&
+          live.date != null &&
+          fallback.date > live.date));
+    const chosen = useFallback && fallback ? fallback : live;
+    if (useFallback) fallbackCount += 1;
+    if (chosen.date && (asOf == null || chosen.date > asOf)) {
+      asOf = chosen.date;
+    }
+    stocks.push(chosen);
   }
+  return { stocks, asOf, fallbackCount };
+}
+
+let signalLightsCache: { at: number; key: string; value: SignalLightsOut } | null =
+  null;
+
+async function buildSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
+  const ruleState = await loadSignalRuleState(ctx, SIGNAL_MARKET);
+  const cacheKey = `${ruleState.activeRule}|${ruleState.effectiveFrom ?? ""}`;
+  if (
+    signalLightsCache &&
+    signalLightsCache.key === cacheKey &&
+    Date.now() - signalLightsCache.at < INTL_CACHE_MS
+  ) {
+    return signalLightsCache.value;
+  }
+  const storedFirst = await storedSignalStocksIfCurrent(
+    ctx,
+    SIGNAL_MARKET,
+    US_WATCH_STOCKS.map((s) => s.symbol),
+    6,
+    "America/New_York",
+    16 * 60,
+  );
+  if (storedFirst) {
+    const asOf = storedFirst.reduce<string | null>(
+      (m, s) => (s.date && (m == null || s.date > m) ? s.date : m),
+      null,
+    );
+    return {
+      ok: true,
+      message: `美股燈號（${signalRuleLabel(ruleState.activeRule)}；已存燈號，基準日 ${asOf ?? ""}，每日美股收盤後更新）`,
+      asOf,
+      ruleState: signalRuleStateOutOf(ruleState),
+      stocks: storedFirst,
+    };
+  }
+  const computed = await computeUsSignalLights(ruleState);
+  const { stocks, asOf, fallbackCount } = await assembleSignalStocks(
+    ctx,
+    SIGNAL_MARKET,
+    computed,
+    6,
+    "America/New_York",
+  );
   const value: SignalLightsOut = {
     ok: stocks.some((s) => s.light !== "insufficient"),
-    message: "美股燈號試算完成",
+    message: `美股燈號試算完成（${signalRuleLabel(ruleState.activeRule)}${ruleState.pending ? `；v2 已判定採用，自 ${ruleState.effectiveFrom} 起生效` : ""}）${fallbackCount > 0 ? `；即時日線暫時無法取得，${fallbackCount} 檔顯示已存燈號（基準日見各檔）` : ""}`,
     asOf,
+    ruleState: signalRuleStateOutOf(ruleState),
     stocks,
   };
-  if (value.ok) signalLightsCache = { at: Date.now(), value };
+  // A fallback round is not cached: the next read retries the
+  // live fetch instead of pinning stored lights for 10 minutes.
+  if (value.ok && fallbackCount === 0) {
+    signalLightsCache = { at: Date.now(), key: cacheKey, value };
+  }
   return value;
 }
 
 // US content for the 排行 / 板塊 / 因子 pages (added 2026-12-10, user:
-// 「排行、板塊、行事曆三頁也加入美股成份」) — the 13 US watchlist
+// 「排行、板塊、行事曆三頁也加入美股成份」) — the 14 US watchlist
 // tickers, the S&P 500 benchmark and 11 GICS sector ETFs, all fed by
 // the SAME Yahoo Finance 1-year daily bars as the signal lights and
 // the 方法6 US weekly expectations (fetchUsYearBars), cached in
@@ -4210,7 +4699,7 @@ const stockWeeklyOut = z.object({
 
 const US_SPX_KEY = "^GSPC";
 
-/** 1-year daily bars for the 13 US tickers plus the S&P 500
+/** 1-year daily bars for the 14 US tickers plus the S&P 500
  *  benchmark (map key "^GSPC"), fetched in parallel — the US
  *  boards / sectors / factor views all read from it. No
  *  bundle-level cache here (architecture fix #3): the per-symbol
@@ -4222,7 +4711,7 @@ async function fetchUsBarsBundle(): Promise<Map<string, UsYearBar[]>> {
   const map = new Map<string, UsYearBar[]>();
   const jobs: Array<Promise<void>> = US_WATCH_STOCKS.map(async (s) => {
     try {
-      map.set(s.symbol, await fetchUsYearBars(s.symbol));
+      map.set(s.symbol, completedUsBars(await fetchUsYearBars(s.symbol)).bars);
     } catch {
       map.set(s.symbol, []);
     }
@@ -4230,7 +4719,7 @@ async function fetchUsBarsBundle(): Promise<Map<string, UsYearBar[]>> {
   jobs.push(
     (async () => {
       try {
-        map.set(US_SPX_KEY, await fetchUsYearBars("%5EGSPC"));
+        map.set(US_SPX_KEY, completedUsBars(await fetchUsYearBars("%5EGSPC")).bars);
       } catch {
         map.set(US_SPX_KEY, []);
       }
@@ -4253,7 +4742,7 @@ function usWeeklyFor(
   const windowDaysList = [
     ...new Set([wp.windowA ?? 60, wp.windowB ?? 120]),
   ].sort((a, b) => a - b);
-  const days: IndexDay[] = bars.map((b) => ({
+  const days: IndexDay[] = completedUsBars(bars).bars.map((b) => ({
     date: b.date,
     close: b.close,
     changePct: 0,
@@ -4302,7 +4791,7 @@ let usWeeklyCache: {
  *  background batches, which pre-compute it after the close so
  *  the 觀察名單 / 持股 pages open on the stored payload. */
 
-/** The 13 US tickers' weekly expectations behind a durable
+/** The 14 US tickers' weekly expectations behind a durable
  *  snapshot (weekly_expectation_snapshots, scope "us_stocks"):
  *  the snapshot is served when its params_key matches the current
  *  方法6 parameters AND every ticker's newest bar date in the
@@ -4389,7 +4878,10 @@ async function usWeeklyData(
  *  hand (completed sessions only, the same freshness guard as
  *  computeUsSignalLights) — light + basis date only; the full
  *  per-condition breakdown lives on the 觀察名單 page. */
-function usLightFromBars(bars: UsYearBar[]): {
+function usLightFromBars(
+  bars: UsYearBar[],
+  ruleState: SignalRuleState,
+): {
   light: SignalLightResult["light"];
   date: string | null;
 } {
@@ -4397,7 +4889,11 @@ function usLightFromBars(bars: UsYearBar[]): {
   if (stale || usable.length === 0) {
     return { light: "insufficient", date: null };
   }
-  const result = computeSignalLight(barsFromRows(usable));
+  const basisDate = usable[usable.length - 1]?.date ?? null;
+  const result = computeSignalLight(
+    barsFromRows(usable),
+    signalRuleForDate(ruleState, basisDate),
+  );
   return { light: result.light, date: result.date };
 }
 
@@ -4552,7 +5048,8 @@ let usBoardsCache: { key: string; at: number; value: UsBoardsOut } | null =
 async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
   const allParams = await loadMethodParams(ctx);
   const wp = allParams.weekly;
-  const cacheKey = paramsFingerprint(wp);
+  const ruleState = await loadSignalRuleState(ctx, SIGNAL_MARKET);
+  const cacheKey = `${paramsFingerprint(wp)}|${ruleState.activeRule}|${ruleState.effectiveFrom ?? ""}`;
   if (
     usBoardsCache &&
     usBoardsCache.key === cacheKey &&
@@ -4560,11 +5057,7 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
   ) {
     return usBoardsCache.value;
   }
-  const [bundle, quotes] = await Promise.all([
-    fetchUsBarsBundle(),
-    fetchUsWatchStocks(),
-  ]);
-  const quoteBySymbol = new Map(quotes.map((q) => [q.symbol, q]));
+  const bundle = await fetchUsBarsBundle();
   const spxBars = bundle.get(US_SPX_KEY) ?? [];
   const spxChange = changePctByDate(spxBars);
   const lastSpx = spxBars[spxBars.length - 1];
@@ -4584,7 +5077,7 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
     const bars = bundle.get(s.symbol) ?? [];
     const series = usSeriesOf(s.symbol, s.name, bars);
     seriesList.push(series);
-    const light = usLightFromBars(bars);
+    const light = usLightFromBars(bars, ruleState);
     const weekly = bars.length > 0 ? usWeeklyFor(s.symbol, bars, wp) : null;
     extrasBySymbol.set(s.symbol, {
       light: light.light,
@@ -4594,8 +5087,7 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
     const lastBar = bars[bars.length - 1];
     if (lastBar && lastBar.date > tradeDate) tradeDate = lastBar.date;
     sessionsUsed = Math.max(sessionsUsed, bars.length);
-    const quote = quoteBySymbol.get(s.symbol);
-    if (!lastBar && !quote) continue;
+    if (!lastBar) continue;
     const prior = bars.slice(0, -1);
     const yearHigh =
       prior.length > 0
@@ -4607,10 +5099,10 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
     facts.push({
       symbol: s.symbol,
       name: s.name,
-      date: quote?.date ?? lastBar?.date ?? "",
-      close: quote?.close ?? lastBar?.close ?? 0,
-      changePct: quote?.changePct ?? lastPt?.changePct ?? 0,
-      status: quote?.status ?? "prev_close",
+      date: lastBar.date,
+      close: lastBar.close,
+      changePct: lastPt?.changePct ?? 0,
+      status: lastBar.date === tzNowParts("America/New_York").date ? "closed_today" : "prev_close",
       volume: lastBar?.volume ?? null,
       valueUsd:
         lastBar?.volume != null
@@ -4777,7 +5269,7 @@ async function computeUsBoards(ctx: Ctx): Promise<UsBoardsOut> {
 // page — 1/5/20-session returns, relative strength vs the benchmark
 // (here the S&P 500 instead of the TAIEX), and the same
 // 強勢/轉強/轉弱/弱勢 category from the 5- and 20-session RS signs.
-// The 13 watchlist tickers are mapped into their sectors and listed
+// The 13 individual stocks of the 14-ticker watchlist are mapped into their sectors and listed
 // under each ETF with their own change %, signal light and 方法6
 // weekly expectation. The ETFs are display-only. There is no US
 // institutional-investor flow source, so the 資金流向 section is
@@ -4866,12 +5358,11 @@ async function fetchUsSectorEtfBars(): Promise<Map<string, UsYearBar[]>> {
 async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
   const allParams = await loadMethodParams(ctx);
   const wp = allParams.weekly;
-  const [bundle, etfBars, quotes] = await Promise.all([
+  const ruleState = await loadSignalRuleState(ctx, SIGNAL_MARKET);
+  const [bundle, etfBars] = await Promise.all([
     fetchUsBarsBundle(),
     fetchUsSectorEtfBars(),
-    fetchUsWatchStocks(),
   ]);
-  const quoteBySymbol = new Map(quotes.map((q) => [q.symbol, q]));
   const nameBySymbol = new Map(US_WATCH_STOCKS.map((s) => [s.symbol, s.name]));
   const spxCloses = (bundle.get(US_SPX_KEY) ?? []).map((b) => b.close);
   const benchmark = {
@@ -4881,7 +5372,7 @@ async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
   };
   let tradeDate = "";
   const rows: UsSectorsOut["sectors"] = US_SECTOR_DEFS.map((def) => {
-    const bars = etfBars.get(def.etf) ?? [];
+    const bars = completedUsBars(etfBars.get(def.etf) ?? []).bars;
     const closes = bars.map((b) => b.close);
     const lastBar = bars[bars.length - 1];
     if (lastBar && lastBar.date > tradeDate) tradeDate = lastBar.date;
@@ -4908,11 +5399,11 @@ async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
               : "weak";
     const members = def.members.map((symbol) => {
       const memberBars = bundle.get(symbol) ?? [];
-      const light = usLightFromBars(memberBars);
+      const light = usLightFromBars(memberBars, ruleState);
       return {
         symbol,
         name: nameBySymbol.get(symbol) ?? symbol,
-        changePct: quoteBySymbol.get(symbol)?.changePct ?? null,
+        changePct: pctBack(memberBars.map((bar) => bar.close), 1),
         light: light.light,
         lightDate: light.date,
         weekly:
@@ -4966,7 +5457,7 @@ async function computeUsSectors(ctx: Ctx): Promise<UsSectorsOut> {
 // page, plus close vs MA20/MA60). 價值/品質/成長/新聞情緒 have no
 // US source on this site and are not computed (the page says so).
 // Scoring mirrors the Taiwan screener: each component is
-// percentile-ranked across the 13 tickers, family scores average
+// percentile-ranked across the 14 tickers, family scores average
 // their components, and the composite is the caller's weighted mean
 // over the families available per stock. Read-only research.
 // ---------------------------------------------------------------------------
@@ -5281,6 +5772,8 @@ function twSuffixOrder(symbol: string): Array<".TW" | ".TWO"> {
  *  semantics unchanged: both suffixes empty/failed yields []. */
 async function fetchTwYearBarsRouted(
   symbol: string,
+  long = false,
+  ctx?: Ctx,
 ): Promise<RoutedTwData<UsYearBar[]>> {
   const isOtc = OTC_SYMBOLS.has(symbol);
   return routeTwData<UsYearBar[]>({
@@ -5291,6 +5784,19 @@ async function fetchTwYearBarsRouted(
         const focusBars = await fetchListedFocusBars(
           symbol,
           taipeiNowParts().today,
+          ctx,
+          // Long (diagnostic 3-year) window: 42 monthly reports
+          // cover 3 calendar years plus the indicator warmup.
+          long ? 42 : 14,
+          // 1-year path (2026-12-13 燈號出不來修復）: stored
+          // STOCK_DAY bars may serve only when they already
+          // cover the latest completed session — the 燈號/掃描
+          // consumers must never compute on a lagging series
+          // when a live fetch would see the new close. The long
+          // diagnostic path keeps its stored-months discipline.
+          long
+            ? undefined
+            : expectedLatestSessionDate("Asia/Taipei", 13 * 60 + 30),
         );
         const bars: UsYearBar[] = [];
         for (const b of focusBars) {
@@ -5309,8 +5815,37 @@ async function fetchTwYearBarsRouted(
     },
     // A year of sessions is ~240 bars; a handful means the
     // STOCK_DAY months mostly failed — route to Yahoo instead of
-    // feeding indicators a stub series.
-    accept: (bars) => bars.length >= 60,
+    // feeding indicators a stub series. The long diagnostic
+    // window expects ~800 bars; under a year of them means the
+    // monthly reports mostly failed (a genuinely young listing
+    // falls back to Yahoo, which carries the same short history).
+    accept: (bars) => {
+      if (!long) return bars.length >= 60;
+      if (bars.length < 240) return false;
+      // Interior-hole guard: a month between the first and last
+      // bar months holding almost no sessions means STOCK_DAY
+      // reports mostly failed — route to Yahoo instead of
+      // replaying over a series with a silent gap. (Months
+      // before a young listing's first bar are not interior.)
+      const perMonth = new Map<string, number>();
+      for (const b of bars) {
+        const ym = b.date.slice(0, 7);
+        perMonth.set(ym, (perMonth.get(ym) ?? 0) + 1);
+      }
+      const firstYm = bars[0]?.date.slice(0, 7) ?? "";
+      const lastYm = bars[bars.length - 1]?.date.slice(0, 7) ?? "";
+      for (const [ym, n] of perMonth) {
+        if (ym > firstYm && ym < lastYm && n < 5) return false;
+      }
+      // A wholly missing interior month leaves no entry at all.
+      const cursor = new Date(`${firstYm}-01T00:00:00Z`);
+      while (cursor.toISOString().slice(0, 7) < lastYm) {
+        cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+        const ym = cursor.toISOString().slice(0, 7);
+        if (ym < lastYm && !perMonth.has(ym)) return false;
+      }
+      return true;
+    },
     unavailableReason: isOtc
       ? "上櫃個股無公開逐日 OHLC 來源（櫃買盤後報表亦可能擋雲端主機）"
       : undefined,
@@ -5320,10 +5855,9 @@ async function fetchTwYearBarsRouted(
       run: async () => {
         for (const suffix of twSuffixOrder(symbol)) {
           try {
-            const bars = await fetchYearBars(
-              `${symbol}${suffix}`,
-              "Asia/Taipei",
-            );
+            const bars = long
+              ? await fetchLongBars(`${symbol}${suffix}`, "Asia/Taipei")
+              : await fetchYearBars(`${symbol}${suffix}`, "Asia/Taipei");
             if (bars.length > 0) {
               TW_SUFFIX_CACHE.set(symbol, suffix);
               return bars;
@@ -5338,9 +5872,32 @@ async function fetchTwYearBarsRouted(
   });
 }
 
-async function fetchTwYearBars(symbol: string): Promise<UsYearBar[]> {
+async function fetchTwYearBars(
+  symbol: string,
+  ctx?: Ctx,
+): Promise<UsYearBar[]> {
   try {
-    return (await fetchTwYearBarsRouted(symbol)).value;
+    return (await fetchTwYearBarsRouted(symbol, false, ctx)).value;
+  } catch {
+    return [];
+  }
+}
+
+/** Long-history bars for one Taiwan ticker (diagnostic 3-year
+ *  replay): the identical TWSE-first routing as fetchTwYearBars —
+ *  STOCK_DAY official monthly reports for listed names (42 months:
+ *  3 calendar years + indicator warmup; months already stored in
+ *  twse_daily_bars are read back instead of refetched — the same
+ *  STOCK_DAY data, the backfill's 已存不重抓 discipline — and
+ *  fetched months are stored as they land), Yahoo .TWO for TPEx
+ *  names, Yahoo fallback on a STOCK_DAY outage. Only the window
+ *  lengthens; the source policy is unchanged. */
+async function fetchTwLongBars(
+  symbol: string,
+  ctx?: Ctx,
+): Promise<UsYearBar[]> {
+  try {
+    return (await fetchTwYearBarsRouted(symbol, true, ctx)).value;
   } catch {
     return [];
   }
@@ -5368,85 +5925,488 @@ function completedTwBars(bars: UsYearBar[]): {
   return { bars: usable, stale: ageDays > 14 };
 }
 
-async function computeTwSignalLights(): Promise<SignalLightStockResult[]> {
+async function computeTwSignalLights(
+  ruleState: SignalRuleState,
+  ctx?: Ctx,
+): Promise<SignalLightStockResult[]> {
   return Promise.all(
     TW_SIGNAL_STOCKS.map(async (s) => {
       let bars: UsYearBar[] = [];
       try {
-        bars = await fetchTwYearBars(s.symbol);
+        bars = await fetchTwYearBars(s.symbol, ctx);
       } catch {
         bars = [];
       }
       const { bars: usable, stale } = completedTwBars(bars);
+      const basisDate = usable[usable.length - 1]?.date ?? null;
+      const rule = signalRuleForDate(ruleState, basisDate);
       if (stale || usable.length === 0) {
         return {
           symbol: s.symbol,
           stale: true,
           result: {
             light: "insufficient" as const,
-            date: usable[usable.length - 1]?.date ?? null,
+            ruleVersion: rule === "v1" ? ("v1" as const) : ("v2" as const),
+            candidateKey: rule === "v1" ? null : rule,
+            date: basisDate,
             barsUsed: usable.length,
             indicators: null,
             groups: [],
           },
         };
       }
-      return {
-        symbol: s.symbol,
-        stale: false,
-        result: computeSignalLight(barsFromRows(usable)),
-      };
+      try {
+        return {
+          symbol: s.symbol,
+          stale: false,
+          result: computeSignalLight(barsFromRows(usable), rule),
+        };
+      } catch {
+        // One stock's malformed bars must not sink the whole
+        // pool's lights (Promise.all would reject and the read
+        // path would return no stocks at all).
+        return {
+          symbol: s.symbol,
+          stale: true,
+          result: {
+            light: "insufficient" as const,
+            ruleVersion: rule === "v1" ? ("v1" as const) : ("v2" as const),
+            candidateKey: rule === "v1" ? null : rule,
+            date: basisDate,
+            barsUsed: usable.length,
+            indicators: null,
+            groups: [],
+          },
+        };
+      }
     }),
   );
 }
 
-let twSignalLightsCache: { at: number; value: SignalLightsOut } | null = null;
+let twSignalLightsCache: { at: number; key: string; value: SignalLightsOut } | null =
+  null;
 
 async function buildTwSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
+  const ruleState = await loadSignalRuleState(ctx, TW_SIGNAL_MARKET);
+  const cacheKey = `${ruleState.activeRule}|${ruleState.effectiveFrom ?? ""}`;
   if (
     twSignalLightsCache &&
+    twSignalLightsCache.key === cacheKey &&
     Date.now() - twSignalLightsCache.at < INTL_CACHE_MS
   ) {
     return twSignalLightsCache.value;
   }
-  const computed = await computeTwSignalLights();
-  const stocks: SignalLightsOut["stocks"] = [];
-  let asOf: string | null = null;
-  for (const entry of computed) {
-    const rounded = roundSignal(entry.result);
-    if (!entry.stale) {
-      try {
-        await storeSignalLightIfMissing(
-          ctx,
-          TW_SIGNAL_MARKET,
-          entry.symbol,
-          rounded,
-        );
-      } catch {
-        // History is best-effort on the read path; the 14:05 cron
-        // action is the durable writer and reports its own failures.
-      }
-      if (rounded.date && (asOf == null || rounded.date > asOf)) {
-        asOf = rounded.date;
-      }
-    }
-    stocks.push({
-      symbol: entry.symbol,
-      date: entry.stale ? null : rounded.date,
-      light: entry.stale ? "insufficient" : rounded.light,
-      barsUsed: rounded.barsUsed,
-      indicators: entry.stale ? null : rounded.indicators,
-      groups: entry.stale ? [] : rounded.groups,
-    });
+  const storedFirst = await storedSignalStocksIfCurrent(
+    ctx,
+    TW_SIGNAL_MARKET,
+    TW_SIGNAL_STOCKS.map((s) => s.symbol),
+    14,
+    "Asia/Taipei",
+    13 * 60 + 30,
+  );
+  if (storedFirst) {
+    const asOf = storedFirst.reduce<string | null>(
+      (m, s) => (s.date && (m == null || s.date > m) ? s.date : m),
+      null,
+    );
+    return {
+      ok: true,
+      message: `台股燈號（${signalRuleLabel(ruleState.activeRule)}；已存燈號，基準日 ${asOf ?? ""}，每日台股收盤後更新）`,
+      asOf,
+      ruleState: signalRuleStateOutOf(ruleState),
+      stocks: storedFirst,
+    };
   }
+  const computed = await computeTwSignalLights(ruleState, ctx);
+  const { stocks, asOf, fallbackCount } = await assembleSignalStocks(
+    ctx,
+    TW_SIGNAL_MARKET,
+    computed,
+    14,
+    "Asia/Taipei",
+  );
   const value: SignalLightsOut = {
     ok: stocks.some((s) => s.light !== "insufficient"),
-    message: "台股燈號試算完成",
+    message: `台股燈號試算完成（${signalRuleLabel(ruleState.activeRule)}${ruleState.pending ? `；v2 已判定採用，自 ${ruleState.effectiveFrom} 起生效` : ""}）${fallbackCount > 0 ? `；即時日線暫時無法取得，${fallbackCount} 檔顯示已存燈號（基準日見各檔）` : ""}`,
     asOf,
+    ruleState: signalRuleStateOutOf(ruleState),
     stocks,
   };
-  if (value.ok) twSignalLightsCache = { at: Date.now(), value };
+  // A fallback round is not cached: the next read retries the
+  // live fetch instead of pinning stored lights for 10 minutes.
+  if (value.ok && fallbackCount === 0) {
+    twSignalLightsCache = { at: Date.now(), key: cacheKey, value };
+  }
   return value;
+}
+
+// ---------------------------------------------------------------------------
+// Signal-light history read + gap backfill (added 2026-12-13,
+// completing the 燈號 feature): signal_lights was write-only until
+// now — the daily writers accumulated one row per stock per session
+// but nothing read them back, so per-day lights and flips were
+// invisible. getSignalLightHistory is the read-only query over the
+// stored rows (never recomputes, never writes): per stock the
+// stored daily lights oldest-first with flip events derived from
+// consecutive stored rows, plus a per-date coverage summary against
+// the current pool so a partial day (e.g. 2026-12-08 Taiwan, when
+// only 13 of 33 were stored) shows its missing symbols by name
+// instead of looking complete. backfillSignalLightDate fills such
+// a gap honestly: for one past session date it recomputes each
+// missing stock's light from the real daily bars ending that day
+// (prefix computation, no look-ahead — the same bars and engine as
+// the live lights) and inserts only the missing rows; existing
+// rows are never rewritten, and a stock whose bars do not cover
+// the date (or lack 60 bars of history) stays missing and is
+// reported by name — never fabricated. Thresholds unchanged;
+// bottom_watch stays an observation flag, not a buy signal.
+// ---------------------------------------------------------------------------
+
+const signalHistoryEntryOut = z.object({
+  date: z.string(),
+  light: z.enum(["buy", "watch", "avoid", "bottom_watch", "insufficient"]),
+  // Rule version the stored row was computed under (v1/v2 never
+  // mixed: each entry is labelled, runs stop at a version change).
+  ruleVersion: z.enum(["v1", "v2"]),
+  candidateKey: z.enum(["v2a", "v2b", "v2c"]).nullable(),
+  // Close from the stored indicator snapshot, null when the
+  // snapshot carries none.
+  close: z.number().nullable(),
+});
+
+const signalHistoryFlipOut = z.object({
+  date: z.string(),
+  from: z.enum(["buy", "watch", "avoid", "bottom_watch", "insufficient"]),
+  to: z.enum(["buy", "watch", "avoid", "bottom_watch", "insufficient"]),
+  fromRuleVersion: z.enum(["v1", "v2"]),
+  toRuleVersion: z.enum(["v1", "v2"]),
+  // True when the flip coincides with the v1 -> v2 switch: the
+  // two lights were computed under different rules.
+  versionChanged: z.boolean(),
+});
+
+const signalLightHistoryResponse = z.object({
+  market: z.enum(["US", "TW"]),
+  ruleState: signalRuleStateOut,
+  // Pool size the coverage counts are judged against (the current
+  // watchlist pool for the market).
+  poolTotal: z.number(),
+  totalRows: z.number(),
+  firstDate: z.string().nullable(),
+  lastDate: z.string().nullable(),
+  stocks: z.array(
+    z.object({
+      symbol: z.string(),
+      name: z.string(),
+      entries: z.array(signalHistoryEntryOut),
+      flips: z.array(signalHistoryFlipOut),
+      // Current run: the latest stored light and how many
+      // consecutive stored sessions it has held.
+      latestLight: z
+        .enum(["buy", "watch", "avoid", "bottom_watch", "insufficient"])
+        .nullable(),
+      latestDate: z.string().nullable(),
+      latestRuleVersion: z.enum(["v1", "v2"]).nullable(),
+      latestCandidateKey: z.enum(["v2a", "v2b", "v2c"]).nullable(),
+      runDays: z.number(),
+    }),
+  ),
+  // One row per stored session date, newest first: how many pool
+  // stocks have a stored light that day and which are missing.
+  coverage: z.array(
+    z.object({
+      date: z.string(),
+      stored: z.number(),
+      missing: z.array(z.string()),
+    }),
+  ),
+});
+
+type SignalLightHistoryOut = z.infer<typeof signalLightHistoryResponse>;
+
+function signalPool(market: "US" | "TW"): Array<{ symbol: string; name: string }> {
+  return market === "TW" ? TW_SIGNAL_STOCKS : US_WATCH_STOCKS;
+}
+
+async function loadSignalLightHistory(
+  ctx: Ctx,
+  market: "US" | "TW",
+): Promise<SignalLightHistoryOut> {
+  const pool = signalPool(market);
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.signalLights)
+    .where(eq(schema.signalLights.market, market))
+    .orderBy(asc(schema.signalLights.date), asc(schema.signalLights.symbol));
+  const bySymbol = new Map<string, SignalLightHistoryOut["stocks"][number]>();
+  for (const s of pool) {
+    bySymbol.set(s.symbol, {
+      symbol: s.symbol,
+      name: s.name,
+      entries: [],
+      flips: [],
+      latestLight: null,
+      latestDate: null,
+      latestRuleVersion: null,
+      latestCandidateKey: null,
+      runDays: 0,
+    });
+  }
+  const storedByDate = new Map<string, Set<string>>();
+  for (const row of rows) {
+    let set = storedByDate.get(row.date);
+    if (!set) {
+      set = new Set();
+      storedByDate.set(row.date, set);
+    }
+    set.add(row.symbol);
+    // Rows for symbols no longer in the pool still count toward
+    // totalRows/coverage dates but get no per-stock section.
+    const stock = bySymbol.get(row.symbol);
+    if (!stock) continue;
+    let close: number | null = null;
+    try {
+      const snap = JSON.parse(row.snapshot) as {
+        indicators?: { close?: unknown } | null;
+      };
+      const c = snap.indicators?.close;
+      if (typeof c === "number" && Number.isFinite(c)) close = c;
+    } catch {
+      close = null;
+    }
+    const prev = stock.entries[stock.entries.length - 1];
+    if (prev && prev.light !== row.light) {
+      stock.flips.push({
+        date: row.date,
+        from: prev.light,
+        to: row.light,
+        fromRuleVersion: prev.ruleVersion,
+        toRuleVersion: row.ruleVersion,
+        versionChanged:
+          prev.ruleVersion !== row.ruleVersion ||
+          prev.candidateKey !== row.candidateKey,
+      });
+    }
+    stock.entries.push({
+      date: row.date,
+      light: row.light,
+      ruleVersion: row.ruleVersion,
+      candidateKey: row.candidateKey,
+      close,
+    });
+  }
+  for (const stock of bySymbol.values()) {
+    const last = stock.entries[stock.entries.length - 1];
+    if (!last) continue;
+    stock.latestLight = last.light;
+    stock.latestDate = last.date;
+    stock.latestRuleVersion = last.ruleVersion;
+    stock.latestCandidateKey = last.candidateKey;
+    let run = 0;
+    for (let i = stock.entries.length - 1; i >= 0; i--) {
+      const entry = stock.entries[i];
+      // A run never spans a rule-version change (v1/v2 不混算）.
+      if (
+        entry?.light !== last.light ||
+        entry?.ruleVersion !== last.ruleVersion ||
+        entry?.candidateKey !== last.candidateKey
+      ) {
+        break;
+      }
+      run += 1;
+    }
+    stock.runDays = run;
+  }
+  const coverage = [...storedByDate.entries()]
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([date, set]) => ({
+      date,
+      stored: pool.filter((s) => set.has(s.symbol)).length,
+      missing: pool.filter((s) => !set.has(s.symbol)).map((s) => s.symbol),
+    }));
+  const dates = [...storedByDate.keys()].sort();
+  const ruleState = await loadSignalRuleState(ctx, market);
+  return {
+    market,
+    ruleState: signalRuleStateOutOf(ruleState),
+    poolTotal: pool.length,
+    totalRows: rows.length,
+    firstDate: dates[0] ?? null,
+    lastDate: dates[dates.length - 1] ?? null,
+    stocks: [...bySymbol.values()],
+    coverage,
+  };
+}
+
+const signalBackfillDateOut = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  market: z.enum(["US", "TW"]),
+  date: z.string(),
+  poolTotal: z.number(),
+  alreadyStored: z.number(),
+  filled: z.array(
+    z.object({
+      symbol: z.string(),
+      name: z.string(),
+      light: z.enum(["buy", "watch", "avoid", "bottom_watch"]),
+      ruleVersion: z.enum(["v1", "v2"]),
+      candidateKey: z.enum(["v2a", "v2b", "v2c"]).nullable(),
+    }),
+  ),
+  // Stocks that could not be honestly recomputed for the date,
+  // each with the reason — left missing, never fabricated.
+  stillMissing: z.array(
+    z.object({ symbol: z.string(), name: z.string(), reason: z.string() }),
+  ),
+  storedAfter: z.number(),
+});
+
+type SignalBackfillDateOut = z.infer<typeof signalBackfillDateOut>;
+
+/** Recompute and insert the missing signal_lights rows for one
+ *  past session date. Only stocks with no stored row that day are
+ *  touched; the light comes from computeSignalLight over the real
+ *  daily bars up to and including that date (the same bar sources
+ *  as the live lights: TWSE-first routed bars for TW, Yahoo for
+ *  US). A stock is left missing when its bars do not include the
+ *  date itself or the engine reports insufficient history. */
+async function backfillSignalLightDate(
+  ctx: Ctx,
+  market: "US" | "TW",
+  date: string,
+): Promise<SignalBackfillDateOut> {
+  const pool = signalPool(market);
+  const db = ctx.db<typeof schema>();
+  const existing = await db
+    .select({ symbol: schema.signalLights.symbol })
+    .from(schema.signalLights)
+    .where(
+      and(
+        eq(schema.signalLights.market, market),
+        eq(schema.signalLights.date, date),
+      ),
+    );
+  const have = new Set(existing.map((r) => r.symbol));
+  const missingPool = pool.filter((s) => !have.has(s.symbol));
+  // A gap before the v2 effective date is backfilled under v1,
+  // on/after it under the adopted candidate — never restated.
+  const ruleState = await loadSignalRuleState(ctx, market);
+  const rule = signalRuleForDate(ruleState, date);
+  const filled: SignalBackfillDateOut["filled"] = [];
+  const stillMissing: SignalBackfillDateOut["stillMissing"] = [];
+  await Promise.all(
+    missingPool.map(async (s) => {
+      let bars: UsYearBar[] = [];
+      try {
+        bars =
+          market === "TW"
+            ? await fetchTwYearBars(s.symbol)
+            : await fetchUsYearBars(s.symbol);
+      } catch {
+        bars = [];
+      }
+      const idx = bars.findIndex((b) => b.date === date);
+      if (idx < 0) {
+        stillMissing.push({
+          symbol: s.symbol,
+          name: s.name,
+          reason: "日線來源沒有該交易日的資料，未補造",
+        });
+        return;
+      }
+      const result = roundSignal(
+        computeSignalLight(barsFromRows(bars.slice(0, idx + 1)), rule),
+      );
+      if (result.light === "insufficient" || result.date !== date) {
+        stillMissing.push({
+          symbol: s.symbol,
+          name: s.name,
+          reason: `該日以前日線不足 ${SIGNAL_LIGHT_THRESHOLDS.minBars} 根，燈號資料不足，未補造`,
+        });
+        return;
+      }
+      // Insert-if-missing: a concurrent writer storing first also
+      // counts as present for this date.
+      await storeSignalLightIfMissing(ctx, market, s.symbol, result);
+      filled.push({
+        symbol: s.symbol,
+        name: s.name,
+        light: result.light,
+        ruleVersion: result.ruleVersion,
+        candidateKey: result.candidateKey,
+      });
+    }),
+  );
+  filled.sort((a, b) => a.symbol.localeCompare(b.symbol));
+  stillMissing.sort((a, b) => a.symbol.localeCompare(b.symbol));
+  const after = await db
+    .select({ symbol: schema.signalLights.symbol })
+    .from(schema.signalLights)
+    .where(
+      and(
+        eq(schema.signalLights.market, market),
+        eq(schema.signalLights.date, date),
+      ),
+    );
+  const storedAfter = pool.filter((s) =>
+    after.some((r) => r.symbol === s.symbol),
+  ).length;
+  if (filled.length > 0) {
+    if (market === "TW") twSignalLightsCache = null;
+    else signalLightsCache = null;
+    ctx.invalidateQueries();
+  }
+  const marketLabel = market === "TW" ? "台股" : "美股";
+  return {
+    ok: stillMissing.length === 0,
+    message:
+      missingPool.length === 0
+        ? `${marketLabel}燈號 ${date} 已齊全（${storedAfter}／${pool.length} 檔），無需補算，既有紀錄未更動。`
+        : `${marketLabel}燈號 ${date} 補算完成：原已存 ${have.size} 檔、本次以當日真實日線補上 ${filled.length} 檔，該日現存 ${storedAfter}／${pool.length} 檔${stillMissing.length > 0 ? `；仍缺 ${stillMissing.length} 檔（${stillMissing.map((m) => m.symbol).join("、")}），原因見明細，未補造` : "，已齊全"}。既有紀錄未更動。`,
+    market,
+    date,
+    poolTotal: pool.length,
+    alreadyStored: have.size,
+    filled,
+    stillMissing,
+    storedAfter,
+  };
+}
+
+const signalBackfillResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  market: z.enum(["US", "TW"]),
+  results: z.array(signalBackfillDateOut),
+});
+
+type SignalBackfillOut = z.infer<typeof signalBackfillResponse>;
+
+/** Backfill several gap dates in one call (the 2026-12-08 Taiwan
+ *  gap plus 7805's missing 2026-12-09 row): each date is repaired
+ *  independently by backfillSignalLightDate — insert-missing only,
+ *  existing rows untouched, unrecoverable stocks reported. */
+async function backfillSignalLightDates(
+  ctx: Ctx,
+  market: "US" | "TW",
+  dates: string[],
+): Promise<SignalBackfillOut> {
+  const results: SignalBackfillDateOut[] = [];
+  for (const date of dates) {
+    results.push(await backfillSignalLightDate(ctx, market, date));
+  }
+  const missingTotal = results.reduce(
+    (n, r) => n + r.stillMissing.length,
+    0,
+  );
+  return {
+    ok: missingTotal === 0,
+    message: results.map((r) => r.message).join(" "),
+    market,
+    results,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -5867,7 +6827,7 @@ async function buildSrVolScan(ctx: Ctx): Promise<SrVolScanOut> {
 
 // SIGNAL_LIGHT_THRESHOLDS is read, never written, and no variant
 // result is ever applied back to the live engine. The replay walks
-// each of the 13 US tickers' Yahoo 1-year daily bars day by day and
+// each of the 14 US tickers' Yahoo 1-year daily bars day by day and
 // recomputes the light from the bar prefix ending that day (the
 // engine's indicators are windowed or recursive, so a prefix
 // computation is exactly the no-look-ahead value of that day).
@@ -5918,7 +6878,12 @@ type ReplayDay = {
   close: number;
   pctB: number;
   rsi: number;
+  /** v2 avoid-confirmation inputs from the day's snapshot. */
+  ret5: number;
+  isNew20Low: boolean;
+  ma20Slope5: number;
   bottomMatched: boolean;
+  /** v1 avoid leg matched (before any v2 confirmation). */
   avoidMatched: boolean;
   buyAboveMa: boolean;
   buyTrendLeg: boolean;
@@ -5939,21 +6904,60 @@ function sliceBarsPrefix(bars: Bars, endExclusive: number): Bars {
   };
 }
 
+/** Direction counts plus per-signal P&L accumulation (added
+ *  2026-12-13, 方向＋期望值雙軌）: pnl is the signal's forward
+ *  profit in % — buy: forward return; avoid: minus the forward
+ *  return (positive = decline avoided, negative = opportunity
+ *  cost of avoiding a riser); bottom_watch: the rebound trade's
+ *  exit return (barrier or window-end close). Each scored signal
+ *  day counts once; overlapping signals are not a portfolio and
+ *  no costs are deducted — expectancy here describes the light,
+ *  not a tradable account. */
 type ScoreBucket = {
   scored: number;
   right: number;
   wrong: number;
   flat: number;
+  pnlSum: number;
+  pnlCount: number;
+  winSum: number;
+  winCount: number;
+  /** Sum of |pnl| over losing signals (positive magnitude). */
+  lossSum: number;
+  lossCount: number;
 };
 
 type BuyScore = ScoreBucket & { retSum: number; retCount: number };
 
 function emptyBucket(): ScoreBucket {
-  return { scored: 0, right: 0, wrong: 0, flat: 0 };
+  return {
+    scored: 0,
+    right: 0,
+    wrong: 0,
+    flat: 0,
+    pnlSum: 0,
+    pnlCount: 0,
+    winSum: 0,
+    winCount: 0,
+    lossSum: 0,
+    lossCount: 0,
+  };
 }
 
 function emptyBuyScore(): BuyScore {
-  return { scored: 0, right: 0, wrong: 0, flat: 0, retSum: 0, retCount: 0 };
+  return { ...emptyBucket(), retSum: 0, retCount: 0 };
+}
+
+function addPnl(bucket: ScoreBucket, pnl: number): void {
+  bucket.pnlSum += pnl;
+  bucket.pnlCount += 1;
+  if (pnl > 0) {
+    bucket.winSum += pnl;
+    bucket.winCount += 1;
+  } else if (pnl < 0) {
+    bucket.lossSum += -pnl;
+    bucket.lossCount += 1;
+  }
 }
 
 function mergeBucket(a: ScoreBucket, b: ScoreBucket): ScoreBucket {
@@ -5962,6 +6966,12 @@ function mergeBucket(a: ScoreBucket, b: ScoreBucket): ScoreBucket {
     right: a.right + b.right,
     wrong: a.wrong + b.wrong,
     flat: a.flat + b.flat,
+    pnlSum: a.pnlSum + b.pnlSum,
+    pnlCount: a.pnlCount + b.pnlCount,
+    winSum: a.winSum + b.winSum,
+    winCount: a.winCount + b.winCount,
+    lossSum: a.lossSum + b.lossSum,
+    lossCount: a.lossCount + b.lossCount,
   };
 }
 
@@ -5971,6 +6981,10 @@ function mergeBuyScore(a: BuyScore, b: BuyScore): BuyScore {
     retSum: a.retSum + b.retSum,
     retCount: a.retCount + b.retCount,
   };
+}
+
+function avgPnlOf(b: ScoreBucket): number | null {
+  return b.pnlCount > 0 ? b.pnlSum / b.pnlCount : null;
 }
 
 function hitRateOf(b: ScoreBucket): number | null {
@@ -6009,9 +7023,21 @@ function mergeSegment(a: SegmentAcc, b: SegmentAcc): SegmentAcc {
   };
 }
 
+/** bottom_watch rebound scoring rule: +5% within `window`
+ *  sessions before breaking `downPct` (v1: 10 / −5; v2 candidates
+ *  relax one or both). The trade P&L exits at the barrier close,
+ *  or at the window-end close when neither barrier is touched. */
+type BottomScoreRule = { window: number; downPct: number };
+const V1_BOTTOM_RULE: BottomScoreRule = { window: 10, downPct: -5 };
+
 /** Score one segment (a set of replay days of ONE ticker) against
- *  that ticker's close series, per report §3.4. */
-function scoreSegment(days: ReplayDay[], closes: number[]): SegmentAcc {
+ *  that ticker's close series, per report §3.4, plus the
+ *  expectancy P&L per scored signal (see ScoreBucket). */
+function scoreSegment(
+  days: ReplayDay[],
+  closes: number[],
+  bottomRule: BottomScoreRule = V1_BOTTOM_RULE,
+): SegmentAcc {
   const acc = emptySegment();
   acc.days = days.length;
   const fwdRet = (idx: number, horizon: number): number | null => {
@@ -6037,6 +7063,7 @@ function scoreSegment(days: ReplayDay[], closes: number[]): SegmentAcc {
         if (ret === 0) bucket.flat += 1;
         else if (isBuy ? ret > 0 : ret < 0) bucket.right += 1;
         else bucket.wrong += 1;
+        addPnl(bucket, isBuy ? ret : -ret);
         if (isBuy) {
           const bs = bucket as BuyScore;
           bs.retSum += ret;
@@ -6047,56 +7074,70 @@ function scoreSegment(days: ReplayDay[], closes: number[]): SegmentAcc {
       const c0 = closes[day.idx];
       if (c0 == null || !(c0 > 0)) continue;
       let outcome: "right" | "wrong" | "pending" = "pending";
+      let exitRet: number | null = null;
       let windowFull = true;
-      for (let j = 1; j <= 10; j++) {
+      for (let j = 1; j <= bottomRule.window; j++) {
         const c = closes[day.idx + j];
         if (c == null) {
           windowFull = false;
           break;
         }
-        if (c <= c0 * 0.95) {
+        const ret = (c / c0 - 1) * 100;
+        if (ret <= bottomRule.downPct) {
           outcome = "wrong";
+          exitRet = ret;
           break;
         }
-        if (c >= c0 * 1.05) {
+        if (ret >= 5) {
           outcome = "right";
+          exitRet = ret;
           break;
         }
+        if (j === bottomRule.window) exitRet = ret;
       }
       if (outcome === "pending" && windowFull) outcome = "wrong";
       if (outcome === "right") {
         acc.bottom10.scored += 1;
         acc.bottom10.right += 1;
+        if (exitRet != null) addPnl(acc.bottom10, exitRet);
       } else if (outcome === "wrong") {
         acc.bottom10.scored += 1;
         acc.bottom10.wrong += 1;
+        if (exitRet != null) addPnl(acc.bottom10, exitRet);
       }
     }
   }
   return acc;
 }
 
-/** The light a variant threshold pair would have produced for one
- *  replay day, derived from the base (v1) day's snapshot: the %b
- *  cap and RSI cap feed only the buy group, so bottom_watch and
- *  avoid carry over unchanged. */
-function variantLight(
+/** The light a v2 candidate structure would have produced for one
+ *  replay day, derived from the base (v1) day's snapshot: only the
+ *  avoid leg changes (it additionally needs the candidate's
+ *  downtrend-continuation confirmation; a v1 avoid day without it
+ *  falls through to the buy check, in practice 觀望 since close <
+ *  MA20). bottom_watch and buy are structurally unchanged, and
+ *  SIGNAL_LIGHT_THRESHOLDS (%b / RSI caps included) are untouched. */
+function candidateLight(
   day: ReplayDay,
-  pctbMax: number,
-  rsiMax: number,
+  candidate: SignalRuleCandidate,
 ): ReplayDay["light"] {
   const T = SIGNAL_LIGHT_THRESHOLDS;
   if (day.bottomMatched) return "bottom_watch";
-  if (day.avoidMatched) return "avoid";
+  if (
+    day.avoidMatched &&
+    avoidConfirmationPassed(candidate, day.ret5, day.isNew20Low, day.ma20Slope5)
+  ) {
+    return "avoid";
+  }
   const buy =
     day.buyAboveMa &&
     day.buyTrendLeg &&
     day.buyMacd &&
     day.buyRet20 &&
     day.rsi >= T.rsiBuyMin &&
-    day.rsi < rsiMax &&
+    day.rsi < T.rsiBuyMax &&
     day.pctB >= T.pctBBuyMin &&
-    day.pctB <= pctbMax;
+    day.pctB <= T.pctBBuyMax;
   return buy ? "buy" : "watch";
 }
 
@@ -6106,11 +7147,44 @@ const replayBucketOut = z.object({
   wrong: z.number(),
   flat: z.number(),
   hitRate: z.number().nullable(),
+  // Mean per-signal P&L % (expectancy leg); default keeps runs
+  // archived before expectancy scoring readable.
+  avgPnl: z.number().nullable().default(null),
 });
 
 const replayBuyOut = replayBucketOut.extend({
   avgRet: z.number().nullable(),
 });
+
+/** Expectancy summary of one segment (added 2026-12-13): per-leg
+ *  mean P&L plus the pooled per-signal mean and payoff ratio
+ *  （賺賠比 = 平均獲利 / 平均虧損） across buy20 + avoid20 +
+ *  bottom rebound trades. Horizons differ per leg by design. */
+const replayExpectancyOut = z.object({
+  buy20AvgPnl: z.number().nullable(),
+  avoid20AvgPnl: z.number().nullable(),
+  bottomAvgPnl: z.number().nullable(),
+  overallAvgPnl: z.number().nullable(),
+  payoffRatio: z.number().nullable(),
+  avgWin: z.number().nullable(),
+  avgLoss: z.number().nullable(),
+  winCount: z.number(),
+  lossCount: z.number(),
+  signalCount: z.number(),
+});
+
+const EMPTY_EXPECTANCY = {
+  buy20AvgPnl: null,
+  avoid20AvgPnl: null,
+  bottomAvgPnl: null,
+  overallAvgPnl: null,
+  payoffRatio: null,
+  avgWin: null,
+  avgLoss: null,
+  winCount: 0,
+  lossCount: 0,
+  signalCount: 0,
+};
 
 const replaySegmentOut = z.object({
   days: z.number(),
@@ -6119,15 +7193,49 @@ const replaySegmentOut = z.object({
   avoid5: replayBucketOut,
   avoid20: replayBucketOut,
   bottom10: replayBucketOut,
+  expectancy: replayExpectancyOut.default(EMPTY_EXPECTANCY),
 });
 
 function bucketOut(b: ScoreBucket) {
+  const avg = avgPnlOf(b);
   return {
     scored: b.scored,
     right: b.right,
     wrong: b.wrong,
     flat: b.flat,
     hitRate: hitRateOf(b),
+    avgPnl: avg == null ? null : round2(avg),
+  };
+}
+
+function expectancyOf(acc: SegmentAcc) {
+  const legs = [acc.buy20, acc.avoid20, acc.bottom10];
+  const pnlSum = legs.reduce((n, b) => n + b.pnlSum, 0);
+  const pnlCount = legs.reduce((n, b) => n + b.pnlCount, 0);
+  const winSum = legs.reduce((n, b) => n + b.winSum, 0);
+  const winCount = legs.reduce((n, b) => n + b.winCount, 0);
+  const lossSum = legs.reduce((n, b) => n + b.lossSum, 0);
+  const lossCount = legs.reduce((n, b) => n + b.lossCount, 0);
+  const avgWin = winCount > 0 ? winSum / winCount : null;
+  const avgLoss = lossCount > 0 ? lossSum / lossCount : null;
+  const legAvg = (b: ScoreBucket) => {
+    const v = avgPnlOf(b);
+    return v == null ? null : round2(v);
+  };
+  return {
+    buy20AvgPnl: legAvg(acc.buy20),
+    avoid20AvgPnl: legAvg(acc.avoid20),
+    bottomAvgPnl: legAvg(acc.bottom10),
+    overallAvgPnl: pnlCount > 0 ? round2(pnlSum / pnlCount) : null,
+    payoffRatio:
+      avgWin != null && avgLoss != null && avgLoss > 0
+        ? round2(avgWin / avgLoss)
+        : null,
+    avgWin: avgWin == null ? null : round2(avgWin),
+    avgLoss: avgLoss == null ? null : round2(avgLoss),
+    winCount,
+    lossCount,
+    signalCount: pnlCount,
   };
 }
 
@@ -6147,6 +7255,7 @@ function segmentOut(acc: SegmentAcc) {
     avoid5: bucketOut(acc.avoid5),
     avoid20: bucketOut(acc.avoid20),
     bottom10: bucketOut(acc.bottom10),
+    expectancy: expectancyOf(acc),
   };
 }
 
@@ -6188,10 +7297,60 @@ const replayVariantOut = z.object({
   outScored: z.number(),
 });
 
+/** One v2 structure candidate's walk-forward result (added
+ *  2026-12-13): direction + expectancy on the in-sample segment
+ *  (selection), the out-of-sample segment (the win/lose test
+ *  against the v1 baseline in totals/walkForward) and the whole
+ *  window, plus the four gate criteria judged on its totals with
+ *  the unchanged Phase 2 thresholds. */
+const replayStructureCandidateOut = z.object({
+  key: z.enum(["v2a", "v2b", "v2c"]),
+  label: z.string(),
+  avoidRule: z.string(),
+  bottomRule: z.string(),
+  bottomWindow: z.number(),
+  bottomDownPct: z.number(),
+  isSelected: z.boolean(),
+  /** Out-of-sample: expectancy above v1 AND combined buy+avoid
+   *  20-session hit rate not below v1, each leg >= 10 scored. */
+  beatsV1Out: z.boolean(),
+  distBuy: z.number(),
+  distWatch: z.number(),
+  distAvoid: z.number(),
+  distBottom: z.number(),
+  inSample: replaySegmentOut,
+  outSample: replaySegmentOut,
+  totals: replaySegmentOut,
+  criteriaPassCount: z.number(),
+  criteria: z.array(
+    z.object({
+      key: z.string(),
+      title: z.string(),
+      pass: z.boolean(),
+      detail: z.string(),
+    }),
+  ),
+});
+
 const signalReplayResponse = z.object({
   ok: z.boolean(),
   message: z.string(),
   asOf: z.string().nullable(),
+  // Replay window in calendar years (added 2026-12-13): 1 = the
+  // gate-judging run, 3 = the diagnostic comparison. Defaults keep
+  // result JSON archived before these fields existed readable
+  // (those rows are the 1-year runs).
+  windowYears: z.number().default(1),
+  // True for the 3-year diagnostic: reported for comparison only,
+  // never the Phase 2 / 選股帳戶 verdict.
+  diagnostic: z.boolean().default(false),
+  // Earliest signal day across the ok stocks / latest basis date.
+  windowFrom: z.string().nullable().default(null),
+  windowTo: z.string().nullable().default(null),
+  // When this replay was executed and stored (ISO instant), null
+  // for a failed/insufficient run that stored nothing. Added
+  // 2026-12-13 with signal_replay_runs persistence.
+  executedAt: z.string().nullable(),
   stocksOk: z.number(),
   stocksTotal: z.number(),
   totals: z.object({
@@ -6217,7 +7376,15 @@ const signalReplayResponse = z.object({
     outTo: z.string().nullable(),
     inSample: replaySegmentOut,
     outSample: replaySegmentOut,
-    variants: z.array(replayVariantOut),
+    // Legacy %b/RSI threshold-variant grid (pre-2026-12-13 runs);
+    // new runs return [] — selection moved to structure candidates.
+    variants: z.array(replayVariantOut).default([]),
+    structureCandidates: z.array(replayStructureCandidateOut).default([]),
+    selectedCandidateKey: z
+      .enum(["v2a", "v2b", "v2c"])
+      .nullable()
+      .default(null),
+    selectedBeatsV1Out: z.boolean().default(false),
     gate: z.enum(["pass", "fail", "insufficient"]),
     gateTitle: z.string(),
     /** The four user-confirmed Phase 2 gate criteria (2026-12-10),
@@ -6259,7 +7426,7 @@ type ReplayStockWork = {
  *  only the pool, the feed and the verdict wording differ. */
 type SignalReplayConfig = {
   stocks: Array<{ symbol: string; name: string }>;
-  fetchBars: (symbol: string) => Promise<UsYearBar[]>;
+  fetchBars: (symbol: string, ctx?: Ctx) => Promise<UsYearBar[]>;
   completed: (bars: UsYearBar[]) => { bars: UsYearBar[]; stale: boolean };
   gatePassTitle: string;
   gateFailTitle: string;
@@ -6267,10 +7434,26 @@ type SignalReplayConfig = {
   gateTarget: string;
   /** The account a pass would open ("模擬帳戶" / "選股帳戶"). */
   gateAccount: string;
+  /** Signal window in calendar years: 1 (gate verdict) or 3
+   *  (diagnostic comparison, added 2026-12-13). */
+  windowYears: 1 | 3;
+  /** Diagnostic runs are archived and shown separately and never
+   *  decide Phase 2 / 選股帳戶 entry, pass or fail. */
+  diagnostic: boolean;
 };
+
+/** ISO date minus whole calendar years (Feb 29 clamps to Feb 28). */
+function isoMinusYears(iso: string, years: number): string {
+  const [y = 1970, m = 1, d = 1] = iso.split("-").map(Number);
+  const targetYear = y - years;
+  const lastDay = new Date(Date.UTC(targetYear, m, 0)).getUTCDate();
+  const day = Math.min(d, lastDay);
+  return `${targetYear}-${String(m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
 
 async function computeSignalReplay(
   cfg: SignalReplayConfig,
+  ctx?: Ctx,
 ): Promise<SignalReplayOut> {
   const T = SIGNAL_LIGHT_THRESHOLDS;
   const works: ReplayStockWork[] = await Promise.all(
@@ -6299,7 +7482,7 @@ async function computeSignalReplay(
       };
       let bars: UsYearBar[] = [];
       try {
-        bars = await cfg.fetchBars(s.symbol);
+        bars = await cfg.fetchBars(s.symbol, ctx);
       } catch {
         bars = [];
       }
@@ -6309,8 +7492,28 @@ async function computeSignalReplay(
       }
       const allBars = barsFromRows(usable);
       const closes = usable.map((b) => b.close);
+      // Diagnostic window trim (3-year run only): signal days are
+      // the last 3 calendar years ending at this stock's freshest
+      // completed session; the fetched warmup bars before the
+      // window feed the prefix indicators only and are never
+      // counted as signal days. The 1-year gate run keeps its
+      // original shape exactly (every day past the 60-bar warmup
+      // of the 1-year fetch is a signal day).
+      let startIdx = T.minBars - 1;
+      if (cfg.diagnostic) {
+        const lastUsable = usable[usable.length - 1];
+        const cutoff = lastUsable
+          ? isoMinusYears(lastUsable.date, cfg.windowYears)
+          : "";
+        while (
+          startIdx < usable.length &&
+          (usable[startIdx]?.date ?? "") <= cutoff
+        ) {
+          startIdx += 1;
+        }
+      }
       const days: ReplayDay[] = [];
-      for (let i = T.minBars - 1; i < usable.length; i++) {
+      for (let i = startIdx; i < usable.length; i++) {
         const res = computeSignalLight(sliceBarsPrefix(allBars, i + 1));
         if (res.light === "insufficient" || !res.indicators) continue;
         const ind = res.indicators;
@@ -6344,6 +7547,9 @@ async function computeSignalReplay(
           close: ind.close,
           pctB: ind.pctB,
           rsi: ind.rsi,
+          ret5: ind.ret5,
+          isNew20Low: ind.isNew20Low,
+          ma20Slope5: ind.ma20Slope5,
           bottomMatched,
           avoidMatched,
           buyAboveMa,
@@ -6432,7 +7638,14 @@ async function computeSignalReplay(
     }
   }
 
-  // Walk-forward: per-ticker 60/40 split by signal date.
+  // Walk-forward: per-ticker 60/40 split by signal date. The v1
+  // baseline segments are scored exactly as before; the three v2
+  // structure candidates (engine.ts SIGNAL_RULE_CANDIDATES) are
+  // scored on the SAME split — selected on the in-sample segment,
+  // judged against v1 on the out-of-sample segment. The old
+  // %b/RSI threshold-variant grid is retired (2026-12-13): tuning
+  // caps in-sample never won out-of-sample, so selection is now
+  // over rule structure, and SIGNAL_LIGHT_THRESHOLDS never moves.
   const SPLIT = 0.6;
   let inAcc = emptySegment();
   let outAcc = emptySegment();
@@ -6440,23 +7653,24 @@ async function computeSignalReplay(
   let inTo: string | null = null;
   let outFrom: string | null = null;
   let outTo: string | null = null;
-  type VariantWork = {
-    pctbMax: number;
-    rsiMax: number;
-    inBuy: BuyScore;
-    outBuy: BuyScore;
+  type CandidateWork = {
+    candidate: SignalRuleCandidate;
+    inAcc: SegmentAcc;
+    outAcc: SegmentAcc;
+    totalsAcc: SegmentAcc;
+    dist: { buy: number; watch: number; avoid: number; bottom: number };
+    buyRuns: number;
   };
-  const variantGrid: Array<{ pctbMax: number; rsiMax: number }> = [];
-  for (const pctbMax of [1.0, 1.05, 1.1, 1.15]) {
-    for (const rsiMax of [70, 75, 80]) {
-      variantGrid.push({ pctbMax, rsiMax });
-    }
-  }
-  const variantWorks: VariantWork[] = variantGrid.map((v) => ({
-    ...v,
-    inBuy: emptyBuyScore(),
-    outBuy: emptyBuyScore(),
-  }));
+  const candidateWorks: CandidateWork[] = SIGNAL_RULE_CANDIDATES.map(
+    (candidate) => ({
+      candidate,
+      inAcc: emptySegment(),
+      outAcc: emptySegment(),
+      totalsAcc: emptySegment(),
+      dist: { buy: 0, watch: 0, avoid: 0, bottom: 0 },
+      buyRuns: 0,
+    }),
+  );
   for (const w of okWorks) {
     const cut = Math.floor(w.days.length * SPLIT);
     const inDays = w.days.slice(0, cut);
@@ -6471,69 +7685,49 @@ async function computeSignalReplay(
       if (outFrom == null || d.date < outFrom) outFrom = d.date;
       if (outTo == null || d.date > outTo) outTo = d.date;
     }
-    for (const vw of variantWorks) {
+    for (const cw of candidateWorks) {
+      const bottomRule: BottomScoreRule = {
+        window: cw.candidate.bottomWindow,
+        downPct: cw.candidate.bottomDownPct,
+      };
       const relabel = (list: ReplayDay[]) =>
-        list.map((d) => ({ ...d, light: variantLight(d, vw.pctbMax, vw.rsiMax) }));
-      const inSeg = scoreSegment(relabel(inDays), w.closes);
-      const outSeg = scoreSegment(relabel(outDays), w.closes);
-      vw.inBuy = mergeBuyScore(vw.inBuy, mergeBuyScore(inSeg.buy5, inSeg.buy20));
-      vw.outBuy = mergeBuyScore(
-        vw.outBuy,
-        mergeBuyScore(outSeg.buy5, outSeg.buy20),
+        list.map((d) => ({ ...d, light: candidateLight(d, cw.candidate) }));
+      const inRelabeled = relabel(inDays);
+      const outRelabeled = relabel(outDays);
+      cw.inAcc = mergeSegment(
+        cw.inAcc,
+        scoreSegment(inRelabeled, w.closes, bottomRule),
       );
+      cw.outAcc = mergeSegment(
+        cw.outAcc,
+        scoreSegment(outRelabeled, w.closes, bottomRule),
+      );
+      cw.totalsAcc = mergeSegment(
+        cw.totalsAcc,
+        scoreSegment([...inRelabeled, ...outRelabeled], w.closes, bottomRule),
+      );
+      let prevLight: ReplayDay["light"] | null = null;
+      for (const d of [...inRelabeled, ...outRelabeled]) {
+        if (d.light === "buy") cw.dist.buy += 1;
+        else if (d.light === "watch") cw.dist.watch += 1;
+        else if (d.light === "avoid") cw.dist.avoid += 1;
+        else cw.dist.bottom += 1;
+        if (d.light === "buy" && prevLight !== "buy") cw.buyRuns += 1;
+        prevLight = d.light;
+      }
     }
   }
-
-  // In-sample selection: best combined buy hit rate (5d + 20d),
-  // needs >= 20 decided in-sample buy samples; ties break toward
-  // more samples, then toward the shipped v1 thresholds.
-  const isCurrentVariant = (v: { pctbMax: number; rsiMax: number }) =>
-    v.pctbMax === T.pctBBuyMax && v.rsiMax === T.rsiBuyMax;
-  let selected: VariantWork | null = null;
-  for (const vw of variantWorks) {
-    const decided = vw.inBuy.right + vw.inBuy.wrong;
-    if (decided < 20) continue;
-    if (!selected) {
-      selected = vw;
-      continue;
-    }
-    const selDecided = selected.inBuy.right + selected.inBuy.wrong;
-    const rate = hitRateOf(vw.inBuy) ?? -1;
-    const selRate = hitRateOf(selected.inBuy) ?? -1;
-    if (
-      rate > selRate ||
-      (rate === selRate && decided > selDecided) ||
-      (rate === selRate &&
-        decided === selDecided &&
-        isCurrentVariant(vw) &&
-        !isCurrentVariant(selected))
-    ) {
-      selected = vw;
-    }
-  }
-  const currentVariant =
-    variantWorks.find((v) => isCurrentVariant(v)) ?? null;
-
-  const variants: SignalReplayOut["walkForward"]["variants"] =
-    variantWorks.map((vw) => ({
-      pctbMax: vw.pctbMax,
-      rsiMax: vw.rsiMax,
-      isCurrent: isCurrentVariant(vw),
-      isSelected: selected === vw,
-      inHitRate: hitRateOf(vw.inBuy),
-      inScored: vw.inBuy.scored,
-      outHitRate: hitRateOf(vw.outBuy),
-      outScored: vw.outBuy.scored,
-    }));
 
   // Phase 2 gate — the four criteria the user confirmed on
-  // 2026-12-10. ALL four must pass to enter Phase 2; each
-  // criterion is reported with its own actual numbers and its own
-  // pass/fail, and a failure names the failed criteria — never a
-  // bare pass/fail sentence.
+  // 2026-12-10, thresholds unchanged by the v2 work. ALL four
+  // must pass to enter Phase 2; each criterion is reported with
+  // its own actual numbers and its own pass/fail. The same
+  // function judges the v1 baseline (the gate verdict) and each
+  // v2 candidate's totals (informational — a candidate passing
+  // does not open an account; the user decides after seeing v2).
   //   1. 樣本夠: scored samples of buy / avoid / bottom_watch
   //      each >= 10 (20-session horizon for buy/avoid, the
-  //      10-session rebound window for bottom_watch).
+  //      rebound window for bottom_watch).
   //   2. 命中率贏過亂猜: buy+avoid COMBINED hit rate > 50% at
   //      both 5 and 20 sessions, and >= 55% at 20 sessions.
   //   3. Walk-forward 樣本外沒崩: the out-of-sample combined
@@ -6542,68 +7736,180 @@ async function computeSignalReplay(
   //   4. 燈號不太吵: the buy light's mean run length is >= 3
   //      sessions, and bottom_watch's rebound hit rate is > 50%.
   const fmtRate = (v: number | null) => (v == null ? "—" : `${v.toFixed(1)}%`);
+  const fmtPnl = (v: number | null) =>
+    v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
   const combinedRate = (a: ScoreBucket, b: ScoreBucket): number | null => {
     const right = a.right + b.right;
     const decided = right + a.wrong + b.wrong;
     return decided > 0 ? Math.round((right / decided) * 1000) / 10 : null;
   };
+  const overallExpectancy = (acc: SegmentAcc): number | null => {
+    const legs = [acc.buy20, acc.avoid20, acc.bottom10];
+    const count = legs.reduce((n, b) => n + b.pnlCount, 0);
+    return count > 0
+      ? legs.reduce((n, b) => n + b.pnlSum, 0) / count
+      : null;
+  };
+  type Criterion = SignalReplayOut["walkForward"]["criteria"][number];
+  const judgeCriteria = (args: {
+    totals: SegmentAcc;
+    inSeg: SegmentAcc;
+    outSeg: SegmentAcc;
+    dist: { buy: number; avoid: number; bottom: number };
+    buyRuns: number;
+    bottomWindow: number;
+  }): Criterion[] => {
+    const { totals, inSeg, outSeg, dist, buyRuns, bottomWindow } = args;
+    const list: Criterion[] = [];
+    list.push({
+      key: "samples",
+      title: "一、樣本夠：買進、避開、抄底觀察每種燈號至少 10 次",
+      pass:
+        totals.buy20.scored >= 10 &&
+        totals.avoid20.scored >= 10 &&
+        totals.bottom10.scored >= 10,
+      detail: `計分樣本：買進（20 日）${totals.buy20.scored} 筆、避開（20 日）${totals.avoid20.scored} 筆、抄底觀察（${bottomWindow} 日）${totals.bottom10.scored} 筆；燈號出現次數：買進 ${dist.buy} 日、避開 ${dist.avoid} 日、抄底觀察 ${dist.bottom} 日。三種皆 ≥ 10 筆才算過。`,
+    });
+    const comb5 = combinedRate(totals.buy5, totals.avoid5);
+    const comb20 = combinedRate(totals.buy20, totals.avoid20);
+    list.push({
+      key: "combined_hit",
+      title:
+        "二、命中率贏過亂猜：買進＋避開合計，5 日和 20 日都要高於 50%，20 日合計至少 55%",
+      pass:
+        comb5 != null && comb20 != null && comb5 > 50 && comb20 > 50 && comb20 >= 55,
+      detail: `合計命中率：5 日 ${fmtRate(comb5)}、20 日 ${fmtRate(comb20)}。分項：買進 5 日 ${fmtRate(hitRateOf(totals.buy5))}／20 日 ${fmtRate(hitRateOf(totals.buy20))}；避開 5 日 ${fmtRate(hitRateOf(totals.avoid5))}／20 日 ${fmtRate(hitRateOf(totals.avoid20))}。`,
+    });
+    const inComb20 = combinedRate(inSeg.buy20, inSeg.avoid20);
+    const outComb20 = combinedRate(outSeg.buy20, outSeg.avoid20);
+    const wfChange =
+      inComb20 != null && outComb20 != null
+        ? Math.round((outComb20 - inComb20) * 10) / 10
+        : null;
+    list.push({
+      key: "walk_forward",
+      title:
+        "三、Walk-forward 樣本外沒崩：後段合計命中率不比前段低超過 10 個百分點，而且仍高於 50%",
+      pass:
+        wfChange != null && outComb20 != null && wfChange >= -10 && outComb20 > 50,
+      detail: `合計命中率（買進＋避開、20 日）：選參段 ${fmtRate(inComb20)} → 驗證段 ${fmtRate(outComb20)}（${wfChange == null ? "無法計算" : `${wfChange >= 0 ? "高" : "低"} ${Math.abs(wfChange).toFixed(1)} 個百分點`}）。`,
+    });
+    const avgRun =
+      buyRuns > 0 ? Math.round((dist.buy / buyRuns) * 100) / 100 : null;
+    const bottomRate = hitRateOf(totals.bottom10);
+    list.push({
+      key: "stability",
+      title:
+        "四、燈號不太吵：買進燈號平均持續至少 3 個交易日；抄底觀察的反彈命中率高於 50%",
+      pass:
+        avgRun != null && avgRun >= 3 && bottomRate != null && bottomRate > 50,
+      detail: `買進燈號共 ${dist.buy} 日、分成 ${buyRuns} 段，平均每段持續 ${avgRun == null ? "—" : avgRun.toFixed(2)} 個交易日；抄底觀察 ${bottomWindow} 日反彈命中率 ${fmtRate(bottomRate)}（${totals.bottom10.right} 對／${totals.bottom10.wrong} 錯）。`,
+    });
+    return list;
+  };
+
   const reasons: string[] = [];
   const proposals: string[] = [];
-  type Criterion = SignalReplayOut["walkForward"]["criteria"][number];
-  const criteria: Criterion[] = [];
-
-  const c1Pass =
-    totalsAcc.buy20.scored >= 10 &&
-    totalsAcc.avoid20.scored >= 10 &&
-    totalsAcc.bottom10.scored >= 10;
-  criteria.push({
-    key: "samples",
-    title: "一、樣本夠：買進、避開、抄底觀察每種燈號至少 10 次",
-    pass: c1Pass,
-    detail: `計分樣本：買進（20 日）${totalsAcc.buy20.scored} 筆、避開（20 日）${totalsAcc.avoid20.scored} 筆、抄底觀察（10 日）${totalsAcc.bottom10.scored} 筆；燈號出現次數：買進 ${totalsDist.buy} 日、避開 ${totalsDist.avoid} 日、抄底觀察 ${totalsDist.bottom} 日。三種皆 ≥ 10 筆才算過。`,
+  const criteria = judgeCriteria({
+    totals: totalsAcc,
+    inSeg: inAcc,
+    outSeg: outAcc,
+    dist: totalsDist,
+    buyRuns: totalsBuyRuns,
+    bottomWindow: V1_BOTTOM_RULE.window,
   });
-
-  const comb5 = combinedRate(totalsAcc.buy5, totalsAcc.avoid5);
-  const comb20 = combinedRate(totalsAcc.buy20, totalsAcc.avoid20);
-  const c2Pass =
-    comb5 != null && comb20 != null && comb5 > 50 && comb20 > 50 && comb20 >= 55;
-  criteria.push({
-    key: "combined_hit",
-    title:
-      "二、命中率贏過亂猜：買進＋避開合計，5 日和 20 日都要高於 50%，20 日合計至少 55%",
-    pass: c2Pass,
-    detail: `合計命中率：5 日 ${fmtRate(comb5)}、20 日 ${fmtRate(comb20)}。分項：買進 5 日 ${fmtRate(hitRateOf(totalsAcc.buy5))}／20 日 ${fmtRate(hitRateOf(totalsAcc.buy20))}；避開 5 日 ${fmtRate(hitRateOf(totalsAcc.avoid5))}／20 日 ${fmtRate(hitRateOf(totalsAcc.avoid20))}。`,
-  });
-
-  const inComb20 = combinedRate(inAcc.buy20, inAcc.avoid20);
-  const outComb20 = combinedRate(outAcc.buy20, outAcc.avoid20);
-  const wfChange =
-    inComb20 != null && outComb20 != null
-      ? Math.round((outComb20 - inComb20) * 10) / 10
-      : null;
-  const c3Pass = wfChange != null && outComb20 != null && wfChange >= -10 && outComb20 > 50;
-  criteria.push({
-    key: "walk_forward",
-    title:
-      "三、Walk-forward 樣本外沒崩：後段合計命中率不比前段低超過 10 個百分點，而且仍高於 50%",
-    pass: c3Pass,
-    detail: `合計命中率（買進＋避開、20 日）：選參段 ${fmtRate(inComb20)} → 驗證段 ${fmtRate(outComb20)}（${wfChange == null ? "無法計算" : `${wfChange >= 0 ? "高" : "低"} ${Math.abs(wfChange).toFixed(1)} 個百分點`}）。`,
-  });
-
   const avgBuyRun =
     totalsBuyRuns > 0
       ? Math.round((totalsDist.buy / totalsBuyRuns) * 100) / 100
       : null;
-  const bottomRate = hitRateOf(totalsAcc.bottom10);
-  const c4Pass =
-    avgBuyRun != null && avgBuyRun >= 3 && bottomRate != null && bottomRate > 50;
-  criteria.push({
-    key: "stability",
-    title:
-      "四、燈號不太吵：買進燈號平均持續至少 3 個交易日；抄底觀察的反彈命中率高於 50%",
-    pass: c4Pass,
-    detail: `買進燈號共 ${totalsDist.buy} 日、分成 ${totalsBuyRuns} 段，平均每段持續 ${avgBuyRun == null ? "—" : avgBuyRun.toFixed(2)} 個交易日；抄底觀察 10 日反彈命中率 ${fmtRate(bottomRate)}（${totalsAcc.bottom10.right} 對／${totalsAcc.bottom10.wrong} 錯）。`,
-  });
+
+  // v2 candidate selection + out-of-sample test (pre-declared):
+  // selection = highest in-sample overall expectancy (mean
+  // per-signal P&L across the three legs), requiring >= 10 scored
+  // per leg in-sample; ties break toward the higher in-sample
+  // combined 20-session hit rate, then candidate order. A
+  // candidate "beats v1" out-of-sample only when its expectancy
+  // is strictly above v1's AND its combined buy+avoid 20-session
+  // hit rate is not below v1's (direction not sacrificed for
+  // expectancy), with >= 10 scored per leg out-of-sample.
+  // bottom_watch's hit rate is not part of the win test: its
+  // scoring rule is what the candidate relaxes, so that rate is
+  // mechanically easier — the bottom leg is judged by its trade
+  // expectancy inside the pooled figure instead.
+  const v1OutExpectancy = overallExpectancy(outAcc);
+  const v1OutCombined20 = combinedRate(outAcc.buy20, outAcc.avoid20);
+  const candidateBeatsV1 = (cw: CandidateWork): boolean => {
+    const exp = overallExpectancy(cw.outAcc);
+    const comb = combinedRate(cw.outAcc.buy20, cw.outAcc.avoid20);
+    return (
+      exp != null &&
+      v1OutExpectancy != null &&
+      exp > v1OutExpectancy &&
+      comb != null &&
+      v1OutCombined20 != null &&
+      comb >= v1OutCombined20 &&
+      cw.outAcc.buy20.scored >= 10 &&
+      cw.outAcc.avoid20.scored >= 10 &&
+      cw.outAcc.bottom10.scored >= 10
+    );
+  };
+  let selectedWork: CandidateWork | null = null;
+  for (const cw of candidateWorks) {
+    if (
+      cw.inAcc.buy20.scored < 10 ||
+      cw.inAcc.avoid20.scored < 10 ||
+      cw.inAcc.bottom10.scored < 10
+    ) {
+      continue;
+    }
+    const exp = overallExpectancy(cw.inAcc);
+    if (exp == null) continue;
+    if (!selectedWork) {
+      selectedWork = cw;
+      continue;
+    }
+    const selExp = overallExpectancy(selectedWork.inAcc) ?? -Infinity;
+    const comb = combinedRate(cw.inAcc.buy20, cw.inAcc.avoid20) ?? -1;
+    const selComb =
+      combinedRate(selectedWork.inAcc.buy20, selectedWork.inAcc.avoid20) ?? -1;
+    if (exp > selExp || (exp === selExp && comb > selComb)) {
+      selectedWork = cw;
+    }
+  }
+  const structureCandidates: SignalReplayOut["walkForward"]["structureCandidates"] =
+    candidateWorks.map((cw) => {
+      const candCriteria = judgeCriteria({
+        totals: cw.totalsAcc,
+        inSeg: cw.inAcc,
+        outSeg: cw.outAcc,
+        dist: cw.dist,
+        buyRuns: cw.buyRuns,
+        bottomWindow: cw.candidate.bottomWindow,
+      });
+      return {
+        key: cw.candidate.key,
+        label: cw.candidate.label,
+        avoidRule: cw.candidate.avoidRule,
+        bottomRule: cw.candidate.bottomRule,
+        bottomWindow: cw.candidate.bottomWindow,
+        bottomDownPct: cw.candidate.bottomDownPct,
+        isSelected: selectedWork === cw,
+        beatsV1Out: candidateBeatsV1(cw),
+        distBuy: cw.dist.buy,
+        distWatch: cw.dist.watch,
+        distAvoid: cw.dist.avoid,
+        distBottom: cw.dist.bottom,
+        inSample: segmentOut(cw.inAcc),
+        outSample: segmentOut(cw.outAcc),
+        totals: segmentOut(cw.totalsAcc),
+        criteriaPassCount: candCriteria.filter((c) => c.pass).length,
+        criteria: candCriteria,
+      };
+    });
+  const selectedCandidateKey = selectedWork?.candidate.key ?? null;
+  const selectedBeatsV1Out = selectedWork
+    ? candidateBeatsV1(selectedWork)
+    : false;
 
   let gate: SignalReplayOut["walkForward"]["gate"];
   let gateTitle: string;
@@ -6629,39 +7935,64 @@ async function computeSignalReplay(
       .filter((c) => !c.pass)
       .map((c) => shortNames[c.key] ?? c.key);
     reasons.push(
-      `未通過的準則：${failed.join("、")}。四條準則需全過才能進 ${cfg.gateTarget}；未過代表現行門檻的證據還不夠，先累積燈號歷史與評分、檢討規則，不宜直接上${cfg.gateAccount}。`,
+      cfg.diagnostic
+        ? `未通過的準則：${failed.join("、")}。這是近 ${cfg.windowYears} 年診斷對照，不作為進 ${cfg.gateTarget} 的判定——判定仍以近 1 年版存檔結論為準；即使四條全過也不自動開${cfg.gateAccount}、不改任何門檻。`
+        : `未通過的準則：${failed.join("、")}。四條準則需全過才能進 ${cfg.gateTarget}；未過代表現行規則的證據還不夠，不宜直接上${cfg.gateAccount}。`,
     );
   }
-  if (selected && currentVariant && !isCurrentVariant(selected)) {
-    const selOutRate = hitRateOf(selected.outBuy);
-    const curOutRate = hitRateOf(currentVariant.outBuy);
-    if (
-      selOutRate != null &&
-      curOutRate != null &&
-      selOutRate > curOutRate + 3 &&
-      selected.outBuy.right + selected.outBuy.wrong >= 30
-    ) {
-      proposals.push(
-        `提案（不自動修改）：選參段最佳組合 %b 上限 ${selected.pctbMax.toFixed(2)}／RSI 上限 ${selected.rsiMax} 在驗證段的買進綜合命中率 ${fmtRate(selOutRate)}，高於現行門檻（%b ${T.pctBBuyMax.toFixed(2)}／RSI ${T.rsiBuyMax}）的 ${fmtRate(curOutRate)}。這是單次回放的證據，是否調整門檻需再累積樣本並由你決定；本次未更動 SIGNAL_LIGHT_THRESHOLDS。`,
-      );
-    } else {
-      reasons.push(
-        `選參段最佳組合（%b 上限 ${selected.pctbMax.toFixed(2)}／RSI 上限 ${selected.rsiMax}）在驗證段買進綜合命中率 ${fmtRate(selOutRate)}，未勝出現行門檻的 ${fmtRate(curOutRate)}——樣本內選參沒有外推效力，這是不要憑回放手調門檻的直接證據。`,
-      );
-    }
-  } else if (selected && isCurrentVariant(selected)) {
+  if (cfg.diagnostic) {
     reasons.push(
-      "選參段在 12 組候選門檻中選出的最佳組合就是現行 v1 門檻本身，樣本內沒有證據顯示門檻設錯方向。",
+      `診斷對照說明：本結果是把回放窗口拉長到近 ${cfg.windowYears} 年（燈號日取最近 ${cfg.windowYears} 個曆年，窗口前的暖機日只供指標計算、不計入燈號日）的診斷重跑，v1 基準、門檻、計分方式與 walk-forward 60/40 切法與近 1 年版完全相同，資料來源也不變。進 ${cfg.gateTarget} 的判定仍以近 1 年版存檔結論為準；即使本診斷四條全過，也不自動開${cfg.gateAccount}、不進 ${cfg.gateTarget}、不改任何門檻。遞迴指標（RSI／MACD／KD）以抓取起點為種子，兩版重疊期間的數值可能微差；歷史較短的標的（上市未滿 ${cfg.windowYears} 年）燈號日較少，每檔明細的燈號日數即其實際窗口。`,
+    );
+  }
+  // Expectancy reading (dual-track scoring): direction alone can
+  // miss win/loss magnitude, so the v1 baseline's pooled
+  // expectancy is stated next to the hit rates.
+  const v1Expectancy = expectancyOf(totalsAcc);
+  if (stocksOk > 0) {
+    reasons.push(
+      `期望值（v1 基準、全窗口）：每筆燈號平均損益 ${fmtPnl(v1Expectancy.overallAvgPnl)}（買進 20 日平均報酬 ${fmtPnl(v1Expectancy.buy20AvgPnl)}、避開平均避掉 ${fmtPnl(v1Expectancy.avoid20AvgPnl)}、抄底反彈交易平均 ${fmtPnl(v1Expectancy.bottomAvgPnl)}；賺賠比 ${v1Expectancy.payoffRatio == null ? "—" : v1Expectancy.payoffRatio.toFixed(2)}，平均獲利 ${fmtPnl(v1Expectancy.avgWin)}／平均虧損 ${v1Expectancy.avgLoss == null ? "—" : `−${v1Expectancy.avgLoss.toFixed(2)}%`}，共 ${v1Expectancy.signalCount} 筆計分燈號）。損益以每筆燈號日等權計、未扣成本、訊號重疊不構成組合績效；避開損益為負代表避開後平均反而上漲（機會成本）。`,
+    );
+  }
+  if (selectedWork) {
+    const selInExp = overallExpectancy(selectedWork.inAcc);
+    const selOutExp = overallExpectancy(selectedWork.outAcc);
+    const selOutComb = combinedRate(
+      selectedWork.outAcc.buy20,
+      selectedWork.outAcc.avoid20,
+    );
+    reasons.push(
+      `v2 候選選參：三個預先宣告的結構候選（避開加跌勢延續確認＋抄底反彈判定放寬，%b／RSI 門檻不動）以選參段整體期望值挑選，選出${selectedWork.candidate.label}（選參段期望值 ${fmtPnl(selInExp)}）。驗證段對 v1：候選期望值 ${fmtPnl(selOutExp)} vs v1 ${fmtPnl(v1OutExpectancy)}，合計方向命中率（買進＋避開、20 日）${fmtRate(selOutComb)} vs v1 ${fmtRate(v1OutCombined20)}——${selectedBeatsV1Out ? "驗證段贏過 v1（期望值較高且方向未退步）" : "驗證段未贏過 v1（期望值未高於 v1、或方向退步、或驗證段樣本不足），不採用、不硬改"}。日常燈號是否切 v2 由兩市場 1 年＋3 年四次回放的採用判定決定（同一候選須在該市場兩個窗口驗證段都贏 v1），單次回放不直接切換；Phase 2 四條門檻不變，候選的四條通過數見候選表。`,
+    );
+  } else if (stocksOk > 0) {
+    reasons.push(
+      "v2 候選選參：三個結構候選在選參段皆有燈號腿樣本不足 10 筆，未選出候選，維持 v1。",
     );
   }
 
+  let windowFrom: string | null = null;
+  for (const w of okWorks) {
+    if (
+      w.stock.firstDate &&
+      (windowFrom == null || w.stock.firstDate < windowFrom)
+    ) {
+      windowFrom = w.stock.firstDate;
+    }
+  }
   return {
     ok: stocksOk > 0,
     message:
       stocksOk > 0
-        ? `燈號歷史回放完成：${stocksOk}／${cfg.stocks.length} 檔、共 ${totalsAcc.days} 個燈號日（${works.find((w) => w.stock.ok)?.stock.firstDate ?? ""} – ${asOf ?? ""}）。`
+        ? cfg.diagnostic
+          ? `燈號歷史回放（近 ${cfg.windowYears} 年診斷對照）完成：${stocksOk}／${cfg.stocks.length} 檔、共 ${totalsAcc.days} 個燈號日（${windowFrom ?? ""} – ${asOf ?? ""}；窗口前的暖機日只供指標計算、不計入燈號日）。本結果僅供診斷對照，不作為進 ${cfg.gateTarget} 的判定。`
+          : `燈號歷史回放完成：${stocksOk}／${cfg.stocks.length} 檔、共 ${totalsAcc.days} 個燈號日（${works.find((w) => w.stock.ok)?.stock.firstDate ?? ""} – ${asOf ?? ""}）。`
         : `燈號回放無法進行：${cfg.stocks.length} 檔全數資料不足。`,
     asOf,
+    windowYears: cfg.windowYears,
+    diagnostic: cfg.diagnostic,
+    windowFrom,
+    windowTo: asOf,
+    executedAt: null,
     stocksOk,
     stocksTotal: cfg.stocks.length,
     totals: {
@@ -6687,7 +8018,10 @@ async function computeSignalReplay(
       outTo,
       inSample: segmentOut(inAcc),
       outSample: segmentOut(outAcc),
-      variants,
+      variants: [],
+      structureCandidates,
+      selectedCandidateKey,
+      selectedBeatsV1Out,
       gate,
       gateTitle,
       criteria,
@@ -6712,21 +8046,9 @@ const US_REPLAY_CONFIG: SignalReplayConfig = {
   gateFailTitle: "未通過：不進 Phase 2",
   gateTarget: "Phase 2",
   gateAccount: "模擬帳戶",
+  windowYears: 1,
+  diagnostic: false,
 };
-
-let signalReplayCache: { at: number; value: SignalReplayOut } | null = null;
-
-async function buildSignalReplay(): Promise<SignalReplayOut> {
-  if (
-    signalReplayCache &&
-    Date.now() - signalReplayCache.at < INTL_CACHE_MS
-  ) {
-    return signalReplayCache.value;
-  }
-  const value = await computeSignalReplay(US_REPLAY_CONFIG);
-  if (value.ok) signalReplayCache = { at: Date.now(), value };
-  return value;
-}
 
 const TW_REPLAY_CONFIG: SignalReplayConfig = {
   stocks: TW_SIGNAL_STOCKS,
@@ -6736,20 +8058,427 @@ const TW_REPLAY_CONFIG: SignalReplayConfig = {
   gateFailTitle: "未通過：不進選股帳戶",
   gateTarget: "選股帳戶",
   gateAccount: "選股帳戶",
+  windowYears: 1,
+  diagnostic: false,
 };
 
-let twSignalReplayCache: { at: number; value: SignalReplayOut } | null = null;
+// Diagnostic 3-year configs (added 2026-12-13, user: 「拉長歷史重跑
+// 一次看看」): the identical engine, thresholds, scoring and 60/40
+// walk-forward over the last 3 calendar years of signal days,
+// same sources (Yahoo daily bars for US / TPEx, TWSE STOCK_DAY
+// for listed TW names). Archived separately (window_years = 3)
+// and shown as a diagnostic comparison only — the Phase 2 /
+// 選股帳戶 verdict stays with the 1-year run, and even a 3-year
+// pass opens no account and changes no threshold.
+const US_REPLAY_3Y_CONFIG: SignalReplayConfig = {
+  stocks: US_WATCH_STOCKS,
+  fetchBars: fetchUsLongBars,
+  completed: completedUsBars,
+  gatePassTitle:
+    "診斷對照（近 3 年）：四條全過——仍不進 Phase 2，判定以近 1 年版為準",
+  gateFailTitle: "診斷對照（近 3 年）：未全過——判定以近 1 年版為準",
+  gateTarget: "Phase 2",
+  gateAccount: "模擬帳戶",
+  windowYears: 3,
+  diagnostic: true,
+};
 
-async function buildTwSignalReplay(): Promise<SignalReplayOut> {
-  if (
-    twSignalReplayCache &&
-    Date.now() - twSignalReplayCache.at < INTL_CACHE_MS
-  ) {
-    return twSignalReplayCache.value;
+const TW_REPLAY_3Y_CONFIG: SignalReplayConfig = {
+  stocks: TW_SIGNAL_STOCKS,
+  fetchBars: fetchTwLongBars,
+  completed: completedTwBars,
+  gatePassTitle:
+    "診斷對照（近 3 年）：四條全過——仍不進選股帳戶，判定以近 1 年版為準",
+  gateFailTitle: "診斷對照（近 3 年）：未全過——判定以近 1 年版為準",
+  gateTarget: "選股帳戶",
+  gateAccount: "選股帳戶",
+  windowYears: 3,
+  diagnostic: true,
+};
+
+const signalReplayCaches = new Map<
+  string,
+  { at: number; value: SignalReplayOut }
+>();
+
+/** Persist one freshly computed, ok replay run (added 2026-12-13):
+ *  stamps executedAt, appends a signal_replay_runs row carrying the
+ *  full result JSON, and returns the stamped value. A failed or
+ *  insufficient replay stores nothing and keeps executedAt null —
+ *  the latest stored run remains the last real conclusion. Storage
+ *  failure never fails the replay itself: the computed result is
+ *  still returned (executedAt stamped, simply not archived). */
+async function storeSignalReplayRun(
+  ctx: Ctx,
+  market: "US" | "TW",
+  value: SignalReplayOut,
+): Promise<SignalReplayOut> {
+  if (!value.ok) return value;
+  const executedAt = new Date();
+  const stamped: SignalReplayOut = {
+    ...value,
+    executedAt: executedAt.toISOString(),
+  };
+  try {
+    const db = ctx.db<typeof schema>();
+    await db.insert(schema.signalReplayRuns).values({
+      market,
+      windowYears: stamped.windowYears,
+      asOf: stamped.asOf,
+      gate: stamped.walkForward.gate,
+      gateTitle: stamped.walkForward.gateTitle,
+      stocksOk: stamped.stocksOk,
+      stocksTotal: stamped.stocksTotal,
+      selectedCandidateKey: stamped.walkForward.selectedCandidateKey,
+      selectedBeatsV1: stamped.walkForward.selectedCandidateKey
+        ? stamped.walkForward.selectedBeatsV1Out
+          ? 1
+          : 0
+        : null,
+      resultJson: JSON.stringify(stamped),
+      executedAt,
+    });
+    ctx.invalidateQueries();
+  } catch {
+    // Archiving is best-effort on the run path; the result above is
+    // still the honest outcome of this execution.
   }
-  const value = await computeSignalReplay(TW_REPLAY_CONFIG);
-  if (value.ok) twSignalReplayCache = { at: Date.now(), value };
+  return stamped;
+}
+
+async function buildSignalReplay(
+  ctx: Ctx,
+  windowYears: 1 | 3 = 1,
+  force = false,
+): Promise<SignalReplayOut> {
+  const cacheKey = `US|${windowYears}`;
+  const cached = signalReplayCaches.get(cacheKey);
+  if (!force && cached && Date.now() - cached.at < INTL_CACHE_MS) {
+    return cached.value;
+  }
+  const value = await storeSignalReplayRun(
+    ctx,
+    SIGNAL_MARKET,
+    await computeSignalReplay(
+      windowYears === 3 ? US_REPLAY_3Y_CONFIG : US_REPLAY_CONFIG,
+      ctx,
+    ),
+  );
+  if (value.ok) signalReplayCaches.set(cacheKey, { at: Date.now(), value });
   return value;
+}
+
+async function buildTwSignalReplay(
+  ctx: Ctx,
+  windowYears: 1 | 3 = 1,
+  force = false,
+): Promise<SignalReplayOut> {
+  const cacheKey = `TW|${windowYears}`;
+  const cached = signalReplayCaches.get(cacheKey);
+  if (!force && cached && Date.now() - cached.at < INTL_CACHE_MS) {
+    return cached.value;
+  }
+  const value = await storeSignalReplayRun(
+    ctx,
+    TW_SIGNAL_MARKET,
+    await computeSignalReplay(
+      windowYears === 3 ? TW_REPLAY_3Y_CONFIG : TW_REPLAY_CONFIG,
+      ctx,
+    ),
+  );
+  if (value.ok) signalReplayCaches.set(cacheKey, { at: Date.now(), value });
+  return value;
+}
+
+/** The latest stored replay run for one market and window, or
+ *  null when no such replay has been archived yet. The 1-year
+ *  (gate) and 3-year (diagnostic) archives are read separately —
+ *  a diagnostic run never stands in for the gate conclusion. The
+ *  stored JSON is re-validated against the response schema; a row
+ *  that no longer parses reads as absent rather than surfacing a
+ *  half-shaped result. */
+
+async function loadLatestSignalReplayRun(
+  ctx: Ctx,
+  market: "US" | "TW",
+  windowYears: 1 | 3 = 1,
+): Promise<SignalReplayOut | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.signalReplayRuns)
+    .where(
+      and(
+        eq(schema.signalReplayRuns.market, market),
+        eq(schema.signalReplayRuns.windowYears, windowYears),
+      ),
+    )
+    .orderBy(desc(schema.signalReplayRuns.executedAt), desc(schema.signalReplayRuns.id))
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  try {
+    const parsed = signalReplayResponse.safeParse(JSON.parse(row.resultJson));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// v2 adoption evaluation (added 2026-12-13): reruns all four
+// replays (US/TW x 1-year/3-year) fresh and archived, then records
+// each market's decision in signal_rule_state. Adoption rule
+// (pre-declared): the candidate selected on the market's 1-year
+// in-sample segment must beat v1 out-of-sample in BOTH the 1-year
+// and the 3-year window (same candidate; expectancy strictly
+// above v1 and combined direction not below v1, each leg >= 10
+// scored — see candidateBeatsV1). Adopted v2 takes effect from
+// the session after the decision; otherwise v1 is recorded as
+// the decision （沒贏就維持 v1、不硬改） and later manual replays
+// do not flip the daily writer. Idempotent: once both markets
+// have a recorded decision, rerunning returns it without
+// recomputing or re-archiving. A failed replay writes no decision.
+// ---------------------------------------------------------------------------
+
+function signalAddDaysIso(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+const signalReplayRunSummaryOut = z.object({
+  windowYears: z.number(),
+  executedAt: z.string().nullable(),
+  asOf: z.string().nullable(),
+  windowFrom: z.string().nullable(),
+  windowTo: z.string().nullable(),
+  days: z.number(),
+  gateTitle: z.string(),
+  criteriaPassCount: z.number(),
+  buy20HitRate: z.number().nullable(),
+  avoid20HitRate: z.number().nullable(),
+  bottomHitRate: z.number().nullable(),
+  combined20HitRate: z.number().nullable(),
+  expectancy: replayExpectancyOut,
+  outCombined20HitRate: z.number().nullable(),
+  outExpectancy: replayExpectancyOut,
+  selectedCandidateKey: z.enum(["v2a", "v2b", "v2c"]).nullable(),
+  selectedBeatsV1Out: z.boolean(),
+  candidates: z.array(
+    z.object({
+      key: z.enum(["v2a", "v2b", "v2c"]),
+      label: z.string(),
+      isSelected: z.boolean(),
+      beatsV1Out: z.boolean(),
+      inExpectancy: z.number().nullable(),
+      outExpectancy: z.number().nullable(),
+      outCombined20HitRate: z.number().nullable(),
+      outAvoid20HitRate: z.number().nullable(),
+      outBottomHitRate: z.number().nullable(),
+      totalsExpectancy: z.number().nullable(),
+      criteriaPassCount: z.number(),
+    }),
+  ),
+});
+
+type SignalReplayRunSummary = z.infer<typeof signalReplayRunSummaryOut>;
+
+function combinedHitRateOf(
+  segment: SignalReplayOut["totals"]["scores"],
+): number | null {
+  const right = segment.buy20.right + segment.avoid20.right;
+  const decided = right + segment.buy20.wrong + segment.avoid20.wrong;
+  return decided > 0 ? Math.round((right / decided) * 1000) / 10 : null;
+}
+
+function summarizeSignalReplayRun(
+  run: SignalReplayOut,
+): SignalReplayRunSummary {
+  const scores = run.totals.scores;
+  const out = run.walkForward.outSample;
+  return {
+    windowYears: run.windowYears,
+    executedAt: run.executedAt,
+    asOf: run.asOf,
+    windowFrom: run.windowFrom,
+    windowTo: run.windowTo,
+    days: run.totals.days,
+    gateTitle: run.walkForward.gateTitle,
+    criteriaPassCount: run.walkForward.criteria.filter((c) => c.pass).length,
+    buy20HitRate: scores.buy20.hitRate,
+    avoid20HitRate: scores.avoid20.hitRate,
+    bottomHitRate: scores.bottom10.hitRate,
+    combined20HitRate: combinedHitRateOf(scores),
+    expectancy: scores.expectancy,
+    outCombined20HitRate: combinedHitRateOf(out),
+    outExpectancy: out.expectancy,
+    selectedCandidateKey: run.walkForward.selectedCandidateKey,
+    selectedBeatsV1Out: run.walkForward.selectedBeatsV1Out,
+    candidates: run.walkForward.structureCandidates.map((c) => ({
+      key: c.key,
+      label: c.label,
+      isSelected: c.isSelected,
+      beatsV1Out: c.beatsV1Out,
+      inExpectancy: c.inSample.expectancy.overallAvgPnl,
+      outExpectancy: c.outSample.expectancy.overallAvgPnl,
+      outCombined20HitRate: combinedHitRateOf(c.outSample),
+      outAvoid20HitRate: c.outSample.avoid20.hitRate,
+      outBottomHitRate: c.outSample.bottom10.hitRate,
+      totalsExpectancy: c.totals.expectancy.overallAvgPnl,
+      criteriaPassCount: c.criteriaPassCount,
+    })),
+  };
+}
+
+const signalV2AdoptionResponse = z.object({
+  ok: z.boolean(),
+  alreadyDecided: z.boolean(),
+  message: z.string(),
+  markets: z.array(
+    z.object({
+      market: z.enum(["US", "TW"]),
+      ruleState: signalRuleStateOut,
+      run1y: signalReplayRunSummaryOut.nullable(),
+      run3y: signalReplayRunSummaryOut.nullable(),
+    }),
+  ),
+});
+
+type SignalV2AdoptionOut = z.infer<typeof signalV2AdoptionResponse>;
+
+async function evaluateSignalLightV2Adoption(
+  ctx: Ctx,
+): Promise<SignalV2AdoptionOut> {
+  const [usState, twState] = await Promise.all([
+    loadSignalRuleState(ctx, SIGNAL_MARKET),
+    loadSignalRuleState(ctx, TW_SIGNAL_MARKET),
+  ]);
+  if (usState.decided && twState.decided) {
+    const [us1, us3, tw1, tw3] = await Promise.all([
+      loadLatestSignalReplayRun(ctx, SIGNAL_MARKET, 1),
+      loadLatestSignalReplayRun(ctx, SIGNAL_MARKET, 3),
+      loadLatestSignalReplayRun(ctx, TW_SIGNAL_MARKET, 1),
+      loadLatestSignalReplayRun(ctx, TW_SIGNAL_MARKET, 3),
+    ]);
+    return {
+      ok: true,
+      alreadyDecided: true,
+      message: `v2 採用判定已記錄（美股：${usState.ruleVersion === "v2" ? `${signalRuleLabel(usState.candidateKey ?? "v1")}，自 ${usState.effectiveFrom} 起生效` : "維持規則 v1"}；台股：${twState.ruleVersion === "v2" ? `${signalRuleLabel(twState.candidateKey ?? "v1")}，自 ${twState.effectiveFrom} 起生效` : "維持規則 v1"}），不重跑、不自動改判。`,
+      markets: [
+        {
+          market: "US",
+          ruleState: signalRuleStateOutOf(usState),
+          run1y: us1 ? summarizeSignalReplayRun(us1) : null,
+          run3y: us3 ? summarizeSignalReplayRun(us3) : null,
+        },
+        {
+          market: "TW",
+          ruleState: signalRuleStateOutOf(twState),
+          run1y: tw1 ? summarizeSignalReplayRun(tw1) : null,
+          run3y: tw3 ? summarizeSignalReplayRun(tw3) : null,
+        },
+      ],
+    };
+  }
+  // Fresh reruns, archived: markets in parallel, windows in
+  // sequence per market (the TW windows share the STOCK_DAY path).
+  const runMarket = async (market: "US" | "TW") => {
+    const run1 =
+      market === "US"
+        ? await buildSignalReplay(ctx, 1, true)
+        : await buildTwSignalReplay(ctx, 1, true);
+    const run3 =
+      market === "US"
+        ? await buildSignalReplay(ctx, 3, true)
+        : await buildTwSignalReplay(ctx, 3, true);
+    return { run1, run3 };
+  };
+  const [us, tw] = await Promise.all([
+    runMarket(SIGNAL_MARKET),
+    runMarket(TW_SIGNAL_MARKET),
+  ]);
+  const runs = [
+    { market: "US" as const, state: usState, ...us },
+    { market: "TW" as const, state: twState, ...tw },
+  ];
+  if (runs.some((r) => !r.run1.ok || !r.run3.ok)) {
+    return {
+      ok: false,
+      alreadyDecided: false,
+      message:
+        "v2 採用判定未完成：至少一次回放資料不足或來源無回應，未寫入任何判定，日常燈號維持 v1；成功的回放已存檔，稍後可重跑判定。",
+      markets: runs.map((r) => ({
+        market: r.market,
+        ruleState: signalRuleStateOutOf(r.state),
+        run1y: r.run1.ok ? summarizeSignalReplayRun(r.run1) : null,
+        run3y: r.run3.ok ? summarizeSignalReplayRun(r.run3) : null,
+      })),
+    };
+  }
+  const db = ctx.db<typeof schema>();
+  const decidedStates = new Map<string, SignalRuleState>();
+  for (const r of runs) {
+    if (r.state.decided) {
+      decidedStates.set(r.market, r.state);
+      continue;
+    }
+    const selectedKey = r.run1.walkForward.selectedCandidateKey;
+    const candidate3y = selectedKey
+      ? r.run3.walkForward.structureCandidates.find(
+          (c) => c.key === selectedKey,
+        )
+      : undefined;
+    const adopt = Boolean(
+      selectedKey &&
+        r.run1.walkForward.selectedBeatsV1Out &&
+        candidate3y?.beatsV1Out,
+    );
+    const effectiveFrom = adopt
+      ? signalAddDaysIso(signalMarketToday(r.market), 1)
+      : null;
+    const evidence = {
+      rule: "1 年選參段選出的候選，須在該市場 1 年與 3 年驗證段都贏 v1（期望值嚴格較高且合計方向未退步、每腿驗證樣本 ≥ 10）才採用 v2",
+      selectedCandidateKey: selectedKey,
+      run1y: summarizeSignalReplayRun(r.run1),
+      run3y: summarizeSignalReplayRun(r.run3),
+    };
+    await db
+      .insert(schema.signalRuleState)
+      .values({
+        market: r.market,
+        ruleVersion: adopt ? "v2" : "v1",
+        candidateKey: adopt ? selectedKey : null,
+        effectiveFrom,
+        evidenceJson: JSON.stringify(evidence),
+        decidedAt: new Date(),
+      })
+      .onConflictDoNothing();
+    decidedStates.set(r.market, await loadSignalRuleState(ctx, r.market));
+  }
+  signalLightsCache = null;
+  twSignalLightsCache = null;
+  ctx.invalidateQueries();
+  const describe = (market: "US" | "TW", label: string) => {
+    const st = decidedStates.get(market);
+    if (!st) return `${label}判定未知`;
+    return st.ruleVersion === "v2"
+      ? `${label}採用 ${signalRuleLabel(st.candidateKey ?? "v1")}，自 ${st.effectiveFrom} 起日常燈號切 v2（此前歷史維持 v1 標記）`
+      : `${label}未贏過 v1，維持規則 v1`;
+  };
+  return {
+    ok: true,
+    alreadyDecided: false,
+    message: `v2 採用判定完成（兩市場 1 年＋3 年回放已重跑存檔）：${describe("US", "美股")}；${describe("TW", "台股")}。Phase 2／選股帳戶四條門檻不變、不自動開帳。`,
+    markets: runs.map((r) => ({
+      market: r.market,
+      ruleState: signalRuleStateOutOf(
+        decidedStates.get(r.market) ?? r.state,
+      ),
+      run1y: summarizeSignalReplayRun(r.run1),
+      run3y: summarizeSignalReplayRun(r.run3),
+    })),
+  };
 }
 
 // The preview is recomputed from ~10 external fetches; without a
@@ -10190,7 +11919,7 @@ async function computeAndStoreMantraBacktest(
 //     法說會 are parsed for the conference date, time and venue from
 //     the announcement body.
 //   - US dividend events (added 2026-12-10): Yahoo Finance chart API
-//     with events=div,split for the 13 US watchlist tickers —
+//     with events=div,split for the 14 US watchlist tickers —
 //     verified live 2026-12-10 that the events payload carries
 //     declared dividends (ex-date + amount per share; splits are
 //     returned too but not used). US auto rows are insert-if-missing
@@ -10200,7 +11929,8 @@ async function computeAndStoreMantraBacktest(
 //     past event that stays true, not a forecast to retract) —
 //     but the expired-event prune below applies to them too.
 // US earnings dates are KNOWN_EVENTS below (manual, like 00919's):
-// no reliable free auto source exists; the 13 next-quarter dates
+// no reliable free auto source exists; the 13 individual stocks'
+// next-quarter dates (QQQ is an ETF — no earnings date)
 // were checked 2026-12-10 against published earnings calendars and
 // are labelled 預估 with their sources.
 // Known rows (insert-if-missing, never overwritten): user-confirmed
@@ -10299,7 +12029,8 @@ const KNOWN_EVENTS: KnownEvent[] = [
     sortOrder: 10,
   },
   // --- US watchlist earnings dates (added 2026-12-10): the next
-  // quarterly report date for each of the 13 US tickers, checked
+  // quarterly report date for each of the 13 individual US stocks
+  // (QQQ is an ETF — no earnings date), checked
   // 2026-12-10 against published earnings calendars. All are
   // ESTIMATES (the companies have not formally announced most of
   // them yet) and are labelled 預估 with the Eastern date stated;
@@ -11173,7 +12904,7 @@ async function fetchOtcDay(iso: string): Promise<Map<string, HistStock>> {
 
 const HIST_SESSIONS = 66;
 let histCache: { key: string; at: number; data: HistSession[] } | null = null;
-let histInflight: Promise<HistSession[]> | null = null;
+const histInflight = new Map<string, Promise<HistSession[]>>();
 
 // ---------------------------------------------------------------------------
 // Durable history store (history_sessions) + computed-payload cache
@@ -11342,7 +13073,7 @@ async function saveBoardSnapshot(
 // newer session or a parameter change recomputes — so after the
 // close each scope is computed at most once per day. The three
 // scopes are "taiex" (the index track), "tw_stocks" (the watchlist
-// stocks) and "us_stocks" (the 13 US tickers). The
+// stocks) and "us_stocks" (the 14 US tickers). The
 // per-scope data functions live next to their computations below
 // (taiexWeeklyData / stockWeeklyData / usWeeklyData); the closing
 // and intl background batches call them after the closing data
@@ -11414,8 +13145,9 @@ async function buildHistory(
   ) {
     return histCache.data;
   }
-  if (histInflight) return histInflight;
-  histInflight = (async () => {
+  const pending = histInflight.get(latestIso);
+  if (pending) return pending;
+  const refresh = (async () => {
     try {
       const stored = ctx
         ? await loadStoredHistSessions(ctx)
@@ -11479,10 +13211,11 @@ async function buildHistory(
       }
       return sessions;
     } finally {
-      histInflight = null;
+      histInflight.delete(latestIso);
     }
   })();
-  return histInflight;
+  histInflight.set(latestIso, refresh);
+  return refresh;
 }
 
 type AlignedStock = {
@@ -12265,15 +13998,24 @@ async function computeYearBoards(ctx: Ctx): Promise<YearBoards> {
 
 const ETF_BASICS_URL =
   "https://openapi.twse.com.tw/v1/opendata/t187ap47_L";
+type EtfBasicDetail = {
+  indexName: string;
+  fundType: string;
+  listingDate: string;
+  units: number | null;
+};
+
 let etfBasicsCache: {
   at: number;
   tradeDate: string;
   map: Map<string, number>;
+  details: Map<string, EtfBasicDetail>;
 } | null = null;
 
 async function fetchEtfBasics(): Promise<{
   tradeDate: string;
   map: Map<string, number>;
+  details: Map<string, EtfBasicDetail>;
 }> {
   if (etfBasicsCache && Date.now() - etfBasicsCache.at < 6 * 60 * 60 * 1000) {
     return etfBasicsCache;
@@ -12282,14 +14024,22 @@ async function fetchEtfBasics(): Promise<{
     Record<string, string>
   >;
   const map = new Map<string, number>();
+  const details = new Map<string, EtfBasicDetail>();
   for (const r of rows) {
     const code = (r["基金代號"] ?? "").trim();
+    if (!code) continue;
     const units = parseNum(r["發行單位數/轉換數"]);
-    if (code && units != null) map.set(code, units);
+    if (units != null) map.set(code, units);
+    details.set(code, {
+      indexName: (r["標的指數/追蹤指數名稱"] ?? "").trim(),
+      fundType: (r["基金類型"] ?? "").trim(),
+      listingDate: r["上市日期"] ? rocToIso(r["上市日期"].trim()) : "",
+      units,
+    });
   }
   const first = rows[0];
   const tradeDate = first?.["出表日期"] ? rocToIso(first["出表日期"]) : "";
-  etfBasicsCache = { at: Date.now(), tradeDate, map };
+  etfBasicsCache = { at: Date.now(), tradeDate, map, details };
   return etfBasicsCache;
 }
 
@@ -13591,19 +15341,72 @@ async function withStockDaySlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+const focusBarsInflight = new Map<string, Promise<FocusBar[]>>();
+
+/** In-flight dedupe (added 2026-12-13, 燈號資料出不來修復）: the
+ *  watchlist page fires the 燈號 / 型態掃描 / 支撐壓力 queries
+ *  together and each used to start its own 33 × 14 STOCK_DAY
+ *  month fetches on a cold cache — ~1,400 requests queueing on
+ *  the 12-wide semaphore, slow enough to time the actions out
+ *  and blank every 燈號/標注 cell. Concurrent callers for the
+ *  same (symbol, latest session, window) now share one fetch,
+ *  like fetchYearBars already did for Yahoo. A shared round may
+ *  skip one caller's store-as-fetched side effect; the next
+ *  unshared fetch stores as usual. */
 async function fetchListedFocusBars(
   symbol: string,
   latestIso: string,
   ctx?: Ctx,
+  monthsBack = 14,
+  storedMinLastDate?: string,
 ): Promise<FocusBar[]> {
-  const key = `${symbol}:${latestIso}`;
+  const key = `${symbol}:${latestIso}:${monthsBack}:${storedMinLastDate ?? ""}`;
+  const inflight = focusBarsInflight.get(key);
+  if (inflight) return inflight;
+  const promise = fetchListedFocusBarsInner(
+    symbol,
+    latestIso,
+    ctx,
+    monthsBack,
+    storedMinLastDate,
+  )
+    .finally(() => {
+      focusBarsInflight.delete(key);
+    });
+  focusBarsInflight.set(key, promise);
+  return promise;
+}
+
+async function fetchListedFocusBarsInner(
+  symbol: string,
+  latestIso: string,
+  ctx?: Ctx,
+  monthsBack = 14,
+  storedMinLastDate?: string,
+): Promise<FocusBar[]> {
+  const key = `${symbol}:${latestIso}:${monthsBack}`;
   const hit = focusBarsCache.get(key);
-  if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.bars;
+  if (
+    hit &&
+    Date.now() - hit.at < 30 * 60 * 1000 &&
+    // A caller with a freshness floor never takes a cached
+    // series that ends before it (the focus path may cache a
+    // one-session-lagging stored series after the close).
+    (!storedMinLastDate ||
+      (hit.bars[hit.bars.length - 1]?.date ?? "") >= storedMinLastDate)
+  ) {
+    return hit.bars;
+  }
   // Offline-first (2026-12-12 user request): when the local
   // twse_daily_bars store already covers this code through the
   // latest completed session, serve it without touching TWSE.
-  if (ctx) {
-    const stored = await loadStoredDailyBars(ctx, symbol, latestIso);
+  if (ctx && monthsBack <= 14) {
+    const stored = await loadStoredDailyBars(
+      ctx,
+      symbol,
+      latestIso,
+      storedMinLastDate,
+    );
     if (stored && stored.length > 0) {
       focusBarsCache.set(key, { at: Date.now(), bars: stored });
       return stored;
@@ -13612,7 +15415,7 @@ async function fetchListedFocusBars(
   const months: string[] = [];
   {
     const d = new Date(`${latestIso}T00:00:00`);
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < monthsBack; i++) {
       months.push(
         `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}`,
       );
@@ -13620,8 +15423,76 @@ async function fetchListedFocusBars(
     }
   }
   const byDate = new Map<string, FocusBar>();
+  // Long diagnostic window (42 months, added 2026-12-13): a cold
+  // fetch is ~42 STOCK_DAY reports per listed stock (~1,200 for
+  // the watchlist), so stored months are never refetched — the
+  // same 已存不重抓 discipline as the history backfill. The rows
+  // read back are the identical STOCK_DAY official bars (stored
+  // by earlier fetches / the backfill), so the source is
+  // unchanged; only missing months and the current month (for
+  // freshness) go live, and each fetched month is stored as soon
+  // as it lands, so an interrupted first run still makes
+  // progress. A stored past month counts as complete only when
+  // it holds >= 10 sessions AND was fetched after that month
+  // ended (a month stored mid-way, e.g. by the focus page, is
+  // refetched once it becomes a past month).
+  let monthsToFetch = months;
+  const storeAsFetched = ctx != null && monthsBack > 14;
+  if (storeAsFetched && ctx) {
+    try {
+      const oldestMonth = months[months.length - 1] ?? "";
+      const fromIso = `${oldestMonth.slice(0, 4)}-${oldestMonth.slice(4, 6)}-01`;
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.twseDailyBars)
+        .where(
+          and(
+            eq(schema.twseDailyBars.code, symbol),
+            gte(schema.twseDailyBars.date, fromIso),
+          ),
+        )
+        .orderBy(asc(schema.twseDailyBars.date));
+      const monthStats = new Map<string, { n: number; fetchedMs: number }>();
+      for (const r of rows) {
+        byDate.set(r.date, {
+          date: r.date,
+          open: r.open,
+          high: r.high,
+          low: r.low,
+          close: r.close,
+          changePct: null,
+          volumeLots:
+            r.volumeShares != null ? Math.round(r.volumeShares / 1000) : null,
+          volumeShares: r.volumeShares,
+        });
+        const ym = r.date.slice(0, 7).replace("-", "");
+        const stat = monthStats.get(ym) ?? { n: 0, fetchedMs: 0 };
+        stat.n += 1;
+        stat.fetchedMs = Math.max(stat.fetchedMs, r.fetchedAt.getTime());
+        monthStats.set(ym, stat);
+      }
+      const currentMonth = months[0] ?? "";
+      monthsToFetch = months.filter((month) => {
+        if (month === currentMonth) return true;
+        const stat = monthStats.get(month);
+        if (!stat || stat.n < 10) return true;
+        const y = Number(month.slice(0, 4));
+        const m = Number(month.slice(4, 6));
+        // First instant of the following month (Taipei month end
+        // is safely before this UTC boundary for a completeness
+        // check with a day of slack either way).
+        const nextMonthStartMs = Date.UTC(y, m, 1);
+        return stat.fetchedMs < nextMonthStartMs;
+      });
+    } catch {
+      // Store unreadable: fall back to fetching every month live.
+      byDate.clear();
+      monthsToFetch = months;
+    }
+  }
   await Promise.all(
-    months.map(async (month) => {
+    monthsToFetch.map(async (month) => {
       // One retry per month: a whole-watchlist burst can drop
       // individual months to TWSE throttling, and a silently
       // shortened series would distort MA60/dd60 inputs.
@@ -13640,12 +15511,13 @@ async function fetchListedFocusBars(
           }
           return;
         }
+        const monthBars: FocusBar[] = [];
         for (const r of data.data) {
           const iso = r[0] ? rocSlashToIso(r[0]) : "";
           const close = parseNum(r[6]);
           if (!iso || close == null || close <= 0) continue;
           const shares = parseNum(r[1]);
-          byDate.set(iso, {
+          const bar: FocusBar = {
             date: iso,
             open: parseNum(r[3]),
             high: parseNum(r[4]),
@@ -13654,7 +15526,12 @@ async function fetchListedFocusBars(
             changePct: null,
             volumeLots: shares != null ? Math.round(shares / 1000) : null,
             volumeShares: shares,
-          });
+          };
+          byDate.set(iso, bar);
+          monthBars.push(bar);
+        }
+        if (storeAsFetched && ctx && monthBars.length > 0) {
+          await storeFetchedDailyBars(ctx, symbol, monthBars);
         }
         return;
       } catch {
@@ -13676,7 +15553,9 @@ async function fetchListedFocusBars(
   if (bars.length > 0) focusBarsCache.set(key, { at: Date.now(), bars });
   // Keep what was fetched: the store grows toward full offline
   // coverage and stored sessions are never refetched by backfill.
-  if (ctx && bars.length > 0) void storeFetchedDailyBars(ctx, symbol, bars);
+  if (ctx && !storeAsFetched && bars.length > 0) {
+    void storeFetchedDailyBars(ctx, symbol, bars);
+  }
   return bars;
 }
 
@@ -14230,6 +16109,877 @@ async function loadIndexChart(ctx: Ctx): Promise<IndexChartOut> {
     message: bars.length > 0 ? "大盤走勢已更新" : "大盤走勢資料不足。",
     asOf: bars[bars.length - 1]?.date ?? null,
     bars,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 道氏理論 (Dow Theory) tool — the 道氏 page's market-trend reading.
+//
+// Everything is computed live from sources the dashboard already uses:
+//   - TAIEX closes + listed-market trade value （成交金額， NT$ 億） from
+//     TWSE FMTQIK via fetchIndexHistory(25) (~2 years of sessions, so
+//     the 主要趨勢 layer has more than the theory's one-year horizon),
+//     with today's in-progress session appended from the live MIS t00
+//     quote exactly like loadIndexChart.
+//   - The classic 指數相互驗證 pair — Dow Jones Industrial (^DJI) and
+//     Dow Jones Transportation (^DJT) daily closes from Yahoo Finance
+//     chart API (the same source as the international indices), 2y.
+//
+// Method (disclosed on the page; deterministic rules, no model):
+//   - Swing pivots by zigzag on closes: 主要趨勢 threshold 8%,
+//     次級趨勢 3.5%. The last, still-forming extreme is kept as an
+//     unconfirmed （進行中） pivot — Dow's "trend continues until a
+//     definite reversal" made mechanical: a pivot only confirms after
+//     price moves the threshold against it.
+//   - Each layer's direction from the last two swing highs/lows:
+//     頭頭高＋底底高 = 多頭， 頭頭低＋底底低 = 空頭， otherwise 盤整／
+//     未明； a close beyond the last swing high/low counts as the
+//     breakout confirmation the theory waits for.
+//   - 小型趨勢 from the last 5/10 sessions and price vs MA5/MA10.
+//   - 主要趨勢階段 （累積／大眾參與／分配・過度， mirrored in a bear
+//     market as 初跌／恐慌下跌／築底） is a disclosed heuristic score
+//     over trend gain/drawdown, duration, position in the 2y range,
+//     deviation from MA200 and the 成交金額 trend — labelled 推估 on
+//     the page, with the inputs listed as reasons.
+//   - 成交量驗證： average 成交金額 on up vs down sessions (last 20)
+//     and the 20-session average vs the prior 60.
+//   - 123 法則 reversal watch on the secondary pivots, and the key
+//     levels （前高／前低 at both layers, 52-week range, MA200) with
+//     distance from the latest close.
+// Read-only; nothing is stored. Unavailable sources degrade to
+// ok=false / null sections, never invented numbers.
+// ---------------------------------------------------------------------------
+
+type DowPivot = {
+  date: string;
+  close: number;
+  kind: "high" | "low";
+  confirmed: boolean;
+  idx: number;
+};
+
+/** Zigzag swing pivots on closes. A pivot confirms only after price
+ *  retraces `thresholdPct` against the extreme; the final extreme is
+ *  returned unconfirmed （進行中）. */
+function zigzagPivots(
+  days: Array<{ date: string; close: number }>,
+  thresholdPct: number,
+): DowPivot[] {
+  const thr = thresholdPct / 100;
+  const pivots: DowPivot[] = [];
+  if (days.length === 0) return pivots;
+  const first = days[0];
+  if (!first) return pivots;
+  let dir = 0; // 1 = up leg (tracking candidate high), -1 = down leg
+  let hi = { idx: 0, close: first.close };
+  let lo = { idx: 0, close: first.close };
+  const push = (
+    p: { idx: number; close: number },
+    kind: "high" | "low",
+    confirmed: boolean,
+  ) => {
+    const d = days[p.idx];
+    if (d) {
+      pivots.push({ date: d.date, close: round2(p.close), kind, confirmed, idx: p.idx });
+    }
+  };
+  for (let i = 1; i < days.length; i++) {
+    const v = days[i]?.close;
+    if (v == null || !Number.isFinite(v)) continue;
+    if (dir === 0) {
+      if (v > hi.close) hi = { idx: i, close: v };
+      if (v < lo.close) lo = { idx: i, close: v };
+      if (lo.idx < i && v >= lo.close * (1 + thr)) {
+        push(lo, "low", true);
+        dir = 1;
+        hi = { idx: i, close: v };
+      } else if (hi.idx < i && v <= hi.close * (1 - thr)) {
+        push(hi, "high", true);
+        dir = -1;
+        lo = { idx: i, close: v };
+      }
+    } else if (dir === 1) {
+      if (v > hi.close) {
+        hi = { idx: i, close: v };
+      } else if (v <= hi.close * (1 - thr)) {
+        push(hi, "high", true);
+        dir = -1;
+        lo = { idx: i, close: v };
+      }
+    } else {
+      if (v < lo.close) {
+        lo = { idx: i, close: v };
+      } else if (v >= lo.close * (1 + thr)) {
+        push(lo, "low", true);
+        dir = 1;
+        hi = { idx: i, close: v };
+      }
+    }
+  }
+  if (dir === 1) push(hi, "high", false);
+  else if (dir === -1) push(lo, "low", false);
+  return pivots;
+}
+
+type DowDirection = "up" | "down" | "range";
+
+type DowLayer = {
+  direction: DowDirection;
+  label: string;
+  structure: string;
+  lastHigh: DowPivot | null;
+  prevHigh: DowPivot | null;
+  lastLow: DowPivot | null;
+  prevLow: DowPivot | null;
+  /** Move from the most recent pivot to the latest close, %. */
+  legPct: number | null;
+  legSessions: number | null;
+  legFrom: DowPivot | null;
+};
+
+/** Direction of one trend layer from its swing structure. The
+ *  in-progress extreme counts as the latest swing point (it can only
+ *  extend, or confirm when price retraces the threshold). */
+function dowLayer(pivots: DowPivot[], lastClose: number, lastIdx: number): DowLayer {
+  const highs = pivots.filter((p) => p.kind === "high");
+  const lows = pivots.filter((p) => p.kind === "low");
+  const lastHigh = highs[highs.length - 1] ?? null;
+  const prevHigh = highs[highs.length - 2] ?? null;
+  const lastLow = lows[lows.length - 1] ?? null;
+  const prevLow = lows[lows.length - 2] ?? null;
+  const hh = lastHigh != null && prevHigh != null && lastHigh.close > prevHigh.close;
+  const hl = lastLow != null && prevLow != null && lastLow.close > prevLow.close;
+  const lh = lastHigh != null && prevHigh != null && lastHigh.close < prevHigh.close;
+  const ll = lastLow != null && prevLow != null && lastLow.close < prevLow.close;
+  const brokeHigh = lastHigh != null && lastClose > lastHigh.close;
+  const brokeLow = lastLow != null && lastClose < lastLow.close;
+
+  let direction: DowDirection = "range";
+  if ((hh && hl) || (brokeHigh && hl)) direction = "up";
+  else if ((lh && ll) || (brokeLow && lh)) direction = "down";
+
+  const parts: string[] = [];
+  if (hh) parts.push("頭頭高");
+  else if (lh) parts.push("頭頭低");
+  if (hl) parts.push("底底高");
+  else if (ll) parts.push("底底低");
+  if (brokeHigh && direction === "up") parts.push("收盤突破前高");
+  if (brokeLow && direction === "down") parts.push("收盤跌破前低");
+  const structure =
+    parts.length > 0 ? parts.join("、") : "轉折點不足，結構未明";
+  const label =
+    direction === "up" ? "多頭" : direction === "down" ? "空頭" : "盤整／未明";
+
+  // The current leg runs from the last CONFIRMED pivot to the latest
+  // close; the in-progress extreme is the leg's far end, not its start
+  // (otherwise a leg ending at today's close reads as 0% / 0 sessions).
+  const confirmedPivots = pivots.filter((p) => p.confirmed);
+  const legFrom =
+    confirmedPivots[confirmedPivots.length - 1] ??
+    pivots[pivots.length - 1] ??
+    null;
+  const legPct =
+    legFrom && legFrom.close > 0
+      ? round2(((lastClose - legFrom.close) / legFrom.close) * 100)
+      : null;
+  const legSessions = legFrom ? lastIdx - legFrom.idx : null;
+  return {
+    direction,
+    label,
+    structure,
+    lastHigh,
+    prevHigh,
+    lastLow,
+    prevLow,
+    legPct,
+    legSessions,
+    legFrom,
+  };
+}
+
+const dowPivotOut = z.object({
+  date: z.string(),
+  close: z.number(),
+  kind: z.enum(["high", "low"]),
+  confirmed: z.boolean(),
+});
+
+const dowLayerOut = z.object({
+  direction: z.enum(["up", "down", "range"]),
+  label: z.string(),
+  structure: z.string(),
+  lastHigh: dowPivotOut.nullable(),
+  prevHigh: dowPivotOut.nullable(),
+  lastLow: dowPivotOut.nullable(),
+  prevLow: dowPivotOut.nullable(),
+  legPct: z.number().nullable(),
+  legSessions: z.number().nullable(),
+  legFrom: dowPivotOut.nullable(),
+});
+
+function toDowLayerOut(layer: DowLayer): z.infer<typeof dowLayerOut> {
+  const p = (x: DowPivot | null) =>
+    x ? { date: x.date, close: x.close, kind: x.kind, confirmed: x.confirmed } : null;
+  return {
+    direction: layer.direction,
+    label: layer.label,
+    structure: layer.structure,
+    lastHigh: p(layer.lastHigh),
+    prevHigh: p(layer.prevHigh),
+    lastLow: p(layer.lastLow),
+    prevLow: p(layer.prevLow),
+    legPct: layer.legPct,
+    legSessions: layer.legSessions,
+    legFrom: p(layer.legFrom),
+  };
+}
+
+const dowTheoryResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  asOf: z.string().nullable(),
+  sessions: z.number(),
+  close: z.number().nullable(),
+  changePct: z.number().nullable(),
+  live: z.boolean(),
+  primary: dowLayerOut.nullable(),
+  secondary: dowLayerOut.nullable(),
+  minor: z
+    .object({
+      direction: z.enum(["up", "down", "range"]),
+      label: z.string(),
+      chg5: z.number().nullable(),
+      chg10: z.number().nullable(),
+      ma5: z.number().nullable(),
+      ma10: z.number().nullable(),
+      note: z.string(),
+    })
+    .nullable(),
+  stage: z
+    .object({
+      name: z.string(),
+      score: z.number(),
+      reasons: z.array(z.string()),
+      trendStartDate: z.string().nullable(),
+      trendSessions: z.number().nullable(),
+      trendMovePct: z.number().nullable(),
+    })
+    .nullable(),
+  volume: z
+    .object({
+      avg20Yi: z.number().nullable(),
+      avgPrior60Yi: z.number().nullable(),
+      trendPct: z.number().nullable(),
+      upDayAvgYi: z.number().nullable(),
+      downDayAvgYi: z.number().nullable(),
+      upDownRatio: z.number().nullable(),
+      verdict: z.string(),
+    })
+    .nullable(),
+  levels: z.array(
+    z.object({
+      label: z.string(),
+      value: z.number(),
+      date: z.string().nullable(),
+      distPct: z.number(),
+    }),
+  ),
+  rule123: z
+    .object({
+      title: z.string(),
+      steps: z.array(
+        z.object({ label: z.string(), done: z.boolean(), note: z.string() }),
+      ),
+      verdict: z.string(),
+    })
+    .nullable(),
+  confirmation: z
+    .object({
+      industrial: z.object({
+        close: z.number(),
+        date: z.string(),
+        direction: z.enum(["up", "down", "range"]),
+        label: z.string(),
+        high52: z.number(),
+        high52Date: z.string(),
+        distFromHighPct: z.number(),
+      }),
+      transportation: z.object({
+        close: z.number(),
+        date: z.string(),
+        direction: z.enum(["up", "down", "range"]),
+        label: z.string(),
+        high52: z.number(),
+        high52Date: z.string(),
+        distFromHighPct: z.number(),
+      }),
+      verdict: z.string(),
+    })
+    .nullable(),
+  chart: z.array(
+    z.object({
+      date: z.string(),
+      close: z.number(),
+      ma60: z.number().nullable(),
+      ma200: z.number().nullable(),
+    }),
+  ),
+  primaryPivots: z.array(dowPivotOut),
+  secondaryPivots: z.array(dowPivotOut),
+});
+
+type DowTheoryOut = z.infer<typeof dowTheoryResponse>;
+
+let dowPairCache: {
+  at: number;
+  data: Array<{ date: string; close: number }> | null;
+  trans: Array<{ date: string; close: number }> | null;
+} | null = null;
+
+async function fetchDowPairSeries(
+  yahoo: string,
+): Promise<Array<{ date: string; close: number }> | null> {
+  try {
+    const payload = (await fetchJson(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${yahoo}?range=2y&interval=1d`,
+      20000,
+    )) as {
+      chart?: {
+        result?: Array<{
+          timestamp?: number[];
+          indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+        }>;
+      };
+    };
+    const result = payload.chart?.result?.[0];
+    const stamps = result?.timestamp ?? [];
+    const closes = result?.indicators?.quote?.[0]?.close ?? [];
+    const byDate = new Map<string, number>();
+    for (let i = 0; i < stamps.length; i++) {
+      const ts = stamps[i];
+      const close = closes[i];
+      if (ts == null || close == null || !Number.isFinite(close)) continue;
+      byDate.set(tzDateIso(ts, "America/New_York"), close);
+    }
+    const days = [...byDate.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, close]) => ({ date, close: round2(close) }));
+    return days.length >= 60 ? days : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadDowConfirmation(): Promise<DowTheoryOut["confirmation"]> {
+  if (!dowPairCache || Date.now() - dowPairCache.at >= INTL_CACHE_MS) {
+    const [industrial, transportation] = await Promise.all([
+      fetchDowPairSeries("%5EDJI"),
+      fetchDowPairSeries("%5EDJT"),
+    ]);
+    if (industrial && transportation) {
+      dowPairCache = { at: Date.now(), data: industrial, trans: transportation };
+    } else if (!dowPairCache) {
+      dowPairCache = { at: Date.now(), data: industrial, trans: transportation };
+    }
+  }
+  const industrialDays = dowPairCache.data;
+  const transportationDays = dowPairCache.trans;
+  if (!industrialDays || !transportationDays) return null;
+  const summarize = (days: Array<{ date: string; close: number }>) => {
+    const last = days[days.length - 1];
+    const year = days.slice(-252);
+    let high52 = year[0] ?? last;
+    for (const d of year) if (high52 && d.close > high52.close) high52 = d;
+    const pivots = zigzagPivots(days, 5);
+    const layer = dowLayer(pivots, last?.close ?? 0, days.length - 1);
+    return {
+      close: last?.close ?? 0,
+      date: last?.date ?? "",
+      direction: layer.direction,
+      label: layer.label,
+      high52: high52?.close ?? 0,
+      high52Date: high52?.date ?? "",
+      distFromHighPct:
+        high52 && high52.close > 0 && last
+          ? round2(((last.close - high52.close) / high52.close) * 100)
+          : 0,
+    };
+  };
+  const industrial = summarize(industrialDays);
+  const transportation = summarize(transportationDays);
+  let verdict: string;
+  if (industrial.direction === "up" && transportation.direction === "up") {
+    verdict =
+      "工業與運輸同為多頭結構（頭頭高、底底高），依道氏理論屬相互驗證，美股主要趨勢訊號較扎實。";
+  } else if (industrial.direction === "down" && transportation.direction === "down") {
+    verdict =
+      "工業與運輸同為空頭結構（頭頭低、底底低），依道氏理論屬相互驗證，美股主要趨勢偏空訊號較扎實。";
+  } else {
+    verdict = `工業指數${industrial.label}、運輸指數${transportation.label}，兩者未同向，依道氏理論訊號尚未相互驗證，趨勢判斷宜保守。`;
+  }
+  return { industrial, transportation, verdict };
+}
+
+async function loadDowTheory(ctx: Ctx): Promise<DowTheoryOut> {
+  const empty: DowTheoryOut = {
+    ok: false,
+    message: "大盤歷史資料暫時無法取得（證交所 FMTQIK 無回應）。",
+    asOf: null,
+    sessions: 0,
+    close: null,
+    changePct: null,
+    live: false,
+    primary: null,
+    secondary: null,
+    minor: null,
+    stage: null,
+    volume: null,
+    levels: [],
+    rule123: null,
+    confirmation: null,
+    chart: [],
+    primaryPivots: [],
+    secondaryPivots: [],
+  };
+  const history = await fetchIndexHistory(25).catch(() => [] as IndexDay[]);
+  if (history.length < 120) {
+    return {
+      ...empty,
+      message:
+        history.length === 0
+          ? empty.message
+          : "大盤歷史資料不足（需要至少約半年交易日），暫時無法判定。",
+    };
+  }
+  type Day = { date: string; close: number; changePct: number; valueYi: number | null };
+  const days: Day[] = history.map((d) => ({ ...d }));
+  let live = false;
+  try {
+    const quotes = await latestQuoteBySymbol(ctx);
+    const q = quotes.get("t00");
+    const lastRaw = days[days.length - 1];
+    if (q && q.latest != null && q.tradeDate && lastRaw && lastRaw.date < q.tradeDate) {
+      days.push({
+        date: q.tradeDate,
+        close: q.latest,
+        changePct: q.changePct ?? 0,
+        valueYi: null,
+      });
+      live = true;
+    }
+  } catch {
+    // Completed-session series stands on its own.
+  }
+  const last = days[days.length - 1];
+  if (!last) return empty;
+  const lastIdx = days.length - 1;
+  const closes = days.map((d) => d.close);
+  const ma5Arr = smaArray(closes, 5);
+  const ma10Arr = smaArray(closes, 10);
+  const ma60Arr = smaArray(closes, 60);
+  const ma200Arr = smaArray(closes, 200);
+  const ma200 = ma200Arr[lastIdx] ?? null;
+
+  const primaryPivots = zigzagPivots(days, 8);
+  const secondaryPivots = zigzagPivots(days, 3.5);
+  const primary = dowLayer(primaryPivots, last.close, lastIdx);
+  const secondary = dowLayer(secondaryPivots, last.close, lastIdx);
+
+  // 小型趨勢： last 5/10 sessions + price vs MA5/MA10.
+  const chg = (n: number) => {
+    const base = closes[lastIdx - n];
+    return base != null && base > 0
+      ? round2(((last.close - base) / base) * 100)
+      : null;
+  };
+  const chg5 = chg(5);
+  const chg10 = chg(10);
+  const ma5 = ma5Arr[lastIdx] ?? null;
+  const ma10 = ma10Arr[lastIdx] ?? null;
+  let minorScore = 0;
+  if (chg5 != null) minorScore += chg5 > 0.3 ? 1 : chg5 < -0.3 ? -1 : 0;
+  if (chg10 != null) minorScore += chg10 > 0.3 ? 1 : chg10 < -0.3 ? -1 : 0;
+  if (ma5 != null) minorScore += last.close > ma5 ? 1 : -1;
+  if (ma10 != null) minorScore += last.close > ma10 ? 1 : -1;
+  const minorDirection: DowDirection =
+    minorScore >= 2 ? "up" : minorScore <= -2 ? "down" : "range";
+  const minor = {
+    direction: minorDirection,
+    label:
+      minorDirection === "up"
+        ? "偏多"
+        : minorDirection === "down"
+          ? "偏空"
+          : "中性",
+    chg5,
+    chg10,
+    ma5: ma5 != null ? round2(ma5) : null,
+    ma10: ma10 != null ? round2(ma10) : null,
+    note: `近 5 日 ${chg5 != null ? `${chg5 > 0 ? "+" : ""}${chg5}%` : "—"}、近 10 日 ${chg10 != null ? `${chg10 > 0 ? "+" : ""}${chg10}%` : "—"}，收盤${ma5 != null ? (last.close > ma5 ? "在" : "跌破") : ""} 5 日線${ma10 != null ? `、${last.close > ma10 ? "在" : "跌破"} 10 日線` : ""}。小型趨勢雜訊多，道氏理論不以它改變主要方向。`,
+  };
+
+  // Volume （成交金額）: 20-session average vs prior 60, up vs down days.
+  const valued = days.filter((d) => d.valueYi != null);
+  const avg = (xs: number[]) =>
+    xs.length > 0 ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  const last20 = valued.slice(-20);
+  const prior60 = valued.slice(-80, -20);
+  const avg20 = avg(last20.map((d) => d.valueYi ?? 0));
+  const avgPrior60 = avg(prior60.map((d) => d.valueYi ?? 0));
+  const upDayAvg = avg(
+    last20.filter((d) => d.changePct > 0).map((d) => d.valueYi ?? 0),
+  );
+  const downDayAvg = avg(
+    last20.filter((d) => d.changePct < 0).map((d) => d.valueYi ?? 0),
+  );
+  const volTrendPct =
+    avg20 != null && avgPrior60 != null && avgPrior60 > 0
+      ? round2(((avg20 - avgPrior60) / avgPrior60) * 100)
+      : null;
+  const upDownRatio =
+    upDayAvg != null && downDayAvg != null && downDayAvg > 0
+      ? round2(upDayAvg / downDayAvg)
+      : null;
+  let volVerdict: string;
+  if (upDownRatio == null) {
+    volVerdict = "成交金額資料不足，量能驗證待更新。";
+  } else if (primary.direction === "up") {
+    volVerdict =
+      upDownRatio >= 1.05
+        ? "主要趨勢多頭，且近 20 日上漲日平均成交金額大於下跌日，量能順勢，屬成交量驗證趨勢。"
+        : upDownRatio <= 0.95
+          ? "主要趨勢多頭，但近 20 日下跌日平均成交金額大於上漲日，量價略有背離，追高宜留意。"
+          : "主要趨勢多頭，近 20 日漲跌日成交金額接近，量能中性，未明顯驗證也未背離。";
+  } else if (primary.direction === "down") {
+    volVerdict =
+      upDownRatio <= 0.95
+        ? "主要趨勢空頭，且近 20 日下跌日平均成交金額大於上漲日，量能順勢向下，屬成交量驗證趨勢。"
+        : upDownRatio >= 1.05
+          ? "主要趨勢空頭，但近 20 日上漲日平均成交金額大於下跌日，低檔買盤量能浮現，留意是否築底。"
+          : "主要趨勢空頭，近 20 日漲跌日成交金額接近，量能中性。";
+  } else {
+    volVerdict = "主要趨勢未明，量能僅供參考，等方向突破後再看量是否跟上。";
+  }
+  const volume = {
+    avg20Yi: avg20 != null ? round2(avg20) : null,
+    avgPrior60Yi: avgPrior60 != null ? round2(avgPrior60) : null,
+    trendPct: volTrendPct,
+    upDayAvgYi: upDayAvg != null ? round2(upDayAvg) : null,
+    downDayAvgYi: downDayAvg != null ? round2(downDayAvg) : null,
+    upDownRatio,
+    verdict: volVerdict,
+  };
+
+  // Stage heuristic on the primary trend.
+  const range2y = days.slice(-504);
+  const hi2y = Math.max(...range2y.map((d) => d.close));
+  const lo2y = Math.min(...range2y.map((d) => d.close));
+  const rangePos =
+    hi2y > lo2y ? ((last.close - lo2y) / (hi2y - lo2y)) * 100 : 50;
+  const devMa200Pct =
+    ma200 != null && ma200 > 0
+      ? round2(((last.close - ma200) / ma200) * 100)
+      : null;
+  // Trend start: walk primary pivots back while the HH/HL (or LH/LL)
+  // run holds; the start is the extreme pivot that began the run.
+  let trendStart: DowPivot | null = null;
+  if (primary.direction !== "range") {
+    const wantLow = primary.direction === "up";
+    let runStart: DowPivot | null = null;
+    for (let i = primaryPivots.length - 1; i >= 0; i--) {
+      const p = primaryPivots[i];
+      if (!p) continue;
+      if ((p.kind === "low") === wantLow) {
+        if (runStart == null) {
+          runStart = p;
+        } else if (wantLow ? p.close < runStart.close : p.close > runStart.close) {
+          runStart = p;
+        } else {
+          break;
+        }
+      }
+    }
+    trendStart = runStart;
+  }
+  const trendSessions = trendStart ? lastIdx - trendStart.idx : null;
+  const trendMovePct =
+    trendStart && trendStart.close > 0
+      ? round2(((last.close - trendStart.close) / trendStart.close) * 100)
+      : null;
+  let stage: DowTheoryOut["stage"] = null;
+  if (primary.direction === "range") {
+    stage = {
+      name: "盤整（方向未明）",
+      score: 0,
+      reasons: [
+        `主要轉折結構為「${primary.structure}」，未形成頭頭高底底高或頭頭低底底低，依道氏理論先視為盤整，等突破箱型上下緣再定方向。`,
+      ],
+      trendStartDate: null,
+      trendSessions: null,
+      trendMovePct: null,
+    };
+  } else {
+    const up = primary.direction === "up";
+    const move = Math.abs(trendMovePct ?? 0);
+    let score = 0;
+    const reasons: string[] = [];
+    if (move >= 60) score += 2;
+    else if (move >= 35) score += 1;
+    reasons.push(
+      `自主要趨勢起點${trendStart ? `（${trendStart.date}，${trendStart.close.toLocaleString("zh-TW")} 點）` : ""}以來${up ? "上漲" : "下跌"} ${move}%${trendSessions != null ? `，歷時 ${trendSessions} 個交易日` : ""}。`,
+    );
+    if (trendSessions != null && trendSessions >= 250) score += 1;
+    if (up ? rangePos >= 90 : rangePos <= 10) score += 1;
+    reasons.push(
+      `目前位於近兩年區間的 ${round2(rangePos)}% 位置（兩年高 ${round2(hi2y).toLocaleString("zh-TW")}、低 ${round2(lo2y).toLocaleString("zh-TW")}）。`,
+    );
+    if (devMa200Pct != null && (up ? devMa200Pct >= 15 : devMa200Pct <= -15)) {
+      score += 1;
+    }
+    if (devMa200Pct != null) {
+      reasons.push(
+        `收盤距 200 日線 ${devMa200Pct > 0 ? "+" : ""}${devMa200Pct}%${Math.abs(devMa200Pct) >= 15 ? "，乖離偏大，屬情緒較熱的訊號" : ""}。`,
+      );
+    }
+    if (volTrendPct != null && volTrendPct >= 15) score += 1;
+    if (volTrendPct != null) {
+      reasons.push(
+        `近 20 日平均成交金額較前 60 日 ${volTrendPct > 0 ? "+" : ""}${volTrendPct}%${volTrendPct >= 15 ? "，量能明顯放大" : volTrendPct <= -15 ? "，量能明顯萎縮" : ""}。`,
+      );
+    }
+    let name: string;
+    if (up) {
+      name =
+        move < 15 && (trendSessions ?? 0) < 60
+          ? "累積階段"
+          : score >= 4
+            ? "分配／過度階段"
+            : score <= 1
+              ? "累積階段"
+              : "大眾參與階段";
+    } else {
+      name =
+        move < 12 && (trendSessions ?? 0) < 60
+          ? "初跌（分配）階段"
+          : score >= 4
+            ? "築底（絕望）階段"
+            : score <= 1
+              ? "初跌（分配）階段"
+              : "恐慌下跌階段";
+    }
+    stage = {
+      name,
+      score,
+      reasons,
+      trendStartDate: trendStart?.date ?? null,
+      trendSessions,
+      trendMovePct,
+    };
+  }
+
+  // Key levels.
+  const year = days.slice(-252);
+  let high52 = year[0] ?? last;
+  let low52 = year[0] ?? last;
+  for (const d of year) {
+    if (d.close > high52.close) high52 = d;
+    if (d.close < low52.close) low52 = d;
+  }
+  const level = (label: string, value: number, date: string | null) => ({
+    label,
+    value: round2(value),
+    date,
+    distPct: round2(((last.close - value) / value) * 100),
+  });
+  const levels: DowTheoryOut["levels"] = [];
+  if (secondary.lastHigh) {
+    levels.push(
+      level(
+        `次級前高${secondary.lastHigh.confirmed ? "" : "（進行中）"}`,
+        secondary.lastHigh.close,
+        secondary.lastHigh.date,
+      ),
+    );
+  }
+  if (secondary.lastLow) {
+    levels.push(
+      level(
+        `次級前低${secondary.lastLow.confirmed ? "" : "（進行中）"}`,
+        secondary.lastLow.close,
+        secondary.lastLow.date,
+      ),
+    );
+  }
+  if (primary.lastHigh) {
+    levels.push(
+      level(
+        `主要前高${primary.lastHigh.confirmed ? "" : "（進行中）"}`,
+        primary.lastHigh.close,
+        primary.lastHigh.date,
+      ),
+    );
+  }
+  if (primary.lastLow) {
+    levels.push(
+      level(
+        `主要前低${primary.lastLow.confirmed ? "" : "（進行中）"}`,
+        primary.lastLow.close,
+        primary.lastLow.date,
+      ),
+    );
+  }
+  levels.push(level("52 週高點", high52.close, high52.date));
+  levels.push(level("52 週低點", low52.close, low52.date));
+  if (ma200 != null) levels.push(level("200 日線", ma200, null));
+
+  // 123 法則 reversal watch on the secondary structure.
+  let rule123: DowTheoryOut["rule123"] = null;
+  if (primary.direction === "up") {
+    const lhSec =
+      secondary.lastHigh != null &&
+      secondary.prevHigh != null &&
+      secondary.lastHigh.close < secondary.prevHigh.close;
+    const brokeSecLow =
+      secondary.lastLow != null && last.close < secondary.lastLow.close;
+    rule123 = {
+      title: "123 法則・多頭反轉觀察",
+      steps: [
+        {
+          label: "1. 次級高點不再創新高（頭頭低）",
+          done: lhSec,
+          note: lhSec
+            ? `最近次級高點 ${secondary.lastHigh?.close.toLocaleString("zh-TW")} 低於前高 ${secondary.prevHigh?.close.toLocaleString("zh-TW")}。`
+            : "次級高點仍在墊高，尚未出現頭頭低。",
+        },
+        {
+          label: "2. 跌破前一個次級低點",
+          done: brokeSecLow,
+          note: brokeSecLow
+            ? `收盤已跌破次級前低 ${secondary.lastLow?.close.toLocaleString("zh-TW")}。`
+            : `次級前低 ${secondary.lastLow?.close.toLocaleString("zh-TW") ?? "—"} 尚未跌破，回檔未破前低，多頭結構未壞。`,
+        },
+        {
+          label: "3. 反彈未過前高再轉弱",
+          done: lhSec && brokeSecLow,
+          note:
+            lhSec && brokeSecLow
+              ? "前兩步已成立，反彈若未過前高又轉弱，123 反轉確認。"
+              : "前兩步未齊，第三步尚未啟動。",
+        },
+      ],
+      verdict:
+        lhSec && brokeSecLow
+          ? "123 法則前兩步成立，主要多頭有轉弱疑慮，等反彈確認。"
+          : "123 法則未成立，主要多頭依道氏理論視為延續，直到明確反轉訊號出現。",
+    };
+  } else if (primary.direction === "down") {
+    const hlSec =
+      secondary.lastLow != null &&
+      secondary.prevLow != null &&
+      secondary.lastLow.close > secondary.prevLow.close;
+    const brokeSecHigh =
+      secondary.lastHigh != null && last.close > secondary.lastHigh.close;
+    rule123 = {
+      title: "123 法則・空頭反轉觀察",
+      steps: [
+        {
+          label: "1. 次級低點不再創新低（底底高）",
+          done: hlSec,
+          note: hlSec
+            ? `最近次級低點 ${secondary.lastLow?.close.toLocaleString("zh-TW")} 高於前低 ${secondary.prevLow?.close.toLocaleString("zh-TW")}。`
+            : "次級低點仍在下移，尚未出現底底高。",
+        },
+        {
+          label: "2. 突破前一個次級高點",
+          done: brokeSecHigh,
+          note: brokeSecHigh
+            ? `收盤已突破次級前高 ${secondary.lastHigh?.close.toLocaleString("zh-TW")}。`
+            : `次級前高 ${secondary.lastHigh?.close.toLocaleString("zh-TW") ?? "—"} 尚未突破，反彈未過前高，空頭結構未壞。`,
+        },
+        {
+          label: "3. 回檔未破前低再轉強",
+          done: hlSec && brokeSecHigh,
+          note:
+            hlSec && brokeSecHigh
+              ? "前兩步已成立，回檔若未破前低又轉強，123 反轉確認。"
+              : "前兩步未齊，第三步尚未啟動。",
+        },
+      ],
+      verdict:
+        hlSec && brokeSecHigh
+          ? "123 法則前兩步成立，主要空頭有轉強疑慮，等回檔確認。"
+          : "123 法則未成立，主要空頭依道氏理論視為延續，直到明確反轉訊號出現。",
+    };
+  } else {
+    // Box edges are the last CONFIRMED secondary pivots — an
+    // in-progress extreme sits at the latest close and can never be
+    // "broken" by it.
+    const boxHigh =
+      secondary.lastHigh?.confirmed ? secondary.lastHigh : secondary.prevHigh;
+    const boxLow =
+      secondary.lastLow?.confirmed ? secondary.lastLow : secondary.prevLow;
+    const brokeUp = boxHigh != null && last.close > boxHigh.close;
+    const brokeDown = boxLow != null && last.close < boxLow.close;
+    rule123 = {
+      title: "箱型盤整突破觀察",
+      steps: [
+        {
+          label: "突破次級前高（箱型上緣）",
+          done: brokeUp,
+          note: brokeUp
+            ? `收盤已站上次級前高 ${boxHigh?.close.toLocaleString("zh-TW")}，向上突破成立，等主要結構轉為頭頭高底底高確認。`
+            : `次級前高 ${boxHigh?.close.toLocaleString("zh-TW") ?? "—"}，收盤站上才算向上突破。`,
+        },
+        {
+          label: "跌破次級前低（箱型下緣）",
+          done: brokeDown,
+          note: brokeDown
+            ? `收盤已跌破次級前低 ${boxLow?.close.toLocaleString("zh-TW")}，向下突破成立，等主要結構轉為頭頭低底底低確認。`
+            : `次級前低 ${boxLow?.close.toLocaleString("zh-TW") ?? "—"}，收盤跌破才算向下突破。`,
+        },
+      ],
+      verdict: brokeDown
+        ? "主要趨勢盤整中，但次級已向下突破箱型下緣，偏空警戒；等主要低點也跌破前低，才確認轉空。"
+        : brokeUp
+          ? "主要趨勢盤整中，但次級已向上突破箱型上緣，偏多觀察；等主要高點也突破前高，才確認轉多。"
+          : "主要趨勢盤整中，等收盤突破箱型上下緣再定方向，避免在箱型內反覆進出。",
+    };
+  }
+
+  const confirmation = await loadDowConfirmation().catch(() => null);
+
+  const chart = days.map((d, i) => ({
+    date: d.date,
+    close: round2(d.close),
+    ma60: ma60Arr[i] != null ? round2(ma60Arr[i] as number) : null,
+    ma200: ma200Arr[i] != null ? round2(ma200Arr[i] as number) : null,
+  }));
+  const pivotOut = (p: DowPivot) => ({
+    date: p.date,
+    close: p.close,
+    kind: p.kind,
+    confirmed: p.confirmed,
+  });
+
+  return {
+    ok: true,
+    message: `道氏理論判定已更新（加權指數 ${days.length} 個交易日）`,
+    asOf: last.date,
+    sessions: days.length,
+    close: round2(last.close),
+    changePct: round2(last.changePct),
+    live,
+    primary: toDowLayerOut(primary),
+    secondary: toDowLayerOut(secondary),
+    minor,
+    stage,
+    volume,
+    levels,
+    rule123,
+    confirmation,
+    chart,
+    primaryPivots: primaryPivots.map(pivotOut),
+    secondaryPivots: secondaryPivots.map(pivotOut),
   };
 }
 
@@ -17576,6 +20326,7 @@ function adjustRowsForActions(
         r.high /= a.ratio;
         r.low /= a.ratio;
         r.close /= a.ratio;
+        if (r.volume != null) r.volume *= a.ratio;
       } else if (
         a.kind === "cash_dividend" &&
         includeCash &&
@@ -18182,6 +20933,7 @@ const strategyStatsOut = z.object({
   startValue: z.number(),
   endValue: z.number(),
   totalReturnPct: z.number(),
+  annualReturnPct: z.number().nullable(),
   benchmarkReturnPct: z.number().nullable(),
   maxDrawdownPct: z.number(),
   maxDrawdownDays: z.number(),
@@ -18782,6 +21534,13 @@ const strategyBacktestResponse = z.object({
   // FinRL-style multi-objective reward breakdown for the strategy
   // run (null when the run failed or is too short to annualize).
   reward: rewardOut.nullable(),
+  // 回測存檔： the archive row id when this run was archived for
+  // the 回測比較 page (null when archive:false — the page's
+  // automatic first run / drill-in re-runs — or when the archive
+  // write failed), plus a plain-language note saying which.
+  archiveId: z.number().nullable(),
+  archiveNote: z.string(),
+  ledgerWarning: z.string().optional(),
 });
 
 type StrategyBacktestOut = z.infer<typeof strategyBacktestResponse>;
@@ -18799,6 +21558,7 @@ function statsToOut(s: PerfStats): z.infer<typeof strategyStatsOut> {
     startValue: Math.round(s.startValue * 100) / 100,
     endValue: Math.round(s.endValue * 100) / 100,
     totalReturnPct: r2(s.totalReturnPct) ?? 0,
+    annualReturnPct: r2(s.annualReturnPct),
     benchmarkReturnPct: r2(s.benchmarkReturnPct),
     maxDrawdownPct: r2(s.maxDrawdownPct) ?? 0,
     maxDrawdownDays: s.maxDrawdownDays,
@@ -19458,6 +22218,80 @@ async function loadDividendRecords(
   };
 }
 
+/** Disclosure object for general (non-dividend-strategy) backtests
+ *  whose prices were restated with calendar ex-dividend records.
+ *  Records dated after the run window are forecast rows that adjusted
+ *  nothing, so recordsTotal and the coverage span count only records
+ *  up to the window end. `symbolCount` is the number of non-index
+ *  symbols considered, so the note can state how many of them have no
+ *  usable record at all; index symbols (t00/o00) are excluded by the
+ *  caller. Pure disclosure: callers degrade to null on query failure
+ *  instead of failing the backtest. */
+function dividendCoverageDisclosure(
+  recordsBySymbol: Map<string, DividendRecord[]>,
+  symbolCount: number,
+  winFrom: string,
+  winTo: string,
+  subject: string,
+  failedCount = 0,
+): NonNullable<StrategyBacktestOut["dividendCoverage"]> {
+  let recordsTotal = 0;
+  let recordsInWindow = 0;
+  let futureCount = 0;
+  let symbolsWithRecords = 0;
+  let coverageFrom: string | null = null;
+  let coverageTo: string | null = null;
+  for (const records of recordsBySymbol.values()) {
+    let past = 0;
+    for (const r of records) {
+      if (r.date > winTo) {
+        futureCount += 1;
+        continue;
+      }
+      past += 1;
+      recordsTotal += 1;
+      if (r.date >= winFrom) recordsInWindow += 1;
+      if (coverageFrom == null || r.date < coverageFrom) coverageFrom = r.date;
+      if (coverageTo == null || r.date > coverageTo) coverageTo = r.date;
+    }
+    if (past > 0) symbolsWithRecords += 1;
+  }
+  const noRecordCount = Math.max(0, symbolCount - symbolsWithRecords);
+  const parts: string[] = [];
+  if (recordsTotal === 0) {
+    parts.push(
+      `行事曆中查無${subject}的除息紀錄（附金額者），本次回測價格未經除息還原。`,
+    );
+  } else {
+    parts.push(
+      `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），${subject}合計涵蓋 ${coverageFrom} 至 ${coverageTo} 共 ${recordsTotal} 筆；本次區間內 ${recordsInWindow} 筆。`,
+    );
+    if (recordsInWindow === 0) {
+      parts.push("本次區間內一筆除息都沒有還原到，價格跳水仍留在序列裡。");
+    }
+    parts.push(
+      "本次回測不發放現金股利，報酬以還原價計算；涵蓋期間以外的歷史配息不在資料內，未納入還原。",
+    );
+  }
+  if (symbolCount > 1 && noRecordCount > 0) {
+    parts.push(`組合中 ${noRecordCount} 檔查無除息紀錄，該等標的價格未經除息還原。`);
+  }
+  if (futureCount > 0) {
+    parts.push(`區間結束後的 ${futureCount} 筆除息預告未計入上述筆數與涵蓋區間。`);
+  }
+  if (failedCount > 0) {
+    parts.push(`${failedCount} 檔除息紀錄查詢失敗，覆蓋資訊可能不完整。`);
+  }
+  return {
+    recordsTotal,
+    recordsInWindow,
+    coverageFrom,
+    coverageTo,
+    totalDividends: 0,
+    note: parts.join(""),
+  };
+}
+
 // --- Multi-symbol (rotation / rebalance) plumbing -------------------------
 
 type BasketLoad = {
@@ -19747,6 +22581,9 @@ const comparisonResponse = z.object({
   runTo: z.string().nullable(),
   sessions: z.number(),
   elapsedMs: z.number(),
+  // 回測存檔： how many rows of this comparison were archived for
+  // the 回測比較 page (0 when archive:false or nothing ran).
+  archivedCount: z.number(),
   rows: z.array(
     z.object({
       strategy: z.string(),
@@ -19756,6 +22593,7 @@ const comparisonResponse = z.object({
       message: z.string(),
       paramsNote: z.string(),
       totalReturnPct: z.number().nullable(),
+      annualReturnPct: z.number().nullable(),
       sharpe: z.number().nullable(),
       maxDrawdownPct: z.number().nullable(),
       winRatePct: z.number().nullable(),
@@ -19812,7 +22650,6 @@ const ORDER_SOURCE_LABELS: Record<OrderSource, string> = {
   walk_forward: "Walk-Forward",
 };
 
-const STRATEGY_ORDER_RETENTION = 1000;
 
 type NormalizedOrder = {
   signalDate: string;
@@ -20043,89 +22880,599 @@ async function recordStrategyRun(
     paramsNote: string;
     orders: NormalizedOrder[];
   },
-): Promise<void> {
+): Promise<boolean> {
   try {
-    const db = ctx.db<typeof schema>();
     const now = new Date();
     const r2 = (v: number): number => Math.round(v * 100) / 100;
     const r4 = (v: number): number => Math.round(v * 10000) / 10000;
-    if (args.orders.length > 0) {
-      await db.insert(schema.strategyOrders).values(
-        args.orders.map((o) => ({
-          strategy: args.strategy,
-          strategyLabel: STRATEGY_LABELS[args.strategy],
-          symbol: o.symbol,
-          symbolName: strategySymbolName(o.symbol),
-          side: o.side,
-          status: o.status,
-          reason: o.reason,
-          orderedShares: r4(o.orderedShares),
-          filledShares: r4(o.filledShares),
-          orderDate: o.signalDate,
-          fillDate: o.fillDate,
-          price: o.price == null ? null : r2(o.price),
-          amount: r2(o.amount),
-          commission: r2(o.commission),
-          tax: r2(o.tax),
-          slippageCost: r2(o.slippageCost),
-          source: args.source,
-          note: o.note,
-        })),
-      );
-      // Retention: keep only the newest STRATEGY_ORDER_RETENTION.
-      const boundary = await db
-        .select({ id: schema.strategyOrders.id })
-        .from(schema.strategyOrders)
-        .orderBy(desc(schema.strategyOrders.id))
-        .limit(1)
-        .offset(STRATEGY_ORDER_RETENTION - 1);
-      const cutoff = boundary[0]?.id;
-      if (cutoff != null) {
-        await db
-          .delete(schema.strategyOrders)
-          .where(lt(schema.strategyOrders.id, cutoff));
-      }
-    }
     const positions = replayPositions(args.orders);
-    await db
-      .delete(schema.strategyPositions)
-      .where(eq(schema.strategyPositions.strategy, args.strategy));
-    if (positions.length > 0) {
-      await db.insert(schema.strategyPositions).values(
-        positions.map((p) => ({
-          strategy: args.strategy,
-          strategyLabel: STRATEGY_LABELS[args.strategy],
-          symbol: p.symbol,
-          symbolName: strategySymbolName(p.symbol),
-          shares: p.shares,
-          avgCost: p.avgCost,
-          source: args.source,
-          runSymbol: args.runSymbol,
-          runFrom: args.runFrom,
-          runTo: args.runTo,
-          updatedAt: now,
-        })),
-      );
-    }
-    await db
-      .delete(schema.strategyLatestRuns)
-      .where(eq(schema.strategyLatestRuns.strategy, args.strategy));
-    await db.insert(schema.strategyLatestRuns).values({
-      strategy: args.strategy,
-      strategyLabel: STRATEGY_LABELS[args.strategy],
-      source: args.source,
-      runSymbol: args.runSymbol,
-      runFrom: args.runFrom,
-      runTo: args.runTo,
-      paramsNote: args.paramsNote,
-      orderCount: args.orders.length,
-      updatedAt: now,
+    persistStrategyRun(ctx.db<typeof schema>(), {
+      orders: args.orders.map((o) => ({
+        strategy: args.strategy,
+        strategyLabel: STRATEGY_LABELS[args.strategy],
+        symbol: o.symbol,
+        symbolName: strategySymbolName(o.symbol),
+        side: o.side,
+        status: o.status,
+        reason: o.reason,
+        orderedShares: r4(o.orderedShares),
+        filledShares: r4(o.filledShares),
+        orderDate: o.signalDate,
+        fillDate: o.fillDate,
+        price: o.price == null ? null : r2(o.price),
+        amount: r2(o.amount),
+        commission: r2(o.commission),
+        tax: r2(o.tax),
+        slippageCost: r2(o.slippageCost),
+        source: args.source,
+        note: o.note,
+      })),
+      positions: positions.map((p) => ({
+        strategy: args.strategy,
+        strategyLabel: STRATEGY_LABELS[args.strategy],
+        symbol: p.symbol,
+        symbolName: strategySymbolName(p.symbol),
+        shares: p.shares,
+        avgCost: p.avgCost,
+        source: args.source,
+        runSymbol: args.runSymbol,
+        runFrom: args.runFrom,
+        runTo: args.runTo,
+        updatedAt: now,
+      })),
+      latest: {
+        strategy: args.strategy,
+        strategyLabel: STRATEGY_LABELS[args.strategy],
+        source: args.source,
+        runSymbol: args.runSymbol,
+        runFrom: args.runFrom,
+        runTo: args.runTo,
+        paramsNote: args.paramsNote,
+        orderCount: args.orders.length,
+        updatedAt: now,
+      },
     });
     ctx.invalidateQueries();
-  } catch {
-    // Bookkeeping must never break or alter a backtest response.
+    return true;
+  } catch (err) {
+    console.error("Strategy ledger write failed:", err instanceof Error ? err.name : "UnknownError");
+    return false;
   }
 }
+
+// ---------------------------------------------------------------------------
+// 回測存檔 (backtest archive, 2026-12-14): every explicitly-run
+// template backtest — 單一回測 one template at a time (the user
+// runs templates one by one over 近 10 年 / 近 20 年）, and each
+// 策略比較 row — appends one row to strategy_backtest_archives so
+// the 回測比較 page can list and side-by-side compare runs across
+// templates and periods. Grid search / walk-forward / robustness
+// are parameter searches, not template period runs, and stay
+// unarchived. The page's automatic first run and drill-in re-runs
+// pass archive:false so merely opening / viewing never writes a
+// row. Archiving is best-effort like the order book: a failure
+// returns null and the response says so, never changing numbers.
+// ---------------------------------------------------------------------------
+
+type BacktestRangeKey =
+  | "1y"
+  | "3y"
+  | "5y"
+  | "10y"
+  | "20y"
+  | "all"
+  | "custom";
+
+const BACKTEST_RANGE_LABELS: Record<BacktestRangeKey, string> = {
+  "1y": "近 1 年",
+  "3y": "近 3 年",
+  "5y": "近 5 年",
+  "10y": "近 10 年",
+  "20y": "近 20 年",
+  all: "完整歷史",
+  custom: "自訂期間",
+};
+
+const backtestRangeKeyArg = z
+  .enum(["1y", "3y", "5y", "10y", "20y", "all", "custom"])
+  .optional();
+
+/** Annualize a total-return % over tradingDays (252/year), the
+ *  engine's convention — used for the benchmark leg when only its
+ *  total return is at hand (strategy comparison rows). */
+/** One-line configuration note that makes two archive rows
+ *  comparable at a glance （起始資金／手續費／零股／還原價／真實模式）. */
+function backtestConfigNote(args: {
+  initCash: number;
+  feePct: number;
+  config: StrategyConfig;
+}): string {
+  const c = args.config;
+  const parts = [
+    `起始資金 NT$${Math.round(args.initCash).toLocaleString("en-US")}`,
+    `手續費率 ${args.feePct}%`,
+    c.allowOddLot ? "零股模式" : "整股模式",
+    c.useAdjusted ? "還原價" : "原始價格",
+  ];
+  if (c.realMode) {
+    parts.push(
+      `真實模式（折扣 ${c.feeDiscount}・滑價 ${c.slippageBps} bps・量限 ${c.volumeLimitPct}%・交割${c.settlementRule === "strict" ? "嚴格 T+2" : "寬鬆"}）`,
+    );
+  }
+  return parts.join("・");
+}
+
+/** Appends one archive row; returns its id, or null on failure. */
+type BacktestArchiveInput = Omit<ArchiveInput, "strategy" | "rangeKey"> & { strategy: StrategyId; rangeKey: BacktestRangeKey };
+
+function recordBacktestArchive(ctx: Ctx, input: BacktestArchiveInput) {
+  return persistBacktestArchive(ctx, input, {
+    strategy: STRATEGY_LABELS[input.strategy],
+    range: BACKTEST_RANGE_LABELS[input.rangeKey],
+  });
+}
+
+const backtestArchiveRowOut = z.object({
+  id: z.number(),
+  strategy: z.string(),
+  strategyLabel: z.string(),
+  symbol: z.string(),
+  symbolName: z.string(),
+  source: z.string(),
+  sourceLabel: z.string(),
+  rangeKey: z.string(),
+  rangeLabel: z.string(),
+  requestedFrom: z.string(),
+  requestedTo: z.string(),
+  runFrom: z.string(),
+  runTo: z.string(),
+  sessions: z.number(),
+  periodDays: z.number(),
+  paramsNote: z.string(),
+  configNote: z.string(),
+  initCash: z.number(),
+  startValue: z.number(),
+  endValue: z.number(),
+  totalReturnPct: z.number(),
+  annualReturnPct: z.number().nullable(),
+  benchmarkTotalReturnPct: z.number().nullable(),
+  benchmarkAnnualReturnPct: z.number().nullable(),
+  maxDrawdownPct: z.number(),
+  maxDrawdownDays: z.number(),
+  sharpe: z.number().nullable(),
+  sortino: z.number().nullable(),
+  calmar: z.number().nullable(),
+  winRatePct: z.number().nullable(),
+  tradeCount: z.number(),
+  profitFactor: z.number().nullable(),
+  bestTradePct: z.number().nullable(),
+  worstTradePct: z.number().nullable(),
+  rewardScore: z.number().nullable(),
+  createdAt: z.string(),
+});
+
+const basketCoverageOut = z.object({
+  strategy: z.string(),
+  label: z.string(),
+  members: z.array(
+    z.object({
+      symbol: z.string(),
+      name: z.string(),
+      from: z.string().nullable(),
+      to: z.string().nullable(),
+      note: z.string(),
+    }),
+  ),
+  /** Earliest date every member has data for (the latest member
+   *  start); null when a member has no stored span (an OTC member
+   *  without backfilled bars). */
+  limitingFrom: z.string().nullable(),
+  limitingTo: z.string().nullable(),
+  /** The member that limits the basket's span, when identifiable. */
+  limitingSymbol: z.string().nullable(),
+  /** Longest calendar span the basket can genuinely cover;
+   *  approximate (66 sessions ≈ 92 days) when an OTC member's
+   *  ~66-session window is the limit. */
+  maxPeriodDays: z.number().nullable(),
+  maxPeriodApprox: z.boolean(),
+  note: z.string(),
+});
+
+const backtestArchiveResponse = z.object({
+  total: z.number(),
+  rows: z.array(backtestArchiveRowOut),
+  /** Default-basket data coverage for the two portfolio
+   *  templates, so the progress matrix can label the earliest
+   *  available date / longest reachable period and disable
+   *  one-tap runs a basket's data can never complete. */
+  basketCoverage: z.array(basketCoverageOut),
+});
+
+type BasketCoverage = z.infer<typeof basketCoverageOut>;
+
+/** Coverage of the two default portfolio baskets from the
+ *  backfilled daily-bar store. Every member reports its stored
+ *  span — listed members from STOCK_DAY backfill (2023-01-01,
+ *  0050 from 2017-01), 00679B from the Yahoo Finance backfill to
+ *  its 2017-01-17 listing. An OTC member with nothing stored
+ *  (loader scans the TPEx daily tables for ~66 sessions) limits
+ *  the basket to roughly that window and is named as the limiter. */
+async function loadBasketCoverage(ctx: Ctx): Promise<BasketCoverage[]> {
+  const baskets: Array<{ strategy: StrategyId; symbols: string[] }> = [
+    { strategy: "rotation", symbols: [...DEFAULT_ROTATION_BASKET] },
+    {
+      strategy: "rebalance",
+      symbols: DEFAULT_REBALANCE_WEIGHTS.map((w) => w.symbol),
+    },
+  ];
+  const allSymbols = [...new Set(baskets.flatMap((b) => b.symbols))];
+  const spanBySymbol = new Map<string, { from: string; to: string }>();
+  try {
+    const db = ctx.db<typeof schema>();
+    const spans = await db
+      .select({
+        code: schema.twseDailyBars.code,
+        from: sql<string>`min(${schema.twseDailyBars.date})`,
+        to: sql<string>`max(${schema.twseDailyBars.date})`,
+      })
+      .from(schema.twseDailyBars)
+      .where(inArray(schema.twseDailyBars.code, allSymbols))
+      .groupBy(schema.twseDailyBars.code);
+    for (const s of spans) {
+      if (s.from && s.to) spanBySymbol.set(s.code, { from: s.from, to: s.to });
+    }
+  } catch {
+    // Store unreadable: members report no stored span and the
+    // matrix falls back to not disabling anything.
+  }
+  return baskets.map(({ strategy, symbols }) => {
+    const members = symbols.map((symbol) => {
+      const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+      const span = spanBySymbol.get(symbol);
+      if (OTC_SYMBOLS.has(symbol)) {
+        return {
+          symbol,
+          name,
+          from: span?.from ?? null,
+          to: span?.to ?? null,
+          note: span
+            ? `櫃買成分日線已回補自 ${span.from} 起（Yahoo Finance），近期以櫃買中心每日收盤行情補齊`
+            : "櫃買成分僅近 66 個交易日（櫃買中心每日收盤行情）",
+        };
+      }
+      return {
+        symbol,
+        name,
+        from: span?.from ?? null,
+        to: span?.to ?? null,
+        note: span ? "" : "本站尚無已回補日線",
+      };
+    });
+    const unknownMember = members.find((m) => m.from == null || m.to == null);
+    const known = members.filter(
+      (m): m is typeof m & { from: string; to: string } =>
+        m.from != null && m.to != null,
+    );
+    const allKnown = known.length === members.length;
+    const limitingFrom = allKnown
+      ? known.reduce((a, m) => (m.from > a ? m.from : a), known[0]?.from ?? "")
+      : null;
+    const limitingTo = allKnown
+      ? known.reduce((a, m) => (m.to < a ? m.to : a), known[0]?.to ?? "")
+      : null;
+    const limiters = allKnown
+      ? known.filter((m) => m.from === limitingFrom)
+      : [];
+    const limitingSymbol =
+      unknownMember && OTC_SYMBOLS.has(unknownMember.symbol)
+        ? unknownMember.symbol
+        : limiters.length === 1
+          ? (limiters[0]?.symbol ?? null)
+          : null;
+    let maxPeriodDays: number | null = null;
+    let maxPeriodApprox = false;
+    if (limitingFrom && limitingTo) {
+      maxPeriodDays = Math.max(
+        0,
+        Math.round(
+          (Date.parse(`${limitingTo}T00:00:00Z`) -
+            Date.parse(`${limitingFrom}T00:00:00Z`)) /
+            86400000,
+        ),
+      );
+    } else if (unknownMember && OTC_SYMBOLS.has(unknownMember.symbol)) {
+      // ~66 trading sessions ≈ 92 calendar days.
+      maxPeriodDays = 92;
+      maxPeriodApprox = true;
+    }
+    const years =
+      maxPeriodDays != null ? (maxPeriodDays / 365.25).toFixed(1) : null;
+    const note =
+      unknownMember && OTC_SYMBOLS.has(unknownMember.symbol)
+        ? `成分 ${unknownMember.symbol} 為櫃買標的，僅近 66 個交易日，組合最長可完整涵蓋約 ${years} 年；更長期間的實際區間會收斂，不計該期間完成。`
+        : limitingFrom && limitingTo
+          ? `成分日線最早 ${limitingFrom}${limitingSymbol ? `（限制成分 ${limitingSymbol}）` : "（限制成分自該日起）"}，組合最長可完整涵蓋約 ${years} 年（${limitingFrom} → ${limitingTo}）；期間起點早於成分資料的格子達不到完整區間，不計完成。`
+          : "成分日線覆蓋待確認，期間完成以實際區間為準。";
+    return {
+      strategy,
+      label: STRATEGY_LABELS[strategy],
+      members,
+      limitingFrom: limitingFrom || null,
+      limitingTo: limitingTo || null,
+      limitingSymbol,
+      maxPeriodDays,
+      maxPeriodApprox,
+      note,
+    };
+  });
+}
+
+// --- 再平衡成分歷史回補 (2026-12-14, user request) ---------------------------
+//
+// The 再平衡 basket (0050 60% / 00679B 40%) could not genuinely run
+// any preset period: 00679B had only the TPEx loader's ~66 sessions
+// and 0050's stored STOCK_DAY bars start 2023-01-03, so even a
+// 00679B-only backfill would leave the 60% leg missing before 2023
+// (the basket axis is the union of member dates, so a 近 5 年 run
+// would silently hold only the bond leg + cash for its first year).
+// This backfill therefore extends BOTH members to 00679B's listing:
+//   - 00679B: Yahoo Finance daily bars (00679B.TWO, period1/period2
+//     form — range=max downgrades to monthly bars) from 2017-01-17,
+//     its TPEx listing date. Yahoo's pre-listing synthetic rows
+//     (2017-01-11..13, zero volume) and null rows are dropped, and
+//     today's still-forming bar is never stored. Raw (unadjusted)
+//     OHLCV, verified identical to the TPEx daily table on
+//     2026-12-11 (O 26.67 / H 26.81 / L 26.66 / C 26.79, volume
+//     38,668,000 shares); the TPEx official tables are not usable
+//     for a 9-year per-stock history from this host.
+//   - 0050: TWSE STOCK_DAY monthly reports 2017-01..2022-12 (the
+//     official source the rest of its stored bars come from),
+//     fetched through the shared STOCK_DAY semaphore; months
+//     already stored complete are skipped without a request.
+// Insert-missing only (unique (date, code) index): re-running is a
+// no-op once complete and later runs top up 00679B's tail. After
+// the backfill the basket genuinely spans 近 1 / 3 / 5 年； 近 10 /
+// 20 年 and 完整歷史 still cannot complete because 00679B listed
+// in 2017 — the matrix labels and disables those cells.
+
+const REBALANCE_HISTORY_FROM = "2017-01-17";
+
+type RebalanceHistoryMember = {
+  symbol: string;
+  name: string;
+  source: string;
+  fetched: number;
+  inserted: number;
+  from: string | null;
+  to: string | null;
+  sessions: number;
+  note: string;
+};
+
+async function storedBarSpan(
+  ctx: Ctx,
+  symbol: string,
+): Promise<{ from: string | null; to: string | null; sessions: number }> {
+  const db = ctx.db<typeof schema>();
+  const agg = await db
+    .select({
+      from: sql<string | null>`min(${schema.twseDailyBars.date})`,
+      to: sql<string | null>`max(${schema.twseDailyBars.date})`,
+      n: sql<number>`count(*)`,
+    })
+    .from(schema.twseDailyBars)
+    .where(eq(schema.twseDailyBars.code, symbol));
+  const a = agg[0];
+  return { from: a?.from ?? null, to: a?.to ?? null, sessions: a?.n ?? 0 };
+}
+
+async function backfillRebalanceHistory(ctx: Ctx): Promise<{
+  ok: boolean;
+  message: string;
+  members: RebalanceHistoryMember[];
+}> {
+  const members: RebalanceHistoryMember[] = [];
+
+  // 00679B from Yahoo Finance daily bars.
+  {
+    const symbol = "00679B";
+    let fetched = 0;
+    let inserted = 0;
+    let note = "";
+    try {
+      const period2 = Math.floor(Date.now() / 1000) + 86400;
+      const payload = (await fetchJson(
+        `https://query1.finance.yahoo.com/v8/finance/chart/00679B.TWO?period1=1483228800&period2=${period2}&interval=1d`,
+        30000,
+      )) as {
+        chart?: {
+          result?: Array<{
+            timestamp?: number[];
+            indicators?: {
+              quote?: Array<{
+                open?: Array<number | null>;
+                high?: Array<number | null>;
+                low?: Array<number | null>;
+                close?: Array<number | null>;
+                volume?: Array<number | null>;
+              }>;
+            };
+          }>;
+        };
+      };
+      const result = payload.chart?.result?.[0];
+      const stamps = result?.timestamp ?? [];
+      const quote = result?.indicators?.quote?.[0];
+      const today = taipeiTodayIso();
+      const round2 = (v: number): number => Math.round(v * 100) / 100;
+      const inserts: DailyBarInsert[] = [];
+      for (let i = 0; i < stamps.length; i++) {
+        const ts = stamps[i];
+        if (ts == null) continue;
+        const date = tzDateIso(ts, "Asia/Taipei");
+        // Listing date floor (drops Yahoo's pre-listing synthetic
+        // rows) and never store today's still-forming bar.
+        if (date < REBALANCE_HISTORY_FROM || date >= today) continue;
+        const close = quote?.close?.[i];
+        if (close == null || !Number.isFinite(close) || close <= 0) continue;
+        const open = quote?.open?.[i];
+        const high = quote?.high?.[i];
+        const low = quote?.low?.[i];
+        const volume = quote?.volume?.[i];
+        inserts.push({
+          date,
+          code: symbol,
+          name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+          open: open != null && Number.isFinite(open) ? round2(open) : round2(close),
+          high: high != null && Number.isFinite(high) ? round2(high) : round2(close),
+          low: low != null && Number.isFinite(low) ? round2(low) : round2(close),
+          close: round2(close),
+          volumeShares:
+            volume != null && Number.isFinite(volume) ? Math.round(volume) : null,
+          source: "YAHOO",
+        });
+      }
+      fetched = inserts.length;
+      inserted = await insertChunked(ctx, schema.twseDailyBars, inserts);
+    } catch (err) {
+      note = `Yahoo Finance 抓取失敗（${err instanceof Error ? err.message : String(err)}），可重跑本回補續補`;
+    }
+    const span = await storedBarSpan(ctx, symbol);
+    members.push({
+      symbol,
+      name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+      source: "Yahoo Finance 日線（00679B.TWO）",
+      fetched,
+      inserted,
+      from: span.from,
+      to: span.to,
+      sessions: span.sessions,
+      note,
+    });
+  }
+
+  // 0050 from TWSE STOCK_DAY monthly reports, 2017-01..2022-12.
+  {
+    const symbol = "0050";
+    let fetchedMonths = 0;
+    let inserted = 0;
+    const failedMonths: string[] = [];
+    const months: string[] = [];
+    for (let y = 2017; y <= 2022; y++) {
+      for (let m = 1; m <= 12; m++) {
+        months.push(`${y}${String(m).padStart(2, "0")}`);
+      }
+    }
+    const db = ctx.db<typeof schema>();
+    const stored = await db
+      .select({
+        ym: sql<string>`substr(${schema.twseDailyBars.date}, 1, 7)`,
+        n: sql<number>`count(*)`,
+      })
+      .from(schema.twseDailyBars)
+      .where(eq(schema.twseDailyBars.code, symbol))
+      .groupBy(sql`substr(${schema.twseDailyBars.date}, 1, 7)`);
+    const storedCount = new Map(
+      stored.map((s) => [s.ym.replace("-", ""), s.n]),
+    );
+    const missing = months.filter(
+      (month) => (storedCount.get(month) ?? 0) < 10,
+    );
+    await Promise.all(
+      missing.map(async (month) => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const data = (await withStockDaySlot(() =>
+              fetchJson(STOCK_DAY_URL(month, symbol), 20000),
+            )) as { stat?: string; data?: string[][] };
+            if (data.stat !== "OK" || !data.data) {
+              if (attempt === 0) {
+                await twseSleep(400);
+                continue;
+              }
+              failedMonths.push(month);
+              return;
+            }
+            const inserts: DailyBarInsert[] = [];
+            for (const r of data.data) {
+              const iso = r[0] ? rocSlashToIso(r[0]) : "";
+              const close = parseNum(r[6]);
+              if (!iso || close == null || close <= 0) continue;
+              inserts.push({
+                date: iso,
+                code: symbol,
+                name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+                volumeShares: parseNum(r[1]),
+                value: parseNum(r[2]),
+                open: parseNum(r[3]),
+                high: parseNum(r[4]),
+                low: parseNum(r[5]),
+                close,
+                changePoints: parseNum((r[7] ?? "").trim()),
+                trades: parseNum(r[8]),
+                source: "STOCK_DAY",
+              });
+            }
+            fetchedMonths += 1;
+            inserted += await insertChunked(
+              ctx,
+              schema.twseDailyBars,
+              inserts,
+            );
+            return;
+          } catch {
+            if (attempt === 0) {
+              await twseSleep(400);
+              continue;
+            }
+            failedMonths.push(month);
+          }
+        }
+      }),
+    );
+    const span = await storedBarSpan(ctx, symbol);
+    members.push({
+      symbol,
+      name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
+      source: "證交所 STOCK_DAY 月報（2017-01～2022-12）",
+      fetched: fetchedMonths,
+      inserted,
+      from: span.from,
+      to: span.to,
+      sessions: span.sessions,
+      note:
+        failedMonths.length > 0
+          ? `${failedMonths.length} 個月份抓取失敗（${failedMonths.sort().join("、")}），可重跑本回補續補`
+          : "",
+    });
+  }
+
+  const bond = members[0];
+  const stock = members[1];
+  const ok =
+    bond != null &&
+    stock != null &&
+    bond.from != null &&
+    bond.from <= REBALANCE_HISTORY_FROM &&
+    stock.from != null &&
+    stock.from <= REBALANCE_HISTORY_FROM &&
+    members.every((m) => m.note === "");
+  const message = ok
+    ? `再平衡成分歷史已回補：00679B 日線 ${bond?.from} → ${bond?.to}（${bond?.sessions} 個交易日，Yahoo Finance，本次新增 ${bond?.inserted} 筆）、0050 日線 ${stock?.from} → ${stock?.to}（${stock?.sessions} 個交易日，證交所 STOCK_DAY，本次新增 ${stock?.inserted} 筆）。再平衡近 1／3／5 年可完整執行；近 10／20 年因 00679B 2017-01-17 才掛牌，仍顯示資料不足。`
+    : `再平衡成分歷史回補未完整：${members
+        .map(
+          (m) =>
+            `${m.symbol} ${m.from ?? "無資料"} → ${m.to ?? "—"}（${m.sessions} 個交易日，本次新增 ${m.inserted} 筆${m.note ? `；${m.note}` : ""}）`,
+        )
+        .join("；")}。重跑本回補可續補缺漏。`;
+  return { ok, message, members };
+}
+
+const deleteBacktestArchiveResponse = z.object({
+  ok: z.boolean(),
+  deleted: z.number(),
+  message: z.string(),
+});
 
 /** Taipei calendar date (YYYY-MM-DD) for "today". */
 function taipeiTodayIso(): string {
@@ -20931,7 +24278,7 @@ async function doRefreshDataBatch(
       };
     });
     // US weekly-expectation snapshot: the US close is final by
-    // this morning run, so compute the 13 tickers' results once
+    // this morning run, so compute the 14 tickers' results once
     // and store them; usWeeklyData serves/skips when the stored
     // snapshot already matches the newest bars + parameters.
     await run("weeklyus", "週期望值快照（美股）", async () => {
@@ -20942,7 +24289,7 @@ async function doRefreshDataBatch(
       ).length;
       return {
         ok: us.ok,
-        message: `美股 ${dated}/13 檔有值`,
+        message: `美股 ${dated}/${US_WATCH_STOCKS.length} 檔有值`,
       };
     });
   }
@@ -21274,6 +24621,12 @@ const simTradeOut = z.object({
   amount: z.number(),
   commission: z.number(),
   tax: z.number(),
+  // Slippage assumption behind the execution price （轉折通道
+  // rebalances: 5 bps vs the reference close), recorded
+  // separately from commission/tax. 0 / null when none applied.
+  referencePrice: z.number().nullable(),
+  slippageBps: z.number(),
+  slippageAmount: z.number(),
   cashAfter: z.number(),
   realizedPnl: z.number().nullable(),
   signal: z.string(),
@@ -21322,6 +24675,35 @@ const simChannelOut = z.object({
       close: z.number(),
     }),
   ),
+  // Rebalance slippage assumption in bps (buy close x (1+bps),
+  // sell close x (1-bps)); the cost is recorded per trade,
+  // separately from commission.
+  slippageBps: z.number(),
+  // Daily signal locks accumulated since go-live (2026-12-14):
+  // frozen after each session's close, never backfilled.
+  signalLocks: z.object({
+    count: z.number(),
+    firstDate: z.string().nullable(),
+    latestDate: z.string().nullable(),
+    recent: z.array(
+      z.object({
+        date: z.string(),
+        direction: z.string(),
+        targetMultiple: z.number(),
+        lower: z.number(),
+        mid: z.number(),
+        upper: z.number(),
+        indexClose: z.number(),
+        triggers: z.array(
+          z.object({
+            condition: z.string(),
+            price: z.number(),
+            result: z.string(),
+          }),
+        ),
+      }),
+    ),
+  }),
 });
 
 const simAccountOut = z.object({
@@ -22105,110 +25487,95 @@ async function simBuy(
     shares: number;
     signal: string;
     note?: string | null;
+    // Slippage already folded into `price` vs the reference
+    // close （轉折通道 rebalances, 5 bps); recorded separately
+    // from commission. Omitted = no slippage assumption.
+    slippage?: { bps: number; referencePrice: number };
   },
 ): Promise<string | null> {
-  const db = ctx.db<typeof schema>();
-  const dup = await db
-    .select()
-    .from(schema.simTrades)
-    .where(
-      and(
-        eq(schema.simTrades.accountKey, account.key),
-        eq(schema.simTrades.era, account.generation),
-        eq(schema.simTrades.date, args.date),
-        eq(schema.simTrades.checkpoint, args.checkpoint),
-        eq(schema.simTrades.symbol, args.symbol),
-        eq(schema.simTrades.side, "buy"),
-      ),
-    )
-    .limit(1);
-  if (dup[0]) return null;
-  const shares = Math.min(
-    Math.floor(args.shares),
-    maxAffordableShares(account.cash, args.price),
-  );
-  if (shares <= 0) return null;
-  const amount = round2(shares * args.price);
-  const commission = realCommission(amount, SIM_FEE_DISCOUNT);
-  const totalCost = round2(amount + commission);
-  const cashAfter = round2(account.cash - totalCost);
-  const name = SIM_NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
-  const now = new Date();
-  // Position first, then cash, then the trade row (the in-memory
-  // account.cash sync below is what later trades in the same
-  // checkpoint read, so this order must not change). The position
-  // insert cannot be an onConflictDoUpdate — the weighted average
-  // is computed from the row it folds into — so the (account, era,
-  // symbol) unique index is the race backstop: on a conflict,
-  // re-read and fold into the row that appeared, once.
-  const foldIntoPosition = async (
-    pos: typeof schema.simPositions.$inferSelect,
-  ): Promise<void> => {
-    const totalShares = pos.shares + shares;
-    const avgCost =
-      Math.round(
-        ((pos.avgCost * pos.shares + totalCost) / totalShares) * 10000,
-      ) / 10000;
-    await db
-      .update(schema.simPositions)
-      .set({ shares: totalShares, avgCost, name, updatedAt: now })
-      .where(eq(schema.simPositions.id, pos.id));
-  };
-  const positions = await simAccountPositions(ctx, account.key);
-  const pos = positions.find((p) => p.symbol === args.symbol);
-  if (pos) {
-    await foldIntoPosition(pos);
-  } else {
-    try {
-      await db.insert(schema.simPositions).values({
+  const result = ctx.db<typeof schema>().transaction((db) => {
+    const currentAccount = db.select().from(schema.simAccounts).where(eq(schema.simAccounts.id, account.id)).get();
+    if (!currentAccount || currentAccount.generation !== account.generation) return null;
+    const dup = db
+      .select()
+      .from(schema.simTrades)
+      .where(
+        and(
+          eq(schema.simTrades.accountKey, account.key),
+          eq(schema.simTrades.era, account.generation),
+          eq(schema.simTrades.date, args.date),
+          eq(schema.simTrades.checkpoint, args.checkpoint),
+          eq(schema.simTrades.symbol, args.symbol),
+          eq(schema.simTrades.side, "buy"),
+        ),
+      )
+      .limit(1).all();
+    if (dup[0]) return null;
+    const shares = Math.min(
+      Math.floor(args.shares),
+      maxAffordableShares(currentAccount.cash, args.price),
+    );
+    if (shares <= 0) return null;
+    const amount = round2(shares * args.price);
+    const commission = realCommission(amount, SIM_FEE_DISCOUNT);
+    const slippageAmount = args.slippage
+      ? round2(shares * Math.abs(args.price - args.slippage.referencePrice))
+      : 0;
+    const totalCost = round2(amount + commission);
+    const cashAfter = round2(currentAccount.cash - totalCost);
+    const name = SIM_NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol;
+    const now = new Date();
+    const pos = db.select().from(schema.simPositions).where(and(
+      eq(schema.simPositions.accountKey, account.key),
+      eq(schema.simPositions.era, account.generation),
+      eq(schema.simPositions.symbol, args.symbol),
+    )).get();
+    if (pos) {
+      const totalShares = pos.shares + shares;
+      const avgCost = Math.round(((pos.avgCost * pos.shares + totalCost) / totalShares) * 10000) / 10000;
+      db.update(schema.simPositions)
+        .set({ shares: totalShares, avgCost, name, updatedAt: now })
+        .where(eq(schema.simPositions.id, pos.id)).run();
+    } else {
+      db.insert(schema.simPositions).values({
+        accountKey: account.key, era: account.generation, symbol: args.symbol,
+        name, shares, avgCost: Math.round((totalCost / shares) * 10000) / 10000, updatedAt: now,
+      }).run();
+    }
+    db
+      .update(schema.simAccounts)
+      .set({ cash: cashAfter, updatedAt: now })
+      .where(eq(schema.simAccounts.id, account.id)).run();
+    db
+      .insert(schema.simTrades)
+      .values({
         accountKey: account.key,
         era: account.generation,
+        date: args.date,
+        checkpoint: args.checkpoint,
         symbol: args.symbol,
         name,
+        side: "buy",
         shares,
-        avgCost: Math.round((totalCost / shares) * 10000) / 10000,
-        updatedAt: now,
-      });
-    } catch {
-      const fresh = await simAccountPositions(ctx, account.key);
-      const appeared = fresh.find((p) => p.symbol === args.symbol);
-      if (!appeared) throw new Error("simBuy: position insert failed");
-      await foldIntoPosition(appeared);
-    }
-  }
-  await db
-    .update(schema.simAccounts)
-    .set({ cash: cashAfter, updatedAt: now })
-    .where(eq(schema.simAccounts.id, account.id));
-  account.cash = cashAfter;
-  // The trade row is a fact record — never overwritten. The unique
-  // key (account, era, date, checkpoint, symbol, side) plus
-  // onConflictDoNothing makes a concurrent duplicate a no-op; an
-  // empty RETURNING means this exact trade was already recorded.
-  const tradeInserted = await db
-    .insert(schema.simTrades)
-    .values({
-      accountKey: account.key,
-      era: account.generation,
-      date: args.date,
-      checkpoint: args.checkpoint,
-      symbol: args.symbol,
-      name,
-      side: "buy",
-      shares,
-      price: args.price,
-      amount,
-      commission,
-      tax: 0,
-      cashAfter,
-      realizedPnl: null,
-      signal: args.signal,
-      note: args.note ?? null,
-    })
-    .onConflictDoNothing()
-    .returning({ id: schema.simTrades.id });
-  if (tradeInserted.length === 0) return null;
-  return `${account.label}：買進 ${args.symbol} ${name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}（${args.signal}）`;
+        price: args.price,
+        amount,
+        commission,
+        tax: 0,
+        referencePrice: args.slippage?.referencePrice ?? null,
+        slippageBps: args.slippage?.bps ?? 0,
+        slippageAmount,
+        cashAfter,
+        realizedPnl: null,
+        signal: args.signal,
+        note: args.note ?? null,
+      }).run();
+    const slipNote = args.slippage
+      ? `，含滑價 ${args.slippage.bps} bps（收盤價 ${args.slippage.referencePrice}，滑價成本 NT$${slippageAmount.toLocaleString("zh-TW")}，與手續費分開記錄）`
+      : "";
+    return { cashAfter, message: `${account.label}：買進 ${args.symbol} ${name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}${slipNote}（${args.signal}）` };
+  }, { behavior: "immediate" });
+  if (result) account.cash = result.cashAfter;
+  return result?.message ?? null;
 }
 
 /** Sell integer shares from a sim comparison account under the
@@ -22226,93 +25593,108 @@ async function simSell(
     shares: number | null;
     signal: string;
     note?: string | null;
+    // Slippage already folded into `price` vs the reference
+    // close （轉折通道 rebalances, 5 bps); recorded separately
+    // from commission/tax. Omitted = no slippage assumption.
+    slippage?: { bps: number; referencePrice: number };
   },
 ): Promise<string | null> {
-  const db = ctx.db<typeof schema>();
-  const dup = await db
-    .select()
-    .from(schema.simTrades)
-    .where(
-      and(
-        eq(schema.simTrades.accountKey, account.key),
-        eq(schema.simTrades.era, account.generation),
-        eq(schema.simTrades.date, args.date),
-        eq(schema.simTrades.checkpoint, args.checkpoint),
-        eq(schema.simTrades.symbol, args.symbol),
-        eq(schema.simTrades.side, "sell"),
-      ),
-    )
-    .limit(1);
-  if (dup[0]) return null;
-  const positions = await simAccountPositions(ctx, account.key);
-  const pos = positions.find((p) => p.symbol === args.symbol);
-  if (!pos || pos.shares <= 0) return null;
-  const todayBuys = await db
-    .select()
-    .from(schema.simTrades)
-    .where(
-      and(
-        eq(schema.simTrades.accountKey, account.key),
-        eq(schema.simTrades.symbol, args.symbol),
-        eq(schema.simTrades.date, args.date),
-        eq(schema.simTrades.side, "buy"),
-      ),
-    );
-  const boughtToday = todayBuys.reduce((s, t) => s + t.shares, 0);
-  const sellable = Math.max(0, pos.shares - boughtToday);
-  const shares =
-    args.shares == null ? sellable : Math.min(sellable, Math.floor(args.shares));
-  if (shares <= 0) return null;
-  const amount = round2(shares * args.price);
-  const commission = realCommission(amount, SIM_FEE_DISCOUNT);
-  const tax = realTax(amount, tickKindOf(args.symbol));
-  const proceeds = round2(amount - commission - tax);
-  const realizedPnl = round2(proceeds - pos.avgCost * shares);
-  const cashAfter = round2(account.cash + proceeds);
-  const now = new Date();
-  const remaining = pos.shares - shares;
-  if (remaining > 0) {
-    await db
-      .update(schema.simPositions)
-      .set({ shares: remaining, updatedAt: now })
-      .where(eq(schema.simPositions.id, pos.id));
-  } else {
-    await db
-      .delete(schema.simPositions)
-      .where(eq(schema.simPositions.id, pos.id));
-  }
-  await db
-    .update(schema.simAccounts)
-    .set({ cash: cashAfter, updatedAt: now })
-    .where(eq(schema.simAccounts.id, account.id));
-  account.cash = cashAfter;
-  // Fact record, never overwritten: onConflictDoNothing on the
-  // (account, era, date, checkpoint, symbol, side) unique key; an
-  // empty RETURNING means this exact trade was already recorded.
-  const tradeInserted = await db
-    .insert(schema.simTrades)
-    .values({
-      accountKey: account.key,
-      era: account.generation,
-      date: args.date,
-      checkpoint: args.checkpoint,
-      symbol: args.symbol,
-      name: pos.name,
-      side: "sell",
-      shares,
-      price: args.price,
-      amount,
-      commission,
-      tax,
-      cashAfter,
-      realizedPnl,
-      signal: args.signal,
-      note: args.note ?? null,
-    })
-    .onConflictDoNothing()
-    .returning({ id: schema.simTrades.id });
-  if (tradeInserted.length === 0) return null;
-  return `${account.label}：賣出 ${args.symbol} ${pos.name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}（${args.signal}）`;
+  const result = ctx.db<typeof schema>().transaction((db) => {
+    const currentAccount = db.select().from(schema.simAccounts).where(eq(schema.simAccounts.id, account.id)).get();
+    if (!currentAccount || currentAccount.generation !== account.generation) return null;
+    const dup = db
+      .select()
+      .from(schema.simTrades)
+      .where(
+        and(
+          eq(schema.simTrades.accountKey, account.key),
+          eq(schema.simTrades.era, account.generation),
+          eq(schema.simTrades.date, args.date),
+          eq(schema.simTrades.checkpoint, args.checkpoint),
+          eq(schema.simTrades.symbol, args.symbol),
+          eq(schema.simTrades.side, "sell"),
+        ),
+      )
+      .limit(1).all();
+    if (dup[0]) return null;
+    const pos = db.select().from(schema.simPositions).where(and(
+      eq(schema.simPositions.accountKey, account.key),
+      eq(schema.simPositions.era, account.generation),
+      eq(schema.simPositions.symbol, args.symbol),
+    )).get();
+    if (!pos || pos.shares <= 0) return null;
+    const todayBuys = db
+      .select()
+      .from(schema.simTrades)
+      .where(
+        and(
+          eq(schema.simTrades.accountKey, account.key),
+          eq(schema.simTrades.era, account.generation),
+          eq(schema.simTrades.symbol, args.symbol),
+          eq(schema.simTrades.date, args.date),
+          eq(schema.simTrades.side, "buy"),
+        ),
+      ).all();
+    const boughtToday = todayBuys.reduce((s, t) => s + t.shares, 0);
+    const sellable = Math.max(0, pos.shares - boughtToday);
+    const shares =
+      args.shares == null ? sellable : Math.min(sellable, Math.floor(args.shares));
+    if (shares <= 0) return null;
+    const amount = round2(shares * args.price);
+    const commission = realCommission(amount, SIM_FEE_DISCOUNT);
+    const slippageAmount = args.slippage
+      ? round2(shares * Math.abs(args.price - args.slippage.referencePrice))
+      : 0;
+    const tax = realTax(amount, tickKindOf(args.symbol));
+    const proceeds = round2(amount - commission - tax);
+    const realizedPnl = round2(proceeds - pos.avgCost * shares);
+    const cashAfter = round2(currentAccount.cash + proceeds);
+    const now = new Date();
+    const remaining = pos.shares - shares;
+    if (remaining > 0) {
+      db
+        .update(schema.simPositions)
+        .set({ shares: remaining, updatedAt: now })
+        .where(eq(schema.simPositions.id, pos.id)).run();
+    } else {
+      db
+        .delete(schema.simPositions)
+        .where(eq(schema.simPositions.id, pos.id)).run();
+    }
+    db
+      .update(schema.simAccounts)
+      .set({ cash: cashAfter, updatedAt: now })
+      .where(eq(schema.simAccounts.id, account.id)).run();
+    db
+      .insert(schema.simTrades)
+      .values({
+        accountKey: account.key,
+        era: account.generation,
+        date: args.date,
+        checkpoint: args.checkpoint,
+        symbol: args.symbol,
+        name: pos.name,
+        side: "sell",
+        shares,
+        price: args.price,
+        amount,
+        commission,
+        tax,
+        referencePrice: args.slippage?.referencePrice ?? null,
+        slippageBps: args.slippage?.bps ?? 0,
+        slippageAmount,
+        cashAfter,
+        realizedPnl,
+        signal: args.signal,
+        note: args.note ?? null,
+      }).run();
+    const slipNote = args.slippage
+      ? `，含滑價 ${args.slippage.bps} bps（收盤價 ${args.slippage.referencePrice}，滑價成本 NT$${slippageAmount.toLocaleString("zh-TW")}，與手續費分開記錄）`
+      : "";
+    return { cashAfter, message: `${account.label}：賣出 ${args.symbol} ${pos.name} ${shares.toLocaleString("zh-TW")} 股 @ ${args.price}${slipNote}（${args.signal}）` };
+  }, { behavior: "immediate" });
+  if (result) account.cash = result.cashAfter;
+  return result?.message ?? null;
 }
 
 // Daily closes for the DMAC / Bollinger sim signals (execution
@@ -22425,7 +25807,20 @@ function smaOf(values: number[], period: number): number | null {
 // Execution / valuation prices for both ETFs are TWSE STOCK_DAY
 // closes; 00631L pre-2026-03-31 closes are restated for its
 // 1-for-22 split. Costs follow the other sim accounts (real-mode:
-// commission 0.1425% x 0.6, min NT$20; ETF sell tax 0.1%).
+// commission 0.1425% x 0.6, min NT$20; ETF sell tax 0.1%), plus
+// a fixed 5 bps slippage on every rebalance leg: buys execute at
+// close x 1.0005, sells at close x 0.9995, and the slippage cost
+// is recorded per trade separately from commission
+// (sim_trades reference_price / slippage_bps /
+// slippage_amount). The pinned 2026-12-11 opening allocation
+// predates the slippage assumption and is not rewritten. Also:
+// the fixed k=3 / ATR 14 parameters stay (walk-forward
+// 2011-2026, 8 windows: fixed 17.22% vs tuned 15.42% vs DCA
+// 12.15% mean out-of-sample annualized — shown in the account
+// detail as the validation basis), and each session's signal is
+// locked after its close into sim_channel_signal_locks from
+// go-live (2026-12-14) onward, accumulating daily for a review
+// after half a year; no historical backfill is imported.
 // Paper simulation only — no trading advice.
 // ---------------------------------------------------------------------------
 
@@ -22434,6 +25829,14 @@ const CHANNEL_OPEN_DATE = "2026-12-11";
 const CHANNEL_ATR_DAYS = 14;
 const CHANNEL_K = 3;
 const CHANNEL_REBALANCE_BAND = 0.1;
+// Rebalance slippage assumption: 5 bps each way,
+// buy = close x (1 + 0.0005), sell = close x (1 - 0.0005),
+// recorded separately from commission.
+const CHANNEL_SLIPPAGE_BPS = 5;
+const CHANNEL_SLIPPAGE_RATE = CHANNEL_SLIPPAGE_BPS / 10000;
+// First session whose signal lock is recorded (go-live of the
+// signal-lock feature; earlier sessions are never backfilled).
+const CHANNEL_SIGNAL_LOCK_START = "2026-12-14";
 // 00631L 1-for-22 split effective date (see the corporate-actions
 // seed): STOCK_DAY closes before it are on the pre-split scale.
 const CHANNEL_00631L_SPLIT_DATE = "2026-03-31";
@@ -22830,6 +26233,98 @@ async function saveChannelState(
   }
 }
 
+/** Lock today's channel signal after the close (signal lock):
+ *  direction, target multiple, channel lower / S / upper and
+ *  trigger prices, frozen as computed today into
+ *  sim_channel_signal_locks. Only the current session is ever
+ *  locked, and only on/after go-live — a missed day stays
+ *  missing instead of being backfilled from history, and no
+ *  pre-go-live session is imported. Insert-if-missing on
+ *  (account, date), so the closing batch and a same-evening
+ *  page read can both attempt it safely. Returns true when a
+ *  new lock row was written. */
+async function maybeLockChannelSignal(
+  ctx: Ctx,
+  era: number,
+  signal: ChannelSignal,
+): Promise<boolean> {
+  const day = signal.latest;
+  const now = taipeiNowParts();
+  if (day.date !== now.today) return false;
+  if (day.date < CHANNEL_SIGNAL_LOCK_START) return false;
+  if (now.minutes < 13 * 60 + 30) return false;
+  const db = ctx.db<typeof schema>();
+  const inserted = await db
+    .insert(schema.simChannelSignalLocks)
+    .values({
+      accountKey: CHANNEL_KEY,
+      era,
+      date: day.date,
+      direction: day.target >= 1 ? "偏多" : "偏空",
+      targetMultiple: day.target,
+      channelLower: day.lower,
+      channelMid: day.mid,
+      channelUpper: day.upper,
+      indexClose: day.close,
+      atr: day.atr,
+      mode: day.mode,
+      triggersJson: JSON.stringify(channelTriggers(day)),
+      lockedAt: new Date(),
+    })
+    .onConflictDoNothing()
+    .returning({ id: schema.simChannelSignalLocks.id });
+  return inserted.length > 0;
+}
+
+/** Signal locks for the account detail: total count, span and
+ *  the most recent 30, newest first. */
+async function loadChannelSignalLocks(
+  ctx: Ctx,
+  era: number,
+): Promise<z.infer<typeof simChannelOut>["signalLocks"]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.simChannelSignalLocks)
+    .where(and(eq(schema.simChannelSignalLocks.accountKey, CHANNEL_KEY), eq(schema.simChannelSignalLocks.era, era)))
+    .orderBy(desc(schema.simChannelSignalLocks.date));
+  const parseTriggers = (
+    json: string,
+  ): Array<{ condition: string; price: number; result: string }> => {
+    try {
+      const parsed = JSON.parse(json) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (
+          t,
+        ): t is { condition: string; price: number; result: string } =>
+          typeof t === "object" &&
+          t !== null &&
+          typeof (t as { condition?: unknown }).condition === "string" &&
+          typeof (t as { price?: unknown }).price === "number" &&
+          typeof (t as { result?: unknown }).result === "string",
+      );
+    } catch {
+      return [];
+    }
+  };
+  return {
+    count: rows.length,
+    firstDate: rows[rows.length - 1]?.date ?? null,
+    latestDate: rows[0]?.date ?? null,
+    recent: rows.slice(0, 30).map((r) => ({
+      date: r.date,
+      direction: r.direction,
+      targetMultiple: r.targetMultiple,
+      lower: r.channelLower,
+      mid: r.channelMid,
+      upper: r.channelUpper,
+      indexClose: r.indexClose,
+      triggers: parseTriggers(r.triggersJson),
+    })),
+  };
+}
+
 /** Rebalance the channel account to a target multiple at one
  *  session's STOCK_DAY closes. Returns action lines (possibly
  *  empty when the actual multiple is already within the 0.1 band).
@@ -22862,6 +26357,17 @@ async function rebalanceChannelAccount(
     { symbol: "0050", want: want0050 },
     { symbol: "00631L", want: want00631L },
   ];
+  // Target share counts are sized at the closes; execution
+  // prices carry the 5 bps slippage (sell below the close, buy
+  // above it), recorded per trade separately from commission.
+  const execPrice = (close: number, side: "buy" | "sell"): number =>
+    Math.round(
+      close *
+        (side === "buy"
+          ? 1 + CHANNEL_SLIPPAGE_RATE
+          : 1 - CHANNEL_SLIPPAGE_RATE) *
+        10000,
+    ) / 10000;
   for (const leg of legs) {
     const diff = held(leg.symbol) - leg.want;
     if (diff <= 0) continue;
@@ -22869,9 +26375,13 @@ async function rebalanceChannelAccount(
       date,
       checkpoint: "收盤",
       symbol: leg.symbol,
-      price: prices[leg.symbol],
+      price: execPrice(prices[leg.symbol], "sell"),
       shares: diff,
       signal: signalText,
+      slippage: {
+        bps: CHANNEL_SLIPPAGE_BPS,
+        referencePrice: prices[leg.symbol],
+      },
     });
     if (line) lines.push(line);
   }
@@ -22882,9 +26392,13 @@ async function rebalanceChannelAccount(
       date,
       checkpoint: "收盤",
       symbol: leg.symbol,
-      price: prices[leg.symbol],
+      price: execPrice(prices[leg.symbol], "buy"),
       shares: diff,
       signal: signalText,
+      slippage: {
+        bps: CHANNEL_SLIPPAGE_BPS,
+        referencePrice: prices[leg.symbol],
+      },
     });
     if (line) lines.push(line);
   }
@@ -23001,10 +26515,17 @@ async function runChannelClose(
     lastProcessedDate: processedThrough ?? undefined,
     appliedTarget: appliedTarget ?? undefined,
   });
+  // Daily signal lock: freeze today's signal (same-day only,
+  // from go-live; never backfilled).
+  const locked = await maybeLockChannelSignal(
+    ctx,
+    account.generation,
+    signal,
+  ).catch(() => false);
   const s = signal.latest;
   return {
     ok: true,
-    message: `轉折通道訊號（${s.date} 收盤 ${Math.round(s.close).toLocaleString("zh-TW")}）：通道 ${Math.round(s.lower).toLocaleString("zh-TW")}／S ${Math.round(s.mid).toLocaleString("zh-TW")}／${Math.round(s.upper).toLocaleString("zh-TW")}，目標 ${s.target} 倍${actions.length > 0 ? `，本次調整 ${actions.length} 筆` : "，無需調整"}`,
+    message: `轉折通道訊號（${s.date} 收盤 ${Math.round(s.close).toLocaleString("zh-TW")}）：通道 ${Math.round(s.lower).toLocaleString("zh-TW")}／S ${Math.round(s.mid).toLocaleString("zh-TW")}／${Math.round(s.upper).toLocaleString("zh-TW")}，目標 ${s.target} 倍${actions.length > 0 ? `，本次調整 ${actions.length} 筆` : "，無需調整"}${locked ? `，${s.date} 訊號已鎖定存檔` : ""}`,
     actions,
   };
 }
@@ -24933,6 +28454,999 @@ async function loadFocusFundamentals(
   };
 }
 
+// --- ETF 專屬區塊 (focus page, added 2026-12-14) --------------------------
+// User request: ETF 深入區不放月營收／基本面空卡，改放 ETF 才有
+// 的七個區塊 — 成分股明細、配息紀錄、淨值與折溢價、績效表現、
+// 費用率、追蹤誤差、基金規模變化。Sources, 證交所 first:
+//   成分股: stored etf_constituents snapshots (issuer official
+//     sites, monthly refresh; 00713 元大 / 00929 復華 added
+//     2026-12-14 so all 16 watchlist ETFs are covered), industry
+//     from the official company tables (fetchCompanyProfiles).
+//   配息: Yahoo Finance chart events=div history (證交所無歷次
+//     配息彙總來源） merged with upcoming calendar ex-dividend
+//     forecasts; amounts are Yahoo's split-adjusted figures.
+//   淨值與折溢價: current estimate from 證交所 MIS all_etf.txt
+//     (單位數／預估淨值／折溢價／前日淨值，盤中約 15 秒更新）;
+//     daily NAV + premium history from 證交所 ETF e添富
+//     ajaxEtfInfoChart (fundPric, ~3 years; listed ETFs only —
+//     OTC bond ETFs have no e添富 history, stated as 缺資料）.
+//   績效: Yahoo adjclose (含息還原） 1/3/5 年報酬；對照基準 —
+//     00646 ^GSPC / 00662・009800 ^NDX are the actual tracking
+//     indices on Yahoo, Taiwan equity ETFs compare against
+//     加權指數 ^TWII labelled 對照基準（非追蹤指數，custom TW
+//     indices have no Yahoo series), bond ETFs have no benchmark
+//     series and say so. Index name from t187ap47_L.
+//   費用率: no 證交所/Yahoo aggregate source exists (probed
+//     2026-12-14: t187ap47_L has no fee fields, e添富 etfInfo
+//     has none, Yahoo quoteSummary needs auth, issuer constituent
+//     endpoints carry none) — the card states 缺資料 and where
+//     the contractual tiers / realised expense ratio live
+//     （公開說明書／投信投顧公會）, never a substitute number.
+//   追蹤誤差: approximation from daily return differences
+//     (ETF adjclose vs benchmark close), annualised stdev,
+//     labelled 近似 — formal tracking error needs NAV vs index.
+//   規模: MIS units × 前日淨值 (current estimate) + e添富月規模
+//     series (last 12 months, listed only).
+
+const focusEtfDetailResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  symbol: z.string(),
+  name: z.string(),
+  isEtf: z.boolean(),
+  basics: z.object({
+    indexName: z.string(),
+    fundType: z.string(),
+    listingDate: z.string(),
+    note: z.string(),
+  }),
+  constituents: z.object({
+    dataDate: z.string().nullable(),
+    source: z.string(),
+    count: z.number(),
+    top10Weight: z.number().nullable(),
+    top: z.array(
+      z.object({
+        code: z.string(),
+        name: z.string(),
+        weight: z.number(),
+        industry: z.string(),
+      }),
+    ),
+    industries: z.array(
+      z.object({ name: z.string(), weight: z.number() }),
+    ),
+    note: z.string(),
+  }),
+  dividends: z.object({
+    rows: z.array(
+      z.object({
+        date: z.string(),
+        amountPerShare: z.number().nullable(),
+        upcoming: z.boolean(),
+      }),
+    ),
+    totalCount: z.number(),
+    trailing12mCash: z.number().nullable(),
+    trailing12mCount: z.number(),
+    trailingYieldPct: z.number().nullable(),
+    frequencyLabel: z.string(),
+    note: z.string(),
+  }),
+  nav: z.object({
+    current: z
+      .object({
+        date: z.string(),
+        time: z.string(),
+        price: z.number().nullable(),
+        estNav: z.number().nullable(),
+        premiumPct: z.number().nullable(),
+        prevNav: z.number().nullable(),
+        units: z.number().nullable(),
+        unitsDelta: z.number().nullable(),
+      })
+      .nullable(),
+    history: z.array(
+      z.object({
+        date: z.string(),
+        nav: z.number(),
+        premiumPct: z.number().nullable(),
+      }),
+    ),
+    premiumAvg1y: z.number().nullable(),
+    premiumMax1y: z.number().nullable(),
+    premiumMin1y: z.number().nullable(),
+    note: z.string(),
+  }),
+  performance: z.object({
+    indexName: z.string(),
+    benchmarkLabel: z.string(),
+    isTrackingIndex: z.boolean(),
+    periods: z.array(
+      z.object({
+        label: z.string(),
+        years: z.number(),
+        fromDate: z.string(),
+        toDate: z.string(),
+        actualYears: z.number(),
+        etfReturnPct: z.number().nullable(),
+        annualizedPct: z.number().nullable(),
+        benchmarkReturnPct: z.number().nullable(),
+        diffPct: z.number().nullable(),
+      }),
+    ),
+    note: z.string(),
+  }),
+  fees: z.object({
+    managementFeePct: z.number().nullable(),
+    custodyFeePct: z.number().nullable(),
+    totalExpensePct: z.number().nullable(),
+    note: z.string(),
+  }),
+  tracking: z.object({
+    benchmarkLabel: z.string(),
+    isTrackingIndex: z.boolean(),
+    difference1yPct: z.number().nullable(),
+    errorAnnualizedPct: z.number().nullable(),
+    windowDays: z.number(),
+    note: z.string(),
+  }),
+  scale: z.object({
+    currentYi: z.number().nullable(),
+    units: z.number().nullable(),
+    unitsDelta: z.number().nullable(),
+    unitsDeltaPct: z.number().nullable(),
+    monthly: z.array(
+      z.object({ label: z.string(), scaleYi: z.number() }),
+    ),
+    monthlyChangePct: z.number().nullable(),
+    note: z.string(),
+  }),
+});
+
+type FocusEtfDetail = z.infer<typeof focusEtfDetailResponse>;
+
+type MisEtfNavRow = {
+  date: string;
+  time: string;
+  price: number | null;
+  estNav: number | null;
+  premiumPct: number | null;
+  prevNav: number | null;
+  units: number | null;
+  unitsDelta: number | null;
+};
+
+let misEtfNavCache: { at: number; map: Map<string, MisEtfNavRow> } | null =
+  null;
+
+/** 證交所 MIS ETF 發行單位變動及淨值揭露 (all_etf.txt): every
+ *  listed + OTC ETF's units outstanding, unit change vs the
+ *  previous day, last price, issuer estimated NAV, premium % and
+ *  previous-day NAV. Cached 60 s (the feed updates ~15 s
+ *  intraday; the card shows the feed's own date/time). */
+async function fetchMisEtfNav(): Promise<Map<string, MisEtfNavRow>> {
+  if (misEtfNavCache && Date.now() - misEtfNavCache.at < 60 * 1000) {
+    return misEtfNavCache.map;
+  }
+  const body = (await fetchJson(
+    "https://mis.twse.com.tw/stock/data/all_etf.txt",
+    20000,
+  )) as {
+    a1?: Array<{ msgArray?: Array<Record<string, string | number>> }>;
+  };
+  const map = new Map<string, MisEtfNavRow>();
+  const numOf = (v: string | number | undefined): number | null => {
+    if (v == null) return null;
+    // Some issuers send units as "5,177,645,000" — strip commas
+    // before parsing or parseFloat stops at the first comma.
+    const n =
+      typeof v === "number" ? v : Number.parseFloat(v.replaceAll(",", ""));
+    return Number.isFinite(n) ? n : null;
+  };
+  for (const group of body.a1 ?? []) {
+    for (const r of group.msgArray ?? []) {
+      const code = String(r["a"] ?? "").trim();
+      if (!code) continue;
+      const rawDate = String(r["i"] ?? "").trim();
+      map.set(code, {
+        date:
+          rawDate.length === 8
+            ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
+            : rawDate,
+        time: String(r["j"] ?? "").trim(),
+        price: numOf(r["e"]),
+        estNav: numOf(r["f"]),
+        premiumPct: numOf(r["g"]),
+        prevNav: numOf(r["h"]),
+        units: numOf(r["c"]),
+        unitsDelta: numOf(r["d"]),
+      });
+    }
+  }
+  if (map.size > 0) misEtfNavCache = { at: Date.now(), map };
+  return map.size > 0 ? map : (misEtfNavCache?.map ?? map);
+}
+
+type EtfNavPoint = { date: string; nav: number; premiumPct: number | null };
+
+const etfNavHistoryCache = new Map<
+  string,
+  { at: number; points: EtfNavPoint[] }
+>();
+
+/** Daily NAV + premium history from 證交所 ETF e添富
+ *  (ajaxEtfInfoChart type=fundPric; netPrice + atmps premium %).
+ *  The endpoint caps history at ~3 years and covers listed ETFs
+ *  only. Cached 6 h per symbol; failures return [] so the card
+ *  states the gap. */
+async function fetchEtfNavHistory(symbol: string): Promise<EtfNavPoint[]> {
+  const cached = etfNavHistoryCache.get(symbol);
+  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
+    return cached.points;
+  }
+  const today = taipeiNowParts().today;
+  const start = addDaysIso(today, -365 * 3 - 30);
+  const slash = (iso: string) => iso.replaceAll("-", "/");
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const res = await fetch(
+      "https://www.twse.com.tw/zh/ETFortune/ajaxEtfInfoChart",
+      {
+        method: "POST",
+        headers: {
+          "User-Agent": "Mozilla/5.0",
+          "Content-Type": "application/x-www-form-urlencoded",
+          Referer: `https://www.twse.com.tw/zh/ETFortune/etfInfo?id=${symbol}`,
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: new URLSearchParams({
+          id: symbol,
+          startDate: slash(start),
+          endDate: slash(today),
+          type: "fundPric",
+        }).toString(),
+        signal: ctrl.signal,
+      },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json()) as {
+      netPrice?: Array<{ date?: string; count?: number }>;
+      atmps?: Array<{ date?: string; count?: number }>;
+    };
+    const premiumByDate = new Map<string, number>();
+    for (const p of body.atmps ?? []) {
+      if (p.date && typeof p.count === "number") {
+        premiumByDate.set(p.date.replaceAll("/", "-"), p.count);
+      }
+    }
+    const points: EtfNavPoint[] = [];
+    for (const p of body.netPrice ?? []) {
+      if (!p.date || typeof p.count !== "number" || !(p.count > 0)) continue;
+      const date = p.date.replaceAll("/", "-");
+      points.push({
+        date,
+        nav: p.count,
+        premiumPct: premiumByDate.get(date) ?? null,
+      });
+    }
+    points.sort((a, b) => a.date.localeCompare(b.date));
+    if (points.length > 0) {
+      etfNavHistoryCache.set(symbol, { at: Date.now(), points });
+    }
+    return points;
+  } catch {
+    return cached?.points ?? [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const etfScaleMonthlyCache = new Map<
+  string,
+  {
+    at: number;
+    monthly: Array<{ label: string; scaleYi: number }>;
+    currentYi: number | null;
+    dataDate: string;
+  }
+>();
+
+/** Monthly fund scale （億元， last 12 complete months) + current
+ *  資產規模 from the 證交所 e添富 etfInfo page's embedded
+ *  chartData.totalMonthAv. Month labels in the payload are bare
+ *  English month names; years are reconstructed by anchoring the
+ *  last point to the month before the page's 資料日期 and only
+ *  accepted when the label matches. Listed ETFs only. */
+async function fetchEtfScaleMonthly(symbol: string): Promise<{
+  monthly: Array<{ label: string; scaleYi: number }>;
+  currentYi: number | null;
+  dataDate: string;
+}> {
+  const cached = etfScaleMonthlyCache.get(symbol);
+  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) return cached;
+  const empty = { monthly: [], currentYi: null, dataDate: "" };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const res = await fetch(
+      `https://www.twse.com.tw/zh/ETFortune/etfInfo?id=${symbol}`,
+      { headers: { "User-Agent": "Mozilla/5.0" }, signal: ctrl.signal },
+    );
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const html = await res.text();
+    const dataDate =
+      /資料日期[:：]?\s*(\d{4}-\d{2}-\d{2})/.exec(html)?.[1] ?? "";
+    const currentYiRaw = parseNum(
+      /資產規模\(億元\)\s*([0-9,]+(?:\.[0-9]+)?)/.exec(html)?.[1],
+    );
+    const currentYi =
+      currentYiRaw != null && currentYiRaw > 0 ? currentYiRaw : null;
+    const rawMonthly =
+      /"totalMonthAv":(\[.*?\])/.exec(html)?.[1] ?? "[]";
+    const parsed = JSON.parse(rawMonthly) as Array<{
+      count?: number;
+      date?: string;
+    }>;
+    const monthNames = [
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const monthly: Array<{ label: string; scaleYi: number }> = [];
+    if (dataDate && parsed.length > 0) {
+      // Anchor: last point = month before 資料日期's month.
+      let year = Number(dataDate.slice(0, 4));
+      let month = Number(dataDate.slice(5, 7)) - 1;
+      if (month === 0) {
+        month = 12;
+        year -= 1;
+      }
+      const lastLabel = parsed[parsed.length - 1]?.date ?? "";
+      if (monthNames[month - 1] === lastLabel) {
+        const labels: string[] = [];
+        let y = year;
+        let m = month;
+        for (let i = 0; i < parsed.length; i++) {
+          labels.unshift(`${y}/${String(m).padStart(2, "0")}`);
+          m -= 1;
+          if (m === 0) {
+            m = 12;
+            y -= 1;
+          }
+        }
+        parsed.forEach((p, i) => {
+          if (typeof p.count === "number" && p.count > 0) {
+            monthly.push({
+              label: labels[i] ?? p.date ?? "",
+              scaleYi: round2(p.count),
+            });
+          }
+        });
+      }
+    }
+    const out = { monthly, currentYi, dataDate };
+    if (monthly.length > 0 || currentYi != null) {
+      etfScaleMonthlyCache.set(symbol, { at: Date.now(), ...out });
+    }
+    return out;
+  } catch {
+    return cached ?? empty;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type YahooDailySeries = {
+  dates: string[];
+  close: Array<number | null>;
+  adjClose: Array<number | null>;
+  dividends: Array<{ date: string; amount: number }>;
+};
+
+const yahooDailyCache = new Map<
+  string,
+  { at: number; series: YahooDailySeries }
+>();
+
+/** Yahoo Finance chart daily series (10 y, close + adjclose +
+ *  dividend events) for one ticker — ETF performance/dividends
+ *  and benchmark indices. Cached 6 h; failures return an empty
+ *  series so callers state 缺資料 instead of substituting. */
+async function fetchYahooDailySeries(
+  ticker: string,
+  tz: string,
+): Promise<YahooDailySeries> {
+  const cached = yahooDailyCache.get(ticker);
+  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
+    return cached.series;
+  }
+  const empty: YahooDailySeries = {
+    dates: [],
+    close: [],
+    adjClose: [],
+    dividends: [],
+  };
+  try {
+    const body = (await fetchJson(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?range=10y&interval=1d&events=div,split`,
+      25000,
+    )) as {
+      chart?: {
+        result?: Array<{
+          timestamp?: number[];
+          indicators?: {
+            quote?: Array<{ close?: Array<number | null> }>;
+            adjclose?: Array<{ adjclose?: Array<number | null> }>;
+          };
+          events?: {
+            dividends?: Record<
+              string,
+              { amount?: number; date?: number }
+            >;
+          };
+        }>;
+      };
+    };
+    const result = body.chart?.result?.[0];
+    const timestamps = result?.timestamp ?? [];
+    const closes = result?.indicators?.quote?.[0]?.close ?? [];
+    const adjs = result?.indicators?.adjclose?.[0]?.adjclose ?? [];
+    const series: YahooDailySeries = {
+      dates: timestamps.map((t) => tzDateIso(t, tz)),
+      close: timestamps.map((_, i) => closes[i] ?? null),
+      adjClose: timestamps.map((_, i) => adjs[i] ?? closes[i] ?? null),
+      dividends: Object.values(result?.events?.dividends ?? {})
+        .filter(
+          (d): d is { amount: number; date: number } =>
+            d.amount != null && d.amount > 0 && d.date != null,
+        )
+        .map((d) => ({ date: tzDateIso(d.date, tz), amount: d.amount }))
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    };
+    // Yahoo TW split-adjustment seams: after a split (00662 1拆5
+    // in 2026-11) Yahoo sometimes adjusts only the recent segment,
+    // leaving a fabricated ~-80% day where the unadjusted history
+    // meets the adjusted tail. Repair like the seasonality loader:
+    // a >40% jump whose implied factor snaps to a whole number
+    // 2–10 within 5% and whose new level persists rescales the
+    // earlier segment by that factor. Real crashes in this
+    // watchlist stay well under 40% a day.
+    const repairSeams = (values: Array<number | null>) => {
+      for (let i = 1; i < values.length; i++) {
+        const prev = values[i - 1];
+        const cur = values[i];
+        if (prev == null || cur == null || !(prev > 0) || !(cur > 0)) {
+          continue;
+        }
+        const ratio = cur / prev;
+        if (ratio >= 0.6 && ratio <= 1.67) continue;
+        const factor = ratio < 1 ? 1 / ratio : ratio;
+        const snapped = Math.round(factor);
+        if (snapped < 2 || snapped > 10) continue;
+        if (Math.abs(factor - snapped) / snapped > 0.05) continue;
+        const later = values[Math.min(i + 5, values.length - 1)];
+        if (later == null || !(later > 0)) continue;
+        const persist = later / cur;
+        if (persist < 0.7 || persist > 1.43) continue;
+        for (let j = 0; j < i; j++) {
+          const v = values[j];
+          if (v != null) {
+            values[j] = ratio < 1 ? v / snapped : v * snapped;
+          }
+        }
+      }
+    };
+    repairSeams(series.adjClose);
+    repairSeams(series.close);
+    if (series.dates.length > 0) {
+      yahooDailyCache.set(ticker, { at: Date.now(), series });
+    }
+    return series;
+  } catch {
+    return cached?.series ?? empty;
+  }
+}
+
+/** Return % of a dated series over the last `years`, anchored to
+ *  the latest point; when history is shorter, the return covers
+ *  the whole available span and actualYears says so. */
+function seriesReturn(
+  dates: string[],
+  values: Array<number | null>,
+  years: number,
+): {
+  fromDate: string;
+  toDate: string;
+  actualYears: number;
+  returnPct: number;
+} | null {
+  let endIdx = -1;
+  for (let i = dates.length - 1; i >= 0; i--) {
+    const v = values[i];
+    if (v != null && v > 0) {
+      endIdx = i;
+      break;
+    }
+  }
+  if (endIdx < 0) return null;
+  const endDate = dates[endIdx] ?? "";
+  const endValue = values[endIdx] ?? 0;
+  const targetFrom = addDaysIso(endDate, -Math.round(years * 365.25));
+  let startIdx = -1;
+  for (let i = 0; i <= endIdx; i++) {
+    const v = values[i];
+    if (v == null || !(v > 0)) continue;
+    if ((dates[i] ?? "") >= targetFrom) {
+      startIdx = i;
+      break;
+    }
+    startIdx = i; // last point before the window, refined below
+  }
+  if (startIdx < 0 || startIdx >= endIdx) return null;
+  // Prefer the first point inside the window when one exists.
+  for (let i = startIdx; i <= endIdx; i++) {
+    const v = values[i];
+    if (v != null && v > 0 && (dates[i] ?? "") >= targetFrom) {
+      startIdx = i;
+      break;
+    }
+  }
+  const fromDate = dates[startIdx] ?? "";
+  const startValue = values[startIdx] ?? 0;
+  if (!(startValue > 0) || !fromDate) return null;
+  const days =
+    (Date.parse(`${endDate}T00:00:00Z`) -
+      Date.parse(`${fromDate}T00:00:00Z`)) /
+    86400000;
+  return {
+    fromDate,
+    toDate: endDate,
+    actualYears: round2(days / 365.25),
+    returnPct: round2((endValue / startValue - 1) * 100),
+  };
+}
+
+/** Benchmark mapping for ETF performance / tracking cards. Only
+ *  00646 / 00662 / 009800 track an index Yahoo carries (^GSPC /
+ *  ^NDX, USD price return — the TWD ETF return also carries FX,
+ *  stated on the card); Taiwan equity ETFs compare against
+ *  加權指數 ^TWII as a labelled 對照基準， not their custom
+ *  tracking index; bond ETFs have no usable benchmark series. */
+const ETF_BENCHMARKS: Record<
+  string,
+  { ticker: string; label: string; isTrackingIndex: boolean }
+> = {
+  "00646": { ticker: "^GSPC", label: "標普500指數（^GSPC）", isTrackingIndex: true },
+  "00662": { ticker: "^NDX", label: "NASDAQ-100 指數（^NDX）", isTrackingIndex: true },
+  "009800": { ticker: "^NDX", label: "NASDAQ-100 指數（^NDX）", isTrackingIndex: true },
+};
+const TW_EQUITY_ETF_BENCHMARK = {
+  ticker: "^TWII",
+  label: "加權指數（^TWII，對照基準）",
+  isTrackingIndex: false,
+};
+const BOND_ETFS = new Set(["00679B", "00687B", "00937B"]);
+
+async function loadFocusEtfDetail(
+  ctx: Ctx,
+  symbol: string,
+): Promise<FocusEtfDetail> {
+  const db = ctx.db<typeof schema>();
+  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
+  const isEtf = /^00/.test(symbol);
+  const today = taipeiNowParts().today;
+  const emptyNote = "ETF 專屬區塊只在 ETF 深入區顯示。";
+  if (!isEtf) {
+    return {
+      ok: true,
+      message: emptyNote,
+      symbol,
+      name,
+      isEtf: false,
+      basics: { indexName: "", fundType: "", listingDate: "", note: emptyNote },
+      constituents: {
+        dataDate: null, source: "", count: 0, top10Weight: null,
+        top: [], industries: [], note: emptyNote,
+      },
+      dividends: {
+        rows: [], totalCount: 0, trailing12mCash: null,
+        trailing12mCount: 0, trailingYieldPct: null,
+        frequencyLabel: "", note: emptyNote,
+      },
+      nav: {
+        current: null, history: [], premiumAvg1y: null,
+        premiumMax1y: null, premiumMin1y: null, note: emptyNote,
+      },
+      performance: {
+        indexName: "", benchmarkLabel: "", isTrackingIndex: false,
+        periods: [], note: emptyNote,
+      },
+      fees: {
+        managementFeePct: null, custodyFeePct: null,
+        totalExpensePct: null, note: emptyNote,
+      },
+      tracking: {
+        benchmarkLabel: "", isTrackingIndex: false,
+        difference1yPct: null, errorAnnualizedPct: null,
+        windowDays: 0, note: emptyNote,
+      },
+      scale: {
+        currentYi: null, units: null, unitsDelta: null,
+        unitsDeltaPct: null, monthly: [], monthlyChangePct: null,
+        note: emptyNote,
+      },
+    };
+  }
+
+  const isOtc = OTC_SYMBOLS.has(symbol);
+  const benchmark =
+    ETF_BENCHMARKS[symbol] ??
+    (BOND_ETFS.has(symbol) ? null : TW_EQUITY_ETF_BENCHMARK);
+  const yahooTicker = `${symbol}${isOtc ? ".TWO" : ".TW"}`;
+
+  const [
+    basics,
+    misNav,
+    navHistory,
+    scaleMonthly,
+    etfSeries,
+    benchSeries,
+    constRows,
+    calRows,
+    profiles,
+  ] = await Promise.all([
+    fetchEtfBasics().catch(() => null),
+    fetchMisEtfNav().catch(() => new Map<string, MisEtfNavRow>()),
+    isOtc ? Promise.resolve([] as EtfNavPoint[]) : fetchEtfNavHistory(symbol),
+    isOtc
+      ? Promise.resolve({ monthly: [], currentYi: null, dataDate: "" })
+      : fetchEtfScaleMonthly(symbol),
+    fetchYahooDailySeries(yahooTicker, "Asia/Taipei"),
+    benchmark
+      ? fetchYahooDailySeries(
+          benchmark.ticker,
+          benchmark.isTrackingIndex ? "America/New_York" : "Asia/Taipei",
+        )
+      : Promise.resolve(null),
+    db
+      .select()
+      .from(schema.etfConstituents)
+      .where(eq(schema.etfConstituents.etfCode, symbol))
+      .orderBy(desc(schema.etfConstituents.dataDate)),
+    db
+      .select()
+      .from(schema.calendarEvents)
+      .where(eq(schema.calendarEvents.symbol, symbol))
+      .orderBy(asc(schema.calendarEvents.date)),
+    fetchCompanyProfiles().catch(
+      () => new Map<string, CompanyProfile>(),
+    ),
+  ]);
+
+  const detail = basics?.details.get(symbol) ?? null;
+  const indexName = detail?.indexName ?? "";
+  const current = misNav.get(symbol) ?? null;
+
+  // --- 成分股明細 ---
+  const constDate = constRows[0]?.dataDate ?? null;
+  const latestConst = constDate
+    ? constRows
+        .filter((r) => r.dataDate === constDate)
+        .sort((a, b) => b.weight - a.weight)
+    : [];
+  const industryOf = (code: string): string => {
+    const listed = profiles.get(`listed:${code}`);
+    if (listed) return listed.industryName;
+    const otc = profiles.get(`otc:${code}`);
+    if (otc) return otc.industryName;
+    if (/^\d{4,6}[A-Z]?$/.test(code)) return "台股（產業別查不到）";
+    if (/^UST-|^\d/.test(code) || code.length > 8) return "債券";
+    return "海外股票";
+  };
+  const industryWeights = new Map<string, number>();
+  for (const r of latestConst) {
+    const ind = industryOf(r.constituentCode);
+    industryWeights.set(ind, (industryWeights.get(ind) ?? 0) + r.weight);
+  }
+  const industries = [...industryWeights.entries()]
+    .map(([indName, weight]) => ({ name: indName, weight: round2(weight) }))
+    .sort((a, b) => b.weight - a.weight);
+  const top10 = latestConst.slice(0, 10);
+
+  // --- 配息紀錄 ---
+  const divByDate = new Map<
+    string,
+    { date: string; amountPerShare: number | null; upcoming: boolean }
+  >();
+  for (const d of etfSeries.dividends) {
+    divByDate.set(d.date, {
+      date: d.date,
+      amountPerShare: round2(d.amount * 1000) / 1000,
+      upcoming: d.date > today,
+    });
+  }
+  for (const r of calRows) {
+    if (r.kind !== "exdiv" || r.date <= today) continue;
+    if (r.title.includes("發放")) continue;
+    if (!r.title.includes("除息") && !r.title.includes("除權息")) continue;
+    if (divByDate.has(r.date)) continue;
+    const mm = r.detail.match(/NT\$\s*([0-9]+(?:\.[0-9]+)?)/);
+    const parsed = mm?.[1] ? Number.parseFloat(mm[1]) : null;
+    divByDate.set(r.date, {
+      date: r.date,
+      amountPerShare:
+        parsed != null && Number.isFinite(parsed) && parsed > 0
+          ? parsed
+          : null,
+      upcoming: true,
+    });
+  }
+  const allDivs = [...divByDate.values()].sort((a, b) =>
+    b.date.localeCompare(a.date),
+  );
+  const pastDivs = allDivs.filter((d) => !d.upcoming);
+  const yearAgo = addDaysIso(today, -365);
+  const trailing = pastDivs.filter(
+    (d) => d.date > yearAgo && d.amountPerShare != null,
+  );
+  const trailing12mCash =
+    trailing.length > 0
+      ? round2(trailing.reduce((s, d) => s + (d.amountPerShare ?? 0), 0))
+      : null;
+  const latestPrice =
+    current?.price ??
+    [...etfSeries.close].reverse().find((v) => v != null && v > 0) ??
+    null;
+  const trailingYieldPct =
+    trailing12mCash != null && latestPrice != null && latestPrice > 0
+      ? round2((trailing12mCash / latestPrice) * 100)
+      : null;
+  const frequencyLabel =
+    trailing.length >= 10
+      ? "月配（近 12 個月除息次數推算）"
+      : trailing.length >= 3
+        ? "季配（近 12 個月除息次數推算）"
+        : trailing.length === 2
+          ? "半年配（近 12 個月除息次數推算）"
+          : trailing.length === 1
+            ? "年配（近 12 個月除息次數推算）"
+            : "近 12 個月無除息紀錄";
+
+  // --- 淨值與折溢價 ---
+  const premium1y = navHistory
+    .filter((p) => p.date > yearAgo && p.premiumPct != null)
+    .map((p) => p.premiumPct ?? 0);
+  const premiumAvg1y =
+    premium1y.length > 0
+      ? round2(premium1y.reduce((s, v) => s + v, 0) / premium1y.length)
+      : null;
+
+  // --- 績效 + 追蹤誤差 ---
+  const periods = [1, 3, 5].map((years) => {
+    const etfRet = seriesReturn(etfSeries.dates, etfSeries.adjClose, years);
+    const benchRet = benchSeries
+      ? seriesReturn(benchSeries.dates, benchSeries.close, years)
+      : null;
+    return {
+      label: `近 ${years} 年`,
+      years,
+      fromDate: etfRet?.fromDate ?? "",
+      toDate: etfRet?.toDate ?? "",
+      actualYears: etfRet?.actualYears ?? 0,
+      etfReturnPct: etfRet?.returnPct ?? null,
+      annualizedPct:
+        etfRet && etfRet.actualYears >= 0.5
+          ? round2(
+              (Math.pow(1 + etfRet.returnPct / 100, 1 / etfRet.actualYears) -
+                1) *
+                100,
+            )
+          : null,
+      benchmarkReturnPct: benchRet?.returnPct ?? null,
+      diffPct:
+        etfRet && benchRet
+          ? round2(etfRet.returnPct - benchRet.returnPct)
+          : null,
+    };
+  });
+  // Daily return differences over the last year (aligned by date;
+  // US benchmark dates lag one session, matched by nearest prior
+  // benchmark date via the shared date key when present).
+  let trackingError: number | null = null;
+  let trackingWindowDays = 0;
+  if (benchSeries) {
+    const benchByDate = new Map<string, number>();
+    benchSeries.dates.forEach((d, i) => {
+      const v = benchSeries.close[i];
+      if (v != null && v > 0) benchByDate.set(d, v);
+    });
+    const diffs: number[] = [];
+    // US benchmarks: a Taiwan trading day reflects the previous US
+    // session, so the benchmark return is the last US session
+    // strictly before the ETF date (same-date alignment would
+    // fabricate a huge tracking error from the timezone lag).
+    const benchDates = benchSeries.dates.filter(
+      (d) => (benchByDate.get(d) ?? 0) > 0,
+    );
+    for (let i = 1; i < etfSeries.dates.length; i++) {
+      const date = etfSeries.dates[i] ?? "";
+      if (date <= yearAgo) continue;
+      const prevDate = etfSeries.dates[i - 1] ?? "";
+      const adj = etfSeries.adjClose[i];
+      const adjPrev = etfSeries.adjClose[i - 1];
+      let bench: number | undefined;
+      let benchPrev: number | undefined;
+      if (benchmark?.isTrackingIndex) {
+        let idx = benchDates.length - 1;
+        while (idx >= 0 && (benchDates[idx] ?? "") >= date) idx--;
+        if (idx >= 1) {
+          bench = benchByDate.get(benchDates[idx] ?? "");
+          benchPrev = benchByDate.get(benchDates[idx - 1] ?? "");
+        }
+      } else {
+        bench = benchByDate.get(date);
+        benchPrev = benchByDate.get(prevDate);
+      }
+      if (
+        adj == null || adjPrev == null || !(adjPrev > 0) ||
+        bench == null || benchPrev == null || !(benchPrev > 0)
+      ) {
+        continue;
+      }
+      diffs.push(adj / adjPrev - 1 - (bench / benchPrev - 1));
+    }
+    trackingWindowDays = diffs.length;
+    if (diffs.length >= 60) {
+      const mean = diffs.reduce((s, v) => s + v, 0) / diffs.length;
+      const variance =
+        diffs.reduce((s, v) => s + (v - mean) ** 2, 0) / (diffs.length - 1);
+      trackingError = round2(Math.sqrt(variance) * Math.sqrt(252) * 100);
+    }
+  }
+  const diff1y = periods[0]?.diffPct ?? null;
+
+  // --- 基金規模 ---
+  const units = current?.units ?? detail?.units ?? null;
+  const scaleFromUnits =
+    units != null && current?.prevNav != null
+      ? round2((units * current.prevNav) / 1e8)
+      : null;
+  const currentScaleYi = scaleMonthly.currentYi ?? scaleFromUnits;
+  const monthly = scaleMonthly.monthly;
+  const monthlyChangePct =
+    monthly.length >= 2
+      ? round2(
+          ((monthly[monthly.length - 1]?.scaleYi ?? 0) /
+            (monthly[0]?.scaleYi ?? 1) -
+            1) *
+            100,
+        )
+      : null;
+
+  return {
+    ok: true,
+    message: "ETF 專屬區塊資料已載入",
+    symbol,
+    name,
+    isEtf: true,
+    basics: {
+      indexName,
+      fundType: detail?.fundType ?? "",
+      listingDate: detail?.listingDate ?? "",
+      note: detail
+        ? `追蹤指數與上市日期來源：證交所 t187ap47_L 上市 ETF 基本資料彙總表（出表日期 ${basics?.tradeDate ?? "—"}）。`
+        : "證交所 t187ap47_L 為上市 ETF 基本資料彙總表，上櫃 ETF 未涵蓋，追蹤指數名稱與上市日期缺資料。",
+    },
+    constituents: {
+      dataDate: constDate,
+      source: latestConst[0]?.source || "",
+      count: latestConst.length,
+      top10Weight:
+        top10.length > 0
+          ? round2(top10.reduce((s, r) => s + r.weight, 0))
+          : null,
+      top: top10.map((r) => ({
+        code: r.constituentCode,
+        name: r.constituentName,
+        weight: round2(r.weight),
+        industry: industryOf(r.constituentCode),
+      })),
+      industries,
+      note:
+        latestConst.length === 0
+          ? "本站尚無這檔 ETF 的成分股快照（每月排程更新觀察名單 ETF 成分股，也可至持股頁按「更新成分股」），成分股缺資料。"
+          : `成分股來源：${latestConst[0]?.source || "投信官網"}（資料日期 ${constDate}，本站每月更新快照）；權重為投信公布占基金淨資產比例。產業別依證交所／櫃買中心公司基本資料產業別歸類台股成分，海外股票與債券無官方產業別、另列一類。`,
+    },
+    dividends: {
+      rows: allDivs.slice(0, 12),
+      totalCount: allDivs.length,
+      trailing12mCash,
+      trailing12mCount: trailing.length,
+      trailingYieldPct,
+      frequencyLabel,
+      note:
+        allDivs.length === 0
+          ? "Yahoo Finance 股利事件與行事曆除權息預告皆無這檔 ETF 的配息紀錄，配息缺資料。"
+          : "歷次除息來源：Yahoo Finance chart 股利事件（證交所無歷次配息彙總來源；金額為 Yahoo 分割還原後數字，分割前的公告金額與此不同），未來日期為行事曆除權息預告（證交所／櫃買中心）。殖利率為推算值：近 12 個月已除息合計 ÷ 最新價，證交所無 ETF 官方殖利率彙總。",
+    },
+    nav: {
+      current: current
+        ? {
+            date: current.date,
+            time: current.time,
+            price: current.price,
+            estNav: current.estNav,
+            premiumPct: current.premiumPct,
+            prevNav: current.prevNav,
+            units: current.units,
+            unitsDelta: current.unitsDelta,
+          }
+        : null,
+      history: navHistory,
+      premiumAvg1y,
+      premiumMax1y:
+        premium1y.length > 0 ? round2(Math.max(...premium1y)) : null,
+      premiumMin1y:
+        premium1y.length > 0 ? round2(Math.min(...premium1y)) : null,
+      note: isOtc
+        ? "即時預估淨值與折溢價來源：證交所 MIS ETF 淨值揭露（投信盤中估算，非正式淨值）；證交所 e添富淨值走勢僅涵蓋上市 ETF，上櫃 ETF 歷史淨值缺資料。"
+        : navHistory.length === 0
+          ? "即時預估淨值與折溢價來源：證交所 MIS ETF 淨值揭露（投信盤中估算，非正式淨值）；證交所 e添富歷史淨值暫時無法取得，淨值走勢缺資料。"
+          : "即時預估淨值與折溢價來源：證交所 MIS ETF 淨值揭露（投信盤中估算，非正式淨值）；淨值走勢與歷史折溢價來源：證交所 ETF e添富每日淨值（近三年）。折溢價＝（市價÷淨值−1）×100%，正值溢價、負值折價。",
+    },
+    performance: {
+      indexName,
+      benchmarkLabel: benchmark?.label ?? "",
+      isTrackingIndex: benchmark?.isTrackingIndex ?? false,
+      periods,
+      note:
+        etfSeries.dates.length === 0
+          ? "Yahoo Finance 日線暫時無法取得，績效缺資料。"
+          : benchmark == null
+            ? "ETF 報酬為 Yahoo Finance 還原收盤（含配息再投資與分割調整，分割接縫已依整數倍率還原）；債券 ETF 追蹤指數無 Yahoo 歷史序列，與指數的差距缺資料，不以其他指數冒充。"
+            : benchmark.isTrackingIndex
+              ? `ETF 報酬為 Yahoo Finance 還原收盤（含配息再投資與分割調整，台幣計價）；追蹤指數報酬為 ${benchmark.label} 價格報酬（美元計價、未含息），兩者差距含匯率與配息口徑差異，不是純追蹤差距。歷史不足的期間以實際涵蓋年數標示。`
+              : `ETF 報酬為 Yahoo Finance 還原收盤（含配息再投資與分割調整，分割接縫已依整數倍率還原）；追蹤指數${indexName ? `「${indexName}」` : ""}無 Yahoo 歷史序列，對照基準改用加權指數價格報酬（未含息），差距僅供對照、不是與追蹤指數的差距。歷史不足的期間以實際涵蓋年數標示。`,
+    },
+    fees: {
+      managementFeePct: null,
+      custodyFeePct: null,
+      totalExpensePct: null,
+      note: "證交所與 Yahoo Finance 皆無 ETF 經理費／保管費／總費用率彙總來源，本站缺資料，不以他欄冒充。約定費率（含規模級距）見各投信公開說明書「受益人應負擔費用」，實際已發生費用率見投信投顧公會「各項費用比率」；費用由基金資產負擔、已反映在淨值裡。",
+    },
+    tracking: {
+      benchmarkLabel: benchmark?.label ?? "",
+      isTrackingIndex: benchmark?.isTrackingIndex ?? false,
+      difference1yPct: diff1y,
+      errorAnnualizedPct: trackingError,
+      windowDays: trackingWindowDays,
+      note:
+        benchmark == null
+          ? "債券 ETF 追蹤指數無 Yahoo 歷史序列，追蹤誤差缺資料，不以其他指數冒充。"
+          : trackingError == null
+            ? `與${benchmark.label}可對齊的交易日不足（${trackingWindowDays} 日），追蹤誤差缺資料。`
+            : `近似值：近一年 ETF 還原收盤（含息）與${benchmark.label}價格報酬的日報酬差異年化標準差（${trackingWindowDays} 個交易日）。正式追蹤誤差以基金淨值對追蹤指數計算，本站無逐日指數淨值序列，此為市價口徑近似${benchmark.isTrackingIndex ? "，且含匯率與配息口徑差異" : "，對照基準非追蹤指數"}。`,
+    },
+    scale: {
+      currentYi: currentScaleYi,
+      units,
+      unitsDelta: current?.unitsDelta ?? null,
+      unitsDeltaPct:
+        current?.unitsDelta != null && units != null && units > 0
+          ? round2((current.unitsDelta / units) * 10000) / 100
+          : null,
+      monthly,
+      monthlyChangePct,
+      note: isOtc
+        ? "規模估算：已發行單位數 × 前日淨值（證交所 MIS ETF 淨值揭露）；單位數增減為較前一日的淨申購／買回。證交所 e添富月規模僅涵蓋上市 ETF，上櫃 ETF 規模變化歷史缺資料。"
+        : monthly.length === 0
+          ? "規模估算：已發行單位數 × 前日淨值（證交所 MIS ETF 淨值揭露）；單位數增減為較前一日的淨申購／買回。證交所 e添富月規模暫時無法取得，規模變化歷史缺資料。"
+          : `目前規模來源：證交所 e添富資產規模${scaleMonthly.dataDate ? `（資料日期 ${scaleMonthly.dataDate}）` : ""}；月規模為 e添富近 12 個完整月份。單位數與增減來源：證交所 MIS ETF 淨值揭露，增減為較前一日的淨申購／買回。`,
+    },
+  };
+}
+
 // --- 同業比較 (focus page, added 2026-12-13) ------------------------------
 // Peer comparison card in the 觀察名單深入區, shown only for a
 // selected Taiwan ordinary share (ETFs never mount it client-side
@@ -25847,6 +30361,7 @@ async function loadStoredDailyBars(
   ctx: Ctx,
   symbol: string,
   latestIso: string,
+  minLastDate?: string,
 ): Promise<FocusBar[] | null> {
   try {
     const db = ctx.db<typeof schema>();
@@ -25871,7 +30386,14 @@ async function loadStoredDailyBars(
       isoWeekday(latestIso) === 0 || isoWeekday(latestIso) === 6
         ? prevWeekdayIso(latestIso)
         : latestIso;
-    if (last.date < prevWeekdayIso(expected)) return null;
+    if (minLastDate) {
+      // Strict floor for the 燈號/掃描 consumers: stored bars
+      // serve only once they cover the latest completed
+      // session; before that the caller fetches live.
+      if (last.date < minLastDate) return null;
+    } else if (last.date < prevWeekdayIso(expected)) {
+      return null;
+    }
     return rows.map((r) => ({
       date: r.date,
       open: r.open,
@@ -30061,7 +34583,7 @@ export const Actions = {
 
   getUsWatchlist: defineAction({
     description:
-      "Returns the latest session (date, close in USD, change %, session status judged in America/New_York: prev_close = 上一交易日收盤 / intraday = 盤中暫值 / closed_today = 當日收盤） for the 13 display-only US watchlist stocks (NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META / TSLA / AMD / AVGO / TSM / BIIB / FTNT) from Yahoo Finance daily bars — the same source as the international indices. Quote display only: these tickers are not part of the Taiwan watchlist or tradable universe and never enter the mantra ledger, the sim accounts, focus mode or any strategy scope. Unavailable sources return ok=false with an empty list, never invented numbers.",
+      "Returns the latest session (date, close in USD, change %, session status judged in America/New_York: prev_close = 上一交易日收盤 / intraday = 盤中暫值 / closed_today = 當日收盤） for the 14 display-only US watchlist names (NVDA / GOOGL / QCOM / MSFT / AAPL / AMZN / META / TSLA / AMD / AVGO / TSM / BIIB / FTNT / QQQ) from Yahoo Finance daily bars — the same source as the international indices. Quote display only: these tickers are not part of the Taiwan watchlist or tradable universe and never enter the mantra ledger, the sim accounts, focus mode or any strategy scope. Unavailable sources return ok=false with an empty list, never invented numbers.",
     request: z.object({}),
     response: usWatchlistResponse,
     async handler(): Promise<z.infer<typeof usWatchlistResponse>> {
@@ -30083,7 +34605,7 @@ export const Actions = {
 
   getUsWeeklyExpectations: defineAction({
     description:
-      "Returns 方法6・週期望值預測 applied per stock for the 13 display-only US watchlist stocks (the 美股觀察 block on the 觀察名單 page): each ticker's own Yahoo Finance daily closes (the same source as its quotes; the chart API is asked for range=1y so the long window is covered) are grouped into Friday-close weeks and, for the method's two windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default), the mean weekly change is that stock's expected change for next week, called 偏漲/偏跌/持平 under the method's flat band (±0.3% by default) — the same rule, windows and band as the TAIEX and Taiwan-stock weekly tracks, with no locking and no grading. Results are durably snapshotted (weekly_expectation_snapshots, scope us_stocks): when the stored snapshot's parameters match and every ticker's newest bar date still equals the stored as_of, the stored payload is served with no recompute; a newer US session or a parameter change recomputes once and overwrites it, and the daily intl background batch pre-computes it after the US close. A ticker whose fetched history yields fewer than 4 weekly changes in a window honestly reports null expectedPct （資料不足） for that window.",
+      "Returns 方法6・週期望值預測 applied per stock for the 14 display-only US watchlist names (the 美股觀察 block on the 觀察名單 page): each ticker's own Yahoo Finance daily closes (the same source as its quotes; the chart API is asked for range=1y so the long window is covered) are grouped into Friday-close weeks and, for the method's two windows (60 sessions ≈ 3 months and 120 sessions ≈ 6 months by default), the mean weekly change is that stock's expected change for next week, called 偏漲/偏跌/持平 under the method's flat band (±0.3% by default) — the same rule, windows and band as the TAIEX and Taiwan-stock weekly tracks, with no locking and no grading. Results are durably snapshotted (weekly_expectation_snapshots, scope us_stocks): when the stored snapshot's parameters match and every ticker's newest bar date still equals the stored as_of, the stored payload is served with no recompute; a newer US session or a parameter change recomputes once and overwrites it, and the daily intl background batch pre-computes it after the US close. A ticker whose fetched history yields fewer than 4 weekly changes in a window honestly reports null expectedPct （資料不足） for that window.",
     request: z.object({}),
     response: usWeeklyResponse,
     async handler(ctx): Promise<z.infer<typeof usWeeklyResponse>> {
@@ -30094,7 +34616,7 @@ export const Actions = {
 
   getUsBoards: defineAction({
     description:
-      "Returns the 美股 boards for the 排行 page (added 2026-12-10): for the 13 display-only US watchlist tickers — the factual rankings inputs (latest close and change % from the same Yahoo Finance quotes as getUsWatchlist; latest-bar volume in shares and traded value = volume × close in USD from the 1-year daily bars; 52-week high/low flags from the latest close vs the prior year's highest high / lowest low over the same bars), each row carrying its signal light (same engine as getSignalLights, computed from the bars in hand) and its 方法6 weekly-expectation windows (same computation as getUsWeeklyExpectations) as extra columns; plus the 連漲/連空 model boards — the SAME disclosed per-stock model as the Taiwan boards (own 40-session up-day base rate + 5-day momentum and 20-day-mean deviation adjustments, streaks from daily closes) ranked over the 13 tickers — and a validation block replaying that rule over the last ~20 sessions against the S&P 500 (^GSPC) instead of the TAIEX. 連買/連賣 and 融資 boards are NOT computed: the US has no institutional-investor or margin data source on this site. Computed live from Yahoo Finance 1-year daily bars, cached in memory 10 minutes; nothing is stored.",
+      "Returns the 美股 boards for the 排行 page (added 2026-12-10): for the 14 display-only US watchlist tickers — the factual rankings inputs (latest close and change % from the same Yahoo Finance quotes as getUsWatchlist; latest-bar volume in shares and traded value = volume × close in USD from the 1-year daily bars; 52-week high/low flags from the latest close vs the prior year's highest high / lowest low over the same bars), each row carrying its signal light (same engine as getSignalLights, computed from the bars in hand) and its 方法6 weekly-expectation windows (same computation as getUsWeeklyExpectations) as extra columns; plus the 連漲/連空 model boards — the SAME disclosed per-stock model as the Taiwan boards (own 40-session up-day base rate + 5-day momentum and 20-day-mean deviation adjustments, streaks from daily closes) ranked over the 14 tickers — and a validation block replaying that rule over the last ~20 sessions against the S&P 500 (^GSPC) instead of the TAIEX. 連買/連賣 and 融資 boards are NOT computed: the US has no institutional-investor or margin data source on this site. Computed live from Yahoo Finance 1-year daily bars, cached in memory 10 minutes; nothing is stored.",
     request: z.object({}),
     response: usBoardsResponse,
     async handler(ctx): Promise<UsBoardsOut> {
@@ -30118,7 +34640,7 @@ export const Actions = {
 
   getUsSectors: defineAction({
     description:
-      "Returns the 美股 sector rotation for the 板塊 page (added 2026-12-10, hybrid design): the 11 GICS sector SPDR ETFs (XLK 科技 / XLV 醫療 / XLF 金融 / XLE 能源 / XLB 原物料 / XLI 工業 / XLU 公用 / XLP 必需消費 / XLY 非必需消費 / XLRE 房地產 / XLC 通訊服務） as the skeleton — each ETF's 1/5/20-session returns from Yahoo Finance daily bars, relative strength vs the S&P 500, and the SAME rotation category rule as the Taiwan sector page （強勢/轉強/轉弱/弱勢 from the 5- and 20-session RS signs) — with the 13 US watchlist tickers mapped into their sectors (XLK: NVDA/QCOM/AMD/AVGO/TSM/MSFT/AAPL/FTNT; XLC: GOOGL/META; XLY: AMZN/TSLA; XLV: BIIB), each member listed under its sector with its latest change %, signal light and 方法6 weekly expectation. The ETFs are display-only (never in the watchlist, sim trading or mantra scope). No 資金流向 section: the US has no institutional-investor flow source on this site. Computed live, cached in memory 10 minutes; nothing is stored.",
+      "Returns the 美股 sector rotation for the 板塊 page (added 2026-12-10, hybrid design): the 11 GICS sector SPDR ETFs (XLK 科技 / XLV 醫療 / XLF 金融 / XLE 能源 / XLB 原物料 / XLI 工業 / XLU 公用 / XLP 必需消費 / XLY 非必需消費 / XLRE 房地產 / XLC 通訊服務） as the skeleton — each ETF's 1/5/20-session returns from Yahoo Finance daily bars, relative strength vs the S&P 500, and the SAME rotation category rule as the Taiwan sector page （強勢/轉強/轉弱/弱勢 from the 5- and 20-session RS signs) — with the 13 individual stocks of the 14-ticker US watchlist mapped into their sectors (XLK: NVDA/QCOM/AMD/AVGO/TSM/MSFT/AAPL/FTNT; XLC: GOOGL/META; XLY: AMZN/TSLA; XLV: BIIB; QQQ, the Nasdaq-100 ETF, spans sectors and is not mapped to a single one), each member listed under its sector with its latest change %, signal light and 方法6 weekly expectation. The ETFs are display-only (never in the watchlist, sim trading or mantra scope). No 資金流向 section: the US has no institutional-investor flow source on this site. Computed live, cached in memory 10 minutes; nothing is stored.",
     request: z.object({}),
     response: usSectorsResponse,
     async handler(ctx): Promise<UsSectorsOut> {
@@ -30139,7 +34661,7 @@ export const Actions = {
 
   getUsFactorScreener: defineAction({
     description:
-      "Runs the reduced US factor Pipeline over the 13 display-only US watchlist tickers (added 2026-12-10): only the three families Yahoo Finance daily bars can honestly feed — 動能 (20/60/120-session returns), 波動 (Wilder ATR-14 as % of close and annualized 20-session historical volatility, both scored so lower volatility ranks higher) and 技術面 (RSI-14 and MACD 12/26/9 from computeIndicatorSeries — the same indicator factory as the focus page — plus close vs MA20/MA60). 價值/品質/成長/新聞情緒 are NOT computed (no US fundamentals or announcement-sentiment source on this site). Each component is percentile-ranked across the 13 tickers, family scores average their components, and the composite is the caller-weighted mean over the families available per stock (defaults 34/33/33), renormalized — the same scoring discipline as the Taiwan screener. Read-only research: writes nothing, no trading advice.",
+      "Runs the reduced US factor Pipeline over the 14 display-only US watchlist tickers (added 2026-12-10): only the three families Yahoo Finance daily bars can honestly feed — 動能 (20/60/120-session returns), 波動 (Wilder ATR-14 as % of close and annualized 20-session historical volatility, both scored so lower volatility ranks higher) and 技術面 (RSI-14 and MACD 12/26/9 from computeIndicatorSeries — the same indicator factory as the focus page — plus close vs MA20/MA60). 價值/品質/成長/新聞情緒 are NOT computed (no US fundamentals or announcement-sentiment source on this site). Each component is percentile-ranked across the 14 tickers, family scores average their components, and the composite is the caller-weighted mean over the families available per stock (defaults 34/33/33), renormalized — the same scoring discipline as the Taiwan screener. Read-only research: writes nothing, no trading advice.",
     request: z.object({
       weights: usFactorWeightsIn.optional(),
     }),
@@ -30162,7 +34684,7 @@ export const Actions = {
 
   getSignalLights: defineAction({
     description:
-      "Returns the 燈號 (signal light) for each of the 13 US watchlist tickers, computed live by the market-agnostic computeSignalLight engine from Yahoo Finance 1-year daily OHLCV bars: checks run in order — 抄底觀察 bottom_watch (oversold %b<0.15 / RSI<30 / K<20, plus a deep pullback, and not uptrend; an observation flag, never a buy signal), 避開 avoid (close < MA20 < MA60 with weak momentum and negative 20-day return), 買進 buy (all six trend/momentum conditions), otherwise 觀望 watch; fewer than 60 completed bars or a stale feed (newest completed bar over 6 days behind the New York date) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis session date (America/New_York), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes (INTL_CACHE_MS, like the other US reads); a freshly computed session's light is also written to signal_lights if no row exists yet. Phase 1 is US-only: no Taiwan lights, no scoring, no sim account reads these.",
+      "Returns the 燈號 (signal light) for each of the 14 US watchlist tickers, computed live by the market-agnostic computeSignalLight engine from Yahoo Finance 1-year daily OHLCV bars: checks run in order — 抄底觀察 bottom_watch (oversold %b<0.15 / RSI<30 / K<20, plus a deep pullback, and not uptrend; an observation flag, never a buy signal), 避開 avoid (close < MA20 < MA60 with weak momentum and negative 20-day return; under an adopted v2 candidate it additionally needs downtrend continuation — 5-session return < 0 and/or a close below the prior 20-session closing low, per candidate), 買進 buy (all six trend/momentum conditions), otherwise 觀望 watch; fewer than 60 completed bars or a stale feed (newest completed bar over 6 days behind the New York date) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis session date (America/New_York), its rule version (v1, or v2 + candidate key once evaluateSignalLightV2Adoption has adopted one for the US market effective that session), the indicator snapshot and the per-condition pass/fail groups for the expandable UI; the response also carries the market's ruleState. Results are cached 10 minutes (INTL_CACHE_MS, like the other US reads); a freshly computed session's light is also written to signal_lights (stamped with its rule version) if no row exists yet. A ticker whose live bars fail or come back stale falls back to its latest stored signal_lights row within the freshness bound (basis date as stored, named in the message; such a round is not cached), so a feed hiccup never blanks the whole column. No sim account reads these.",
     request: z.object({}),
     response: signalLightsResponse,
     async handler(ctx): Promise<SignalLightsOut> {
@@ -30173,6 +34695,9 @@ export const Actions = {
           ok: false,
           message: "美股燈號暫時無法取得。",
           asOf: null,
+          ruleState: signalRuleStateOutOf(
+            await loadSignalRuleState(ctx, SIGNAL_MARKET),
+          ),
           stocks: [],
         };
       }
@@ -30181,7 +34706,7 @@ export const Actions = {
 
   updateSignalLights: defineAction({
     description:
-      "Daily post-close writer for the 燈號 history (scheduled ~05:45 Asia/Taipei, after the US close): fetches Yahoo Finance 1-year daily bars for the 13 US watchlist tickers, computes each ticker's signal light from completed sessions only (intraday bars dropped; stale feeds skipped, never stored), and inserts one signal_lights row per ticker for its latest completed session when that (date, market, symbol) row does not exist yet — a session's light, once stored, is never rewritten. Returns how many rows were written and the basis date. Phase 1 is US-only.",
+      "Daily post-close writer for the 燈號 history (scheduled ~05:45 Asia/Taipei, after the US close): fetches Yahoo Finance 1-year daily bars for the 14 US watchlist tickers, computes each ticker's signal light from completed sessions only (intraday bars dropped; stale feeds skipped, never stored), and inserts one signal_lights row per ticker for its latest completed session when that (date, market, symbol) row does not exist yet, stamped with the rule version in force for that session (v1, or the adopted v2 candidate on/after its effective date) — a session's light, once stored, is never rewritten and v1/v2 rows never mix. Returns how many rows were written, the basis date and the rule state.",
     request: z.object({}),
     response: z.object({
       ok: z.boolean(),
@@ -30192,9 +34717,11 @@ export const Actions = {
       // this run (newly written + already present from an earlier
       // same-day computation — the dedupe count).
       storedRows: z.number(),
+      ruleState: signalRuleStateOut,
     }),
     async handler(ctx) {
-      const computed = await computeUsSignalLights();
+      const ruleState = await loadSignalRuleState(ctx, SIGNAL_MARKET);
+      const computed = await computeUsSignalLights(ruleState);
       let written = 0;
       let computedCount = 0;
       let asOf: string | null = null;
@@ -30228,28 +34755,173 @@ export const Actions = {
         ok: computedCount > 0,
         message:
           computedCount > 0
-            ? `美股燈號已更新：基準日 ${asOf ?? ""}，${computedCount} 檔有燈號，本次新寫入 ${written} 列，歷史表該日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
+            ? `美股燈號已更新（${signalRuleLabel(ruleState.activeRule)}）：基準日 ${asOf ?? ""}，${computedCount} 檔有燈號，本次新寫入 ${written} 列，歷史表該日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
             : "美股燈號未寫入：資料不足或來源暫時無回應。",
         asOf,
         written,
         storedRows,
+        ruleState: signalRuleStateOutOf(ruleState),
+      };
+    },
+  }),
+
+  // Minimal US signal-light backfill (added 2026-12-14, c89, v1-only).
+  // Why this exists: QQQ joined the US watchlist on 2026-12-14, so
+  // signal_lights holds no QQQ rows before that date — the daily
+  // ~05:45 updateSignalLights only ever writes the latest completed
+  // session, it never looks back. This action fills the gap honestly
+  // from the real Yahoo 1-year daily bars (the same source and the
+  // same v1 computeSignalLight engine as the live lights): for each
+  // completed session in range it recomputes the light from that
+  // session's own prefix of bars — no look-ahead — and inserts the
+  // row only when its (date, market, symbol) row does not exist yet.
+  // Sessions with fewer than SIGNAL_LIGHT_THRESHOLDS.minBars (60)
+  // preceding bars stay empty and are counted as skipped, never
+  // fabricated; the backfill range is capped by what the 1-year
+  // Yahoo fetch returns (about a year of sessions). No schema
+  // change: rows go into the existing signal_lights table, market
+  // US, exactly as updateSignalLights writes them, so the daily
+  // writer picks up the following session on its next run. Default
+  // symbol is QQQ; any current US watchlist symbol may be passed
+  // (other symbols normally need no backfill — their history has
+  // accumulated since 2026-12-09 — but the same path works). Manual
+  // one-off call after deploy; nothing schedules it.
+  backfillUsSignalLights: defineAction({
+    description:
+      "Backfills stored 燈號 history rows for one US watchlist symbol (default QQQ, added to the watchlist 2026-12-14 with no prior history): recomputes the v1 signal light for each completed session in the requested date range (default: every session the Yahoo Finance 1-year daily bars cover) from that session's own prefix of bars — no look-ahead, same engine and thresholds as the live lights — and inserts one signal_lights row per session (market US) only when that (date, market, symbol) row does not exist yet; existing rows are never rewritten. Sessions with fewer than 60 preceding bars stay empty and are reported as skipped, never fabricated. No schema change; after this runs, the daily ~05:45 updateSignalLights keeps writing each new session. Manual one-off call after deploy.",
+    request: z.object({
+      // US watchlist symbol to backfill; defaults to QQQ.
+      symbol: z.string().optional(),
+      // Inclusive YYYY-MM-DD bounds; default is the full range the
+      // fetched bars cover.
+      fromDate: z.string().optional(),
+      toDate: z.string().optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      symbol: z.string(),
+      name: z.string(),
+      from: z.string().nullable(),
+      to: z.string().nullable(),
+      // Completed sessions inside the requested range.
+      sessions: z.number(),
+      // Rows newly inserted by this call.
+      written: z.number(),
+      // Sessions whose row already existed (skipped, not rewritten).
+      alreadyStored: z.number(),
+      // Sessions left empty for lack of 60 warm-up bars.
+      skippedWarmup: z.number(),
+    }),
+    async handler(ctx, args) {
+      const symbol = (args.symbol ?? "QQQ").toUpperCase();
+      const def = US_WATCH_STOCKS.find((s) => s.symbol === symbol);
+      const empty = {
+        ok: false,
+        message: "",
+        symbol,
+        name: def?.name ?? "",
+        from: null as string | null,
+        to: null as string | null,
+        sessions: 0,
+        written: 0,
+        alreadyStored: 0,
+        skippedWarmup: 0,
+      };
+      if (!def) {
+        return {
+          ...empty,
+          message: `${symbol} 不在美股觀察名單（目前 ${US_WATCH_STOCKS.length} 檔），未回填。`,
+        };
+      }
+      let bars: UsYearBar[] = [];
+      try {
+        bars = await fetchUsYearBars(symbol);
+      } catch {
+        bars = [];
+      }
+      // Only completed sessions count: today's bar is dropped
+      // before the 16:00 ET close, exactly as the live lights do.
+      const { bars: usable, stale } = completedUsBars(bars);
+      if (stale || usable.length === 0) {
+        return {
+          ...empty,
+          message: `${symbol}（${def.name}）日線來源暫時無回應或過期，未回填。`,
+        };
+      }
+      const minBars = SIGNAL_LIGHT_THRESHOLDS.minBars;
+      const from = args.fromDate ?? usable[0]?.date ?? null;
+      const to = args.toDate ?? usable[usable.length - 1]?.date ?? null;
+      let sessions = 0;
+      let written = 0;
+      let alreadyStored = 0;
+      let skippedWarmup = 0;
+      for (let i = 0; i < usable.length; i++) {
+        const bar = usable[i];
+        if (!bar || !from || !to) continue;
+        if (bar.date < from || bar.date > to) continue;
+        sessions += 1;
+        if (i + 1 < minBars) {
+          skippedWarmup += 1;
+          continue;
+        }
+        const result = roundSignal(
+          computeSignalLight(barsFromRows(usable.slice(0, i + 1))),
+        );
+        if (result.light === "insufficient" || result.date !== bar.date) {
+          skippedWarmup += 1;
+          continue;
+        }
+        if (
+          await storeSignalLightIfMissing(ctx, SIGNAL_MARKET, symbol, result)
+        ) {
+          written += 1;
+        } else {
+          alreadyStored += 1;
+        }
+      }
+      if (written > 0) {
+        signalLightsCache = null;
+        ctx.invalidateQueries();
+      }
+      return {
+        ok: sessions > 0,
+        message:
+          sessions > 0
+            ? `${symbol}（${def.name}）燈號回填完成：${from}～${to} 共 ${sessions} 個交易日，本次新寫入 ${written} 列、已存 ${alreadyStored} 列跳過、暖機不足留空 ${skippedWarmup} 列（未補造）。`
+            : `${symbol}（${def.name}）在 ${from ?? "—"}～${to ?? "—"} 沒有交易日，未寫入。`,
+        symbol,
+        name: def.name,
+        from,
+        to,
+        sessions,
+        written,
+        alreadyStored,
+        skippedWarmup,
       };
     },
   }),
 
   runSignalLightReplay: defineAction({
     description:
-      "Phase 1b validation of the US signal-light rules (computeSignalLight v1): replays the light day by day over Yahoo Finance 1-year daily bars for the 13 US watchlist tickers (prefix recomputation, no look-ahead) and scores it per research report §3.4 — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch is never scored. Returns per-ticker and total hit rates with sample counts, light distribution, flip counts (including flips attributable solely to the %b 1.05 cap — watch days where every other buy condition passed), buy signals' average forward returns, and a 60/40 walk-forward: a small pre-declared grid of %b-cap / RSI-cap variants is selected on the in-sample segment and compared untouched against the shipped thresholds out-of-sample, ending in a Phase 2 gate verdict judged by the four user-confirmed criteria (each scored light type has >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each is reported with its actual numbers and its own pass/fail — plus proposal-only threshold notes. The shipped SIGNAL_LIGHT_THRESHOLDS are never modified by this action. Tickers whose feed is missing or stale (newest completed bar over 6 days behind the New York date) report 資料不足 and are excluded from every aggregate. Read-only; cached 10 minutes like the other US reads.",
-    request: z.object({}),
+      "Phase 1b validation of the US signal-light rules (computeSignalLight v1): replays the light day by day over Yahoo Finance 1-year daily bars for the 14 US watchlist tickers (prefix recomputation, no look-ahead) and scores it per research report §3.4 — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch is never scored. Returns per-ticker and total hit rates with sample counts, light distribution, flip counts (including flips attributable solely to the %b 1.05 cap — watch days where every other buy condition passed), buy signals' average forward returns, plus direction+expectancy dual-track scoring (per-leg mean forward P&L — buy 20-session average return, avoid's average avoided decline, bottom_watch rebound-trade average return — pooled per-signal expectancy and payoff ratio), and a 60/40 walk-forward over three pre-declared v2 structure candidates （避開加跌勢延續確認＋抄底反彈判定放寬； %b/RSI threshold values never change): selected on the in-sample segment by overall expectancy and compared untouched against the v1 baseline out-of-sample (beats v1 only when expectancy is strictly higher and combined direction is not lower), ending in a Phase 2 gate verdict judged by the four user-confirmed criteria (each scored light type has >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each is reported with its actual numbers and its own pass/fail — with each candidate's four-criteria pass count under the unchanged thresholds. The shipped SIGNAL_LIGHT_THRESHOLDS are never modified by this action, and a single replay never switches the daily writer (adoption is evaluateSignalLightV2Adoption's recorded decision). Tickers whose feed is missing or stale (newest completed bar over 6 days behind the New York date) report 資料不足 and are excluded from every aggregate. Cached 10 minutes like the other US reads; a freshly computed ok run is archived to signal_replay_runs with its execution time (cache hits and failed runs store nothing), so the latest conclusion stays readable via getLatestSignalReplayRuns without recomputing. With windowYears=3 it instead runs the diagnostic comparison: the identical engine, thresholds, scoring and 60/40 walk-forward over the last 3 calendar years of signal days (Yahoo daily bars fetched with ~120 warmup days before the window; warmup days feed indicators only), archived separately with window_years=3 — the Phase 2 verdict remains the 1-year run\u2019s, and even a 3-year pass opens no account and changes no threshold.",
+    request: z.object({
+      windowYears: z.union([z.literal(1), z.literal(3)]).optional(),
+    }),
     response: signalReplayResponse,
-    async handler(): Promise<SignalReplayOut> {
+    async handler(ctx, args): Promise<SignalReplayOut> {
       try {
-        return await buildSignalReplay();
+        return await buildSignalReplay(ctx, args.windowYears ?? 1);
       } catch {
         return {
           ok: false,
           message: "燈號回放暫時無法執行，請稍後再試。",
           asOf: null,
+          windowYears: args.windowYears ?? 1,
+          diagnostic: (args.windowYears ?? 1) === 3,
+          windowFrom: null,
+          windowTo: null,
+          executedAt: null,
           stocksOk: 0,
           stocksTotal: US_WATCH_STOCKS.length,
           totals: {
@@ -30276,6 +34948,9 @@ export const Actions = {
             inSample: segmentOut(emptySegment()),
             outSample: segmentOut(emptySegment()),
             variants: [],
+            structureCandidates: [],
+            selectedCandidateKey: null,
+            selectedBeatsV1Out: false,
             gate: "insufficient",
             gateTitle: "資料不足，無法判定",
             criteria: [],
@@ -30296,7 +34971,7 @@ export const Actions = {
 
   getTwSignalLights: defineAction({
     description:
-      "Returns the 燈號 (signal light) for each of the Taiwan watchlist stocks — the Phase 3 selection pool is exactly the watchlist, nothing outside it — computed live by the same market-agnostic computeSignalLight engine and the same read-only SIGNAL_LIGHT_THRESHOLDS as the US lights, from Yahoo Finance 1-year daily OHLCV bars (.TW for TWSE names, .TWO for TPEx names such as the bond ETFs): checks run in the same order — 抄底觀察 bottom_watch (an observation flag, never a buy signal), 避開 avoid, 買進 buy, otherwise 觀望 watch. Only completed Taiwan sessions are used (today's bar counts only after the 13:30 Asia/Taipei close); fewer than 60 completed bars, a failed fetch, or a stale feed (newest completed bar over 14 calendar days behind the Taipei date — the bound is sized for the Lunar New Year closure) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis date (the Taiwan trading day), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes; a freshly computed session's light is also written to signal_lights with market TW (kept apart from the US rows) if no row exists yet. No sim account reads these lights in this phase.",
+      "Returns the 燈號 (signal light) for each of the Taiwan watchlist stocks — the Phase 3 selection pool is exactly the watchlist, nothing outside it — computed live by the same market-agnostic computeSignalLight engine and the same read-only SIGNAL_LIGHT_THRESHOLDS as the US lights, from daily OHLCV bars routed TWSE-first through the data-source layer (TWSE STOCK_DAY official bars for listed names, Yahoo Finance .TWO for TPEx names such as the bond ETFs, Yahoo fallback on a TWSE outage): checks run in the same order — 抄底觀察 bottom_watch (an observation flag, never a buy signal), 避開 avoid, 買進 buy, otherwise 觀望 watch. Only completed Taiwan sessions are used (today's bar counts only after the 13:30 Asia/Taipei close); fewer than 60 completed bars, a failed fetch, or a stale feed (newest completed bar over 14 calendar days behind the Taipei date — the bound is sized for the Lunar New Year closure) honestly returns insufficient （資料不足） and never lights a lamp on old data. Each stock carries its basis date (the Taiwan trading day), the indicator snapshot and the per-condition pass/fail groups for the expandable UI. Results are cached 10 minutes; a freshly computed session's light is also written to signal_lights with market TW (kept apart from the US rows, stamped with its rule version) if no row exists yet; each stock and the response carry the rule version/state (v1, or an adopted v2 candidate). A stock whose live bars fail or come back stale falls back to its latest stored signal_lights row within the 14-day freshness bound (basis date as stored, named in the message; such a round is not cached), and concurrent STOCK_DAY month fetches are deduped in flight across the 燈號/型態/支撐壓力 consumers, so a cold page open no longer storms the exchange and blanks the column. No sim account reads these lights.",
     request: z.object({}),
     response: signalLightsResponse,
     async handler(ctx): Promise<SignalLightsOut> {
@@ -30307,6 +34982,9 @@ export const Actions = {
           ok: false,
           message: "台股燈號暫時無法取得。",
           asOf: null,
+          ruleState: signalRuleStateOutOf(
+            await loadSignalRuleState(ctx, TW_SIGNAL_MARKET),
+          ),
           stocks: [],
         };
       }
@@ -30315,7 +34993,7 @@ export const Actions = {
 
   updateTwSignalLights: defineAction({
     description:
-      "Daily post-close writer for the Taiwan 燈號 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the daily quote refresh): fetches Yahoo Finance 1-year daily bars for the watchlist stocks (.TW / .TWO), computes each stock's signal light from completed Taiwan sessions only (the intraday bar is dropped before the 13:30 close; stale or missing feeds are skipped, never stored), and inserts one signal_lights row per stock with market TW for its latest completed session when that (date, market, symbol) row does not exist yet — a session's light, once stored, is never rewritten, and TW rows never mix with the US rows. Returns how many rows were written and the basis date (the Taiwan trading day).",
+      "Daily post-close writer for the Taiwan 燈號 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the daily quote refresh): fetches daily bars for the watchlist stocks through the Taiwan data-source routing layer (TWSE STOCK_DAY official bars for listed names, Yahoo Finance .TWO for TPEx names), computes each stock's signal light from completed Taiwan sessions only (the intraday bar is dropped before the 13:30 close; stale or missing feeds are skipped, never stored), and inserts one signal_lights row per stock with market TW for its latest completed session when that (date, market, symbol) row does not exist yet, stamped with the rule version in force for that session (v1, or the adopted v2 candidate on/after its effective date) — a session's light, once stored, is never rewritten, TW rows never mix with the US rows, and v1/v2 rows never mix. Returns how many rows were written, the basis date (the Taiwan trading day) and the rule state.",
     request: z.object({}),
     response: z.object({
       ok: z.boolean(),
@@ -30326,9 +35004,11 @@ export const Actions = {
       // date after this run (newly written + already present from
       // an earlier same-day computation — the dedupe count).
       storedRows: z.number(),
+      ruleState: signalRuleStateOut,
     }),
     async handler(ctx) {
-      const computed = await computeTwSignalLights();
+      const ruleState = await loadSignalRuleState(ctx, TW_SIGNAL_MARKET);
+      const computed = await computeTwSignalLights(ruleState, ctx);
       let written = 0;
       let computedCount = 0;
       let asOf: string | null = null;
@@ -30369,11 +35049,12 @@ export const Actions = {
         ok: computedCount > 0,
         message:
           computedCount > 0
-            ? `台股燈號已更新：基準日 ${asOf ?? ""}，${computedCount} 檔有燈號，本次新寫入 ${written} 列，歷史表該日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
+            ? `台股燈號已更新（${signalRuleLabel(ruleState.activeRule)}）：基準日 ${asOf ?? ""}，${computedCount} 檔有燈號，本次新寫入 ${written} 列，歷史表該日共存 ${storedRows} 列（同日已存者去重跳過、不覆寫）。`
             : "台股燈號未寫入：資料不足或來源暫時無回應。",
         asOf,
         written,
         storedRows,
+        ruleState: signalRuleStateOutOf(ruleState),
       };
     },
   }),
@@ -30543,17 +35224,24 @@ export const Actions = {
 
   runTwSignalLightReplay: defineAction({
     description:
-      "Phase 3 validation of the Taiwan signal-light rules: the identical replay as runSignalLightReplay (same computeSignalLight v1, same read-only SIGNAL_LIGHT_THRESHOLDS, same research-report §3.4 scoring — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch never scored — and the same 60/40 walk-forward with the pre-declared %b-cap / RSI-cap variant grid selected in-sample and compared untouched out-of-sample), run over Yahoo Finance 1-year daily bars (.TW / .TWO) for the Taiwan watchlist stocks, prefix-recomputed day by day with no look-ahead. The gate verdict applies the same four user-confirmed criteria as Phase 1b (each scored light type >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each reported with its actual numbers and its own pass/fail, and the banner reads 通過：可進選股帳戶 or 未通過：不進選股帳戶 naming the failed criteria. No selection sim account is created by this action either way, and the shipped thresholds are never modified. Stocks whose feed is missing or stale report 資料不足 and are excluded from every aggregate. Read-only; cached 10 minutes like the US replay.",
-    request: z.object({}),
+      "Phase 3 validation of the Taiwan signal-light rules: the identical replay as runSignalLightReplay (same computeSignalLight v1, same read-only SIGNAL_LIGHT_THRESHOLDS, same research-report §3.4 scoring — buy: forward 5/20-session close up = right; avoid: forward close down = right; bottom_watch: a +5% close rebound within 10 sessions before any −5% break = right; watch never scored — plus the same direction+expectancy dual-track scoring and the same 60/40 walk-forward over the three pre-declared v2 structure candidates selected in-sample by expectancy and compared untouched against the v1 baseline out-of-sample), run over TWSE-first routed daily bars (STOCK_DAY listed, Yahoo .TWO TPEx) for the Taiwan watchlist stocks, prefix-recomputed day by day with no look-ahead. The gate verdict applies the same four user-confirmed criteria as Phase 1b (each scored light type >= 10 samples; buy+avoid combined hit rate above 50% at 5 and 20 sessions and at least 55% at 20; the out-of-sample combined rate drops no more than 10pp versus in-sample and stays above 50%; the buy light's mean run is at least 3 sessions and bottom_watch's rebound hit rate is above 50%) — all four must pass, each reported with its actual numbers and its own pass/fail, and the banner reads 通過：可進選股帳戶 or 未通過：不進選股帳戶 naming the failed criteria. No selection sim account is created by this action either way, the shipped thresholds are never modified, and a single replay never switches the daily writer. Stocks whose feed is missing or stale report 資料不足 and are excluded from every aggregate. Cached 10 minutes like the US replay; a freshly computed ok run is archived to signal_replay_runs with its execution time (cache hits and failed runs store nothing), so the latest conclusion stays readable via getLatestSignalReplayRuns without recomputing. With windowYears=3 it instead runs the diagnostic comparison: the identical engine, thresholds, scoring and 60/40 walk-forward over the last 3 calendar years of signal days (STOCK_DAY 42 monthly reports for listed names, Yahoo .TWO long history for TPEx names, fetched with indicator warmup before the window; warmup days feed indicators only), archived separately with window_years=3 — the 選股帳戶 verdict remains the 1-year run\u2019s, and even a 3-year pass opens no account and changes no threshold.",
+    request: z.object({
+      windowYears: z.union([z.literal(1), z.literal(3)]).optional(),
+    }),
     response: signalReplayResponse,
-    async handler(): Promise<SignalReplayOut> {
+    async handler(ctx, args): Promise<SignalReplayOut> {
       try {
-        return await buildTwSignalReplay();
+        return await buildTwSignalReplay(ctx, args.windowYears ?? 1);
       } catch {
         return {
           ok: false,
           message: "台股燈號回放暫時無法執行，請稍後再試。",
           asOf: null,
+          windowYears: args.windowYears ?? 1,
+          diagnostic: (args.windowYears ?? 1) === 3,
+          windowFrom: null,
+          windowTo: null,
+          executedAt: null,
           stocksOk: 0,
           stocksTotal: TW_SIGNAL_STOCKS.length,
           totals: {
@@ -30580,6 +35268,9 @@ export const Actions = {
             inSample: segmentOut(emptySegment()),
             outSample: segmentOut(emptySegment()),
             variants: [],
+            structureCandidates: [],
+            selectedCandidateKey: null,
+            selectedBeatsV1Out: false,
             gate: "insufficient",
             gateTitle: "資料不足，無法判定",
             criteria: [],
@@ -30595,6 +35286,188 @@ export const Actions = {
           },
         };
       }
+    },
+  }),
+
+  getSignalLightHistory: defineAction({
+    description:
+      "Read-only history of the stored 燈號 (signal_lights) for one market (US = the 14 US watchlist tickers, TW = the Taiwan watchlist pool): per stock the stored daily lights oldest-first (date, light, rule version/candidate key, snapshot close), the flip events between consecutive stored sessions (flagging flips that coincide with a v1->v2 switch), and the current run (latest light and version, its date, how many stored sessions it has held without crossing a version change); plus the market's ruleState; plus a per-date coverage summary against the current pool naming any missing symbols, so a partial day is visible as partial. Reads only what the daily writers stored — never recomputes a light and never writes. bottom_watch （抄底觀察） remains an observation flag, not a buy signal.",
+    request: z.object({ market: z.enum(["US", "TW"]) }),
+    response: signalLightHistoryResponse,
+    async handler(ctx, args): Promise<SignalLightHistoryOut> {
+      return loadSignalLightHistory(ctx, args.market);
+    },
+  }),
+
+  backfillSignalLightDate: defineAction({
+    description:
+      "Fills the missing signal_lights rows for one or more past session dates in one market (US/TW) by recomputing each missing pool stock's 燈號 from the real daily bars ending that day (prefix computation, no look-ahead; TWSE-first routed bars for TW, Yahoo Finance for US — the same sources and computeSignalLight engine as the live lights, thresholds unchanged). Only missing rows are inserted, stamped with the rule version in force for that date (pre-adoption gaps stay v1); existing rows are never rewritten. A stock whose bars do not cover the date or lack 60 bars of history stays missing and is reported with its reason — nothing is fabricated. Idempotent: a complete date writes nothing. Used to repair the 2026-12-08 Taiwan gap (only 13 of the pool were stored that day) and the missing 7805 row on 2026-12-09.",
+    request: z.object({
+      market: z.enum(["US", "TW"]),
+      dates: z
+        .array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/))
+        .min(1)
+        .max(7),
+    }),
+    response: signalBackfillResponse,
+    async handler(ctx, args): Promise<SignalBackfillOut> {
+      return backfillSignalLightDates(ctx, args.market, args.dates);
+    },
+  }),
+
+  getLatestSignalReplayRuns: defineAction({
+    description:
+      "Returns the most recent archived 燈號回放 run for each market (us = Phase 1b, tw = Phase 3) from signal_replay_runs — the full stored result including the four gate criteria, the verdict and the execution time — or null for a market with no archived run yet. us/tw are the 1-year gate-judging runs; us3y/tw3y are the separately archived 3-year diagnostic comparisons (window_years=3), which never replace the 1-year verdict. Also returns each market's v2 adoption ruleState. Read-only; lets the 成績 page and the replay tabs show the latest conclusion without recomputing. A stored pass never opens a sim account by itself (Phase 2 remains not entered until separately decided).",
+    request: z.object({}),
+    response: z.object({
+      us: signalReplayResponse.nullable(),
+      tw: signalReplayResponse.nullable(),
+      us3y: signalReplayResponse.nullable(),
+      tw3y: signalReplayResponse.nullable(),
+      // Per-market v2 adoption decision / rule in force.
+      usRuleState: signalRuleStateOut,
+      twRuleState: signalRuleStateOut,
+    }),
+    async handler(ctx) {
+      const [us, tw, us3y, tw3y, usRuleState, twRuleState] =
+        await Promise.all([
+          loadLatestSignalReplayRun(ctx, SIGNAL_MARKET, 1),
+          loadLatestSignalReplayRun(ctx, TW_SIGNAL_MARKET, 1),
+          loadLatestSignalReplayRun(ctx, SIGNAL_MARKET, 3),
+          loadLatestSignalReplayRun(ctx, TW_SIGNAL_MARKET, 3),
+          loadSignalRuleState(ctx, SIGNAL_MARKET),
+          loadSignalRuleState(ctx, TW_SIGNAL_MARKET),
+        ]);
+      return {
+        us,
+        tw,
+        us3y,
+        tw3y,
+        usRuleState: signalRuleStateOutOf(usRuleState),
+        twRuleState: signalRuleStateOutOf(twRuleState),
+      };
+    },
+  }),
+
+  evaluateSignalLightV2Adoption: defineAction({
+    description:
+      "One-shot v2 structure-candidate adoption evaluation for the 燈號 rules (run once post-submit, idempotent): reruns all four replays fresh and archived — US and Taiwan, 1-year and 3-year windows — each scoring the v1 baseline plus the three pre-declared v2 candidates （避開加跌勢延續確認：近 5 日仍跌／跌破前 20 日低點／動能＋趨勢雙確認；抄底反彈判定放寬：窗口 15 日／容忍破 −7.5%／雙放寬；SIGNAL_LIGHT_THRESHOLDS %b/RSI values never change) with direction + expectancy dual-track scoring. Per market, the candidate selected on the 1-year in-sample segment (highest overall expectancy) is adopted as that market's v2 only when it beats v1 out-of-sample in BOTH windows (expectancy strictly higher, combined buy+avoid 20-session hit rate not lower, each leg >= 10 scored); adopted v2 takes effect for daily signal_lights writes from the session after the decision, with rule_version/candidate_key stamped per row and v1 history never rewritten or mixed. Otherwise the decision records 維持 v1. Once both markets are decided, rerunning returns the recorded decision without recomputing. Phase 2 / 選股帳戶 four gate thresholds are unchanged and no account is opened either way. Returns each market's decision plus direction + expectancy summaries of all four reruns and every candidate's out-of-sample comparison against v1.",
+    request: z.object({}),
+    response: signalV2AdoptionResponse,
+    async handler(ctx): Promise<SignalV2AdoptionOut> {
+      return evaluateSignalLightV2Adoption(ctx);
+    },
+  }),
+
+  completeSignalLights: defineAction({
+    description:
+      "One-shot completion of the 燈號 feature (run once post-submit, idempotent): backfills the missing Taiwan signal_lights rows for 2026-12-08 and 2026-12-09 from the real daily bars (insert-missing only, existing rows untouched, unrecoverable stocks reported), then archives a first US (Phase 1b) and Taiwan (Phase 3) replay conclusion to signal_replay_runs for any market that has none stored yet, so the 成績 page shows the latest gate verdict and execution time immediately. Markets with an archived run are skipped — re-running never duplicates conclusions or rewrites history. Thresholds unchanged; a stored pass opens no sim account (Phase 2 remains not entered).",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      backfill: signalBackfillResponse,
+      usGate: z.string().nullable(),
+      twGate: z.string().nullable(),
+      usExecutedAt: z.string().nullable(),
+      twExecutedAt: z.string().nullable(),
+    }),
+    async handler(ctx) {
+      const backfill = await backfillSignalLightDates(ctx, TW_SIGNAL_MARKET, [
+        "2026-12-08",
+        "2026-12-09",
+      ]);
+      let us = await loadLatestSignalReplayRun(ctx, SIGNAL_MARKET);
+      if (!us) {
+        const run = await buildSignalReplay(ctx);
+        us = run.ok ? run : null;
+      }
+      let tw = await loadLatestSignalReplayRun(ctx, TW_SIGNAL_MARKET);
+      if (!tw) {
+        const run = await buildTwSignalReplay(ctx);
+        tw = run.ok ? run : null;
+      }
+      return {
+        ok: backfill.ok && us != null && tw != null,
+        message: `${backfill.message} 美股回放結論：${us ? `${us.walkForward.gateTitle}（執行時間 ${us.executedAt ?? "—"}）` : "未能存檔（資料不足或來源無回應）"}；台股回放結論：${tw ? `${tw.walkForward.gateTitle}（執行時間 ${tw.executedAt ?? "—"}）` : "未能存檔（資料不足或來源無回應）"}。`,
+        backfill,
+        usGate: us?.walkForward.gateTitle ?? null,
+        twGate: tw?.walkForward.gateTitle ?? null,
+        usExecutedAt: us?.executedAt ?? null,
+        twExecutedAt: tw?.executedAt ?? null,
+      };
+    },
+  }),
+
+  completeSignalReplayDiagnostic3y: defineAction({
+    description:
+      "One-shot diagnostic long-window rerun of the 燈號回放 (run once post-submit, idempotent): for each market (US Phase 1b pool, TW Phase 3 pool) with no archived 3-year diagnostic run yet, runs the identical replay — same computeSignalLight engine, read-only SIGNAL_LIGHT_THRESHOLDS, research-report §3.4 scoring and 60/40 walk-forward — over the last 3 calendar years of signal days (US: Yahoo Finance daily bars; TW: TWSE STOCK_DAY official monthly reports for listed names, Yahoo .TWO for TPEx names; bars fetched with indicator warmup before the window, warmup days never counted as signal days, prefix recomputation with no look-ahead) and archives it to signal_replay_runs with window_years=3, separately from the 1-year gate conclusion, which it never overwrites or replaces. Markets that already have a diagnostic run are skipped and their stored conclusion is reported. Even a 3-year pass on all four criteria opens no sim account, does not enter Phase 2 / 選股帳戶 and changes no threshold — the verdict remains the 1-year run's. Returns each market's diagnostic gate title, execution time, signal-day window and the four criteria with their actual numbers.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      usGate: z.string().nullable(),
+      twGate: z.string().nullable(),
+      usExecutedAt: z.string().nullable(),
+      twExecutedAt: z.string().nullable(),
+      usWindow: z.string().nullable(),
+      twWindow: z.string().nullable(),
+      usCriteria: z.array(
+        z.object({
+          key: z.string(),
+          title: z.string(),
+          pass: z.boolean(),
+          detail: z.string(),
+        }),
+      ),
+      twCriteria: z.array(
+        z.object({
+          key: z.string(),
+          title: z.string(),
+          pass: z.boolean(),
+          detail: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      // Both markets in parallel (Yahoo vs TWSE STOCK_DAY — no
+      // shared bottleneck), each fault-isolated: one market
+      // failing never loses the other's archived diagnostic.
+      const runMarket = async (
+        market: "US" | "TW",
+      ): Promise<SignalReplayOut | null> => {
+        try {
+          const stored = await loadLatestSignalReplayRun(ctx, market, 3);
+          if (stored) return stored;
+          const run =
+            market === "US"
+              ? await buildSignalReplay(ctx, 3)
+              : await buildTwSignalReplay(ctx, 3);
+          return run.ok ? run : null;
+        } catch {
+          return null;
+        }
+      };
+      const [us, tw] = await Promise.all([
+        runMarket(SIGNAL_MARKET),
+        runMarket(TW_SIGNAL_MARKET),
+      ]);
+      const windowOf = (run: SignalReplayOut | null) =>
+        run
+          ? `${run.windowFrom ?? "—"} – ${run.windowTo ?? run.asOf ?? "—"}（${run.totals.days} 個燈號日，${run.stocksOk}／${run.stocksTotal} 檔）`
+          : null;
+      return {
+        ok: us != null && tw != null,
+        message: `美股近 3 年診斷對照：${us ? `${us.walkForward.gateTitle}（燈號日 ${windowOf(us)}，執行時間 ${us.executedAt ?? "—"}）` : "未能存檔（資料不足或來源無回應）"}；台股近 3 年診斷對照：${tw ? `${tw.walkForward.gateTitle}（燈號日 ${windowOf(tw)}，執行時間 ${tw.executedAt ?? "—"}）` : "未能存檔（資料不足或來源無回應）"}。診斷結果不作為進 Phase 2／選股帳戶的判定，判定仍以近 1 年版存檔結論為準。`,
+        usGate: us?.walkForward.gateTitle ?? null,
+        twGate: tw?.walkForward.gateTitle ?? null,
+        usExecutedAt: us?.executedAt ?? null,
+        twExecutedAt: tw?.executedAt ?? null,
+        usWindow: windowOf(us),
+        twWindow: windowOf(tw),
+        usCriteria: us?.walkForward.criteria ?? [],
+        twCriteria: tw?.walkForward.criteria ?? [],
+      };
     },
   }),
 
@@ -30826,7 +35699,7 @@ export const Actions = {
 
   refreshCalendar: defineAction({
     description:
-      "Refreshes the calendar's auto events from public sources — TWSE OpenAPI TWT48U_ALL and TPEx OpenAPI ex-right forecast tables (upcoming ex-dividend / ex-rights dates with cash dividend per share), the MOPS daily major-news feed via TWSE OpenAPI t187ap04_L (investor-conference announcements parsed for date, time and venue), and Yahoo Finance chart events=div,split for the 13 US watchlist tickers (declared dividend ex-dates with amounts, verified feasible 2026-12-10) — replacing the previous TAIWAN auto rows only (US auto rows are insert-if-missing and are never deleted by a refresh), and ensures the verified known events (dividend payment days, 00919 announcement window, 006208 meetings, Fed/BLS/ECB/BoJ schedule events, US earnings-date estimates) exist. Returns the full calendar.",
+      "Refreshes the calendar's auto events from public sources — TWSE OpenAPI TWT48U_ALL and TPEx OpenAPI ex-right forecast tables (upcoming ex-dividend / ex-rights dates with cash dividend per share), the MOPS daily major-news feed via TWSE OpenAPI t187ap04_L (investor-conference announcements parsed for date, time and venue), and Yahoo Finance chart events=div,split for the 14 US watchlist tickers (declared dividend ex-dates with amounts, verified feasible 2026-12-10) — replacing the previous TAIWAN auto rows only (US auto rows are insert-if-missing and are never deleted by a refresh), and ensures the verified known events (dividend payment days, 00919 announcement window, 006208 meetings, Fed/BLS/ECB/BoJ schedule events, US earnings-date estimates) exist. Returns the full calendar.",
     request: z.object({}),
     response: calendarResponse,
     async handler(ctx): Promise<z.infer<typeof calendarResponse>> {
@@ -31195,6 +36068,7 @@ export const Actions = {
       "Daily lock for the INDEPENDENT index-prediction model （方法 1， the gp-style track): first grades every still-ungraded market_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes the model's current forecast from the latest completed close (computePredictionPreview — the same disclosed signal weights, including the TAIFEX night session for the 07:30 final) and upserts the market_predictions row for the next weekday session under the given kind (preliminary = 21:30 lock, final = 07:30 lock). Refuses to lock when the computed target date is already in the past (stale preview). Idempotent per (date, kind): re-running replaces that row. This replaces the old agent-cron flow (getPredictionPreview + recordPrediction by hand) that missed the 2026-11-30 preliminary because the goal-owned agent cron was only created on 2026-11-28 and never ran before that target's lock window.",
     request: z.object({
       kind: z.enum(["preliminary", "final"]).default("final"),
+      scheduledTargetDate: z.iso.date().optional(),
     }),
     response: lockPredictionResponse,
     async handler(
@@ -31282,6 +36156,15 @@ export const Actions = {
         };
       }
       const targetDate = nextWeekdayIso(preview.asOf);
+      const canWriteScheduled = () => {
+        if (!args.scheduledTargetDate) return true;
+        const time = taipeiNowParts();
+        return args.kind === "final" && targetDate === args.scheduledTargetDate &&
+          time.today === targetDate && time.minutes >= 450 && time.minutes < 540;
+      };
+      if (!canWriteScheduled()) {
+        return { ok: false, message: "已超出當日盤前排程鎖定範圍。", targetDate, graded, locked: false };
+      }
       if (targetDate < todayTaipei) {
         return {
           ok: false,
@@ -31313,6 +36196,9 @@ export const Actions = {
       // fields to null (a fresh lock is ungraded by definition) —
       // recordPrediction above uses a different set on the same
       // key, so the two never share an upsert call.
+      if (!canWriteScheduled()) {
+        return { ok: false, message: "已超出當日盤前排程鎖定範圍。", targetDate, graded, locked: false };
+      }
       await db
         .insert(schema.marketPredictions)
         .values({ date: targetDate, ...values })
@@ -31441,6 +36327,7 @@ export const Actions = {
       "Daily lock for the three added comparison tracks （技術指標投票 / ARIMAX / LSTM): first grades every still-ungraded method_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes fresh forecasts for the next weekday session from the latest completed close and upserts one row per method for the given kind (preliminary = 21:30 lock, final = 07:30 lock). The tech track votes with 5 TAIEX technical indicators plus 3 international index votes (US majors mean, Nikkei, KOSPI); the arima track is ARIMAX with the US and KOSPI/Nikkei mean changes as exogenous regressors. The LSTM row is an AI sequence forecast produced by ctx.inference over the last 30 sessions of index/indicator data plus institutional flow, margin change and the TX night session; if the AI call fails, the tech and arima rows still lock and lstm is simply absent from lockedMethods. Idempotent per (date, method, kind): re-running replaces that row. Two freshness gates protect the lock (added after the 2026-12-01 preliminary incident, where the trials' own history fetch silently lost a month and stale numbers locked under a fresh target): the run refuses entirely when its latest completed session is more than 14 calendar days before today (Asia/Taipei), and the tech/arima trials only lock when their own asOf equals this run's latest session — on mismatch those two tracks stay unlocked （待更新） while grading and the LSTM lock proceed. Rows flagged with data_quality (see flagStaleMethodLocks) are never graded and never overwritten by a re-lock.",
     request: z.object({
       kind: z.enum(["preliminary", "final"]).default("final"),
+      scheduledTargetDate: z.iso.date().optional(),
     }),
     response: lockMethodsResponse,
     async handler(
@@ -31510,6 +36397,15 @@ export const Actions = {
 
       // 2) Lock fresh forecasts for the next weekday session.
       const targetDate = nextWeekdayIso(last.date);
+      const canWriteScheduled = () => {
+        if (!args.scheduledTargetDate) return true;
+        const time = taipeiNowParts();
+        return args.kind === "final" && targetDate === args.scheduledTargetDate &&
+          time.today === targetDate && time.minutes >= 450 && time.minutes < 540;
+      };
+      if (!canWriteScheduled()) {
+        return { ok: false, message: "已超出當日盤前排程鎖定範圍。", targetDate, graded, lockedMethods: [] };
+      }
       if (targetDate < todayTaipei) {
         return {
           ok: false,
@@ -31570,6 +36466,7 @@ export const Actions = {
         // deliberately excludes the grading fields (actualClose /
         // actualChangePct / outcome), exactly like the update this
         // replaces: re-locking must not erase a graded result.
+        if (!canWriteScheduled()) return;
         await db
           .insert(schema.methodPredictions)
           .values({
@@ -33217,6 +38114,35 @@ export const Actions = {
     },
   }),
 
+  backfillRebalanceHistory: defineAction({
+    description:
+      "Backfills the 再平衡 basket members' daily bars into twse_daily_bars back to 00679B's 2017-01-17 TPEx listing, so the basket (0050 60% / 00679B 40%) can genuinely run 近 1 / 3 / 5 年 backtests: 00679B from Yahoo Finance daily bars (00679B.TWO; raw OHLCV verified identical to the TPEx daily table; pre-listing synthetic rows and today's still-forming bar are dropped) and 0050 from TWSE STOCK_DAY monthly reports 2017-01..2022-12 (without it the 60% leg would be missing before 2023). Insert-missing only and idempotent — re-running tops up 00679B's tail and retries any failed 0050 months, never rewriting stored rows or archives. 近 10 / 20 年 remain impossible (00679B listed in 2017) and the 回測比較 matrix keeps labeling them 資料不足. Returns per-member source, fetched/inserted counts and the stored span.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      members: z.array(
+        z.object({
+          symbol: z.string(),
+          name: z.string(),
+          source: z.string(),
+          fetched: z.number(),
+          inserted: z.number(),
+          from: z.string().nullable(),
+          to: z.string().nullable(),
+          sessions: z.number(),
+          note: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const result = await backfillRebalanceHistory(ctx);
+      if (result.members.some((m) => m.inserted > 0)) {
+        ctx.invalidateQueries();
+      }
+      return result;
+    },
+  }),
 
   getIndexChart: defineAction({
     description:
@@ -33225,6 +38151,16 @@ export const Actions = {
     response: indexChartResponse,
     async handler(ctx): Promise<IndexChartOut> {
       return loadIndexChart(ctx);
+    },
+  }),
+
+  getDowTheory: defineAction({
+    description:
+      "Returns the 道氏理論 (Dow Theory) reading of the Taiwan market for the 道氏 page: the TAIEX's 主要趨勢 / 次級趨勢 / 小型趨勢 directions from zigzag swing structure （頭頭高・底底高 etc.; ~2 years of TWSE FMTQIK closes plus today's live MIS t00 session when newer), the primary-trend stage estimate （累積／大眾參與／分配・過度， mirrored for a bear market) with its disclosed heuristic inputs, 成交金額 volume confirmation (up-day vs down-day averages, 20-session vs prior-60 trend), key levels （前高／前低 at both layers, 52-week range, MA200) with distances, a 123 法則 reversal watch, the classic Dow Jones Industrial (^DJI) vs Transportation (^DJT) confirmation pair from Yahoo Finance, and the chart series with swing pivots. Read-only, computed live; unavailable sources return ok=false or null sections, never invented numbers. Trend reading only, not trading advice.",
+    request: z.object({}),
+    response: dowTheoryResponse,
+    async handler(ctx): Promise<DowTheoryOut> {
+      return loadDowTheory(ctx);
     },
   }),
 
@@ -33442,7 +38378,7 @@ export const Actions = {
 
   runStrategyBacktest: defineAction({
     description:
-      "Runs one strategy-library template （雙均線交叉 / RSI 超買超賣 / MACD 趨勢 / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）, with the stop-loss/take-profit exit overlay attachable to any signal strategy) over one symbol — the TAIEX index (symbol t00, full history from 1999) or one of the watchlist stocks; the two portfolio strategies run over a basket instead (rotation default 0050/0056/00878/00919/006208, rebalance default 0050 60% / 00679B 40%) — through the vectorbt-style core engine (server/src/engine.ts): indicator-factory columns, crossed_above/crossed_below signal columns, portfolio simulation (long-only all-in/all-out from signals, whole 1,000-share lots for stocks, fractional units for the index, signals computed on the close and executed at the next session's open, fee rate default 0; DCA and dividend reinvestment buy fractional odd lots on their schedules; stops execute intraday at the stop/take price), and portfolio.stats()-equivalent performance metrics against the buy-and-hold benchmark on the same symbol, period and starting cash (for portfolios: the same basket bought and held). Dividend reinvestment uses only the calendar's own ex-dividend records and reports their coverage honestly. Returns the window's price series, indicator overlays, trades, both equity curves and both stat blocks. Layer 4: the run's executions are also recorded into the strategy order book and its end positions replace the strategy's rows in strategy_positions (paper records only; the response figures are computed exactly as before, and it never touches the mantra ledger, prediction locks, daily records or schedules). Paper simulation only — no trading advice. Also returns the FinRL-style multi-objective reward breakdown for the run (annualized return − drawdown/volatility/turnover penalties − real-mode cost ratio + dividend cash-flow bonus, with adjustable weights; an evaluation score only — no existing figure changes).",
+      "Runs one strategy-library template （雙均線交叉 / RSI 超買超賣 / MACD 趨勢 / 布林通道策略（方法8・布林帶均值回歸） / 買進持有 / 定期定額 / 動能 / 均值回歸 / ETF 輪動 / 再平衡 / 股息再投入 / 大盤預測模型（技術子模型）, with the stop-loss/take-profit exit overlay attachable to any signal strategy) over one symbol — the TAIEX index (symbol t00, full history from 1999) or one of the watchlist stocks; the two portfolio strategies run over a basket instead (rotation default 0050/0056/00878/00919/006208, rebalance default 0050 60% / 00679B 40%) — through the vectorbt-style core engine (server/src/engine.ts): indicator-factory columns, crossed_above/crossed_below signal columns, portfolio simulation (long-only all-in/all-out from signals, whole 1,000-share lots for stocks, fractional units for the index, signals computed on the close and executed at the next session's open, fee rate default 0; DCA and dividend reinvestment buy fractional odd lots on their schedules; stops execute intraday at the stop/take price), and portfolio.stats()-equivalent performance metrics against the buy-and-hold benchmark on the same symbol, period and starting cash (for portfolios: the same basket bought and held). Dividend reinvestment uses only the calendar's own ex-dividend records and reports their coverage honestly. Returns the window's price series, indicator overlays, trades, both equity curves and both stat blocks. Layer 4: the run's executions are also recorded into the strategy order book and its end positions replace the strategy's rows in strategy_positions (paper records only; the response figures are computed exactly as before, and it never touches the mantra ledger, prediction locks, daily records or schedules). Paper simulation only — no trading advice. Also returns the FinRL-style multi-objective reward breakdown for the run (annualized return − drawdown/volatility/turnover penalties − real-mode cost ratio + dividend cash-flow bonus, with adjustable weights; an evaluation score only — no existing figure changes). Unless archive:false is passed, a finished run is also archived into strategy_backtest_archives (template, rangeKey period label, requested and actual dates, annualized/total return, max drawdown, Sharpe, win rate, trade count, benchmark figures, parameter/configuration notes) for the 回測比較 page; the response reports archiveId/archiveNote.",
     request: z.object({
       symbol: z.string().min(1).max(10),
       strategy: strategyEnum,
@@ -33453,6 +38389,11 @@ export const Actions = {
       to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       initCash: z.number().min(1000).max(1000000000000).optional(),
       feePct: z.number().min(0).max(1).optional(),
+      // 回測存檔： period preset label for the archive row, and
+      // archive:false for automatic / drill-in re-runs that must
+      // not write an archive row. Default: archive the run.
+      rangeKey: backtestRangeKeyArg,
+      archive: z.boolean().optional(),
     }),
     response: strategyBacktestResponse,
     async handler(ctx, args): Promise<StrategyBacktestOut> {
@@ -33468,6 +38409,21 @@ export const Actions = {
           value: params[p.key],
         }),
       );
+      // 回測存檔 inputs shared by both success branches below.
+      const archiveRangeKey: BacktestRangeKey = args.rangeKey ?? "custom";
+      const shouldArchive = args.archive !== false;
+      const archiveConfigNote = backtestConfigNote({
+        initCash,
+        feePct: args.feePct ?? 0,
+        config,
+      });
+      const archiveParamsNote = (extra: string[]): string =>
+        [
+          paramsUsed.map((x) => `${x.label} ${x.value}`).join("、"),
+          ...extra,
+        ]
+          .filter((x) => x !== "")
+          .join("・") || "無參數";
       const fail = (message: string): StrategyBacktestOut => ({
         ok: false,
         message,
@@ -33513,6 +38469,8 @@ export const Actions = {
         stats: null,
         benchmarkStats: null,
         reward: null,
+        archiveId: null,
+        archiveNote: "",
       });
 
       if (args.from > args.to) {
@@ -33625,7 +38583,7 @@ export const Actions = {
             ? `ETF 輪動組合（${basketSymbols.join("、")}）`
             : `再平衡組合（${config.weights.map((w) => `${w.symbol} ${w.weightPct}%`).join("、")}）`;
         // Layer 4: record this run's orders + end positions.
-        await recordStrategyRun(ctx, {
+        const ledgerSaved = !shouldArchive || await recordStrategyRun(ctx, {
           strategy,
           source: "single",
           runSymbol: "basket",
@@ -33641,9 +38599,17 @@ export const Actions = {
         // Reward layer: score this basket run from its own legs /
         // order log plus each member's calendar dividend records.
         const basketRecords = new Map<string, DividendRecord[]>();
+        let basketRecordFailures = 0;
         for (const s of basketSymbols) {
-          const cov = await loadDividendRecords(ctx, s);
-          if (cov.records.length > 0) basketRecords.set(s, cov.records);
+          try {
+            const cov = await loadDividendRecords(ctx, s);
+            if (cov.records.length > 0) basketRecords.set(s, cov.records);
+          } catch {
+            // Records feed the reward layer and the coverage
+            // disclosure only; a failed lookup degrades those, it
+            // must not fail the backtest itself.
+            basketRecordFailures += 1;
+          }
         }
         const basketReward = rewardForRun({
           stats,
@@ -33657,38 +38623,64 @@ export const Actions = {
           to: axis[axis.length - 1] ?? "",
           weights: rewardWeightsFromArgs(args),
         });
+        const basketArchiveId = shouldArchive
+          ? await recordBacktestArchive(ctx, {
+              strategy,
+              symbol: "basket",
+              symbolName: basketName,
+              source: "single",
+              rangeKey: archiveRangeKey,
+              requestedFrom: args.from,
+              requestedTo: args.to,
+              runFrom: axis[0] ?? "",
+              runTo: axis[axis.length - 1] ?? "",
+              sessions: axis.length,
+              paramsNote: archiveParamsNote([
+                strategy === "rotation"
+                  ? `成分 ${basketSymbols.join("、")}`
+                  : `權重 ${config.weights.map((w) => `${w.symbol} ${w.weightPct}%`).join("、")}・${config.rebalanceFreq === "quarterly" ? "每季" : "每月"}再平衡`,
+              ]),
+              configNote: archiveConfigNote,
+              initCash,
+              stats,
+              benchmarkTotalReturnPct: benchStats.totalReturnPct,
+              benchmarkAnnualReturnPct: benchStats.annualReturnPct,
+              tradeCount:
+                strategy === "rotation"
+                  ? sim.trades.length
+                  : sim.legs.length,
+              rewardScore: basketReward
+                ? Math.round(basketReward.score * 10000) / 100
+                : null,
+            })
+          : null;
         // The basket's prices were restated with the calendar's
         // ex-dividend records (adjustMode "full") but the response
         // reported no coverage; disclose the aggregate coverage the
         // same way the dividend strategy does for a single symbol.
+        // Reuse the reward layer's per-symbol records instead of
+        // querying the calendar a second time, and exclude index
+        // members (t00/o00), which have no ex-dividend records.
         let basketDividendCoverage: StrategyBacktestOut["dividendCoverage"] = null;
         if (config.useAdjusted) {
-          let recordsTotal = 0;
-          let recordsInWindow = 0;
-          let coverageFrom: string | null = null;
-          let coverageTo: string | null = null;
-          const axisFrom = axis[0] ?? "";
-          const axisTo = axis[axis.length - 1] ?? "";
-          for (const s of basketSymbols) {
-            const cov = await loadDividendRecords(ctx, s);
-            recordsTotal += cov.records.length;
-            recordsInWindow += cov.records.filter(
-              (r) => r.date >= axisFrom && r.date <= axisTo,
-            ).length;
-            if (cov.from != null && (coverageFrom == null || cov.from < coverageFrom)) coverageFrom = cov.from;
-            if (cov.to != null && (coverageTo == null || cov.to > coverageTo)) coverageTo = cov.to;
+          const coveredSymbols = basketSymbols.filter(
+            (s) => s !== "t00" && s !== "o00",
+          );
+          if (coveredSymbols.length > 0) {
+            const coveredRecords = new Map<string, DividendRecord[]>();
+            for (const s of coveredSymbols) {
+              const records = basketRecords.get(s);
+              if (records) coveredRecords.set(s, records);
+            }
+            basketDividendCoverage = dividendCoverageDisclosure(
+              coveredRecords,
+              coveredSymbols.length,
+              axis[0] ?? "",
+              axis[axis.length - 1] ?? "",
+              "組合標的",
+              basketRecordFailures,
+            );
           }
-          basketDividendCoverage = {
-            recordsTotal,
-            recordsInWindow,
-            coverageFrom,
-            coverageTo,
-            totalDividends: 0,
-            note:
-              recordsTotal === 0
-                ? "行事曆中查無組合標的的除息紀錄（附金額者），本次回測價格未經除息還原。"
-                : `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），組合標的合計涵蓋 ${coverageFrom} 至 ${coverageTo} 共 ${recordsTotal} 筆；本次區間內 ${recordsInWindow} 筆。本次回測不發放現金股利，報酬以還原價計算；涵蓋期間以外的歷史配息不在資料內，未納入還原。`,
-          };
         }
         return {
           ok: true,
@@ -33766,6 +38758,13 @@ export const Actions = {
           stats: statsToOut(stats),
           benchmarkStats: statsToOut(benchStats),
           reward: rewardToOut(basketReward),
+          archiveId: basketArchiveId,
+          archiveNote: !shouldArchive
+            ? "本次為自動試算，未存檔；按「執行回測」即自動存到回測比較。"
+            : basketArchiveId != null
+              ? `已自動存檔到回測比較（存檔 #${basketArchiveId}）。`
+              : "存檔失敗，本次結果未記到回測比較，請稍後重新執行。",
+          ledgerWarning: ledgerSaved ? undefined : "策略帳本寫入失敗；本次回測數字仍可查看。",
         };
       }
 
@@ -33882,29 +38881,31 @@ export const Actions = {
               ? `行事曆共有 ${coverage.records.length} 筆此標的的除息紀錄（${coverage.from} 至 ${coverage.to}），但都不在本次回測區間內，本次結果與買進持有相同。行事曆涵蓋期間以外的歷史配息不在資料內，未納入計算。`
               : `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），涵蓋 ${coverage.from} 至 ${coverage.to} 共 ${coverage.records.length} 筆；本次區間內 ${inWindow.length} 筆。涵蓋期間以外的歷史配息不在資料內，未納入計算，數字不是完整的歷史總報酬。`,
         };
-      } else if (config.useAdjusted) {
+      } else if (
+        config.useAdjusted &&
+        args.symbol !== "t00" &&
+        args.symbol !== "o00"
+      ) {
         // General backtests restate prices with the calendar's
         // ex-dividend records (adjustMode "full") but reported no
         // coverage; disclose it the same way the dividend strategy
         // does, so a reader can see how much of the window's
-        // dividend history the adjustment actually used.
-        const coverage = await loadDividendRecords(ctx, args.symbol);
-        const winFrom = winBars.dates[0] ?? "";
-        const winTo = winBars.dates[winBars.dates.length - 1] ?? "";
-        const inWindow = coverage.records.filter(
-          (r) => r.date >= winFrom && r.date <= winTo,
-        );
-        dividendCoverage = {
-          recordsTotal: coverage.records.length,
-          recordsInWindow: inWindow.length,
-          coverageFrom: coverage.from,
-          coverageTo: coverage.to,
-          totalDividends: 0,
-          note:
-            coverage.records.length === 0
-              ? "行事曆中查無此標的的除息紀錄（附金額者），本次回測價格未經除息還原。"
-              : `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），涵蓋 ${coverage.from} 至 ${coverage.to} 共 ${coverage.records.length} 筆；本次區間內 ${inWindow.length} 筆。本次回測不發放現金股利，報酬以還原價計算；涵蓋期間以外的歷史配息不在資料內，未納入還原。`,
-        };
+        // dividend history the adjustment actually used. Index
+        // symbols have no ex-dividend records, so no disclosure
+        // block for them. Disclosure only: a failed lookup leaves
+        // dividendCoverage null instead of failing the backtest.
+        try {
+          const coverage = await loadDividendRecords(ctx, args.symbol);
+          dividendCoverage = dividendCoverageDisclosure(
+            new Map([[args.symbol, coverage.records]]),
+            1,
+            winBars.dates[0] ?? "",
+            winBars.dates[winBars.dates.length - 1] ?? "",
+            "此標的",
+          );
+        } catch {
+          dividendCoverage = null;
+        }
       }
 
       let dcaSim: ReturnType<typeof simulateDca> | null = null;
@@ -33991,7 +38992,7 @@ export const Actions = {
         : await getCorporateActions(ctx, args.symbol);
 
       // Layer 4: record this run's orders + end positions.
-      await recordStrategyRun(ctx, {
+      const ledgerSaved = !shouldArchive || await recordStrategyRun(ctx, {
         strategy,
         source: "single",
         runSymbol: args.symbol,
@@ -34038,6 +39039,43 @@ export const Actions = {
         weights: rewardWeightsFromArgs(args),
         simTotalDividends: divSim ? divSim.totalDividends : null,
       });
+
+      const archiveId = shouldArchive
+        ? await recordBacktestArchive(ctx, {
+            strategy,
+            symbol: args.symbol,
+            symbolName: loaded.name,
+            source: "single",
+            rangeKey: archiveRangeKey,
+            requestedFrom: args.from,
+            requestedTo: args.to,
+            runFrom: winBars.dates[0] ?? "",
+            runTo: winBars.dates[winBars.dates.length - 1] ?? "",
+            sessions,
+            paramsNote: archiveParamsNote([
+              ...(strategy === "dca"
+                ? [config.dcaFreq === "weekly" ? "每週買進" : "每月買進"]
+                : []),
+              ...(config.stopEnabled && SIGNAL_STRATEGIES.has(strategy)
+                ? ["含停損停利"]
+                : []),
+            ]),
+            configNote: archiveConfigNote,
+            initCash,
+            stats,
+            benchmarkTotalReturnPct: benchStats.totalReturnPct,
+            benchmarkAnnualReturnPct: benchStats.annualReturnPct,
+            tradeCount:
+              strategy === "dca"
+                ? sim.trades.length
+                : strategy === "dividend"
+                  ? sim.trades.length
+                  : stats.totalTrades,
+            rewardScore: runReward
+              ? Math.round(runReward.score * 10000) / 100
+              : null,
+          })
+        : null;
 
       return {
         ok: true,
@@ -34152,6 +39190,13 @@ export const Actions = {
         stats: statsToOut(stats),
         benchmarkStats: statsToOut(benchStats),
         reward: rewardToOut(runReward),
+        archiveId,
+        archiveNote: !shouldArchive
+          ? "本次為自動試算，未存檔；按「執行回測」即自動存到回測比較。"
+          : archiveId != null
+            ? `已自動存檔到回測比較（存檔 #${archiveId}）。`
+            : "存檔失敗，本次結果未記到回測比較，請稍後重新執行。",
+        ledgerWarning: ledgerSaved ? undefined : "策略帳本寫入失敗；本次回測數字仍可查看。",
       };
     },
   }),
@@ -35802,7 +40847,7 @@ export const Actions = {
 
   runStrategyComparison: defineAction({
     description:
-      "Runs the phase-4 strategy comparison: every strategy-library template (or a chosen subset) over one symbol (TAIEX t00 or one of the watchlist stocks) and one period, each with its default parameters — signal strategies with the stop-loss/take-profit overlay at its defaults （停損 8% / 停利 15%), DCA monthly NT$10,000, ETF rotation over the default five-ETF basket, rebalancing at 0050 60% / 00679B 40% monthly, dividend reinvestment only when the symbol has calendar dividend records (its row reports inapplicability otherwise). Returns one row per strategy with total return, Sharpe, max drawdown, win rate, trade count, the same-period buy-and-hold benchmark return and the FinRL-style reward score, all computed live through the same core engine. Layer 4: each strategy that actually ran also records all of its orders into the strategy order book and replaces its strategy_positions rows with the run's end holdings. Paper research — no trading advice.",
+      "Runs the phase-4 strategy comparison: every strategy-library template (or a chosen subset) over one symbol (TAIEX t00 or one of the watchlist stocks) and one period, each with its default parameters — signal strategies with the stop-loss/take-profit overlay at its defaults （停損 8% / 停利 15%), DCA monthly NT$10,000, ETF rotation over the default five-ETF basket, rebalancing at 0050 60% / 00679B 40% monthly, dividend reinvestment only when the symbol has calendar dividend records (its row reports inapplicability otherwise). Returns one row per strategy with total return, Sharpe, max drawdown, win rate, trade count, the same-period buy-and-hold benchmark return and the FinRL-style reward score, all computed live through the same core engine. Layer 4: each strategy that actually ran also records all of its orders into the strategy order book and replaces its strategy_positions rows with the run's end holdings. Paper research — no trading advice. Unless archive:false is passed, every template row that ran is also archived into strategy_backtest_archives (with the rangeKey period label, e.g. 10y/20y) for the 回測比較 page; the response reports archivedCount.",
     request: z.object({
       symbol: z.string().min(1).max(10),
       strategies: z.array(strategyEnum).min(1).max(12).optional(),
@@ -35816,6 +40861,8 @@ export const Actions = {
       volumeLimitPct: z.number().min(0.01).max(100).optional(),
       settlementRule: z.enum(["loose", "strict"]).optional(),
       ...rewardWeightsArg,
+      rangeKey: backtestRangeKeyArg,
+      archive: z.boolean().optional(),
     }),
     response: comparisonResponse,
     async handler(ctx, args): Promise<ComparisonOut> {
@@ -35833,6 +40880,7 @@ export const Actions = {
         runTo: null,
         sessions: 0,
         elapsedMs: Date.now() - startedAt,
+        archivedCount: 0,
         rows: [],
       });
       if (args.symbol !== "t00" && !NAME_BY_SYMBOL.has(args.symbol)) {
@@ -35928,6 +40976,9 @@ export const Actions = {
       const winTo = winBars.dates[winBars.dates.length - 1] ?? "";
 
       const rows: ComparisonOut["rows"] = [];
+      // 回測存檔： collect one archive input per template row that
+      // ran; written after the loop (source "compare").
+      const archiveInputs: BacktestArchiveInput[] = [];
       const rowFromStats = (
         strategy: StrategyId,
         stats: PerfStats,
@@ -35935,8 +40986,39 @@ export const Actions = {
         paramsNote: string,
         costs: CostSummary | null = null,
         rewardScore: number | null = null,
+        meta?: {
+          symbol: string;
+          symbolName: string;
+          runFrom: string;
+          runTo: string;
+          sessions: number;
+        },
       ): ComparisonOut["rows"][number] => {
         const out = statsToOut(stats);
+        if (args.archive !== false) {
+          archiveInputs.push({
+            strategy,
+            symbol: meta?.symbol ?? args.symbol,
+            symbolName: meta?.symbolName ?? loaded.name,
+            source: "compare",
+            rangeKey: args.rangeKey ?? "custom",
+            requestedFrom: args.from,
+            requestedTo: args.to,
+            runFrom: meta?.runFrom ?? winFrom,
+            runTo: meta?.runTo ?? winTo,
+            sessions: meta?.sessions ?? sessions,
+            paramsNote,
+            configNote: backtestConfigNote({
+              initCash,
+              feePct: args.feePct ?? 0,
+              config: cmpConfig,
+            }),
+            initCash,
+            stats,
+            tradeCount,
+            rewardScore,
+          });
+        }
         return {
           strategy,
           label: STRATEGY_LABELS[strategy],
@@ -35945,6 +41027,7 @@ export const Actions = {
           message: "",
           paramsNote,
           totalReturnPct: out.totalReturnPct,
+          annualReturnPct: out.annualReturnPct,
           sharpe: out.sharpe,
           maxDrawdownPct: out.maxDrawdownPct,
           winRatePct: out.winRatePct,
@@ -35966,6 +41049,7 @@ export const Actions = {
         message,
         paramsNote,
         totalReturnPct: null,
+        annualReturnPct: null,
         sharpe: null,
         maxDrawdownPct: null,
         winRatePct: null,
@@ -36299,6 +41383,16 @@ export const Actions = {
                       weights: cmpRewardWeights,
                     }),
                   ),
+                  {
+                    symbol: "basket",
+                    symbolName:
+                      strategy === "rotation"
+                        ? `ETF 輪動組合（${symbols.join("、")}）`
+                        : `再平衡組合（${defaultConfig.weights.map((w) => `${w.symbol} ${w.weightPct}%`).join("、")}）`,
+                    runFrom: basket.axis[0] ?? "",
+                    runTo: basket.axis[basket.axis.length - 1] ?? "",
+                    sessions: basket.axis.length,
+                  },
                 ),
               );
               // Layer 4: record the portfolio strategy's run.
@@ -36323,6 +41417,13 @@ export const Actions = {
         }
       }
 
+      let archivedCount = 0;
+      for (const input of archiveInputs) {
+        if ((await recordBacktestArchive(ctx, input)) != null) {
+          archivedCount += 1;
+        }
+      }
+
       return {
         ok: true,
         message: "",
@@ -36333,7 +41434,122 @@ export const Actions = {
         runTo: winBars.dates[winBars.dates.length - 1] ?? null,
         sessions,
         elapsedMs: Date.now() - startedAt,
+        archivedCount,
         rows,
+      };
+    },
+  }),
+
+  getBacktestArchive: defineAction({
+    description:
+      "Returns the backtest archive (strategy_backtest_archives) behind the 回測比較 page: one row per explicitly-run template backtest （單一回測 one template at a time — e.g. 近 10 年 / 近 20 年 runs — and each 策略比較 row), newest first, with template, period label (rangeKey), requested and actual run dates, sessions, parameter/configuration notes, and headline metrics (annualized and total return, benchmark annualized/total return, max drawdown, Sharpe/Sortino/Calmar, win rate, trade count, profit factor, reward score, end value). Also returns basketCoverage: the default ETF 輪動 / 再平衡 baskets' member data spans from the backfilled daily-bar store (rotation members back to 2023-01-01; rebalance members 0050 from 2017-01 and 00679B from its 2017-01-17 listing), the limiting member, and the longest period each basket can genuinely complete — the matrix labels it and disables one-tap runs whose period starts before the limiting member's data (再平衡 近 10 / 20 年 stay 資料不足). Optional filters: strategy template, rangeKey period, symbol. Paper research records only.",
+    request: z.object({
+      strategy: z.string().min(1).max(20).optional(),
+      rangeKey: backtestRangeKeyArg,
+      symbol: z.string().min(1).max(10).optional(),
+      limit: z.number().int().min(1).max(1000).optional(),
+    }),
+    response: backtestArchiveResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof backtestArchiveResponse>> {
+      const db = ctx.db<typeof schema>();
+      const totalRows = await db
+        .select({ id: schema.strategyBacktestArchives.id })
+        .from(schema.strategyBacktestArchives);
+      const conds: SQL[] = [];
+      if (args.strategy) {
+        conds.push(eq(schema.strategyBacktestArchives.strategy, args.strategy));
+      }
+      if (args.rangeKey) {
+        conds.push(eq(schema.strategyBacktestArchives.rangeKey, args.rangeKey));
+      }
+      if (args.symbol) {
+        conds.push(eq(schema.strategyBacktestArchives.symbol, args.symbol));
+      }
+      const where = conds.length > 0 ? and(...conds) : undefined;
+      const rows = await db
+        .select()
+        .from(schema.strategyBacktestArchives)
+        .where(where)
+        .orderBy(desc(schema.strategyBacktestArchives.id))
+        .limit(args.limit ?? 500);
+      return {
+        total: totalRows.length,
+        rows: rows.map((r) => ({
+          id: r.id,
+          strategy: r.strategy,
+          strategyLabel:
+            STRATEGY_LABELS[r.strategy as StrategyId] ?? r.strategyLabel,
+          symbol: r.symbol,
+          symbolName: r.symbolName,
+          source: r.source,
+          sourceLabel: r.source === "compare" ? "策略比較" : "單一回測",
+          rangeKey: r.rangeKey,
+          rangeLabel:
+            BACKTEST_RANGE_LABELS[r.rangeKey as BacktestRangeKey] ??
+            r.rangeLabel,
+          requestedFrom: r.requestedFrom,
+          requestedTo: r.requestedTo,
+          runFrom: r.runFrom,
+          runTo: r.runTo,
+          sessions: r.sessions,
+          periodDays: r.periodDays,
+          paramsNote: r.paramsNote,
+          configNote: r.configNote,
+          initCash: r.initCash,
+          startValue: r.startValue,
+          endValue: r.endValue,
+          totalReturnPct: r.totalReturnPct,
+          annualReturnPct: r.annualReturnPct,
+          benchmarkTotalReturnPct: r.benchmarkTotalReturnPct,
+          benchmarkAnnualReturnPct: r.benchmarkAnnualReturnPct,
+          maxDrawdownPct: r.maxDrawdownPct,
+          maxDrawdownDays: r.maxDrawdownDays,
+          sharpe: r.sharpe,
+          sortino: r.sortino,
+          calmar: r.calmar,
+          winRatePct: r.winRatePct,
+          tradeCount: r.tradeCount,
+          profitFactor: r.profitFactor,
+          bestTradePct: r.bestTradePct,
+          worstTradePct: r.worstTradePct,
+          rewardScore: r.rewardScore,
+          createdAt: r.createdAt.toISOString(),
+        })),
+        basketCoverage: await loadBasketCoverage(ctx),
+      };
+    },
+  }),
+
+  deleteBacktestArchive: defineAction({
+    description:
+      "Deletes backtest archive rows by id (the 回測比較 page's per-row / selected-rows delete). Only removes archive records; backtest orders, positions and every other track are untouched. Returns how many rows were deleted.",
+    request: z.object({
+      ids: z.array(z.number().int().positive()).min(1).max(100),
+    }),
+    response: deleteBacktestArchiveResponse,
+    async handler(
+      ctx,
+      args,
+    ): Promise<z.infer<typeof deleteBacktestArchiveResponse>> {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select({ id: schema.strategyBacktestArchives.id })
+        .from(schema.strategyBacktestArchives)
+        .where(inArray(schema.strategyBacktestArchives.id, args.ids));
+      if (existing.length === 0) {
+        return { ok: false, deleted: 0, message: "找不到要刪除的存檔紀錄。" };
+      }
+      await db
+        .delete(schema.strategyBacktestArchives)
+        .where(inArray(schema.strategyBacktestArchives.id, args.ids));
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        deleted: existing.length,
+        message: `已刪除 ${existing.length} 筆回測存檔。`,
       };
     },
   }),
@@ -37108,7 +42324,7 @@ export const Actions = {
             trades: db.select().from(schema.portfolioTrades)
               .where(eq(schema.portfolioTrades.era, archive.era))
               .orderBy(desc(schema.portfolioTrades.id)).all()
-              .map((trade) => ({ ...trade, checkpoint: "", commission: 0, tax: 0, signal: trade.mantra })),
+              .map((trade) => ({ ...trade, checkpoint: "", commission: 0, tax: 0, referencePrice: null, slippageBps: 0, slippageAmount: 0, signal: trade.mantra })),
           }));
       }
       const archives = db.select().from(schema.simAccountArchives)
@@ -37195,6 +42411,9 @@ export const Actions = {
             amount: t.amount,
             commission: 0,
             tax: 0,
+            referencePrice: null,
+            slippageBps: 0,
+            slippageAmount: 0,
             cashAfter: t.cashAfter,
             realizedPnl: t.realizedPnl,
             signal: t.mantra
@@ -37253,6 +42472,9 @@ export const Actions = {
             amount: t.amount,
             commission: 0,
             tax: 0,
+            referencePrice: null,
+            slippageBps: 0,
+            slippageAmount: 0,
             cashAfter: t.cashAfter,
             realizedPnl: t.realizedPnl,
             signal: t.mantra ? `口訣 ${t.mantra}` : "",
@@ -37296,6 +42518,26 @@ export const Actions = {
       // from the index history (cached in-process; a failure leaves
       // the card without the signal block rather than blanking).
       const channelSignal = await loadChannelSignal(ctx).catch(() => null);
+      // Signal lock: a post-close page read on the session day
+      // also freezes today's signal (same-day only, insert-if-
+      // missing; the closing batch is the primary writer). A
+      // lock failure never blanks the page.
+      const channelAccRow = accountRows.find((r) => r.key === CHANNEL_KEY);
+      if (channelSignal && channelAccRow) {
+        await maybeLockChannelSignal(
+          ctx,
+          channelAccRow.generation,
+          channelSignal,
+        ).catch(() => false);
+      }
+      const channelSignalLocks = channelSignal && channelAccRow
+        ? await loadChannelSignalLocks(ctx, channelAccRow.generation).catch(() => ({
+            count: 0,
+            firstDate: null,
+            latestDate: null,
+            recent: [],
+          }))
+        : { count: 0, firstDate: null, latestDate: null, recent: [] };
       for (const tpl of SIM_TEMPLATE_ACCOUNTS) {
         const acc = accountRows.find((r) => r.key === tpl.key);
         if (!acc) continue;
@@ -37380,6 +42622,9 @@ export const Actions = {
             amount: t.amount,
             commission: t.commission,
             tax: t.tax,
+            referencePrice: t.referencePrice,
+            slippageBps: t.slippageBps,
+            slippageAmount: t.slippageAmount,
             cashAfter: t.cashAfter,
             realizedPnl: t.realizedPnl,
             signal: t.signal,
@@ -37445,6 +42690,8 @@ export const Actions = {
                       channelSignal.switches.length - 1
                     ]?.date ?? null,
                   switches: channelSignal.switches.slice(-8),
+                  slippageBps: CHANNEL_SLIPPAGE_BPS,
+                  signalLocks: channelSignalLocks,
                 }
               : null,
         });
@@ -38287,28 +43534,36 @@ export const Actions = {
           continue;
         }
         const snap = outcome.value;
-        await db
-          .delete(schema.etfConstituents)
-          .where(
-            and(
-              eq(schema.etfConstituents.etfCode, snap.etfCode),
-              eq(schema.etfConstituents.dataDate, snap.dataDate),
-            ),
-          );
-        const now = new Date();
-        for (let j = 0; j < snap.rows.length; j += 100) {
-          await db.insert(schema.etfConstituents).values(
-            snap.rows.slice(j, j + 100).map((r) => ({
-              etfCode: snap.etfCode,
-              issuer: snap.issuer,
-              source: snap.source,
-              constituentCode: r.code,
-              constituentName: r.name,
-              weight: r.weight,
-              dataDate: snap.dataDate,
-              fetchedAt: now,
-            })),
-          );
+        try {
+          db.transaction((tx) => {
+            tx
+              .delete(schema.etfConstituents)
+              .where(
+                and(
+                  eq(schema.etfConstituents.etfCode, snap.etfCode),
+                  eq(schema.etfConstituents.dataDate, snap.dataDate),
+                ),
+              ).run();
+            const now = new Date();
+            for (let j = 0; j < snap.rows.length; j += 100) {
+              tx.insert(schema.etfConstituents).values(
+                snap.rows.slice(j, j + 100).map((r) => ({
+                  etfCode: snap.etfCode,
+                  issuer: snap.issuer,
+                  source: snap.source,
+                  constituentCode: r.code,
+                  constituentName: r.name,
+                  weight: r.weight,
+                  dataDate: snap.dataDate,
+                  fetchedAt: now,
+                })),
+              ).run();
+            }
+          }, { behavior: "immediate" });
+        } catch (err) {
+          const reason = err instanceof Error ? err.name : "UnknownError";
+          results.push({ etfCode: meta.etfCode, issuer: meta.issuer, source: snap.source, ok: false, dataDate: snap.dataDate, count: 0, error: "快照寫入失敗：" + reason });
+          continue;
         }
         stored += 1;
         results.push({
@@ -38342,6 +43597,16 @@ export const Actions = {
       };
     },
   }),
+  getFocusEtfDetail: defineAction({
+    description:
+      "Returns the seven ETF-only sections for one ETF in the 觀察名單深入區 (ordinary shares return isEtf=false with empty sections; the client mounts these cards only for 00-prefixed symbols): 成分股明細 (top 10 holdings + weights + industry distribution from the stored etf_constituents snapshots — issuer official sites refreshed monthly, industry from the official TWSE/TPEx company tables), 配息紀錄 (Yahoo Finance chart dividend-event history merged with upcoming calendar ex-dividend forecasts, trailing-12-month cash/count, inferred frequency, trailing yield estimate), 淨值與折溢價 (current issuer estimated NAV / premium % / previous NAV / units from TWSE MIS all_etf.txt, plus ~3 years of daily NAV + premium history from TWSE ETF e添富 for listed ETFs — OTC bond ETFs state the history gap), 績效表現 (1/3/5-year total return from Yahoo adjclose with annualised figures and actual covered years; benchmark diff vs ^GSPC/^NDX where that is the real tracking index, vs 加權指數 ^TWII labelled 對照基準 for Taiwan equity ETFs whose custom indices have no Yahoo series, none for bond ETFs), 費用率 (no TWSE/Yahoo aggregate source exists — returns nulls with an explicit 缺資料 note pointing at the prospectus fee tiers and SITCA expense ratios, never a substitute), 追蹤誤差 (approximation: annualised stdev of daily ETF-vs-benchmark return differences over the last year, labelled 近似 with its口徑 limits), and 基金規模變化 (current scale + last-12-months monthly scale from e添富 for listed ETFs, units outstanding and day change from MIS). Tracking-index name and listing date come from TWSE t187ap47_L. Every section carries source and data date; missing data is null with a reason. Read-only; no buy/sell advice.",
+    request: z.object({ symbol: z.string().min(1).max(10) }),
+    response: focusEtfDetailResponse,
+    async handler(ctx, args): Promise<FocusEtfDetail> {
+      return loadFocusEtfDetail(ctx, args.symbol);
+    },
+  }),
+
   getFocusPeerComparison: defineAction({
     description:
       "Returns the 同業比較 (peer comparison) card data for one Taiwan ordinary share in the 觀察名單深入區: the target row first plus 3–6 peers from the same market only （上市/上櫃 never mixed), chosen business-model first via a curated subgroup per watchlist stock （晶圓代工/封測, IC 設計, 電子代工, 金控, 貨櫃航運, 散熱, 電源, 記憶體, 網通設備…; same-industry market-cap-closest fallback), validated at read time against the official company basic-data tables (t187ap03_L / mopsfin_t187ap03_O, which also supply each row's official industry and shares outstanding). Columns: PE / PB / cash dividend yield from the BWIBBU store (listed only — OTC cells stay null with the reason), latest monthly revenue (NT$ 億） and YoY from the revenue store (t187ap05_L / mopsfin_t187ap05_O), single-quarter gross margin % and EPS for the last 12 stored quarters derived exactly like the 基本面三圖 (cumulative minus previous cumulative, null with a reason when the previous quarter is not stored — cumulative is never shown as single-quarter), and market cap = shares outstanding × latest close (whole-market daily-close table, Yahoo daily bars fallback, source labeled per row). Statistics (max / Q3 / median / Q1 / min, linear-interpolation quartiles, target + peers, missing excluded) cover the comparable metrics per quarter where applicable; revenue and market cap carry no statistics. Every metric carries source and data date; missing cells are null with a reason, never zero-filled. ETFs return isEtf with no rows (the client does not mount the card for them); US tickers have no 深入區 and never call this. Read-only apart from the existing latest-snapshot syncs; no buy/sell advice.",
@@ -38418,109 +43683,113 @@ export const Actions = {
           return { ok: false, message: "只能為觀察名單中的標的建立論點。" };
         }
       }
-      const now = new Date();
-      const kind = /^00/.test(args.symbol) ? "etf" : "stock";
-      const existing = await db
-        .select()
-        .from(schema.theses)
-        .where(eq(schema.theses.symbol, args.symbol))
-        .limit(1);
-      let thesisId = existing[0]?.id ?? null;
-      const values = {
-        symbol: args.symbol,
-        kind: kind as "stock" | "etf",
-        statement: args.statement,
-        keyAssumptions: args.keyAssumptions,
-        invalidation: args.invalidation,
-        invalidationTriggered: args.invalidationTriggered ? 1 : 0,
-        // Triggered with no date given defaults to today
-        // (Asia/Taipei); untriggered clears the date.
-        invalidationTriggeredDate: args.invalidationTriggered
-          ? (args.invalidationTriggeredDate ?? taipeiNowParts().today)
-          : null,
-        catalysts: args.catalysts,
-        confidence: args.confidence,
-        lastReviewedDate: args.lastReviewedDate,
-        nextReviewDate: args.nextReviewDate,
-        updatedAt: now,
-      };
-      if (thesisId != null) {
-        await db
-          .update(schema.theses)
-          .set(values)
-          .where(eq(schema.theses.id, thesisId));
-      } else {
-        const inserted = await db
-          .insert(schema.theses)
-          .values({ ...values, createdAt: now })
-          .returning({ id: schema.theses.id });
-        thesisId = inserted[0]?.id ?? null;
-      }
-      if (thesisId == null) {
-        return { ok: false, message: "論點儲存失敗，請再試一次。" };
-      }
-      const tid = thesisId;
-
-      // Pillars: update the ones whose id round-tripped, insert
-      // new ones, delete removed ones (their update-log entries
-      // fall back to the whole thesis, never deleted).
-      const oldPillars = await db
-        .select()
-        .from(schema.thesisPillars)
-        .where(eq(schema.thesisPillars.thesisId, tid));
-      const oldIds = new Set(oldPillars.map((p) => p.id));
-      const keptIds = new Set<number>();
-      for (let i = 0; i < args.pillars.length; i++) {
-        const p = args.pillars[i];
-        if (!p) continue;
-        const pValues = {
-          thesisId: tid,
-          sortOrder: i,
-          title: p.title,
-          expectation: p.expectation,
-          currentStatus: p.currentStatus,
-          trend: p.trend,
+      const { tid, kind, values } = db.transaction((tx) => {
+        const now = new Date();
+        const kind = /^00/.test(args.symbol) ? "etf" : "stock";
+        const existing = tx
+          .select()
+          .from(schema.theses)
+          .where(eq(schema.theses.symbol, args.symbol))
+          .limit(1).all();
+        let thesisId = existing[0]?.id ?? null;
+        const values = {
+          symbol: args.symbol,
+          kind: kind as "stock" | "etf",
+          statement: args.statement,
+          keyAssumptions: args.keyAssumptions,
+          invalidation: args.invalidation,
+          invalidationTriggered: args.invalidationTriggered ? 1 : 0,
+          // Triggered with no date given defaults to today
+          // (Asia/Taipei); untriggered clears the date.
+          invalidationTriggeredDate: args.invalidationTriggered
+            ? (args.invalidationTriggeredDate ?? taipeiNowParts().today)
+            : null,
+          catalysts: args.catalysts,
+          confidence: args.confidence,
+          lastReviewedDate: args.lastReviewedDate,
+          nextReviewDate: args.nextReviewDate,
           updatedAt: now,
         };
-        if (p.id != null && oldIds.has(p.id)) {
-          keptIds.add(p.id);
-          await db
-            .update(schema.thesisPillars)
-            .set(pValues)
-            .where(eq(schema.thesisPillars.id, p.id));
+        if (thesisId != null) {
+          tx
+            .update(schema.theses)
+            .set(values)
+            .where(eq(schema.theses.id, thesisId)).run();
         } else {
-          await db
-            .insert(schema.thesisPillars)
-            .values({ ...pValues, createdAt: now });
+          const inserted = tx
+            .insert(schema.theses)
+            .values({ ...values, createdAt: now })
+            .returning({ id: schema.theses.id }).all();
+          thesisId = inserted[0]?.id ?? null;
         }
-      }
-      for (const old of oldPillars) {
-        if (keptIds.has(old.id)) continue;
-        await db
-          .update(schema.thesisUpdates)
-          .set({ pillarId: null })
-          .where(eq(schema.thesisUpdates.pillarId, old.id));
-        await db
-          .delete(schema.thesisPillars)
-          .where(eq(schema.thesisPillars.id, old.id));
-      }
+        if (thesisId == null) {
+          throw new Error("論點儲存失敗，請再試一次。");
+        }
+        const tid = thesisId;
 
-      // Metric 觀察區間： replace the set wholesale (empty text
-      // rows are dropped, so clearing a range removes it).
-      await db
-        .delete(schema.thesisMetricRanges)
-        .where(eq(schema.thesisMetricRanges.thesisId, tid));
-      const rangeRows = args.ranges.filter((r) => r.rangeText.length > 0);
-      if (rangeRows.length > 0) {
-        await db.insert(schema.thesisMetricRanges).values(
-          rangeRows.map((r) => ({
+        // Pillars: update the ones whose id round-tripped, insert
+        // new ones, delete removed ones (their update-log entries
+        // fall back to the whole thesis, never deleted).
+        const oldPillars = tx
+          .select()
+          .from(schema.thesisPillars)
+          .where(eq(schema.thesisPillars.thesisId, tid)).all();
+        const oldIds = new Set(oldPillars.map((p) => p.id));
+        const keptIds = new Set<number>();
+        for (let i = 0; i < args.pillars.length; i++) {
+          const p = args.pillars[i];
+          if (!p) continue;
+          const pValues = {
             thesisId: tid,
-            metricKey: r.metricKey,
-            rangeText: r.rangeText,
+            sortOrder: i,
+            title: p.title,
+            expectation: p.expectation,
+            currentStatus: p.currentStatus,
+            trend: p.trend,
             updatedAt: now,
-          })),
-        );
-      }
+          };
+          if (p.id != null && oldIds.has(p.id)) {
+            keptIds.add(p.id);
+            tx
+              .update(schema.thesisPillars)
+              .set(pValues)
+              .where(eq(schema.thesisPillars.id, p.id)).run();
+          } else {
+            tx
+              .insert(schema.thesisPillars)
+              .values({ ...pValues, createdAt: now }).run();
+          }
+        }
+        for (const old of oldPillars) {
+          if (keptIds.has(old.id)) continue;
+          tx
+            .update(schema.thesisUpdates)
+            .set({ pillarId: null })
+            .where(eq(schema.thesisUpdates.pillarId, old.id)).run();
+          tx
+            .delete(schema.thesisPillars)
+            .where(eq(schema.thesisPillars.id, old.id)).run();
+        }
+
+        // Metric 觀察區間： replace the set wholesale (empty text
+        // rows are dropped, so clearing a range removes it).
+        tx
+          .delete(schema.thesisMetricRanges)
+          .where(eq(schema.thesisMetricRanges.thesisId, tid)).run();
+        const rangeRows = [...new Map(args.ranges.map((r) => [r.metricKey, r])).values()]
+          .filter((r) => r.rangeText.length > 0);
+        if (rangeRows.length > 0) {
+          tx.insert(schema.thesisMetricRanges).values(
+            rangeRows.map((r) => ({
+              thesisId: tid,
+              metricKey: r.metricKey,
+              rangeText: r.rangeText,
+              updatedAt: now,
+            })),
+          ).run();
+        }
+        return { tid, kind, values };
+      }, { behavior: "immediate" });
       // 模擬交易建議 follows the scorecard: recompute from the
       // just-saved pillars and append to history when changed.
       await recordSimRecommendation(
@@ -38533,7 +43802,7 @@ export const Actions = {
           invalidationTriggered: values.invalidationTriggered,
           invalidationTriggeredDate: values.invalidationTriggeredDate,
           lastReviewedDate: values.lastReviewedDate,
-          updatedAt: now,
+          updatedAt: values.updatedAt,
         },
         args.pillars,
       );
