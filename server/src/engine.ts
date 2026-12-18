@@ -51,6 +51,79 @@ export type Bars = {
   volume?: Float64Array;
 };
 
+/**
+ * Forward-fill non-finite values (NaN / ±Infinity) with the most
+ * recent finite value, so one bad bar cannot poison a recursive or
+ * sliding-window computation forever (a nullish default to 0 never
+ * catches NaN — a Float64Array element is a number or NaN, never
+ * null/undefined).
+ * Leading non-finite values have no predecessor, so they stay NaN
+ * until the first finite value appears — backfilling them with that
+ * first finite value would inject a future price into bars (and
+ * equity marks / indicator inputs) that precede it (look-ahead).
+ * Callers treat a still-NaN mark as "no price yet" (equity counts
+ * cash only; indicators stay in warmup). A series with no finite
+ * value at all stays all-NaN.
+ */
+export function forwardFillFinite(
+  values: ArrayLike<number>,
+): Float64Array {
+  const n = values.length;
+  const out = new Float64Array(n).fill(NaN);
+  let last = NaN;
+  for (let i = 0; i < n; i++) {
+    const v = values[i] ?? NaN;
+    if (Number.isFinite(v)) last = v;
+    out[i] = last;
+  }
+  return out;
+}
+
+
+/** Index of the first finite value, or -1 when there is none.
+ *  Indicator warmups start here: a leading run of non-finite values
+ *  (kept NaN by forwardFillFinite) must neither seed an indicator
+ *  with a future price nor poison it forever. */
+function firstFiniteIndex(values: ArrayLike<number>): number {
+  for (let i = 0; i < values.length; i++) {
+    if (Number.isFinite(values[i])) return i;
+  }
+  return -1;
+}
+
+
+/** `v` when it is a finite number, else `fallback`. The NaN-safe
+ *  replacement for `v ?? fallback`, which lets NaN straight through. */
+function finiteOr(
+  v: number | null | undefined,
+  fallback: number,
+): number {
+  return v != null && Number.isFinite(v) ? v : fallback;
+}
+
+
+function finiteOrZero(v: number | null | undefined): number {
+  return finiteOr(v, 0);
+}
+
+
+/**
+ * Mark-to-market value of a position: shares × mark when the mark
+ * is finite, else 0 — i.e. equity falls back to cash only when no
+ * finite close has ever been seen. Callers pass a forward-filled
+ * close, so a single bad bar marks at the previous finite close
+ * instead of turning the whole equity curve NaN.
+ */
+function positionValue(
+  shares: number,
+  mark: number | null | undefined,
+): number {
+  return mark != null && Number.isFinite(mark)
+    ? finiteOrZero(shares) * mark
+    : 0;
+}
+
+
 export function barsFromRows(
   rows: Array<{
     date: string;
@@ -216,14 +289,14 @@ export function macdSeries(
   }
   if (signal >= 1 && difVals.length >= signal) {
     let seed = 0;
-    for (let j = 0; j < signal; j++) seed += difVals[j] ?? 0;
+    for (let j = 0; j < signal; j++) seed += finiteOrZero(difVals[j]);
     seed /= signal;
     let prev = seed;
     const seedIdx = difIdx[signal - 1];
     if (seedIdx != null) dea[seedIdx] = seed;
     const k = 2 / (signal + 1);
     for (let j = signal; j < difVals.length; j++) {
-      prev = (difVals[j] ?? 0) * k + prev * (1 - k);
+      prev = finiteOrZero(difVals[j]) * k + prev * (1 - k);
       const idx = difIdx[j];
       if (idx != null) dea[idx] = prev;
     }
@@ -243,32 +316,124 @@ export type BbandsSeries = {
   pctB: Float64Array;
 };
 
-/** Bollinger Bands columns (population standard deviation). */
+/**
+ * Bollinger Bands columns (population standard deviation).
+ *
+ * O(n) amortized: the window variance comes from sliding sums of
+ * deviations from a shift, not a per-bar O(period) rescan. The shift
+ * is the midline at each rebase, so deviations stay small and the
+ * variance identity below does not suffer the catastrophic
+ * cancellation a raw sliding sum of squares would (large price,
+ * small variance). Rebasing every `period` bars costs O(period)
+ * each — O(n) total — and bounds both floating-point drift in the
+ * sliding sums and how long a non-finite sum (overflow-scale
+ * values) can poison later bars. Between rebases each bar is O(1):
+ * add the entering deviation, subtract the leaving one.
+ */
 export function bbandsSeries(
   values: ArrayLike<number>,
   period: number,
   mult: number,
 ): BbandsSeries {
   const n = values.length;
-  const mid = smaSeries(values, period);
+  // Same forward-filled input the SMA midline uses, so the variance
+  // window and pctB never see a raw NaN either.
+  const filled = forwardFillFinite(values);
+  const mid = smaSeries(filled, period);
   const upper = new Float64Array(n).fill(NaN);
   const lower = new Float64Array(n).fill(NaN);
   const pctB = new Float64Array(n).fill(NaN);
-  for (let i = 0; i < n; i++) {
+  // A non-integer or non-positive period has no window; the midline
+  // is already all-NaN then, and the bands stay NaN with it.
+  if (!Number.isInteger(period) || period < 1) {
+    return { upper, mid, lower, pctB };
+  }
+  // Warmup counts finite bars only, matching smaSeries: leading
+  // NaNs (before the first finite value) never enter the window.
+  const start = firstFiniteIndex(filled);
+  if (start < 0 || n - start < period) {
+    return { upper, mid, lower, pctB };
+  }
+  const first = start + period - 1;
+  // Adjacent-value breaks inside the current window; zero means the
+  // window is exactly flat. Maintained in O(1) per bar.
+  let breaks = 0;
+  for (let j = start + 1; j <= first; j++) {
+    if (filled[j] !== filled[j - 1]) breaks++;
+  }
+  let shift = NaN;
+  let sumDev = NaN;
+  let sumDevSq = NaN;
+  let nextRebase = first;
+  for (let i = first; i < n; i++) {
     const m = mid[i] ?? NaN;
-    if (!Number.isFinite(m)) continue;
-    let varSum = 0;
-    for (let j = i - period + 1; j <= i; j++) {
-      const dev = (values[j] ?? 0) - m;
-      varSum += dev * dev;
+    if (i >= nextRebase) {
+      // Rebase: shift to this bar's midline (a finite filled value
+      // when the midline itself overflowed) and rebuild the sums
+      // over the window. With shift === m the variance below is
+      // exactly the old per-bar sum of (x − m)² / period.
+      shift = Number.isFinite(m) ? m : (filled[i] ?? NaN);
+      sumDev = 0;
+      sumDevSq = 0;
+      for (let j = i - period + 1; j <= i; j++) {
+        const dev = (filled[j] ?? NaN) - shift;
+        sumDev += dev;
+        sumDevSq += dev * dev;
+      }
+      nextRebase = i + period;
+    } else {
+      const devNew = (filled[i] ?? NaN) - shift;
+      const devOld = (filled[i - period] ?? NaN) - shift;
+      sumDev += devNew - devOld;
+      sumDevSq += devNew * devNew - devOld * devOld;
     }
-    const sd = Math.sqrt(varSum / period);
+    if (i > first) {
+      if (filled[i] !== filled[i - 1]) breaks++;
+      const leaving = i - period + 1;
+      if (filled[leaving] !== filled[leaving - 1]) breaks--;
+    }
+    if (!Number.isFinite(m)) continue;
+    let sd: number;
+    if (breaks === 0) {
+      // Exactly flat window: every deviation from the midline is
+      // the same, so sd is that deviation's magnitude — computed
+      // directly because the sliding-sum identity would cancel it
+      // to 0 (or below) and lose the midline's own rounding, which
+      // is what places pctB at 0.25 / 0.5 / 0.75 for a flat decimal
+      // series. sqrt(dev²), not |dev|, so an overflow-scale flat
+      // window still yields a non-finite sd like the old rescan.
+      const dev = (filled[i] ?? NaN) - m;
+      sd = Math.sqrt(dev * dev);
+    } else {
+      // Σ(x − m)² / period expanded around the shift:
+      // (Σ(x − shift)² − 2(m − shift)Σ(x − shift)) / period
+      //   + (m − shift)².
+      const d = m - shift;
+      const rawVariance =
+        (sumDevSq - 2 * d * sumDev) / period + d * d;
+      // A finite negative variance is rounding residue from the
+      // identity (the true value is ≥ 0); clamp it. A non-finite
+      // one is not residue and must stay non-finite below.
+      const variance =
+        rawVariance < 0 && Number.isFinite(rawVariance)
+          ? 0
+          : rawVariance;
+      sd = Math.sqrt(variance);
+    }
+    // A non-finite sd leaves upper/lower/pctB NaN — never a fake
+    // midline 0.5. (sd === 0, a genuinely flat window, keeps 0.5.)
+    if (!Number.isFinite(sd)) continue;
     const up = m + mult * sd;
     const lo = m - mult * sd;
     upper[i] = up;
     lower[i] = lo;
-    const c = values[i] ?? 0;
-    pctB[i] = sd > 0 ? (c - lo) / (up - lo) : 0.5;
+    const c = filled[i] ?? NaN;
+    pctB[i] =
+      sd > 0 && Number.isFinite(c) && up > lo
+        ? (c - lo) / (up - lo)
+        : sd === 0
+          ? 0.5
+          : NaN;
   }
   return { upper, mid, lower, pctB };
 }
@@ -304,7 +469,14 @@ export function stochSeries(
       if (Number.isFinite(h) && h > hh) hh = h;
       if (Number.isFinite(l) && l < ll) ll = l;
     }
-    const c = closes[i] ?? 0;
+    const c = closes[i] ?? NaN;
+    // A non-finite close (or a window with no finite high/low) has
+    // no RSV: leave K/D NaN for this bar and keep the smoothed
+    // state untouched, instead of letting NaN into the recursion
+    // (where it would stick forever) or faking a midline 50.
+    if (!Number.isFinite(c) || !Number.isFinite(hh) || !Number.isFinite(ll)) {
+      continue;
+    }
     const rsv = hh > ll ? ((c - ll) / (hh - ll)) * 100 : 50;
     kPrev = ((kSmooth - 1) * kPrev + rsv) / kSmooth;
     dPrev = ((dSmooth - 1) * dPrev + kPrev) / dSmooth;
@@ -315,45 +487,162 @@ export function stochSeries(
 }
 
 /**
+ * Content fingerprint of one input series: its length plus a 64-bit
+ * (two 32-bit lanes) hash over the exact IEEE-754 bit pattern of
+ * every value. The factory receives bare value arrays — no dates —
+ * so length + content hash is what stops two different ranges (or
+ * revised data) under one seriesKey from silently colliding: any
+ * length or value change yields a different key and a recompute.
+ * O(n) with a few integer ops per value, far cheaper than the
+ * indicator itself for everything except a plain SMA, and even
+ * there it is the same order as the sliding sum.
+ */
+const fingerprintScratch = new ArrayBuffer(8);
+
+const fingerprintF64 = new Float64Array(fingerprintScratch);
+
+const fingerprintU32 = new Uint32Array(fingerprintScratch);
+
+
+function seriesFingerprint(values: ArrayLike<number>): string {
+  const n = values.length;
+  let h1 = (0x811c9dc5 ^ n) | 0;
+  let h2 = (0x9e3779b9 ^ Math.imul(n, 0x85ebca6b)) | 0;
+  for (let i = 0; i < n; i++) {
+    fingerprintF64[0] = values[i] ?? NaN;
+    const lo = fingerprintU32[0] ?? 0;
+    const hi = fingerprintU32[1] ?? 0;
+    h1 = Math.imul(h1 ^ lo, 0x01000193);
+    h1 = Math.imul(h1 ^ hi, 0x01000193);
+    h2 = Math.imul(h2 ^ hi, 0x85ebca6b);
+    h2 ^= h2 >>> 13;
+    h2 = Math.imul(h2 ^ lo, 0xc2b2ae35);
+    h2 ^= h2 >>> 16;
+  }
+  h1 ^= h1 >>> 16;
+  h1 = Math.imul(h1, 0x85ebca6b);
+  h1 ^= h1 >>> 13;
+  h2 ^= h2 >>> 16;
+  h2 = Math.imul(h2, 0x85ebca6b);
+  h2 ^= h2 >>> 13;
+  return `${n}:${(h1 >>> 0).toString(16)}.${(h2 >>> 0).toString(16)}`;
+}
+
+
+/**
+ * Copy an indicator result (a Float64Array, or a flat record of
+ * them) so callers never hold the cached array itself: writing into
+ * a returned column must not pollute later cache hits.
+ */
+function cloneIndicator<T>(value: T): T {
+  if (value instanceof Float64Array) return value.slice() as T;
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = v instanceof Float64Array ? v.slice() : v;
+    }
+    return out as T;
+  }
+  return value;
+}
+
+
+/** Total Float64 elements held by an indicator result. */
+function indicatorElements(value: unknown): number {
+  if (value instanceof Float64Array) return value.length;
+  if (value !== null && typeof value === "object") {
+    let total = 0;
+    for (const v of Object.values(value)) {
+      if (v instanceof Float64Array) total += v.length;
+    }
+    return total;
+  }
+  return 0;
+}
+
+
+/**
  * The indicator factory: define once, compute for any series and any
  * parameter combination; every computed column is cached under
- * (seriesKey, indicator, params) so repeated runs — and later the
- * parameter grid search — reuse columns instead of recomputing them.
- * `seriesKey` identifies the input series (e.g. symbol + range); the
- * caller owns its uniqueness.
+ * (indicator, seriesKey, content fingerprint, params) so repeated
+ * runs — and later the parameter grid search — reuse columns
+ * instead of recomputing them.
+ *
+ * `seriesKey` MUST identify the input series including its range —
+ * symbol + first date + last date + bar count (e.g.
+ * `2330|2020-01-02|2026-12-12|1450`). The content fingerprint in
+ * the key is a safety net against range/data collisions under one
+ * seriesKey, not a substitute for a well-formed seriesKey: distinct
+ * series must still carry distinct keys.
+ *
+ * The cache is LRU-bounded (entry count and total cached elements)
+ * because the factory is a module-level singleton that lives for
+ * the whole process; without a bound it would grow without limit
+ * across symbols, ranges and parameter combinations. Returned
+ * columns are copies, so caller writes cannot pollute the cache.
  */
 export class IndicatorFactory {
-  private cache = new Map<string, unknown>();
+  private static readonly MAX_ENTRIES = 512;
+  /** 4M Float64 elements ≈ 32 MiB of cached columns. */
+  private static readonly MAX_ELEMENTS = 4_000_000;
+
+  private cache = new Map<string, { value: unknown; elements: number }>();
+  private cachedElements = 0;
 
   private get<T>(key: string, make: () => T): T {
     const hit = this.cache.get(key);
-    if (hit !== undefined) return hit as T;
+    if (hit !== undefined) {
+      // Refresh LRU position: re-inserting moves it to the newest end.
+      this.cache.delete(key);
+      this.cache.set(key, hit);
+      return cloneIndicator(hit.value as T);
+    }
     const value = make();
-    this.cache.set(key, value);
-    return value;
+    const elements = indicatorElements(value);
+    this.cache.set(key, { value, elements });
+    this.cachedElements += elements;
+    // Evict least-recently-used entries until within both bounds.
+    // Never evict the entry just inserted (a single result larger
+    // than the element budget is kept alone rather than thrashing).
+    while (
+      this.cache.size > 1 &&
+      (this.cache.size > IndicatorFactory.MAX_ENTRIES ||
+        this.cachedElements > IndicatorFactory.MAX_ELEMENTS)
+    ) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      const evicted = this.cache.get(oldest);
+      this.cache.delete(oldest);
+      if (evicted) this.cachedElements -= evicted.elements;
+    }
+    return cloneIndicator(value);
   }
 
   sma(seriesKey: string, values: ArrayLike<number>, period: number) {
-    return this.get(`sma|${seriesKey}|${period}`, () =>
-      smaSeries(values, period),
+    return this.get(
+      `sma|${seriesKey}|${seriesFingerprint(values)}|${period}`,
+      () => smaSeries(values, period),
     );
   }
 
   ema(seriesKey: string, values: ArrayLike<number>, period: number) {
-    return this.get(`ema|${seriesKey}|${period}`, () =>
-      emaSeries(values, period),
+    return this.get(
+      `ema|${seriesKey}|${seriesFingerprint(values)}|${period}`,
+      () => emaSeries(values, period),
     );
   }
 
   rsi(seriesKey: string, values: ArrayLike<number>, period: number) {
-    return this.get(`rsi|${seriesKey}|${period}`, () =>
-      rsiSeries(values, period),
+    return this.get(
+      `rsi|${seriesKey}|${seriesFingerprint(values)}|${period}`,
+      () => rsiSeries(values, period),
     );
   }
 
   returns(seriesKey: string, values: ArrayLike<number>, period: number) {
-    return this.get(`ret|${seriesKey}|${period}`, () =>
-      returnsSeries(values, period),
+    return this.get(
+      `ret|${seriesKey}|${seriesFingerprint(values)}|${period}`,
+      () => returnsSeries(values, period),
     );
   }
 
@@ -364,8 +653,9 @@ export class IndicatorFactory {
     slow: number,
     signal: number,
   ) {
-    return this.get(`macd|${seriesKey}|${fast},${slow},${signal}`, () =>
-      macdSeries(values, fast, slow, signal),
+    return this.get(
+      `macd|${seriesKey}|${seriesFingerprint(values)}|${fast},${slow},${signal}`,
+      () => macdSeries(values, fast, slow, signal),
     );
   }
 
@@ -375,8 +665,9 @@ export class IndicatorFactory {
     period: number,
     mult: number,
   ) {
-    return this.get(`bbands|${seriesKey}|${period},${mult}`, () =>
-      bbandsSeries(values, period, mult),
+    return this.get(
+      `bbands|${seriesKey}|${seriesFingerprint(values)}|${period},${mult}`,
+      () => bbandsSeries(values, period, mult),
     );
   }
 
@@ -390,13 +681,14 @@ export class IndicatorFactory {
     dSmooth = 3,
   ) {
     return this.get(
-      `stoch|${seriesKey}|${period},${kSmooth},${dSmooth}`,
+      `stoch|${seriesKey}|${seriesFingerprint(highs)}/${seriesFingerprint(lows)}/${seriesFingerprint(closes)}|${period},${kSmooth},${dSmooth}`,
       () => stochSeries(highs, lows, closes, period, kSmooth, dSmooth),
     );
   }
 
   clear(): void {
     this.cache.clear();
+    this.cachedElements = 0;
   }
 }
 
@@ -617,37 +909,38 @@ function fmtPctN(v: number): string {
     : "—";
 }
 
-export function computeSignalLight(
-  bars: Bars,
-  rule: SignalRuleKey = "v1",
-): SignalLightResult {
+/**
+ * Full-series indicator columns for the signal light, computed ONCE
+ * per bar series. Every underlying series function is causal (the
+ * value at index i depends only on bars <= i: forwardFillFinite,
+ * SMA/EMA/RSI/MACD/KD seeding and recursion, and the Bollinger
+ * sliding sums with their fixed rebase schedule all run strictly
+ * forward), so reading index i of the full series is bit-identical
+ * to recomputing on the prefix bars[0..i] — which is what the
+ * replay used to do for every signal day (O(n^2) per ticker).
+ * Deliberately NOT routed through IndicatorFactory: its content
+ * fingerprint is O(n) per call and every distinct prefix would
+ * miss the cache anyway; computing each column once over the full
+ * series is the actual fix.
+ */
+export type SignalIndicatorSeries = {
+  dates: string[];
+  close: Float64Array;
+  ma20: Float64Array;
+  ma60: Float64Array;
+  rsi: Float64Array;
+  dif: Float64Array;
+  dea: Float64Array;
+  hist: Float64Array;
+  pctB: Float64Array;
+  k: Float64Array;
+  d: Float64Array;
+};
+
+
+export function computeSignalIndicators(bars: Bars): SignalIndicatorSeries {
   const T = SIGNAL_LIGHT_THRESHOLDS;
-  const candidate = signalRuleCandidate(rule);
-  const n = bars.close.length;
-  const lastDate = n > 0 ? (bars.dates[n - 1] ?? null) : null;
-  const insufficient: SignalLightResult = {
-    light: "insufficient",
-    ruleVersion: candidate ? "v2" : "v1",
-    candidateKey: candidate?.key ?? null,
-    date: lastDate,
-    barsUsed: n,
-    indicators: null,
-    groups: [],
-  };
-  if (n < T.minBars) return insufficient;
-  const i = n - 1;
-  const close = bars.close[i] ?? NaN;
-  const ma20s = smaSeries(bars.close, T.maFast);
-  const ma60s = smaSeries(bars.close, T.maSlow);
-  const ma20 = ma20s[i] ?? NaN;
-  const ma60 = ma60s[i] ?? NaN;
-  const ma20Prev = ma20s[i - T.maSlopeWindow] ?? NaN;
-  const rsi = rsiSeries(bars.close, T.rsiPeriod)[i] ?? NaN;
   const macd = macdSeries(bars.close, T.macdFast, T.macdSlow, T.macdSignal);
-  const dif = macd.dif[i] ?? NaN;
-  const dea = macd.dea[i] ?? NaN;
-  const hist = macd.hist[i] ?? NaN;
-  const pctB = bbandsSeries(bars.close, T.bbPeriod, T.bbMult).pctB[i] ?? NaN;
   const stoch = stochSeries(
     bars.high,
     bars.low,
@@ -656,16 +949,94 @@ export function computeSignalLight(
     T.kdKSmooth,
     T.kdDSmooth,
   );
-  const k = stoch.k[i] ?? NaN;
-  const d = stoch.d[i] ?? NaN;
-  const ret20 = returnsSeries(bars.close, T.retWindow)[i] ?? NaN;
+  return {
+    dates: bars.dates,
+    close: bars.close,
+    ma20: smaSeries(bars.close, T.maFast),
+    ma60: smaSeries(bars.close, T.maSlow),
+    rsi: rsiSeries(bars.close, T.rsiPeriod),
+    dif: macd.dif,
+    dea: macd.dea,
+    hist: macd.hist,
+    pctB: bbandsSeries(bars.close, T.bbPeriod, T.bbMult).pctB,
+    k: stoch.k,
+    d: stoch.d,
+  };
+}
+
+
+/** Trailing `period`-bar return % at index i, O(1): exactly the
+ *  value returnsSeries(close, period)[i] would carry (same finite /
+ *  zero-base guards), without allocating the whole column. */
+function trailingReturnAt(
+  close: Float64Array,
+  i: number,
+  period: number,
+): number {
+  if (i < period) return NaN;
+  const base = close[i - period] ?? NaN;
+  const cur = close[i] ?? NaN;
+  return Number.isFinite(base) && Number.isFinite(cur) && base !== 0
+    ? (cur / base - 1) * 100
+    : NaN;
+}
+
+
+export function computeSignalLight(
+  bars: Bars,
+  rule: SignalRuleKey = "v1",
+): SignalLightResult {
+  return signalLightAt(
+    computeSignalIndicators(bars),
+    bars.close.length - 1,
+    rule,
+  );
+}
+
+/**
+ * The signal light as of bar index `i` of a precomputed indicator
+ * series — identical to computeSignalLight on the prefix ending at
+ * i (see computeSignalIndicators for why), so a day-by-day replay
+ * computes the columns once and reads each day off them.
+ */
+export function signalLightAt(
+  series: SignalIndicatorSeries,
+  i: number,
+  rule: SignalRuleKey = "v1",
+): SignalLightResult {
+  const T = SIGNAL_LIGHT_THRESHOLDS;
+  const candidate = signalRuleCandidate(rule);
+  const barsUsed = i + 1;
+  const date = i >= 0 ? (series.dates[i] ?? null) : null;
+  const insufficient: SignalLightResult = {
+    light: "insufficient",
+    ruleVersion: candidate ? "v2" : "v1",
+    candidateKey: candidate?.key ?? null,
+    date,
+    barsUsed,
+    indicators: null,
+    groups: [],
+  };
+  if (barsUsed < T.minBars) return insufficient;
+  const close = series.close[i] ?? NaN;
+  const ma20 = series.ma20[i] ?? NaN;
+  const ma60 = series.ma60[i] ?? NaN;
+  const ma20Prev = series.ma20[i - T.maSlopeWindow] ?? NaN;
+  const rsi = series.rsi[i] ?? NaN;
+  const dif = series.dif[i] ?? NaN;
+  const dea = series.dea[i] ?? NaN;
+  const hist = series.hist[i] ?? NaN;
+  const pctB = series.pctB[i] ?? NaN;
+  const k = series.k[i] ?? NaN;
+  const d = series.d[i] ?? NaN;
+  const ret20 = trailingReturnAt(series.close, i, T.retWindow);
   const ma20Slope5 =
     Number.isFinite(ma20) && Number.isFinite(ma20Prev) && ma20Prev !== 0
       ? (ma20 / ma20Prev - 1) * 100
       : NaN;
   let high60 = NaN;
   for (let j = Math.max(0, i - T.ddWindow + 1); j <= i; j++) {
-    const c = bars.close[j] ?? NaN;
+    const c = series.close[j] ?? NaN;
     if (Number.isFinite(c) && (!Number.isFinite(high60) || c > high60)) {
       high60 = c;
     }
@@ -674,10 +1045,10 @@ export function computeSignalLight(
     Number.isFinite(close) && Number.isFinite(high60) && high60 > 0
       ? (close / high60 - 1) * 100
       : NaN;
-  const ret5 = returnsSeries(bars.close, 5)[i] ?? NaN;
+  const ret5 = trailingReturnAt(series.close, i, 5);
   let prior20LowClose = NaN;
   for (let j = Math.max(0, i - 20); j < i; j++) {
-    const c = bars.close[j] ?? NaN;
+    const c = series.close[j] ?? NaN;
     if (
       Number.isFinite(c) &&
       (!Number.isFinite(prior20LowClose) || c < prior20LowClose)
@@ -915,12 +1286,13 @@ export function computeSignalLight(
     light,
     ruleVersion: candidate ? "v2" : "v1",
     candidateKey: candidate?.key ?? null,
-    date: lastDate,
-    barsUsed: n,
+    date,
+    barsUsed,
     indicators,
     groups,
   };
 }
+
 
 // ---------------------------------------------------------------------------
 // 1b. Pattern / divergence / volume scan （型態與背離掃描， added
@@ -998,7 +1370,11 @@ export type PatternScanResult = {
 };
 
 /** Indices of swing extremes: bar i is a pivot when its value is
- *  the strict-or-equal extreme of the `window` bars on both sides. */
+ *  the strict-or-equal extreme of the `window` bars on both sides.
+ *  A contiguous run of equal extremes (a flat top/bottom) yields
+ *  only its first qualifying index, so one plateau is not counted
+ *  as several adjacent pivots; equal extremes separated by other
+ *  bars (a double top/bottom) still each count. */
 function pivotIndices(
   series: Float64Array,
   window: number,
@@ -1006,6 +1382,12 @@ function pivotIndices(
 ): number[] {
   const out: number[] = [];
   const n = series.length;
+  // Index of the previous bar that passed the window check, whether
+  // or not it was emitted. Comparing against this (not the last
+  // emitted pivot) keeps a plateau of 3+ equal extremes to a single
+  // pivot: every later bar in the run still sees an equal,
+  // qualifying predecessor.
+  let prevQualified = -1;
   for (let i = window; i < n - window; i++) {
     const v = series[i] ?? NaN;
     if (!Number.isFinite(v)) continue;
@@ -1018,7 +1400,11 @@ function pivotIndices(
         break;
       }
     }
-    if (ok) out.push(i);
+    if (!ok) continue;
+    const prev = prevQualified;
+    prevQualified = i;
+    if (prev === i - 1 && series[prev] === v) continue;
+    out.push(i);
   }
   return out;
 }
@@ -1031,16 +1417,27 @@ function md(date: string): string {
   return date.slice(5).replace("-", "/");
 }
 
-export function scanPatterns(bars: Bars): PatternScanResult {
+/** Data capability of a bar series: whether it carries genuine OHLC
+ *  ranges and traded volume, as opposed to a close-only series.
+ *  hasOhlc: at least half of the last 60 bars (or all bars when
+ *  fewer) have a finite high strictly above the low. hasVolume: at
+ *  least half of the last 20 bars have finite, positive volume.
+ *  Shared by scanPatterns and scanSrVol, which previously each
+ *  recomputed the same thresholds inline. */
+function assessSeriesCapability(bars: Bars): {
+  hasOhlc: boolean;
+  hasVolume: boolean;
+} {
   const n = bars.dates.length;
-  const { open, high, low, close } = bars;
+  const { high, low } = bars;
   const volume = bars.volume;
 
-  // --- data capability -------------------------------------------------
   let rangeBars = 0;
   const rangeWindow = Math.min(60, n);
   for (let i = n - rangeWindow; i < n; i++) {
-    if ((high[i] ?? 0) > (low[i] ?? 0)) rangeBars += 1;
+    const h = high[i] ?? NaN;
+    const l = low[i] ?? NaN;
+    if (Number.isFinite(h) && Number.isFinite(l) && h > l) rangeBars += 1;
   }
   const hasOhlc = rangeWindow > 0 && rangeBars * 2 >= rangeWindow;
   let volBars = 0;
@@ -1050,6 +1447,18 @@ export function scanPatterns(bars: Bars): PatternScanResult {
     if (Number.isFinite(v) && v > 0) volBars += 1;
   }
   const hasVolume = volWindow > 0 && volBars * 2 >= volWindow;
+
+  return { hasOhlc, hasVolume };
+}
+
+
+export function scanPatterns(bars: Bars): PatternScanResult {
+  const n = bars.dates.length;
+  const { open, high, low, close } = bars;
+  const volume = bars.volume;
+
+  // --- data capability -------------------------------------------------
+  const { hasOhlc, hasVolume } = assessSeriesCapability(bars);
 
   const hits = new Map<PatternKind, PatternHit>();
   const keep = (hit: PatternHit) => {
@@ -1260,9 +1669,12 @@ export function scanPatterns(bars: Bars): PatternScanResult {
     if (!(v2 > v1 && v2 > v3)) continue;
     if (v2 < Math.max(v1, v3) * 1.02) continue;
     if (Math.abs(v1 - v3) / v2 > 0.05) continue;
+    // Neckline from the two intervening pullback lows, excluding
+    // the head bar h2 itself: its own low usually undercuts both
+    // pullbacks and would drag the neckline (and the break) down.
     let neck = Infinity;
-    for (let j = h1; j <= h2; j++) neck = Math.min(neck, lowSeries[j] ?? Infinity);
-    for (let j = h2; j <= h3; j++) neck = Math.min(neck, lowSeries[j] ?? Infinity);
+    for (let j = h1; j <= h2 - 1; j++) neck = Math.min(neck, lowSeries[j] ?? Infinity);
+    for (let j = h2 + 1; j <= h3; j++) neck = Math.min(neck, lowSeries[j] ?? Infinity);
     if (!Number.isFinite(neck)) continue;
     let done = -1;
     for (let j = h3 + 1; j <= Math.min(L, h3 + 20); j++) {
@@ -1294,9 +1706,11 @@ export function scanPatterns(bars: Bars): PatternScanResult {
     if (!(v2 < v1 && v2 < v3)) continue;
     if (v2 > Math.min(v1, v3) * 0.98) continue;
     if (Math.abs(v1 - v3) / v2 > 0.05) continue;
+    // Neckline from the two intervening rebound highs, excluding
+    // the head bar b2 itself (mirror of the top pattern above).
     let neck = -Infinity;
-    for (let j = b1; j <= b2; j++) neck = Math.max(neck, highSeries[j] ?? -Infinity);
-    for (let j = b2; j <= b3; j++) neck = Math.max(neck, highSeries[j] ?? -Infinity);
+    for (let j = b1; j <= b2 - 1; j++) neck = Math.max(neck, highSeries[j] ?? -Infinity);
+    for (let j = b2 + 1; j <= b3; j++) neck = Math.max(neck, highSeries[j] ?? -Infinity);
     if (!Number.isFinite(neck)) continue;
     let done = -1;
     for (let j = b3 + 1; j <= Math.min(L, b3 + 20); j++) {
@@ -1318,8 +1732,13 @@ export function scanPatterns(bars: Bars): PatternScanResult {
   }
 
   // --- 背離 (closes + indicator values at the two swing points) ---------
-  const rsi = rsiSeries(close, 14);
-  const macd = macdSeries(close, 12, 26, 9);
+  const rsi = rsiSeries(close, SIGNAL_LIGHT_THRESHOLDS.rsiPeriod);
+  const macd = macdSeries(
+    close,
+    SIGNAL_LIGHT_THRESHOLDS.macdFast,
+    SIGNAL_LIGHT_THRESHOLDS.macdSlow,
+    SIGNAL_LIGHT_THRESHOLDS.macdSignal,
+  );
   const checkDivergence = (
     pivots: number[],
     priceSeries: Float64Array,
@@ -1633,18 +2052,23 @@ function atrSeries(bars: Bars, period: number): Float64Array {
     if (!Number.isFinite(pc)) continue;
     tr[i] = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
   }
+  // Seed from the first `period` finite true ranges: leading bars
+  // with no finite OHLC yet (kept NaN, never backfilled) delay the
+  // warmup instead of aborting the whole column.
   let sum = 0;
   let count = 0;
-  for (let i = 1; i <= period; i++) {
+  let seedIdx = -1;
+  for (let i = 0; i < n && count < period; i++) {
     const v = tr[i] ?? NaN;
-    if (!Number.isFinite(v)) return out;
+    if (!Number.isFinite(v)) continue;
     sum += v;
     count += 1;
+    seedIdx = i;
   }
-  if (count < period) return out;
+  if (count < period || seedIdx < 0) return out;
   let atr = sum / period;
-  out[period] = atr;
-  for (let i = period + 1; i < n; i++) {
+  out[seedIdx] = atr;
+  for (let i = seedIdx + 1; i < n; i++) {
     const v = tr[i] ?? NaN;
     if (!Number.isFinite(v)) continue;
     atr = (atr * (period - 1) + v) / period;
@@ -1656,14 +2080,9 @@ function atrSeries(bars: Bars, period: number): Float64Array {
 export function scanSrVol(bars: Bars, referencePrice?: number): SrVolResult {
   const T = SR_VOL_THRESHOLDS;
   const n = bars.dates.length;
-  const { high, low, close } = bars;
+  const { high, close } = bars;
 
-  let rangeBars = 0;
-  const rangeWindow = Math.min(60, n);
-  for (let i = n - rangeWindow; i < n; i++) {
-    if ((high[i] ?? 0) > (low[i] ?? 0)) rangeBars += 1;
-  }
-  const hasOhlc = rangeWindow > 0 && rangeBars * 2 >= rangeWindow;
+  const { hasOhlc } = assessSeriesCapability(bars);
 
   const empty: SrVolResult = {
     hasOhlc,
@@ -1975,7 +2394,7 @@ export function tickSizeFor(price: number, kind: TickKind): number {
   for (const band of table) {
     if (price >= band.min && price < band.maxExclusive) return band.tick;
   }
-  return table[table.length - 1]?.tick ?? 0.01;
+  return finiteOr(table[table.length - 1]?.tick, 0.01);
 }
 
 /** True when `price` sits exactly on the tick grid for its band. */
@@ -2015,6 +2434,66 @@ export function limitDownPrice(prevClose: number, kind: TickKind): number {
   const cents = Math.ceil((raw * 100) / tickCents - 1e-9) * tickCents;
   return cents / 100;
 }
+
+/**
+ * Price-limit check for a signal set at bar `j` (executing at bar
+ * j+1), shared by simulateFromSignals and its real-mode twin: the
+ * signal day's close is compared with that day's limit price,
+ * computed from the previous session's close (for bar 0, the
+ * caller-supplied `firstPrevClose`, the close of the bar before
+ * the window). Returns the BlockedSignal when a buy signal's
+ * close sits at the limit-up price or a sell signal's at the
+ * limit-down price; null when the signal may execute — including
+ * whenever `tickKind` is null (no tick/limit rules, e.g. the
+ * index). Note the rotation / rebalance simulators deliberately
+ * have no such check and do not call this.
+ */
+function limitBlock(
+  bars: Bars,
+  j: number,
+  side: "buy" | "sell",
+  tickKind: TickKind | null,
+  firstPrevClose: number | undefined,
+): BlockedSignal | null {
+  if (tickKind == null) return null;
+  const prevClose =
+    j > 0 ? (bars.close[j - 1] ?? NaN) : (firstPrevClose ?? NaN);
+  const sigClose = bars.close[j] ?? NaN;
+  if (
+    !Number.isFinite(prevClose) ||
+    prevClose <= 0 ||
+    !Number.isFinite(sigClose)
+  ) {
+    return null;
+  }
+  if (side === "buy") {
+    const limit = limitUpPrice(prevClose, tickKind);
+    if (sigClose >= limit - 1e-9) {
+      return {
+        signalDate: bars.dates[j] ?? "",
+        executeDate: bars.dates[j + 1] ?? "",
+        side,
+        reason: "limit_up",
+        limitPrice: limit,
+        signalClose: sigClose,
+      };
+    }
+  } else {
+    const limit = limitDownPrice(prevClose, tickKind);
+    if (sigClose <= limit + 1e-9) {
+      return {
+        signalDate: bars.dates[j] ?? "",
+        executeDate: bars.dates[j + 1] ?? "",
+        side,
+        reason: "limit_down",
+        limitPrice: limit,
+        signalClose: sigClose,
+      };
+    }
+  }
+  return null;
+}
+
 
 // --- Trading calendar over a sorted session-date list ---------------
 
@@ -2205,6 +2684,18 @@ export function taxRateForKind(kind: TickKind | null): number {
   return kind === "stock" ? 0.003 : kind === "etf" ? 0.001 : 0;
 }
 
+export const EXECUTION_THRESHOLDS = {
+  /** Cash balances with absolute value below this (NT$) snap to 0,
+   *  clearing floating-point residue after fills. */
+  cashZeroEpsilon: 0.01,
+  /** Volume-share slippage impact (bps) at a fill share equal to the
+   *  volume cap; grows with the square of share/cap. */
+  slippageImpactBpsAtCap: 25,
+  /** Cap on the volume-share slippage impact, bps. */
+  slippageImpactCapBps: 500,
+} as const;
+
+
 /** Commission model: 0.1425% × discount, minimum NT$20 per order. */
 export function realCommission(amount: number, discount: number): number {
   if (!(amount > 0)) return 0;
@@ -2239,7 +2730,12 @@ export function slippageFraction(
   ) {
     const share = filledShares / dayVolume;
     const cap = Math.max(cfg.volumeLimitPct, 0.0001) / 100;
-    const impactBps = Math.min(500, 25 * (share / cap) * (share / cap));
+    const impactBps = Math.min(
+      EXECUTION_THRESHOLDS.slippageImpactCapBps,
+      EXECUTION_THRESHOLDS.slippageImpactBpsAtCap *
+        (share / cap) *
+        (share / cap),
+    );
     frac += impactBps / 10000;
   }
   return frac;
@@ -2341,19 +2837,53 @@ export function computeFill(args: {
     if (!afford(filled)) {
       cashCapped = true;
       const rate = 0.001425 * cfg.feeDiscount;
-      let q = Math.min(
-        filled,
+      // Largest affordable quantity by direct floor division.
+      // Commission is max(20, amount × rate) (rounded to cents), so
+      // q must satisfy both q×price×(1+rate) ≤ settledCash (the
+      // rate regime) and q×price + 20 ≤ settledCash (the minimum-
+      // commission regime); the tighter bound, floored to whole
+      // lots, is the maximum affordable quantity. Computing it
+      // directly — instead of stepping down from `filled` a bounded
+      // number of times and zeroing the fill when that ran out —
+      // means an affordable smaller quantity always fills.
+      const capQty = Math.min(
         args.settledCash / (price * (1 + rate)),
         (args.settledCash - 20) / price,
       );
-      q = quantize(Math.max(0, q));
-      // Final correction: at most a couple of granularity steps.
-      let guard = 0;
-      while (q > 0 && !afford(q) && guard < 4) {
-        q = step > 0 ? q - step : q * 0.999;
-        guard += 1;
+      let q: number;
+      if (!Number.isFinite(capQty) || capQty <= 0) {
+        q = 0;
+      } else if (step > 0) {
+        q = Math.min(filled, Math.floor(capQty / step) * step);
+      } else {
+        q = Math.min(filled, capQty);
       }
-      if (q > 0 && !afford(q)) q = 0;
+      // One afford verification: commission cent-rounding can push
+      // the floored quantity a hair (≤ half a cent) over the cash
+      // on hand. Drop step(s) covering that deficit — one step at
+      // any tick price — rather than discarding the fill.
+      if (q > 0 && !afford(q)) {
+        if (step > 0) {
+          const deficit =
+            q * price +
+            realCommission(q * price, cfg.feeDiscount) -
+            args.settledCash;
+          const stepsDown = Math.max(
+            1,
+            Math.ceil(deficit / (step * price)),
+          );
+          q = Math.max(0, q - stepsDown * step);
+        } else {
+          // Fractional shares: shrink to exactly what remains after
+          // the (non-increasing) commission at the capped quantity.
+          q = Math.max(
+            0,
+            (args.settledCash -
+              realCommission(q * price, cfg.feeDiscount)) /
+              price,
+          );
+        }
+      }
       filled = q;
     }
   }
@@ -2428,6 +2958,17 @@ export class OrderBook {
     return this.settled + this.unsettled();
   }
 
+  /** Syncs an externally tracked cash balance into the book: the
+   *  caller owns the cash ledger (DCA keeps its own cash variable
+   *  and never sells, so its queue stays empty) and the book only
+   *  records orders. `totalCash` is the whole balance, so settled
+   *  becomes totalCash minus whatever is still unsettled, keeping
+   *  total() === totalCash instead of overwriting settled directly
+   *  and silently breaking the settled/unsettled split. */
+  syncSettled(totalCash: number): void {
+    this.settled = totalCash - this.unsettled();
+  }
+
   /** Sale proceeds: under the loose rule they are usable for buys
    *  immediately (settled at once); under strict T+2 they settle
    *  two sessions after the sale bar. */
@@ -2498,7 +3039,9 @@ export function fillNote(args: {
           }
         : { reason: "cash", note: "可用現金不足，本筆未成交" };
     }
-    return { reason: "cash", note: "本筆未成交" };
+    // A sell has no cash constraint: the remaining causes (invalid
+    // price, quantity below one lot) carry no cash reason code.
+    return { reason: "", note: "本筆未成交" };
   }
   if (fill.filled < args.desired) {
     const parts: string[] = [];
@@ -2507,19 +3050,24 @@ export function fillNote(args: {
         `成交量佔比上限 ${cfg.volumeLimitPct}%（${volText}），只成交上限內股數，其餘未成交部分於當日收盤後取消`,
       );
     }
-    if (fill.cashCapped) {
+    if (fill.cashCapped && args.side === "buy") {
       parts.push(
         strict
           ? "已交割現金不足（賣出款項 T+2 尚未交割），依可用資金縮小買進股數"
           : "可用現金不足，依可用資金縮小買進股數",
       );
     }
+    if (args.side === "sell" && parts.length === 0) {
+      parts.push("部分成交，其餘未成交");
+    }
     return {
       reason: fill.volumeCapped
         ? "volume"
-        : strict
-          ? "cash_settlement"
-          : "cash",
+        : args.side === "sell"
+          ? ""
+          : strict
+            ? "cash_settlement"
+            : "cash",
       note: parts.join("；"),
     };
   }
@@ -2577,6 +3125,340 @@ export type SimResult = {
 };
 
 /**
+ * P/L of a trade against its cost basis: pnl = value − cost, where
+ * `value` is the net sale proceeds for a closed trade or the plain
+ * market value (shares × last close) for a still-open one.
+ * returnPct is pnl / cost × 100, null when the cost basis is not
+ * positive. This is the one place the formula lives: every
+ * simulator's open-trade mark goes through markOpenTrade below,
+ * the rebalance average-cost sells through AvgCostBook, and the
+ * closed-trade records (signals real/layer 1, rotation real/layer
+ * 1) call it directly — so the convention cannot drift between
+ * copies. (DCA's after-the-fact commission fold keeps its own
+ * arithmetic: its returnPct guard falls back to the pre-fold
+ * value instead of null.)
+ */
+function tradePnl(
+  value: number,
+  cost: number,
+): { pnl: number; returnPct: number | null } {
+  const pnl = value - cost;
+  return { pnl, returnPct: cost > 0 ? (pnl / cost) * 100 : null };
+}
+
+
+/**
+ * Mark a still-open trade at the final close (unrealized; the
+ * stats layer excludes open trades from win-rate etc.).
+ *
+ * B10 convention — 市價不折 (mark at market, no sell-fee discount):
+ * the mark value is shares × lastClose exactly, the same value the
+ * equity curve carries (cash + shares × close), so equity
+ * reconciles with cash plus the open trades' pnl. The buy fee /
+ * commission stays in the cost basis; the sell fee and tax are
+ * charged only when the trade actually closes, never discounted
+ * from an unrealized mark. The caller supplies the cost basis in
+ * its own convention: layer 1 passes shares × entryPrice ×
+ * (1 + feeRate), real mode the entry fills' amount + commission
+ * (posTotalCost / entryCost / totalCost), DCA and dividend
+ * reinvestment their per-purchase cost (real mode folds each
+ * purchase's commission in afterwards / into the basis).
+ */
+function markOpenTrade(
+  trade: SimTrade,
+  lastClose: number,
+  cost: number,
+): void {
+  const { pnl, returnPct } = tradePnl(trade.shares * lastClose, cost);
+  trade.pnl = pnl;
+  trade.returnPct = returnPct;
+}
+
+
+/**
+ * Average-cost bookkeeping shared by the two rebalance simulators
+ * (real mode and layer 1), built on tradePnl like the open-trade
+ * marks above. recordBuy folds a purchase's spend (real mode:
+ * amount + commission; layer 1: qty × price × (1 + feeRate)) into
+ * the symbol's per-share average cost; sellPnl values a sell leg
+ * against that average. The caller keeps its own sharesBy ledger
+ * and passes the pre-buy share count in.
+ */
+class AvgCostBook {
+  private avgCostBy = new Map<string, number>();
+
+  /** The symbol's per-share average cost (0 when never bought). */
+  avgCost(symbol: string): number {
+    return finiteOrZero(this.avgCostBy.get(symbol));
+  }
+
+  recordBuy(
+    symbol: string,
+    prevShares: number,
+    addedShares: number,
+    spend: number,
+  ): void {
+    const prevCost = this.avgCost(symbol);
+    this.avgCostBy.set(
+      symbol,
+      prevShares + addedShares > 0
+        ? (prevShares * prevCost + spend) / (prevShares + addedShares)
+        : 0,
+    );
+  }
+
+  sellPnl(
+    symbol: string,
+    qty: number,
+    proceeds: number,
+  ): { avgCost: number; pnl: number; returnPct: number | null } {
+    const avgCost = this.avgCost(symbol);
+    const cost = qty * avgCost;
+    const { pnl } = tradePnl(proceeds, cost);
+    // The returnPct guard is avgCost > 0, not cost > 0, exactly as
+    // the two inline copies had it.
+    return {
+      avgCost,
+      pnl,
+      returnPct: avgCost > 0 ? (pnl / cost) * 100 : null,
+    };
+  }
+}
+
+
+/**
+ * Shared real-mode buy execution for the three real-mode simulators
+ * (signals, rotation, rebalance): computeFill -> fillNote ->
+ * book.record (filled / partial / unfilled) -> debit settled cash.
+ * The caller sizes `desired` itself (signals and rotation go all-in
+ * by book.total(), rebalance passes its target delta) and passes its
+ * own allowOddLot (signals: opts.allowOddLot; the baskets: false)
+ * and symbol (signals: null; the baskets: the member symbol).
+ * Position bookkeeping stays with the caller, applied to the
+ * returned fill — signals track posEntryIndex / posTotalCost /
+ * posShares (with posEntryPrice kept at the bare fill.price, the
+ * stop-loss / take-profit basis), rotation its holdBox, rebalance
+ * sharesBy / AvgCostBook. Returns null when there is nothing to
+ * bookkeep: a limit-up block (recorded unfilled and pushed to
+ * `blocked`; signals only — the basket simulators deliberately have
+ * no price-limit check) or an invalid raw price (nothing recorded).
+ * Basket callers pass fallbackNote (their leg reason), used when the
+ * fill itself carries no note; signals pass none and keep the fill
+ * note as-is.
+ */
+function execBuyOrder(
+  book: OrderBook,
+  args: {
+    signalDate: string;
+    date: string;
+    symbol: string | null;
+    rawPrice: number;
+    desired: number;
+    dayVolume: number | undefined;
+    lotSize: number;
+    allowOddLot: boolean;
+    tickKind: TickKind | null;
+    cfg: RealModeOptions;
+    fallbackNote?: string;
+    block?: BlockedSignal | null;
+    blocked?: BlockedSignal[];
+  },
+): FillResult | null {
+  const { cfg, tickKind, desired } = args;
+  if (args.block) {
+    const refGuess =
+      tickKind != null && Number.isFinite(args.rawPrice)
+        ? roundToTickPrice(args.rawPrice, tickKind)
+        : args.rawPrice;
+    args.blocked?.push(args.block);
+    book.record({
+      signalDate: args.signalDate,
+      date: args.date,
+      symbol: args.symbol,
+      side: "buy",
+      status: "unfilled",
+      orderedShares: desired,
+      filledShares: 0,
+      refPrice: Number.isFinite(refGuess) ? refGuess : null,
+      price: null,
+      amount: 0,
+      commission: 0,
+      tax: 0,
+      slippageCost: 0,
+      reason: "limit_up",
+      note: `訊號日收盤達漲停價 ${args.block.limitPrice}，次一交易日買進未成交`,
+    });
+    return null;
+  }
+  if (!Number.isFinite(args.rawPrice) || args.rawPrice <= 0) return null;
+  const fill = computeFill({
+    side: "buy",
+    rawPrice: args.rawPrice,
+    desired,
+    dayVolume: args.dayVolume,
+    settledCash: book.settled,
+    lotSize: args.lotSize,
+    allowOddLot: args.allowOddLot,
+    tickKind,
+    cfg,
+  });
+  const { reason, note } = fillNote({
+    side: "buy",
+    desired,
+    fill,
+    dayVolume: args.dayVolume,
+    cfg,
+  });
+  book.record({
+    signalDate: args.signalDate,
+    date: args.date,
+    symbol: args.symbol,
+    side: "buy",
+    status:
+      fill.filled <= 0
+        ? "unfilled"
+        : fill.filled < desired
+          ? "partial"
+          : "filled",
+    orderedShares: desired,
+    filledShares: fill.filled,
+    refPrice: fill.refPrice,
+    price: fill.filled > 0 ? fill.price : null,
+    amount: fill.amount,
+    commission: fill.commission,
+    tax: 0,
+    slippageCost: fill.slippageCost,
+    reason,
+    note: args.fallbackNote != null ? note || args.fallbackNote : note,
+  });
+  if (fill.filled > 0) book.settled -= fill.amount + fill.commission;
+  return fill;
+}
+
+
+/**
+ * Shared real-mode sell execution for the three real-mode simulators
+ * (signals, rotation, rebalance): computeFill -> fillNote ->
+ * book.record (filled / partial / unfilled) -> credit the net
+ * proceeds (amount − commission − tax) to the book at `barIndex`
+ * under the settlement rule. The caller sizes `desired` itself
+ * (signals and rotation sell the whole holding, rebalance passes
+ * its target delta) and passes its own allowOddLot (signals:
+ * opts.allowOddLot; the baskets: false) and symbol (signals: null;
+ * the baskets: the member symbol). Position bookkeeping stays with
+ * the caller, applied to the returned fill — signals track
+ * posEntryIndex / posTotalCost / posShares, rotation its holdBox,
+ * rebalance sharesBy / AvgCostBook; each recomputes the same net for
+ * its P/L record. Returns null when there is nothing to bookkeep:
+ * a limit-down block (recorded unfilled and pushed to `blocked`;
+ * signals only — the basket simulators deliberately have no
+ * price-limit check, and a stop/take exit never passes a block) or
+ * an invalid raw price (nothing recorded). Basket callers pass
+ * fallbackNote (their leg reason), used when the fill itself
+ * carries no note; signals pass notePrefix instead （停損觸發 /
+ * 停利觸發）, always prepended to the fill note.
+ */
+function execSellOrder(
+  book: OrderBook,
+  args: {
+    barIndex: number;
+    signalDate: string;
+    date: string;
+    symbol: string | null;
+    rawPrice: number;
+    desired: number;
+    dayVolume: number | undefined;
+    lotSize: number;
+    allowOddLot: boolean;
+    tickKind: TickKind | null;
+    cfg: RealModeOptions;
+    fallbackNote?: string;
+    notePrefix?: string;
+    block?: BlockedSignal | null;
+    blocked?: BlockedSignal[];
+  },
+): FillResult | null {
+  const { cfg, tickKind, desired } = args;
+  if (args.block) {
+    const refGuess =
+      tickKind != null && Number.isFinite(args.rawPrice)
+        ? roundToTickPrice(args.rawPrice, tickKind)
+        : args.rawPrice;
+    args.blocked?.push(args.block);
+    book.record({
+      signalDate: args.signalDate,
+      date: args.date,
+      symbol: args.symbol,
+      side: "sell",
+      status: "unfilled",
+      orderedShares: desired,
+      filledShares: 0,
+      refPrice: Number.isFinite(refGuess) ? refGuess : null,
+      price: null,
+      amount: 0,
+      commission: 0,
+      tax: 0,
+      slippageCost: 0,
+      reason: "limit_down",
+      note: `訊號日收盤達跌停價 ${args.block.limitPrice}，次一交易日賣出未成交`,
+    });
+    return null;
+  }
+  if (!Number.isFinite(args.rawPrice) || args.rawPrice <= 0) return null;
+  const fill = computeFill({
+    side: "sell",
+    rawPrice: args.rawPrice,
+    desired,
+    dayVolume: args.dayVolume,
+    settledCash: book.settled,
+    lotSize: args.lotSize,
+    allowOddLot: args.allowOddLot,
+    tickKind,
+    cfg,
+  });
+  const { reason, note: fillNoteText } = fillNote({
+    side: "sell",
+    desired,
+    fill,
+    dayVolume: args.dayVolume,
+    cfg,
+  });
+  const note =
+    args.notePrefix != null
+      ? `${args.notePrefix}${fillNoteText ? `；${fillNoteText}` : ""}`
+      : args.fallbackNote != null
+        ? fillNoteText || args.fallbackNote
+        : fillNoteText;
+  book.record({
+    signalDate: args.signalDate,
+    date: args.date,
+    symbol: args.symbol,
+    side: "sell",
+    status:
+      fill.filled <= 0
+        ? "unfilled"
+        : fill.filled < desired
+          ? "partial"
+          : "filled",
+    orderedShares: desired,
+    filledShares: fill.filled,
+    refPrice: fill.refPrice,
+    price: fill.filled > 0 ? fill.price : null,
+    amount: fill.amount,
+    commission: fill.commission,
+    tax: fill.tax,
+    slippageCost: fill.slippageCost,
+    reason,
+    note,
+  });
+  if (fill.filled > 0) {
+    book.creditSale(args.barIndex, fill.amount - fill.commission - fill.tax);
+  }
+  return fill;
+}
+
+
+/**
  * Real-mode twin of simulateFromSignals: same signals, same layer-1
  * rules (next-open execution, tick grid, ±10% limits, lot sizing),
  * but every execution goes through the layer-2 order machinery —
@@ -2596,6 +3478,11 @@ function simulateFromSignalsReal(
   const cfg = opts.realMode as RealModeOptions;
   const n = bars.dates.length;
   const equity = new Float64Array(n);
+  // Forward-filled closes for marking to market: a bad bar marks
+  // at the previous finite close; before the first finite close the
+  // mark stays NaN and positionValue counts cash only (no future
+  // price is ever backfilled into those bars).
+  const closeFill = forwardFillFinite(bars.close);
   const trades: SimTrade[] = [];
   const blocked: BlockedSignal[] = [];
   const book = new OrderBook(opts.initCash, settlementRuleOf(cfg));
@@ -2604,52 +3491,12 @@ function simulateFromSignalsReal(
   // Open-position cost basis (entry fills incl. commission).
   let posEntryIndex = -1;
   let posEntryDate = "";
-  let posEntryPrice = 0; // effective per-share cost incl. commission
+  // Bare fill price (excl. commission): the stop-loss / take-profit
+  // basis, unified with layer 1. Fees enter P/L only, via
+  // posTotalCost below.
+  let posEntryPrice = 0;
   let posTotalCost = 0;
   let posShares = 0;
-
-  const limitBlock = (
-    j: number,
-    side: "buy" | "sell",
-  ): BlockedSignal | null => {
-    if (tickKind == null) return null;
-    const prevClose =
-      j > 0 ? (bars.close[j - 1] ?? NaN) : (opts.firstPrevClose ?? NaN);
-    const sigClose = bars.close[j] ?? NaN;
-    if (
-      !Number.isFinite(prevClose) ||
-      prevClose <= 0 ||
-      !Number.isFinite(sigClose)
-    ) {
-      return null;
-    }
-    if (side === "buy") {
-      const limit = limitUpPrice(prevClose, tickKind);
-      if (sigClose >= limit - 1e-9) {
-        return {
-          signalDate: bars.dates[j] ?? "",
-          executeDate: bars.dates[j + 1] ?? "",
-          side,
-          reason: "limit_up",
-          limitPrice: limit,
-          signalClose: sigClose,
-        };
-      }
-    } else {
-      const limit = limitDownPrice(prevClose, tickKind);
-      if (sigClose <= limit + 1e-9) {
-        return {
-          signalDate: bars.dates[j] ?? "",
-          executeDate: bars.dates[j + 1] ?? "",
-          side,
-          reason: "limit_down",
-          limitPrice: limit,
-          signalClose: sigClose,
-        };
-      }
-    }
-    return null;
-  };
 
   const desiredBuyQty = (refPrice: number): number => {
     const total = book.total();
@@ -2663,85 +3510,42 @@ function simulateFromSignalsReal(
 
   const execBuy = (i: number, signalIdx: number): void => {
     const rawOpen = bars.open[i] ?? NaN;
-    const signalDate = bars.dates[signalIdx] ?? "";
     const date = bars.dates[i] ?? "";
-    const block = limitBlock(signalIdx, "buy");
+    const block = limitBlock(
+      bars,
+      signalIdx,
+      "buy",
+      tickKind,
+      opts.firstPrevClose,
+    );
     const refGuess =
       tickKind != null && Number.isFinite(rawOpen)
         ? roundToTickPrice(rawOpen, tickKind)
         : rawOpen;
-    const desired = desiredBuyQty(refGuess);
-    if (block) {
-      blocked.push(block);
-      book.record({
-        signalDate,
-        date,
-        symbol: null,
-        side: "buy",
-        status: "unfilled",
-        orderedShares: desired,
-        filledShares: 0,
-        refPrice: Number.isFinite(refGuess) ? refGuess : null,
-        price: null,
-        amount: 0,
-        commission: 0,
-        tax: 0,
-        slippageCost: 0,
-        reason: "limit_up",
-        note: `訊號日收盤達漲停價 ${block.limitPrice}，次一交易日買進未成交`,
-      });
-      return;
-    }
-    if (!Number.isFinite(rawOpen) || rawOpen <= 0) return;
-    const dayVolume = bars.volume?.[i];
-    const fill = computeFill({
-      side: "buy",
+    const fill = execBuyOrder(book, {
+      signalDate: bars.dates[signalIdx] ?? "",
+      date,
+      symbol: null,
       rawPrice: rawOpen,
-      desired,
-      dayVolume,
-      settledCash: book.settled,
+      desired: desiredBuyQty(refGuess),
+      dayVolume: bars.volume?.[i],
       lotSize: opts.lotSize,
       allowOddLot: opts.allowOddLot ?? false,
       tickKind,
       cfg,
+      block,
+      blocked,
     });
-    const { reason, note } = fillNote({
-      side: "buy",
-      desired,
-      fill,
-      dayVolume,
-      cfg,
-    });
-    book.record({
-      signalDate,
-      date,
-      symbol: null,
-      side: "buy",
-      status:
-        fill.filled <= 0
-          ? "unfilled"
-          : fill.filled < desired
-            ? "partial"
-            : "filled",
-      orderedShares: desired,
-      filledShares: fill.filled,
-      refPrice: fill.refPrice,
-      price: fill.filled > 0 ? fill.price : null,
-      amount: fill.amount,
-      commission: fill.commission,
-      tax: 0,
-      slippageCost: fill.slippageCost,
-      reason,
-      note,
-    });
-    if (fill.filled <= 0) return;
-    book.settled -= fill.amount + fill.commission;
+    if (!fill || fill.filled <= 0) return;
     shares = fill.filled;
     posEntryIndex = i;
     posEntryDate = date;
     posTotalCost = fill.amount + fill.commission;
     posShares = fill.filled;
-    posEntryPrice = posShares > 0 ? posTotalCost / posShares : fill.price;
+    // Stop/take basis is the bare fill price, same as layer 1's
+    // entry price; commission stays in posTotalCost and reaches
+    // P/L through the cost portion, not the trigger levels.
+    posEntryPrice = fill.price;
   };
 
   const execSell = (
@@ -2756,81 +3560,33 @@ function simulateFromSignalsReal(
         ? (bars.dates[i] ?? "")
         : (bars.dates[signalIdx] ?? "");
     const date = bars.dates[i] ?? "";
-    const desired = shares;
-    if (stopReason == null) {
-      const block = limitBlock(signalIdx, "sell");
-      if (block) {
-        blocked.push(block);
-        book.record({
-          signalDate,
-          date,
-          symbol: null,
-          side: "sell",
-          status: "unfilled",
-          orderedShares: desired,
-          filledShares: 0,
-          refPrice:
-            tickKind != null && Number.isFinite(rawPrice)
-              ? roundToTickPrice(rawPrice, tickKind)
-              : Number.isFinite(rawPrice)
-                ? rawPrice
-                : null,
-          price: null,
-          amount: 0,
-          commission: 0,
-          tax: 0,
-          slippageCost: 0,
-          reason: "limit_down",
-          note: `訊號日收盤達跌停價 ${block.limitPrice}，次一交易日賣出未成交`,
-        });
-        return;
-      }
-    }
-    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
-    const dayVolume = bars.volume?.[i];
-    const fill = computeFill({
-      side: "sell",
+    const fill = execSellOrder(book, {
+      barIndex: i,
+      signalDate,
+      date,
+      symbol: null,
       rawPrice,
-      desired,
-      dayVolume,
-      settledCash: book.settled,
+      desired: shares,
+      dayVolume: bars.volume?.[i],
       lotSize: opts.lotSize,
       allowOddLot: opts.allowOddLot ?? false,
       tickKind,
       cfg,
+      notePrefix:
+        stopReason != null
+          ? `${stopReason === "stop_loss" ? "停損" : "停利"}觸發`
+          : undefined,
+      block:
+        stopReason == null
+          ? limitBlock(bars, signalIdx, "sell", tickKind, opts.firstPrevClose)
+          : null,
+      blocked,
     });
-    const base = fillNote({ side: "sell", desired, fill, dayVolume, cfg });
-    const note =
-      stopReason != null
-        ? `${stopReason === "stop_loss" ? "停損" : "停利"}觸發${base.note ? `；${base.note}` : ""}`
-        : base.note;
-    book.record({
-      signalDate,
-      date,
-      symbol: null,
-      side: "sell",
-      status:
-        fill.filled <= 0
-          ? "unfilled"
-          : fill.filled < desired
-            ? "partial"
-            : "filled",
-      orderedShares: desired,
-      filledShares: fill.filled,
-      refPrice: fill.refPrice,
-      price: fill.filled > 0 ? fill.price : null,
-      amount: fill.amount,
-      commission: fill.commission,
-      tax: fill.tax,
-      slippageCost: fill.slippageCost,
-      reason: base.reason,
-      note,
-    });
-    if (fill.filled <= 0) return;
+    if (!fill || fill.filled <= 0) return;
     const net = fill.amount - fill.commission - fill.tax;
-    book.creditSale(i, net);
     const costPortion =
       posShares > 0 ? posTotalCost * (fill.filled / posShares) : 0;
+    const { pnl, returnPct } = tradePnl(net, costPortion);
     trades.push({
       entryIndex: posEntryIndex,
       entryDate: posEntryDate,
@@ -2839,8 +3595,8 @@ function simulateFromSignalsReal(
       exitDate: date,
       exitPrice: fill.price,
       shares: fill.filled,
-      pnl: net - costPortion,
-      returnPct: costPortion > 0 ? ((net - costPortion) / costPortion) * 100 : null,
+      pnl,
+      returnPct,
       open: false,
       exitReason: stopReason,
     });
@@ -2854,8 +3610,8 @@ function simulateFromSignalsReal(
     }
   };
 
-  const stopLossPct = opts.stopLossPct ?? 0;
-  const takeProfitPct = opts.takeProfitPct ?? 0;
+  const stopLossPct = finiteOrZero(opts.stopLossPct);
+  const takeProfitPct = finiteOrZero(opts.takeProfitPct);
 
   for (let i = 0; i < n; i++) {
     book.settle(i);
@@ -2868,7 +3624,13 @@ function simulateFromSignalsReal(
     }
     // Stop-loss / take-profit overlay, same intraday rule as the
     // base simulator; the exit goes through the order machinery.
-    if (shares > 0 && (stopLossPct > 0 || takeProfitPct > 0)) {
+    // Checks start the bar AFTER entry: the entry bar's own range
+    // (whose open is the entry price) never triggers a same-day exit.
+    if (
+      shares > 0 &&
+      i > posEntryIndex &&
+      (stopLossPct > 0 || takeProfitPct > 0)
+    ) {
       const entry = posEntryPrice;
       const op = bars.open[i] ?? NaN;
       const hi = bars.high[i] ?? NaN;
@@ -2893,7 +3655,7 @@ function simulateFromSignalsReal(
         execSell(i, i, exitPrice, reason);
       }
     }
-    equity[i] = book.total() + shares * (bars.close[i] ?? 0);
+    equity[i] = book.total() + positionValue(shares, closeFill[i]);
   }
 
   // A signal set on the last bar never gets a next session: the
@@ -2945,9 +3707,7 @@ function simulateFromSignalsReal(
   }
 
   if (shares > 0 && posShares > 0) {
-    const lastClose = bars.close[n - 1] ?? 0;
-    const markValue = shares * lastClose;
-    trades.push({
+    const openTrade: SimTrade = {
       entryIndex: posEntryIndex,
       entryDate: posEntryDate,
       entryPrice: posEntryPrice,
@@ -2955,16 +3715,18 @@ function simulateFromSignalsReal(
       exitDate: null,
       exitPrice: null,
       shares,
-      pnl: markValue - posTotalCost,
-      returnPct:
-        posTotalCost > 0
-          ? ((markValue - posTotalCost) / posTotalCost) * 100
-          : null,
+      pnl: null,
+      returnPct: null,
       open: true,
-    });
+    };
+    // 市價不折： mark at shares × lastClose against posTotalCost
+    // (entry fills incl. commission), no sell-fee discount.
+    markOpenTrade(openTrade, finiteOrZero(closeFill[n - 1]), posTotalCost);
+    trades.push(openTrade);
   }
 
-  const endValue = n > 0 ? (equity[n - 1] ?? opts.initCash) : opts.initCash;
+  const endValue =
+    n > 0 ? finiteOr(equity[n - 1], opts.initCash) : opts.initCash;
   return {
     trades,
     equity,
@@ -2990,6 +3752,11 @@ export function simulateFromSignals(
   if (opts.realMode) return simulateFromSignalsReal(bars, entries, exits, opts);
   const n = bars.dates.length;
   const equity = new Float64Array(n);
+  // Forward-filled closes for marking to market: a bad bar marks
+  // at the previous finite close; before the first finite close the
+  // mark stays NaN and positionValue counts cash only (no future
+  // price is ever backfilled into those bars).
+  const closeFill = forwardFillFinite(bars.close);
   const trades: SimTrade[] = [];
   const blocked: BlockedSignal[] = [];
   let cash = opts.initCash;
@@ -3014,7 +3781,7 @@ export function simulateFromSignals(
           : cash / costPerShare;
     if (qty <= 0) return;
     cash -= qty * costPerShare;
-    if (Math.abs(cash) < 0.01) cash = 0;
+    if (Math.abs(cash) < EXECUTION_THRESHOLDS.cashZeroEpsilon) cash = 0;
     shares = qty;
     openTrade = {
       entryIndex: i,
@@ -3050,9 +3817,9 @@ export function simulateFromSignals(
     openTrade.exitIndex = i;
     openTrade.exitDate = bars.dates[i] ?? "";
     openTrade.exitPrice = price;
-    openTrade.pnl = proceeds - cost;
-    openTrade.returnPct =
-      cost > 0 ? ((proceeds - cost) / cost) * 100 : null;
+    const { pnl, returnPct } = tradePnl(proceeds, cost);
+    openTrade.pnl = pnl;
+    openTrade.returnPct = returnPct;
     openTrade.open = false;
     openTrade.exitReason = reason;
     cash += proceeds;
@@ -3060,74 +3827,42 @@ export function simulateFromSignals(
     openTrade = null;
   };
 
-  const stopLossPct = opts.stopLossPct ?? 0;
-  const takeProfitPct = opts.takeProfitPct ?? 0;
-
-  // Price-limit check for a signal set at bar j (executing at bar
-  // j+1): the signal day's close is compared with that day's limit
-  // price, computed from the previous session's close (for bar 0,
-  // the caller-supplied close of the bar before the window).
-  const limitBlock = (
-    j: number,
-    side: "buy" | "sell",
-  ): BlockedSignal | null => {
-    if (tickKind == null) return null;
-    const prevClose =
-      j > 0 ? (bars.close[j - 1] ?? NaN) : (opts.firstPrevClose ?? NaN);
-    const sigClose = bars.close[j] ?? NaN;
-    if (
-      !Number.isFinite(prevClose) ||
-      prevClose <= 0 ||
-      !Number.isFinite(sigClose)
-    ) {
-      return null;
-    }
-    if (side === "buy") {
-      const limit = limitUpPrice(prevClose, tickKind);
-      if (sigClose >= limit - 1e-9) {
-        return {
-          signalDate: bars.dates[j] ?? "",
-          executeDate: bars.dates[j + 1] ?? "",
-          side,
-          reason: "limit_up",
-          limitPrice: limit,
-          signalClose: sigClose,
-        };
-      }
-    } else {
-      const limit = limitDownPrice(prevClose, tickKind);
-      if (sigClose <= limit + 1e-9) {
-        return {
-          signalDate: bars.dates[j] ?? "",
-          executeDate: bars.dates[j + 1] ?? "",
-          side,
-          reason: "limit_down",
-          limitPrice: limit,
-          signalClose: sigClose,
-        };
-      }
-    }
-    return null;
-  };
+  const stopLossPct = finiteOrZero(opts.stopLossPct);
+  const takeProfitPct = finiteOrZero(opts.takeProfitPct);
 
   for (let i = 0; i < n; i++) {
     if (i > 0) {
       if (shares > 0 && exits[i - 1] === 1) {
-        const block = limitBlock(i - 1, "sell");
+        const block = limitBlock(
+          bars,
+          i - 1,
+          "sell",
+          tickKind,
+          opts.firstPrevClose,
+        );
         if (block) blocked.push(block);
         else sellAll(i);
       } else if (shares === 0 && entries[i - 1] === 1) {
-        const block = limitBlock(i - 1, "buy");
+        const block = limitBlock(
+          bars,
+          i - 1,
+          "buy",
+          tickKind,
+          opts.firstPrevClose,
+        );
         if (block) blocked.push(block);
         else buyAll(i);
       }
     }
     // Stop-loss / take-profit (phase 4): evaluated on bar i's own
-    // range against the entry price, executed at the stop / take
+    // range against the bare entry price (fees enter P/L only, the
+    // same basis as real mode), executed at the stop / take
     // price — or at the open when the bar gaps straight past it.
     // When both levels are inside one bar's range the stop-loss
     // wins (the conservative reading). This is the one deliberate
     // exception to next-open execution: a stop is an intraday rule.
+    // Checks start the bar AFTER entry: the entry bar's own range
+    // (whose open is the entry price) never triggers a same-day exit.
     // (The open trade is read back through the trades array, like
     // the mark-to-market below: `openTrade` is mutated inside the
     // buy/sell closures, which TS cannot track.)
@@ -3136,6 +3871,7 @@ export function simulateFromSignals(
       shares > 0 &&
       openNow &&
       openNow.open &&
+      i > openNow.entryIndex &&
       (stopLossPct > 0 || takeProfitPct > 0)
     ) {
       const entry = openNow.entryPrice;
@@ -3160,20 +3896,18 @@ export function simulateFromSignals(
       }
       if (exitPrice != null && reason != null) closeAt(i, exitPrice, reason);
     }
-    equity[i] = cash + shares * (bars.close[i] ?? 0);
+    equity[i] = cash + positionValue(shares, closeFill[i]);
   }
 
-  // Mark a still-open trade at the final close (unrealized; the
-  // stats layer excludes open trades from win-rate etc.). Read it
-  // back through the trades array: `openTrade` itself is mutated
-  // inside the buy/sell closures, which TS cannot track.
+  // Mark a still-open trade at the final close. Read it back
+  // through the trades array: `openTrade` itself is mutated inside
+  // the buy/sell closures, which TS cannot track. markOpenTrade
+  // applies the 市價不折 convention (no sell-fee discount; the buy
+  // fee stays in the cost basis passed here).
   const lastTrade = trades[trades.length - 1];
   if (lastTrade && lastTrade.open) {
-    const lastClose = bars.close[n - 1] ?? 0;
-    const markValue = lastTrade.shares * lastClose * (1 - opts.feeRate);
     const cost = lastTrade.shares * lastTrade.entryPrice * (1 + opts.feeRate);
-    lastTrade.pnl = markValue - cost;
-    lastTrade.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
+    markOpenTrade(lastTrade, finiteOrZero(closeFill[n - 1]), cost);
   }
 
   return {
@@ -3194,6 +3928,11 @@ function simulateBuyHoldReal(bars: Bars, opts: SimOptions): SimResult {
   const cfg = opts.realMode as RealModeOptions;
   const n = bars.dates.length;
   const equity = new Float64Array(n).fill(opts.initCash);
+  // Forward-filled closes for marking to market: a bad bar marks
+  // at the previous finite close; before the first finite close the
+  // mark stays NaN and positionValue counts cash only (no future
+  // price is ever backfilled into those bars).
+  const closeFill = forwardFillFinite(bars.close);
   const book = new OrderBook(opts.initCash, settlementRuleOf(cfg));
   const tickKind = opts.tickKind ?? null;
   if (n === 0) {
@@ -3280,16 +4019,12 @@ function simulateBuyHoldReal(bars: Bars, opts: SimOptions): SimResult {
     }
   }
   for (let i = 0; i < n; i++) {
-    equity[i] = book.total() + shares * (bars.close[i] ?? 0);
+    equity[i] = book.total() + positionValue(shares, closeFill[i]);
   }
   if (trade) {
-    const lastClose = bars.close[n - 1] ?? 0;
-    const markValue = trade.shares * lastClose;
-    trade.pnl = markValue - entryCost;
-    trade.returnPct =
-      entryCost > 0 ? ((markValue - entryCost) / entryCost) * 100 : null;
+    markOpenTrade(trade, finiteOrZero(closeFill[n - 1]), entryCost);
   }
-  const endValue = equity[n - 1] ?? opts.initCash;
+  const endValue = finiteOr(equity[n - 1], opts.initCash);
   return {
     trades: trade ? [trade] : [],
     equity,
@@ -3333,12 +4068,15 @@ export function simulateBuyHold(bars: Bars, opts: SimOptions): SimResult {
         : opts.initCash / costPerShare;
   if (qty <= 0) return flat;
   let cash = opts.initCash - qty * costPerShare;
-  if (Math.abs(cash) < 0.01) cash = 0;
+  if (Math.abs(cash) < EXECUTION_THRESHOLDS.cashZeroEpsilon) cash = 0;
   const equity = new Float64Array(n);
-  for (let i = 0; i < n; i++) equity[i] = cash + qty * (bars.close[i] ?? 0);
-  const lastClose = bars.close[n - 1] ?? 0;
-  const markValue = qty * lastClose * (1 - opts.feeRate);
-  const cost = qty * costPerShare;
+  // Forward-filled closes for marking to market: a bad bar marks
+  // at the previous finite close; before the first finite close the
+  // mark stays NaN and positionValue counts cash only (no future
+  // price is ever backfilled into those bars).
+  const closeFill = forwardFillFinite(bars.close);
+  for (let i = 0; i < n; i++)
+    equity[i] = cash + positionValue(qty, closeFill[i]);
   const trade: SimTrade = {
     entryIndex: 0,
     entryDate: bars.dates[0] ?? "",
@@ -3347,10 +4085,13 @@ export function simulateBuyHold(bars: Bars, opts: SimOptions): SimResult {
     exitDate: null,
     exitPrice: null,
     shares: qty,
-    pnl: markValue - cost,
-    returnPct: cost > 0 ? ((markValue - cost) / cost) * 100 : null,
+    pnl: null,
+    returnPct: null,
     open: true,
   };
+  // 市價不折 (markOpenTrade): the buy fee stays in qty ×
+  // costPerShare; no sell-fee discount on the unrealized mark.
+  markOpenTrade(trade, finiteOrZero(closeFill[n - 1]), qty * costPerShare);
   return {
     trades: [trade],
     equity,
@@ -3406,6 +4147,11 @@ export function simulateDca(
 ): DcaResult {
   const n = bars.dates.length;
   const equity = new Float64Array(n);
+  // Forward-filled closes for marking to market: a bad bar marks
+  // at the previous finite close; before the first finite close the
+  // mark stays NaN and positionValue counts cash only (no future
+  // price is ever backfilled into those bars).
+  const closeFill = forwardFillFinite(bars.close);
   const trades: SimTrade[] = [];
   const tradeCommissions: number[] = [];
   const cfg = opts.realMode ?? null;
@@ -3422,15 +4168,19 @@ export function simulateDca(
     const key =
       opts.freq === "weekly" ? isoWeekKey(date) : date.slice(0, 7);
     if (key !== lastKey) {
-      lastKey = key;
       const price = bars.open[i] ?? NaN;
+      // Only consume the period once the open is usable: an invalid
+      // open leaves lastKey untouched so the scheduled purchase
+      // retries on the next session instead of vanishing for the
+      // whole month/week (same retry rule as dividend reinvestment).
+      if (Number.isFinite(price) && price > 0) lastKey = key;
       if (Number.isFinite(price) && price > 0 && cash > 0) {
         const spend = Math.min(opts.amount, cash);
         if (cfg && book) {
           // Real mode: the scheduled purchase is an order — integer
           // shares for stocks/ETFs (odd-lot program), commission
           // model, slippage and the volume cap apply.
-          book.settled = cash;
+          book.syncSettled(cash);
           const ref =
             tickKind != null ? roundToTickPrice(price, tickKind) : price;
           const desired =
@@ -3478,8 +4228,8 @@ export function simulateDca(
           });
           if (fill.filled > 0) {
             cash -= fill.amount + fill.commission;
-            if (Math.abs(cash) < 0.01) cash = 0;
-            book.settled = cash;
+            if (Math.abs(cash) < EXECUTION_THRESHOLDS.cashZeroEpsilon) cash = 0;
+            book.syncSettled(cash);
             shares += fill.filled;
             totalInvested += fill.amount + fill.commission;
             tradeCommissions.push(fill.commission);
@@ -3508,7 +4258,7 @@ export function simulateDca(
           if (qty > 0) {
             const actualSpend = qty * costPerShare;
             cash -= actualSpend;
-            if (Math.abs(cash) < 0.01) cash = 0;
+            if (Math.abs(cash) < EXECUTION_THRESHOLDS.cashZeroEpsilon) cash = 0;
             shares += qty;
             totalInvested += actualSpend;
             trades.push({
@@ -3527,38 +4277,34 @@ export function simulateDca(
         }
       }
     }
-    equity[i] = cash + shares * (bars.close[i] ?? 0);
+    equity[i] = cash + positionValue(shares, closeFill[i]);
   }
-  const lastClose = n > 0 ? (bars.close[n - 1] ?? 0) : 0;
+  const lastClose = finiteOrZero(closeFill[n - 1]);
   for (const t of trades) {
-    if (cfg) {
-      // Real mode: the entry price already carries slippage; the
-      // mark is the plain market value (costs live in the orders).
-      const markValue = t.shares * lastClose;
-      const cost = t.shares * t.entryPrice;
-      t.pnl = markValue - cost;
-      t.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
-    } else {
-      const markValue = t.shares * lastClose * (1 - opts.feeRate);
-      const cost = t.shares * t.entryPrice * (1 + opts.feeRate);
-      t.pnl = markValue - cost;
-      t.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
-    }
+    // Real mode: the entry price already carries slippage and the
+    // commission is folded in below, so the basis is the bare
+    // shares × entryPrice; layer 1 carries the buy fee in the basis.
+    const cost = cfg
+      ? t.shares * t.entryPrice
+      : t.shares * t.entryPrice * (1 + opts.feeRate);
+    markOpenTrade(t, lastClose, cost);
   }
   if (cfg) {
     // Fold each purchase's commission into its trade P/L so the
     // trade list and the cost card tell the same story.
     for (let k = 0; k < trades.length; k++) {
-      const commission = tradeCommissions[k] ?? 0;
+      const commission = finiteOrZero(tradeCommissions[k]);
       const t = trades[k];
       if (t && commission > 0) {
-        t.pnl = (t.pnl ?? 0) - commission;
+        t.pnl = finiteOrZero(t.pnl) - commission;
         const cost = t.shares * t.entryPrice + commission;
-        t.returnPct = cost > 0 ? ((t.pnl ?? 0) / cost) * 100 : t.returnPct;
+        t.returnPct =
+          cost > 0 ? (finiteOrZero(t.pnl) / cost) * 100 : t.returnPct;
       }
     }
   }
-  const endValue = n > 0 ? (equity[n - 1] ?? opts.initCash) : opts.initCash;
+  const endValue =
+    n > 0 ? finiteOr(equity[n - 1], opts.initCash) : opts.initCash;
   return {
     trades,
     equity,
@@ -3618,7 +4364,9 @@ export function simulateDividendReinvest(
   const cfg = opts.realMode ?? null;
   const tickKind = opts.tickKind ?? null;
   const reinvestOrders: SimOrder[] = [];
-  const tradeCommissions: number[] = [base.costs?.totalCommission ?? 0];
+  const tradeCommissions: number[] = [
+    finiteOrZero(base.costs?.totalCommission),
+  ];
   let shares = firstTrade.shares;
   let cash = base.endCash;
   let divCash = 0;
@@ -3633,9 +4381,15 @@ export function simulateDividendReinvest(
   // Shares eligible for a dividend are those held at the close of
   // the session before the ex-date: shares bought at this session's
   // open (a reinvestment, or the initial buy on the window's first
-  // session) earn no dividend for today.
+  // session) earn no dividend for today. (Self-hosted PR #2 fix,
+  // re-applied on the Space version during the 2026-12-18 sync.)
   let eligibleShares = 0;
   const equity = new Float64Array(n);
+  // Forward-filled closes for marking to market: a bad bar marks
+  // at the previous finite close; before the first finite close the
+  // mark stays NaN and positionValue counts cash only (no future
+  // price is ever backfilled into those bars).
+  const closeFill = forwardFillFinite(bars.close);
   for (let i = 0; i < n; i++) {
     const date = bars.dates[i] ?? "";
     if (reinvestDue > 0) {
@@ -3645,12 +4399,16 @@ export function simulateDividendReinvest(
         // share count and leave the unspent remainder in cash (it
         // is NOT carried into the next reinvestment). Only the
         // index uses fractional units. When the floored count is 0
-        // the cash stays due and retries at the next session.
+        // the cash stays due and retries at the next session. In
+        // real mode a PARTIAL fill likewise keeps the unfilled
+        // remainder due (dueTotal − spent) and retries it next
+        // session; only a complete fill clears the amount due.
         const dueTotal = reinvestDue;
         let qty = 0;
         let execPrice = price;
         let spent = 0;
         let commission = 0;
+        let partialFill = false;
         if (cfg) {
           const ref =
             tickKind != null ? roundToTickPrice(price, tickKind) : price;
@@ -3673,6 +4431,7 @@ export function simulateDividendReinvest(
             execPrice = fill.price;
             commission = fill.commission;
             spent = fill.amount + fill.commission;
+            partialFill = fill.filled < desired;
             const { reason, note } = fillNote({
               side: "buy",
               desired,
@@ -3742,7 +4501,11 @@ export function simulateDividendReinvest(
             open: true,
           });
           divCash -= spent;
-          reinvestDue = 0;
+          // Partial fill: the unfilled remainder stays due and
+          // retries next session; a complete fill clears it.
+          reinvestDue = partialFill
+            ? Math.max(0, dueTotal - spent)
+            : 0;
         }
       }
     }
@@ -3768,22 +4531,16 @@ export function simulateDividendReinvest(
     // Holdings at this session's close are what the next session's
     // ex-date will pay on.
     eligibleShares = shares;
-    equity[i] = cash + divCash + shares * (bars.close[i] ?? 0);
+    equity[i] = cash + divCash + positionValue(shares, closeFill[i]);
   }
-  const lastClose = bars.close[n - 1] ?? 0;
+  const lastClose = finiteOrZero(closeFill[n - 1]);
   trades.forEach((t, k) => {
-    if (cfg) {
-      const commission = tradeCommissions[k] ?? 0;
-      const markValue = t.shares * lastClose;
-      const cost = t.shares * t.entryPrice + commission;
-      t.pnl = markValue - cost;
-      t.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
-    } else {
-      const markValue = t.shares * lastClose * (1 - opts.feeRate);
-      const cost = t.shares * t.entryPrice * (1 + opts.feeRate);
-      t.pnl = markValue - cost;
-      t.returnPct = cost > 0 ? ((markValue - cost) / cost) * 100 : null;
-    }
+    // Real mode: each purchase's commission joins its cost basis;
+    // layer 1 carries the buy fee in the basis instead.
+    const cost = cfg
+      ? t.shares * t.entryPrice + finiteOrZero(tradeCommissions[k])
+      : t.shares * t.entryPrice * (1 + opts.feeRate);
+    markOpenTrade(t, lastClose, cost);
   });
   let orders: SimOrder[] = [];
   let costs: CostSummary | null = null;
@@ -3791,14 +4548,17 @@ export function simulateDividendReinvest(
     orders = [...base.orders, ...reinvestOrders];
     const merged = new OrderBook(opts.initCash, settlementRuleOf(cfg));
     merged.totalCommission =
-      (base.costs?.totalCommission ?? 0) +
+      finiteOrZero(base.costs?.totalCommission) +
       reinvestOrders.reduce((s, o) => s + o.commission, 0);
-    merged.totalTax = base.costs?.totalTax ?? 0;
+    merged.totalTax = finiteOrZero(base.costs?.totalTax);
     merged.totalSlippage =
-      (base.costs?.totalSlippage ?? 0) +
+      finiteOrZero(base.costs?.totalSlippage) +
       reinvestOrders.reduce((s, o) => s + o.slippageCost, 0);
-    merged.settled = cash + divCash;
-    costs = merged.costs(opts.initCash, equity[n - 1] ?? opts.initCash);
+    merged.syncSettled(cash + divCash);
+    costs = merged.costs(
+      opts.initCash,
+      finiteOr(equity[n - 1], opts.initCash),
+    );
   }
   return {
     trades,
@@ -3887,7 +4647,13 @@ function alignSeries(series: BasketSeries[], axis: string[]): AlignedSeries[] {
       }
       barIdxAt[j] = b;
       if (b >= 0) {
-        closeFill[j] = s.bars.close[b] ?? NaN;
+        // Forward-fill finite closes only: a NaN close print marks
+        // at the previous finite close instead of valuing the
+        // position at 0 (or NaN) for that session. Before the
+        // member's first finite close it stays NaN (cash only).
+        const c = s.bars.close[b] ?? NaN;
+        if (Number.isFinite(c)) closeFill[j] = c;
+        else if (j > 0) closeFill[j] = closeFill[j - 1] ?? NaN;
         if ((s.bars.dates[b] ?? "") === date) {
           openAt[j] = s.bars.open[b] ?? NaN;
           volAt[j] = s.bars.volume?.[b] ?? NaN;
@@ -3913,7 +4679,7 @@ export function simulateBasketBuyHold(
   if (m === 0 || aligned.length === 0) return { equity };
   let totalWeight = 0;
   for (const a of aligned) {
-    totalWeight += weights?.get(a.symbol) ?? 1 / aligned.length;
+    totalWeight += finiteOr(weights?.get(a.symbol), 1 / aligned.length);
   }
   let cash = opts.initCash;
   const sharesBy = new Map<string, number>();
@@ -3921,7 +4687,7 @@ export function simulateBasketBuyHold(
   for (const a of aligned) {
     const w =
       totalWeight > 0
-        ? (weights?.get(a.symbol) ?? 1 / aligned.length) / totalWeight
+        ? finiteOr(weights?.get(a.symbol), 1 / aligned.length) / totalWeight
         : 0;
     const price = a.openAt[0] ?? NaN;
     if (!Number.isFinite(price) || price <= 0 || w <= 0) continue;
@@ -3962,11 +4728,11 @@ export function simulateBasketBuyHold(
     cash -= qty * costPerShare;
     sharesBy.set(a.symbol, qty);
   }
-  if (Math.abs(cash) < 0.01) cash = 0;
+  if (Math.abs(cash) < EXECUTION_THRESHOLDS.cashZeroEpsilon) cash = 0;
   for (let j = 0; j < m; j++) {
     let v = cash;
     for (const a of aligned) {
-      const q = sharesBy.get(a.symbol) ?? 0;
+      const q = finiteOrZero(sharesBy.get(a.symbol));
       const c = a.closeFill[j] ?? NaN;
       if (q > 0 && Number.isFinite(c)) v += q * c;
     }
@@ -4009,18 +4775,26 @@ function simulateRotationReal(
   const alignedOf = (symbol: string): AlignedSeries | undefined =>
     aligned.find((a) => a.symbol === symbol);
 
-  const bestByReturn = (barDate: string): string | null => {
+  // Trailing return over the last `lookback` axis sessions ending
+  // at axis index j — the same calendar window for every member.
+  // (Counting back `lookback` of each symbol's own bars instead
+  // would stretch the window for symbols with suspensions or
+  // missing bars, comparing returns over different periods.)
+  // barIdxAt locates each symbol's last bar on/before an axis
+  // date; a member with no bar at either end (-1) or an invalid
+  // close there is skipped. The switch decided at session j's
+  // close still executes at session j+1's open via nextWinner
+  // (self-hosted bf50ab5 deferred execution, kept on sync).
+  const bestByReturn = (j: number): string | null => {
+    if (j < opts.lookback) return null;
     let best: string | null = null;
     let bestRet = -Infinity;
     for (const a of aligned) {
-      let b = -1;
-      for (let i = 0; i < a.bars.dates.length; i++) {
-        if ((a.bars.dates[i] ?? "") <= barDate) b = i;
-        else break;
-      }
-      if (b < opts.lookback) continue;
-      const cur = a.bars.close[b] ?? NaN;
-      const base = a.bars.close[b - opts.lookback] ?? NaN;
+      const bCur = a.barIdxAt[j] ?? -1;
+      const bBase = a.barIdxAt[j - opts.lookback] ?? -1;
+      if (bCur < 0 || bBase < 0) continue;
+      const cur = a.bars.close[bCur] ?? NaN;
+      const base = a.bars.close[bBase] ?? NaN;
       if (!Number.isFinite(cur) || !Number.isFinite(base) || base <= 0) {
         continue;
       }
@@ -4253,7 +5027,7 @@ function simulateRotationReal(
     const date = axis[j] ?? "";
     const next = axis[j + 1];
     if (next != null && next.slice(0, 7) !== date.slice(0, 7)) {
-      const winner = bestByReturn(date);
+      const winner = bestByReturn(j);
       if (winner && holdBox.current?.symbol !== winner) nextWinner = winner;
     }
     let v = book.total();
@@ -4314,20 +5088,26 @@ export function simulateRotation(
     current: { symbol: string; shares: number; trade: SimTrade } | null;
   } = { current: null };
 
-  const bestByReturn = (barDate: string): string | null => {
+  // Trailing return over the last `lookback` axis sessions ending
+  // at axis index j — the same calendar window for every member.
+  // (Counting back `lookback` of each symbol's own bars instead
+  // would stretch the window for symbols with suspensions or
+  // missing bars, comparing returns over different periods.)
+  // barIdxAt locates each symbol's last bar on/before an axis
+  // date; a member with no bar at either end (-1) or an invalid
+  // close there is skipped. The switch decided at session j's
+  // close still executes at session j+1's open via nextWinner
+  // (self-hosted bf50ab5 deferred execution, kept on sync).
+  const bestByReturn = (j: number): string | null => {
+    if (j < opts.lookback) return null;
     let best: string | null = null;
     let bestRet = -Infinity;
     for (const a of aligned) {
-      // Last bar on/before barDate — the decision is made at that
-      // session's close and executed at the next session's open.
-      let b = -1;
-      for (let i = 0; i < a.bars.dates.length; i++) {
-        if ((a.bars.dates[i] ?? "") <= barDate) b = i;
-        else break;
-      }
-      if (b < opts.lookback) continue;
-      const cur = a.bars.close[b] ?? NaN;
-      const base = a.bars.close[b - opts.lookback] ?? NaN;
+      const bCur = a.barIdxAt[j] ?? -1;
+      const bBase = a.barIdxAt[j - opts.lookback] ?? -1;
+      if (bCur < 0 || bBase < 0) continue;
+      const cur = a.bars.close[bCur] ?? NaN;
+      const base = a.bars.close[bBase] ?? NaN;
       if (!Number.isFinite(cur) || !Number.isFinite(base) || base <= 0) {
         continue;
       }
@@ -4450,7 +5230,7 @@ export function simulateRotation(
     const date = axis[j] ?? "";
     const next = axis[j + 1];
     if (next != null && next.slice(0, 7) !== date.slice(0, 7)) {
-      const winner = bestByReturn(date);
+      const winner = bestByReturn(j);
       if (winner && holdBox.current?.symbol !== winner) nextWinner = winner;
     }
     let v = cash;
@@ -4505,11 +5285,11 @@ function simulateRebalanceReal(
   const closedTrades: SimTrade[] = [];
   const book = new OrderBook(opts.initCash, settlementRuleOf(cfg));
   let totalWeight = 0;
-  for (const a of aligned) totalWeight += weights.get(a.symbol) ?? 0;
+  for (const a of aligned) totalWeight += finiteOrZero(weights.get(a.symbol));
   const weightOf = (symbol: string): number =>
-    totalWeight > 0 ? (weights.get(symbol) ?? 0) / totalWeight : 0;
+    totalWeight > 0 ? finiteOrZero(weights.get(symbol)) / totalWeight : 0;
   const sharesBy = new Map<string, number>();
-  const avgCostBy = new Map<string, number>();
+  const avgCosts = new AvgCostBook();
 
   const kindOf = (symbol: string): TickKind | null =>
     series.find((s) => s.symbol === symbol)?.tickKind ?? null;
@@ -4526,60 +5306,24 @@ function simulateRebalanceReal(
     if (!a || qty <= 0) return;
     const rawPrice = a.openAt[j] ?? NaN;
     if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
-    const kind = kindOf(symbol);
-    const dayVolume = a.volAt[j];
-    const fill = computeFill({
-      side: "buy",
-      rawPrice,
-      desired: qty,
-      dayVolume,
-      settledCash: book.settled,
-      lotSize: opts.lotSize,
-      allowOddLot: false,
-      tickKind: kind,
-      cfg,
-    });
-    const { reason: oReason, note } = fillNote({
-      side: "buy",
-      desired: qty,
-      fill,
-      dayVolume,
-      cfg,
-    });
-    book.record({
+    const fill = execBuyOrder(book, {
       signalDate: axis[j] ?? "",
       date: axis[j] ?? "",
       symbol,
-      side: "buy",
-      status:
-        fill.filled <= 0
-          ? "unfilled"
-          : fill.filled < qty
-            ? "partial"
-            : "filled",
-      orderedShares: qty,
-      filledShares: fill.filled,
-      refPrice: fill.refPrice,
-      price: fill.filled > 0 ? fill.price : null,
-      amount: fill.amount,
-      commission: fill.commission,
-      tax: 0,
-      slippageCost: fill.slippageCost,
-      reason: oReason,
-      note: note || reason,
+      rawPrice,
+      desired: qty,
+      dayVolume: a.volAt[j],
+      lotSize: opts.lotSize,
+      allowOddLot: false,
+      tickKind: kindOf(symbol),
+      cfg,
+      fallbackNote: reason,
     });
-    if (fill.filled <= 0) return;
+    if (!fill || fill.filled <= 0) return;
     const spend = fill.amount + fill.commission;
-    const prevShares = sharesBy.get(symbol) ?? 0;
-    const prevCost = avgCostBy.get(symbol) ?? 0;
-    avgCostBy.set(
-      symbol,
-      prevShares + fill.filled > 0
-        ? (prevShares * prevCost + spend) / (prevShares + fill.filled)
-        : 0,
-    );
+    const prevShares = finiteOrZero(sharesBy.get(symbol));
+    avgCosts.recordBuy(symbol, prevShares, fill.filled, spend);
     sharesBy.set(symbol, prevShares + fill.filled);
-    book.settled -= spend;
     legs.push({
       dateIndex: j,
       date: axis[j] ?? "",
@@ -4600,54 +5344,27 @@ function simulateRebalanceReal(
   ): void => {
     const a = alignedOf(symbol);
     if (!a || qty <= 0) return;
-    const rawPrice = a.openAt[j] ?? NaN;
-    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
-    const kind = kindOf(symbol);
-    const dayVolume = a.volAt[j];
-    const fill = computeFill({
-      side: "sell",
-      rawPrice,
-      desired: qty,
-      dayVolume,
-      settledCash: book.settled,
-      lotSize: opts.lotSize,
-      allowOddLot: false,
-      tickKind: kind,
-      cfg,
-    });
-    const { reason: oReason, note } = fillNote({
-      side: "sell",
-      desired: qty,
-      fill,
-      dayVolume,
-      cfg,
-    });
-    book.record({
+    const fill = execSellOrder(book, {
+      barIndex: j,
       signalDate: axis[j] ?? "",
       date: axis[j] ?? "",
       symbol,
-      side: "sell",
-      status:
-        fill.filled <= 0
-          ? "unfilled"
-          : fill.filled < qty
-            ? "partial"
-            : "filled",
-      orderedShares: qty,
-      filledShares: fill.filled,
-      refPrice: fill.refPrice,
-      price: fill.filled > 0 ? fill.price : null,
-      amount: fill.amount,
-      commission: fill.commission,
-      tax: fill.tax,
-      slippageCost: fill.slippageCost,
-      reason: oReason,
-      note: note || reason,
+      rawPrice: a.openAt[j] ?? NaN,
+      desired: qty,
+      dayVolume: a.volAt[j],
+      lotSize: opts.lotSize,
+      allowOddLot: false,
+      tickKind: kindOf(symbol),
+      cfg,
+      fallbackNote: reason,
     });
-    if (fill.filled <= 0) return;
+    if (!fill || fill.filled <= 0) return;
     const net = fill.amount - fill.commission - fill.tax;
-    const avgCost = avgCostBy.get(symbol) ?? 0;
-    const pnl = net - fill.filled * avgCost;
+    const { avgCost, pnl, returnPct } = avgCosts.sellPnl(
+      symbol,
+      fill.filled,
+      net,
+    );
     closedTrades.push({
       entryIndex: j,
       entryDate: axis[j] ?? "",
@@ -4657,12 +5374,11 @@ function simulateRebalanceReal(
       exitPrice: fill.price,
       shares: fill.filled,
       pnl,
-      returnPct: avgCost > 0 ? (pnl / (fill.filled * avgCost)) * 100 : null,
+      returnPct,
       open: false,
       symbol,
     });
-    sharesBy.set(symbol, (sharesBy.get(symbol) ?? 0) - fill.filled);
-    book.creditSale(j, net);
+    sharesBy.set(symbol, finiteOrZero(sharesBy.get(symbol)) - fill.filled);
     legs.push({
       dateIndex: j,
       date: axis[j] ?? "",
@@ -4709,7 +5425,7 @@ function simulateRebalanceReal(
     if (isRebalanceDay) {
       let equityRef = book.total();
       for (const a of aligned) {
-        const q = sharesBy.get(a.symbol) ?? 0;
+        const q = finiteOrZero(sharesBy.get(a.symbol));
         const c = a.closeFill[j - 1] ?? NaN;
         if (q > 0 && Number.isFinite(c)) equityRef += q * c;
       }
@@ -4721,25 +5437,26 @@ function simulateRebalanceReal(
       for (const a of aligned) {
         const want = wants.get(a.symbol);
         if (want == null) continue;
-        const cur = sharesBy.get(a.symbol) ?? 0;
+        const cur = finiteOrZero(sharesBy.get(a.symbol));
         if (cur > want) sellQty(j, a.symbol, cur - want, "再平衡");
       }
       for (const a of aligned) {
         const want = wants.get(a.symbol);
         if (want == null) continue;
-        const cur = sharesBy.get(a.symbol) ?? 0;
+        const cur = finiteOrZero(sharesBy.get(a.symbol));
         if (want > cur) buyQty(j, a.symbol, want - cur, "再平衡");
       }
     }
     let v = book.total();
     for (const a of aligned) {
-      const q = sharesBy.get(a.symbol) ?? 0;
+      const q = finiteOrZero(sharesBy.get(a.symbol));
       const c = a.closeFill[j] ?? NaN;
       if (q > 0 && Number.isFinite(c)) v += q * c;
     }
     equity[j] = v;
   }
-  const endValue = m > 0 ? (equity[m - 1] ?? opts.initCash) : opts.initCash;
+  const endValue =
+    m > 0 ? finiteOr(equity[m - 1], opts.initCash) : opts.initCash;
   return {
     trades: [],
     legs,
@@ -4775,12 +5492,12 @@ export function simulateRebalance(
   const legs: PortfolioLeg[] = [];
   const closedTrades: SimTrade[] = [];
   let totalWeight = 0;
-  for (const a of aligned) totalWeight += weights.get(a.symbol) ?? 0;
+  for (const a of aligned) totalWeight += finiteOrZero(weights.get(a.symbol));
   const weightOf = (symbol: string): number =>
-    totalWeight > 0 ? (weights.get(symbol) ?? 0) / totalWeight : 0;
+    totalWeight > 0 ? finiteOrZero(weights.get(symbol)) / totalWeight : 0;
   let cash = opts.initCash;
   const sharesBy = new Map<string, number>();
-  const avgCostBy = new Map<string, number>();
+  const avgCosts = new AvgCostBook();
 
   const alignedOf = (symbol: string): AlignedSeries | undefined =>
     aligned.find((a) => a.symbol === symbol);
@@ -4805,18 +5522,11 @@ export function simulateRebalance(
       if (qty <= 0) return;
     }
     const spend = qty * price * (1 + opts.feeRate);
-    const prevShares = sharesBy.get(symbol) ?? 0;
-    const prevCost = avgCostBy.get(symbol) ?? 0;
-    avgCostBy.set(
-      symbol,
-      prevShares + qty > 0
-        ? (prevShares * prevCost + qty * price * (1 + opts.feeRate)) /
-            (prevShares + qty)
-        : 0,
-    );
+    const prevShares = finiteOrZero(sharesBy.get(symbol));
+    avgCosts.recordBuy(symbol, prevShares, qty, spend);
     sharesBy.set(symbol, prevShares + qty);
     cash -= spend;
-    if (Math.abs(cash) < 0.01) cash = 0;
+    if (Math.abs(cash) < EXECUTION_THRESHOLDS.cashZeroEpsilon) cash = 0;
     legs.push({
       dateIndex: j,
       date: axis[j] ?? "",
@@ -4840,8 +5550,11 @@ export function simulateRebalance(
     const price = a.openAt[j] ?? NaN;
     if (!Number.isFinite(price) || price <= 0) return;
     const proceeds = qty * price * (1 - opts.feeRate);
-    const avgCost = avgCostBy.get(symbol) ?? 0;
-    const pnl = proceeds - qty * avgCost;
+    const { avgCost, pnl, returnPct } = avgCosts.sellPnl(
+      symbol,
+      qty,
+      proceeds,
+    );
     closedTrades.push({
       entryIndex: j,
       entryDate: axis[j] ?? "",
@@ -4851,11 +5564,11 @@ export function simulateRebalance(
       exitPrice: price,
       shares: qty,
       pnl,
-      returnPct: avgCost > 0 ? (pnl / (qty * avgCost)) * 100 : null,
+      returnPct,
       open: false,
       symbol,
     });
-    sharesBy.set(symbol, (sharesBy.get(symbol) ?? 0) - qty);
+    sharesBy.set(symbol, finiteOrZero(sharesBy.get(symbol)) - qty);
     cash += proceeds;
     legs.push({
       dateIndex: j,
@@ -4905,7 +5618,7 @@ export function simulateRebalance(
       // Reference equity: previous session's closing marks.
       let equityRef = cash;
       for (const a of aligned) {
-        const q = sharesBy.get(a.symbol) ?? 0;
+        const q = finiteOrZero(sharesBy.get(a.symbol));
         const c = a.closeFill[j - 1] ?? NaN;
         if (q > 0 && Number.isFinite(c)) equityRef += q * c;
       }
@@ -4917,19 +5630,19 @@ export function simulateRebalance(
       for (const a of aligned) {
         const want = wants.get(a.symbol);
         if (want == null) continue;
-        const cur = sharesBy.get(a.symbol) ?? 0;
+        const cur = finiteOrZero(sharesBy.get(a.symbol));
         if (cur > want) sellQty(j, a.symbol, cur - want, "再平衡");
       }
       for (const a of aligned) {
         const want = wants.get(a.symbol);
         if (want == null) continue;
-        const cur = sharesBy.get(a.symbol) ?? 0;
+        const cur = finiteOrZero(sharesBy.get(a.symbol));
         if (want > cur) buyQty(j, a.symbol, want - cur, "再平衡");
       }
     }
     let v = cash;
     for (const a of aligned) {
-      const q = sharesBy.get(a.symbol) ?? 0;
+      const q = finiteOrZero(sharesBy.get(a.symbol));
       const c = a.closeFill[j] ?? NaN;
       if (q > 0 && Number.isFinite(c)) v += q * c;
     }
@@ -4961,7 +5674,9 @@ export type PerfStats = {
   totalReturnPct: number;
   /** CAGR-style annualized return %, 252-trading-day convention
    *  (same annualization as Sharpe / Calmar / the reward score);
-   *  null when the window has no sessions. -100 when wiped out. */
+   *  null when the window has fewer than 30 sessions (too short to
+   *  annualize — the figure would explode and read as a CAGR it is
+   *  not). -100 when wiped out over a window of 30+ sessions. */
   annualReturnPct: number | null;
   /** Buy-and-hold return over the same window, when supplied. */
   benchmarkReturnPct: number | null;
@@ -5000,14 +5715,24 @@ export function computeStats(args: {
 }): PerfStats {
   const { dates, equity, initCash, closedTrades } = args;
   const n = equity.length;
+  // Forward-fill any non-finite equity point from the previous
+  // finite one so a single bad bar cannot turn total return, max
+  // drawdown and Sharpe/Sortino NaN. (Producers already mark this
+  // way; this keeps the stats layer safe for any caller.)
+  const equityFilled = forwardFillFinite(equity);
   const startDate = dates[0] ?? "";
   const endDate = dates[n - 1] ?? "";
   const startValue = initCash;
-  const endValue = n > 0 ? (equity[n - 1] ?? initCash) : initCash;
+  const endValue =
+    n > 0 ? finiteOr(equityFilled[n - 1], initCash) : initCash;
   const totalReturnPct =
     startValue > 0 ? (endValue / startValue - 1) * 100 : 0;
+  // Short-window guard: under 30 trading days the (end/start)^(252/n)
+  // annualization explodes (a few good days read as a huge CAGR), so
+  // report null instead of a number that is not a CAGR. The formula
+  // itself is unchanged for windows of 30+ sessions.
   const annualReturnPct: number | null =
-    n > 0 && startValue > 0
+    n >= 30 && startValue > 0
       ? endValue > 0
         ? (Math.pow(endValue / startValue, 252 / n) - 1) * 100
         : -100
@@ -5015,16 +5740,20 @@ export function computeStats(args: {
 
   let benchmarkReturnPct: number | null = null;
   if (args.benchmarkEquity && args.benchmarkEquity.length > 0) {
-    const bEnd = args.benchmarkEquity[args.benchmarkEquity.length - 1] ?? 0;
+    const bFilled = forwardFillFinite(args.benchmarkEquity);
+    const bEnd = bFilled[bFilled.length - 1] ?? NaN;
     benchmarkReturnPct =
-      startValue > 0 ? (bEnd / startValue - 1) * 100 : null;
+      startValue > 0 && Number.isFinite(bEnd)
+        ? (bEnd / startValue - 1) * 100
+        : null;
   }
 
   // Daily returns, with day 0 measured against the starting cash.
   const rets: number[] = [];
   for (let i = 0; i < n; i++) {
-    const prev = i === 0 ? initCash : (equity[i - 1] ?? initCash);
-    const cur = equity[i] ?? initCash;
+    const prev =
+      i === 0 ? initCash : finiteOr(equityFilled[i - 1], initCash);
+    const cur = finiteOr(equityFilled[i], initCash);
     rets.push(prev > 0 ? cur / prev - 1 : 0);
   }
 
@@ -5036,7 +5765,7 @@ export function computeStats(args: {
   let maxDdDays = 0;
   let underwaterFrom: string | null = null;
   for (let i = 0; i < n; i++) {
-    const v = equity[i] ?? initCash;
+    const v = finiteOr(equityFilled[i], initCash);
     const date = dates[i] ?? endDate;
     if (v >= peak) {
       if (underwaterFrom != null) {
@@ -5062,14 +5791,24 @@ export function computeStats(args: {
   const retPcts = closedTrades
     .map((t) => t.returnPct)
     .filter((v): v is number => v != null && Number.isFinite(v));
-  const wins = closedTrades.filter((t) => (t.pnl ?? 0) > 0);
-  const losses = closedTrades.filter((t) => (t.pnl ?? 0) < 0);
-  const grossWin = wins.reduce((s, t) => s + (t.pnl ?? 0), 0);
-  const grossLoss = Math.abs(losses.reduce((s, t) => s + (t.pnl ?? 0), 0));
+  const wins = closedTrades.filter(
+    (t) => t.pnl != null && Number.isFinite(t.pnl) && t.pnl > 0,
+  );
+  const losses = closedTrades.filter(
+    (t) => t.pnl != null && Number.isFinite(t.pnl) && t.pnl < 0,
+  );
+  const grossWin = wins.reduce((s, t) => s + finiteOrZero(t.pnl), 0);
+  const grossLoss = Math.abs(
+    losses.reduce((s, t) => s + finiteOrZero(t.pnl), 0),
+  );
   const meanOf = (xs: number[]): number | null =>
     xs.length > 0 ? xs.reduce((s, x) => s + x, 0) / xs.length : null;
 
-  // Ratio statistics on the daily return column.
+  // Ratio statistics on the daily return column. Sharpe and Sortino
+  // share one convention: population denominators (/n, not the sample
+  // /(n-1)) for both the variance and the downside deviation, and a
+  // zero risk-free rate (rf = 0), so the numerator is the plain mean
+  // daily return.
   let sharpe: number | null = null;
   let sortino: number | null = null;
   let omega: number | null = null;
@@ -5077,7 +5816,7 @@ export function computeStats(args: {
     const mean = rets.reduce((s, r) => s + r, 0) / rets.length;
     const variance =
       rets.reduce((s, r) => s + (r - mean) * (r - mean), 0) /
-      (rets.length - 1);
+      rets.length;
     const sd = Math.sqrt(variance);
     if (sd > 0) sharpe = (mean / sd) * Math.sqrt(252);
     const downsideSq =
@@ -5090,7 +5829,10 @@ export function computeStats(args: {
     if (lossSum > 0) omega = gainSum / lossSum;
   }
   let calmar: number | null = null;
-  if (maxDd < 0 && rets.length > 0 && startValue > 0 && endValue > 0) {
+  // Same short-window guard as annualReturnPct: Calmar annualizes the
+  // return, so under 30 trading days it is null rather than an
+  // exploded figure.
+  if (maxDd < 0 && rets.length >= 30 && startValue > 0 && endValue > 0) {
     const annReturn =
       Math.pow(endValue / startValue, 252 / rets.length) - 1;
     calmar = annReturn / Math.abs(maxDd / 100);
@@ -5113,8 +5855,14 @@ export function computeStats(args: {
       closedTrades.length > 0
         ? (wins.length / closedTrades.length) * 100
         : null,
-    bestTradePct: retPcts.length > 0 ? Math.max(...retPcts) : null,
-    worstTradePct: retPcts.length > 0 ? Math.min(...retPcts) : null,
+    bestTradePct:
+      retPcts.length > 0
+        ? retPcts.reduce((m, x) => (x > m ? x : m))
+        : null,
+    worstTradePct:
+      retPcts.length > 0
+        ? retPcts.reduce((m, x) => (x < m ? x : m))
+        : null,
     avgWinPct: meanOf(
       wins
         .map((t) => t.returnPct)
@@ -5181,6 +5929,7 @@ export function computeDrawdowns(args: {
 }): DrawdownAnalysis {
   const { dates, equity, initCash } = args;
   const n = equity.length;
+  const equityFilled = forwardFillFinite(equity);
   const series = new Float64Array(n);
   const events: DrawdownEvent[] = [];
   let peak = initCash;
@@ -5194,7 +5943,7 @@ export function computeDrawdowns(args: {
   } | null = null;
   let underwaterBars = 0;
   for (let i = 0; i < n; i++) {
-    const v = equity[i] ?? initCash;
+    const v = finiteOr(equityFilled[i], initCash);
     const date = dates[i] ?? "";
     if (v >= peak) {
       if (open) {
@@ -5263,7 +6012,7 @@ export function computeDrawdowns(args: {
 // ---------------------------------------------------------------------------
 // Strategy templates (phases 1 + 4: twelve templates on the engine —
 // five signal templates from phase 1, momentum + mean reversion added
-// in phase 4, plus buy & hold; gp_model （方法一's technical sub-model
+// in phase 4, plus buy & hold; gp_model （方法1's technical sub-model
 // as a trading rule) added 2026-12-01. DCA / dividend / rotation /
 // rebalance are order-schedule strategies served by their own
 // simulators above and never reach buildStrategySignals. Stop-loss /
@@ -5311,10 +6060,10 @@ export type StrategyParams = {
   /** ETF rotation: trailing return lookback, sessions. */
   rotationPeriod: number;
   /** gp_model: enter (hold) when the model's up-probability reaches
-   *  this level, %. Mirrors 方法一's 偏漲 call threshold. */
+   *  this level, %. Mirrors 方法1's 偏漲 call threshold. */
   gpEntry: number;
   /** gp_model: exit to cash when the up-probability falls to this
-   *  level, %. Mirrors 方法一's 偏跌 call threshold. */
+   *  level, %. Mirrors 方法1's 偏跌 call threshold. */
   gpExit: number;
 };
 
@@ -5489,7 +6238,7 @@ export function buildStrategySignals(
       };
     }
     case "gp_model": {
-      // 方法一 (the gp-style index prediction model) as a trading
+      // 方法1 (the gp-style index prediction model) as a trading
       // rule. Only the model's TECHNICAL sub-model is replayed here —
       // the exact computation the scores page's 60-session backtest
       // replays (techProbability in actions.ts): base = up-share of
@@ -5573,5 +6322,11 @@ export function buildStrategySignals(
     case "dividend":
       // Not signal-driven: served by the dedicated simulators.
       return empty;
+    default:
+      // Runtime guard: StrategyId is exhaustive at compile time, but
+      // an unknown string arriving at runtime must fail here with
+      // its cause, not fall through to an implicit undefined return
+      // that crashes callers later on `.entries`.
+      throw new Error(`unknown strategy: ${strategy}`);
   }
 }

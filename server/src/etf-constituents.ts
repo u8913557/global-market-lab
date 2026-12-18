@@ -21,7 +21,10 @@
 //   富邦 (006208 / 00662): websys Assets.aspx HTML — verified,
 //     資料日期 line + 股票 table with 權重(%).
 //   中信 (00891 / 009800): token flow + ETFHoldingWeight —
-//     verified, STOCK group rows with weights_ %.
+//     verified, STOCK group rows with weights_ %. The token is
+//     server-side only (see fetchCtbc): AuthToken takes it in the
+//     body, ETFHoldingWeight only in the query string upstream, so
+//     that URL never reaches the browser or any error message.
 //   國泰 (00878 / 00687B): cwapi GetETFDetailStockList /
 //     GetETFDetailBondList — shape recovered from the site's JS
 //     bundles; the sandbox egress IP was Akamai-blocked (403) at
@@ -404,13 +407,44 @@ const CTBC_FIDS: Record<string, string> = {
   "009800": "E0032",
 };
 
+/** Keep the 中信 token (and any URL carrying it) out of error
+ *  messages: refreshEtfConstituents returns per-ETF error text to
+ *  the browser, so an upstream/fetch error that embedded the
+ *  request URL would put the token in front of the user. Safe
+ *  diagnostics (e.g. fetchJsonLoose's host-only HTTP status) pass
+ *  through unchanged. */
+function sanitiseCtbcError(err: unknown, token: string): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  const leaks =
+    /token=/i.test(message) ||
+    (token !== "" &&
+      (message.includes(token) ||
+        message.includes(encodeURIComponent(token))));
+  if (leaks) return new Error("中信投信資料取得失敗");
+  return err instanceof Error ? err : new Error(message);
+}
+
+
 async function fetchCtbc(etfCode: string): Promise<EtfConstituentSnapshot> {
   const base = "https://www.ctbcinvestments.com.tw/API";
+  // Token transmission (verified live 2026-12-15): AuthToken accepts
+  // the site identifier in the request body alone, so no token rides
+  // in that URL. ETFHoldingWeight, however, reads the token only
+  // from the query string — body-only, Authorization Bearer/raw,
+  // X-Auth-Token / X-Token / token headers and cookie variants were
+  // all rejected upstream as an invalid token, while a correct
+  // query token with no body token succeeded. That call therefore
+  // stays server-side only: the token-bearing URL is built here,
+  // never returned to the browser, never logged, and errors are
+  // sanitised below so it cannot leak through the refresh action's
+  // per-ETF error field either.
   const tokenBody = asRecord(
-    await fetchJsonLoose(`${base}/home/AuthToken?token=www.ctbcinvestments.com`, {
+    await fetchJsonLoose(`${base}/home/AuthToken`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token: "www.ctbcinvestments.com" }),
+    }).catch((err: unknown): never => {
+      throw sanitiseCtbcError(err, "");
     }),
   );
   const tokenData = tokenBody["Data"];
@@ -430,7 +464,9 @@ async function fetchCtbc(etfCode: string): Promise<EtfConstituentSnapshot> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token, FID: fid, StartDate: slash }),
       },
-    ),
+    ).catch((err: unknown): never => {
+      throw sanitiseCtbcError(err, token);
+    }),
   );
   const data = asRecord(body["Data"] ?? body["data"]);
   const fundAssets = asArray(data["FundAssets"]).map(asRecord);
@@ -510,8 +546,17 @@ async function fetchCathay(etfCode: string): Promise<EtfConstituentSnapshot> {
     ),
   );
   const assetsResult = asRecord(assets["result"] ?? assets["data"]);
-  const searchDate =
-    toIsoDate(str(assetsResult["preDate"])) || taipeiToday().iso;
+  // preDate is the source's own data date. Never substitute today
+  // when it is missing: the holdings may be older, and stamping
+  // them with today would misstate the card's 資料日期 and distort
+  // snapshot comparison. Throw so the CMoney fallback / a retry
+  // handles it instead.
+  const searchDate = toIsoDate(str(assetsResult["preDate"]));
+  if (!searchDate) {
+    throw new Error(
+      `${etfCode} 國泰 GetETFAssets 未提供 preDate（資料日期），不以今天頂替`,
+    );
+  }
   const isBond = etfCode.endsWith("B");
   const detail = asRecord(
     await fetchJsonLoose(
@@ -521,21 +566,145 @@ async function fetchCathay(etfCode: string): Promise<EtfConstituentSnapshot> {
     ),
   );
   const items = asArray(detail["result"] ?? detail["data"] ?? detail["Data"]);
-  const rows = items.map((item) => {
-    const row = asRecord(item);
-    return isBond
-      ? {
-          code: str(row["bondNo"]),
-          name: str(row["bondName"]),
-          // ntMkval carries the weight % on the bond list.
-          weight: num(row["ntMkval"] ?? row["weights"] ?? row["weight"]),
+  const records = items.map(asRecord);
+  let rows: Array<{ code: string; name: string; weight: number | null }>;
+  if (!isBond) {
+    rows = records.map((row) => ({
+      code: str(row["stockCode"]),
+      name: str(row["stockName"]),
+      weight: num(row["weights"] ?? row["weight"]),
+    }));
+  } else {
+    // UNVERIFIED ASSUMPTION: ntMkval is taken to carry the
+    // weight % on the bond list. This shape was recovered from
+    // the site's JS bundles and the sandbox egress was
+    // Akamai-blocked, so it has never been confirmed against a
+    // live response — "ntMkval" could as plausibly be a market
+    // value amount. validateSnapshot's 70–105 total check
+    // catches a raw amount, but not a scaled amount that lands
+    // in range, so cross-check the assumption against the other
+    // fields in this same detail response before trusting it:
+    //   1. An explicit weights/weight field, when present, must
+    //      agree with ntMkval row by row; if ntMkval's total is
+    //      out of weight range but the explicit field's is in
+    //      range, the explicit field is the weight and is used.
+    //   2. Another market-value field (*mkval* besides the one
+    //      used), when present, must be proportional to the
+    //      assumed weight across rows (weight = value / total).
+    // Any failure throws naming the ntMkval assumption — the
+    // key wording stays within the first 60 chars because
+    // withCmoneyFallback truncates the official error there —
+    // and the CMoney fallback supplies the snapshot instead of
+    // storing a possibly-wrong quantity as weight %.
+    const fieldTotal = (field: string): number =>
+      records.reduce((s, r) => {
+        const v = num(r[field]);
+        return v != null && v > 0 ? s + v : s;
+      }, 0);
+    const explicitField =
+      ["weights", "weight"].find((f) =>
+        records.some((r) => num(r[f]) != null),
+      ) ?? null;
+    let weightField =
+      records.some((r) => num(r["ntMkval"]) != null)
+        ? "ntMkval"
+        : explicitField;
+    if (records.length >= 5 && weightField) {
+      // Mirror the original per-row fallback (ntMkval, else
+      // weights/weight) so a row missing ntMkval still counts
+      // the way it did before this cross-check existed.
+      const total =
+        weightField === "ntMkval"
+          ? records.reduce((s, r) => {
+              const v = num(r["ntMkval"] ?? r["weights"] ?? r["weight"]);
+              return v != null && v > 0 ? s + v : s;
+            }, 0)
+          : fieldTotal(weightField);
+      const inWeightRange = (t: number) => t >= 70 && t <= 105;
+      if (!inWeightRange(total)) {
+        if (
+          explicitField &&
+          explicitField !== weightField &&
+          inWeightRange(fieldTotal(explicitField))
+        ) {
+          // Cross-validation resolves it: ntMkval is not the
+          // weight (likely a market value), the explicit field
+          // is. Use the explicit field.
+          weightField = explicitField;
+        } else {
+          // Name the failed assumption, and list any other
+          // numeric fields whose total does look like a weight
+          // total, so the next probe knows where to look.
+          const candidates = [
+            ...new Set(records.flatMap((r) => Object.keys(r))),
+          ]
+            .filter((f) => f !== weightField)
+            .map((f) => ({ f, t: fieldTotal(f) }))
+            .filter(({ t }) => inWeightRange(t))
+            .map(({ f, t }) => `${f}=${t.toFixed(1)}`);
+          throw new Error(
+            `${etfCode} 國泰 ${weightField} 權重%假設失效（合計 ${total.toFixed(1)}，非 70–105，疑為市值金額）` +
+              `；GetETFDetailBondList 其他欄位合計落在 70–105 者：${
+                candidates.length > 0 ? candidates.join("、") : "無"
+              }`,
+          );
         }
-      : {
-          code: str(row["stockCode"]),
-          name: str(row["stockName"]),
-          weight: num(row["weights"] ?? row["weight"]),
-        };
-  });
+      }
+      if (explicitField && explicitField !== weightField) {
+        // Both totals look like weights but they disagree row by
+        // row: one of them is some other quantity that happens
+        // to sum in range, and there is no way to tell which.
+        const maxDiff = Math.max(
+          ...records.map((r) => {
+            const a = num(r[weightField ?? ""]);
+            const b = num(r[explicitField]);
+            return a != null && b != null ? Math.abs(a - b) : 0;
+          }),
+        );
+        if (maxDiff > 0.5) {
+          throw new Error(
+            `${etfCode} 國泰 ${weightField} 權重%假設可疑（與 ${explicitField} 逐列最大差 ${maxDiff.toFixed(2)} 個百分點，無法分辨何者為權重）`,
+          );
+        }
+      }
+      const valueField = [
+        ...new Set(records.flatMap((r) => Object.keys(r))),
+      ].find(
+        (f) =>
+          f !== weightField &&
+          /mkval|market_?value/i.test(f) &&
+          records.filter((r) => (num(r[f]) ?? 0) > 0).length >=
+            Math.ceil(records.length / 2),
+      );
+      if (valueField) {
+        const ratios = records
+          .map((r) => {
+            const w = num(r[weightField ?? ""]);
+            const v = num(r[valueField]);
+            return w != null && w > 0 && v != null && v > 0 ? w / v : null;
+          })
+          .filter((x): x is number => x != null);
+        if (ratios.length >= 5) {
+          const spread = Math.max(...ratios) / Math.min(...ratios);
+          if (spread > 4) {
+            throw new Error(
+              `${etfCode} 國泰 ${weightField} 權重%假設可疑（與市值欄位 ${valueField} 不成比例，比值最大差 ${spread.toFixed(1)} 倍）`,
+            );
+          }
+        }
+      }
+    }
+    rows = records.map((row) => ({
+      code: str(row["bondNo"]),
+      name: str(row["bondName"]),
+      weight:
+        weightField === "ntMkval"
+          ? num(row["ntMkval"] ?? row["weights"] ?? row["weight"])
+          : weightField
+            ? num(row[weightField])
+            : null,
+    }));
+  }
   return validateSnapshot({
     etfCode,
     issuer: "國泰投信",
@@ -548,6 +717,100 @@ async function fetchCathay(etfCode: string): Promise<EtfConstituentSnapshot> {
 // ---------------------------------------------------------------------------
 // 大華銀投信 — uobam PCF page (best-effort; see header note)
 // ---------------------------------------------------------------------------
+
+// Distinctive fund-name fragments per ETF, for pages that title
+// the fund by name without printing its code. 00918 is the only
+// 大華 ETF fetched here.
+const UOB_FUND_NAME_FRAGMENTS: Record<string, string[]> = {
+  "00918": ["優利高填息30", "優利高填息"],
+};
+
+
+/** Does this page demonstrably present `etfCode`'s own fund —
+ *  as opposed to merely mentioning the code somewhere in the
+ *  body? A default-fund page, a fund-list page, or another
+ *  fund's page can all mention 00918 in passing (nav, dropdown,
+ *  related-fund links) while the holdings table on it belongs to
+ *  a different fund, and validateSnapshot cannot tell a
+ *  well-formed table for the wrong fund from the right one. So
+ *  acceptance requires the code (or the fund's distinctive name)
+ *  in a position that identifies the page's fund: the document
+ *  title, a heading / table caption, an immediately-labelled
+ *  基金代號 / 基金名稱 field, the selected option of the fund
+ *  picker, or a short active/current nav item. Anything else is
+ *  rejected and the next candidate URL is tried; if none match,
+ *  the CMoney fallback supplies the snapshot instead. */
+function uobPageMatchesEtf(html: string, etfCode: string): boolean {
+  const fragments = UOB_FUND_NAME_FRAGMENTS[etfCode] ?? [];
+  const codeToken = new RegExp(
+    `(?<![0-9A-Za-z])${etfCode}(?![0-9A-Za-z])`,
+  );
+  // A title / heading / nav item naming several ETFs is a list or
+  // comparison, not this fund's own page — even if 00918 is one
+  // of the codes it names.
+  const namesOtherEtf = (text: string): boolean =>
+    [...text.matchAll(/(?<![0-9A-Za-z])0\d{3,5}[A-Z]?(?![0-9A-Za-z])/g)].some(
+      (m) => m[0] !== etfCode,
+    );
+  const identifiesFund = (text: string): boolean =>
+    !namesOtherEtf(text) &&
+    (codeToken.test(text) || fragments.some((f) => text.includes(f)));
+
+  // Document title, headings and table captions name the page's
+  // own fund.
+  for (const m of html.matchAll(
+    /<(?:title|h1|h2|h3|caption)\b[^>]*>([\s\S]*?)<\/(?:title|h1|h2|h3|caption)>/gi,
+  )) {
+    if (identifiesFund(stripTags(m[1] ?? ""))) return true;
+  }
+
+  // The selected option of a fund picker is the fund the page is
+  // showing; unselected options are just the other funds on
+  // offer, so only the selected one's text / value counts.
+  for (const m of html.matchAll(/<option\b([^>]*)>([\s\S]*?)<\/option>/gi)) {
+    const attrs = m[1] ?? "";
+    if (!/\bselected\b/i.test(attrs)) continue;
+    const value = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? "";
+    if (codeToken.test(value) || identifiesFund(stripTags(m[2] ?? ""))) {
+      return true;
+    }
+  }
+
+  // A short active/current item (nav or tab) naming the fund.
+  // The length cap keeps a container that merely wraps a whole
+  // fund list from counting.
+  for (const m of html.matchAll(
+    /<([a-z][a-z0-9]*)\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:active|current|selected)\b[^"']*["'][^>]*>([\s\S]*?)<\/\1>/gi,
+  )) {
+    const text = stripTags(m[2] ?? "");
+    if (text.length <= 60 && identifiesFund(text)) return true;
+  }
+
+  // Labelled identity fields, in the two shapes that cannot be a
+  // fund-list table header followed by its first row (where
+  // 基金名稱 is immediately followed by that row's code):
+  // a colon after the label (基金代號：00918), or the label in
+  // its own table / definition-list cell with the value in the
+  // adjacent cell of the same row.
+  const text = stripTags(html);
+  const nameAlt = fragments.map((f) => `(?:大華銀?)?${f}`).join("|");
+  const colonLabelled = new RegExp(
+    `(?:基金|ETF|股票|證券)(?:代號|代碼)\\s*[:：]\\s*${etfCode}(?![0-9A-Za-z])` +
+      `|(?:基金|ETF)(?:名稱|簡稱|全稱)\\s*[:：]\\s*(?:${etfCode}(?![0-9A-Za-z])${nameAlt ? `|${nameAlt}` : ""})`,
+  );
+  if (colonLabelled.test(text)) return true;
+  for (const m of html.matchAll(
+    /<(?:td|th|dt)\b[^>]*>\s*(?:基金|ETF|股票|證券)(代號|代碼|名稱|簡稱|全稱)\s*[:：]?\s*<\/(?:td|th|dt)>\s*<(?:td|th|dd)\b[^>]*>([\s\S]*?)<\/(?:td|th|dd)>/gi,
+  )) {
+    const value = stripTags(m[2] ?? "");
+    const isCodeLabel = m[1] === "代號" || m[1] === "代碼";
+    if (isCodeLabel ? value.startsWith(etfCode) : identifiesFund(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 
 async function fetchUob(etfCode: string): Promise<EtfConstituentSnapshot> {
   const candidates = [
@@ -562,10 +825,12 @@ async function fetchUob(etfCode: string): Promise<EtfConstituentSnapshot> {
     try {
       const html = await fetchTextLoose(url, {}, 12000);
       const text = stripTags(html);
-      // Accept only a page that demonstrably shows this ETF's
-      // table — the bare page defaults to another fund.
-      if (!text.includes(etfCode)) {
-        lastError = "頁面未顯示此 ETF";
+      // Accept only a page whose title / fund name identifies
+      // this ETF (see uobPageMatchesEtf) — a page that merely
+      // mentions the code in its body may be showing another
+      // fund's table, and the bare page defaults to another fund.
+      if (!uobPageMatchesEtf(html, etfCode)) {
+        lastError = "頁面標題／基金名稱未對應此 ETF";
         continue;
       }
       const dateMatch = /資料日期[:：]?\s*(\d{4}[/-]\d{1,2}[/-]\d{1,2})/.exec(text);
