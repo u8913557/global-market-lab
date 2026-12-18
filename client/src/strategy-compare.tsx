@@ -22,10 +22,11 @@ rangeDates,
 sharedArgsOf,
 type SharedBacktestSettings,
 type AppliedParams,
+ResultStateCards,
 } from "./strategy-shared";
 
 // ---------------------------------------------------------------------------
-// Strategy comparison tab （策略比較） — phase 4: every library
+// Strategy comparison tab （回測結果比較） — phase 4: every library
 // template over one symbol / one period with default parameters,
 // side by side, sortable by any metric; a row drills into the
 // single-backtest tab with the same configuration.
@@ -89,6 +90,7 @@ export function StrategyComparison({
   );
   const [sortKey, setSortKey] = useState<CompareSortKey>("totalReturn");
   const [sortDesc, setSortDesc] = useState(true);
+  const [cmpError, setCmpError] = useState("");
   // Page-level 範本 filter: a locked template narrows the comparison
   // to that one strategy (selection chips frozen); 全部範本 restores
   // the full library selection.
@@ -100,11 +102,15 @@ export function StrategyComparison({
   const cmpMut = useMutation({
     mutationFn: async (args: CompareArgs) =>
       await api.runStrategyComparison(args),
+    onMutate: () => setCmpError(""),
     onSuccess: (data) => {
+      setCmpError("");
       if (data.archivedCount > 0) {
         void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
       }
     },
+    onError: (e) =>
+      setCmpError(e instanceof Error ? e.message : "請稍後再試。"),
   });
 
   const buildArgs = (): CompareArgs => {
@@ -211,8 +217,8 @@ export function StrategyComparison({
 
   return (
     <div>
-      <section className="card" aria-label="策略比較設定">
-        <h2>策略比較</h2>
+      <section className="card" aria-label="回測結果比較設定">
+        <h2>回測結果比較</h2>
         <p className="sub">
           同一標的、同一期間，一次跑完全部範本（或勾選的子集），全部使用各範本的預設參數並排比較。
           訊號策略套用預設停損 8%／停利 15%；ETF 輪動用預設組合（0050、0056、00878、00919、006208）、
@@ -289,7 +295,7 @@ export function StrategyComparison({
             disabled={cmpMut.isPending || cSelected.length === 0}
             onClick={() => cmpMut.mutate(buildArgs())}
           >
-            {cmpMut.isPending ? "計算中…" : "執行策略比較"}
+            {cmpMut.isPending ? "計算中…" : "執行回測結果比較"}
           </button>
         </div>
         <p className="sub" style={{ marginTop: 8, marginBottom: 0 }}>
@@ -299,28 +305,32 @@ export function StrategyComparison({
         </p>
       </section>
 
-      {cmpMut.isError && <p className="note-box" role="alert">本次計算失敗。{result ? "下方保留上次的結果。" : "請稍後再試。"}</p>}
-      {cmpMut.isPending && !result && (
-        <section className="card" aria-label="策略比較計算中">
-          <p style={{ fontSize: 14 }}>
-            策略比較計算中…（逐一策略以預設參數即時計算，組合策略還需載入成分資料）
-          </p>
-        </section>
-      )}
-
-      {result && !result.ok && (
-        <section className="card" aria-label="策略比較無法執行">
-          <h3>尚無法完成策略比較</h3>
-          <p style={{ fontSize: 14 }}>{result.message || "資料待更新。"}</p>
-        </section>
-      )}
+      <ResultStateCards
+        isPending={cmpMut.isPending}
+        result={result}
+        pendingLabel="回測結果比較計算中"
+        pendingDetail="回測結果比較計算中…（逐一策略以預設參數即時計算，組合策略還需載入成分資料）"
+        failLabel="回測結果比較無法執行"
+        failTitle="尚無法完成回測結果比較"
+        errorCard={
+          cmpError ? (
+            <section className="card" role="alert" aria-label="回測結果比較執行失敗">
+              <h3>回測結果比較執行失敗</h3>
+              <p style={{ fontSize: 14, color: "var(--up)" }}>
+                {cmpError}
+                {result?.ok && "下方為上一次成功計算的結果，並非本次執行結果。"}
+              </p>
+            </section>
+          ) : undefined
+        }
+      />
 
       {result?.ok && (
         <>
-          <section className="card" aria-label="策略比較結果">
+          <section className="card" aria-label="回測結果比較結果">
             <h3>
               {result.name}
-              {result.isIndex ? "" : `（${result.symbol}）`}・策略比較
+              {result.isIndex ? "" : `（${result.symbol}）`}・回測結果比較
             </h3>
             <p className="sub">
               實際區間 {result.runFrom} 至 {result.runTo}（{result.sessions}{" "}
@@ -331,7 +341,7 @@ export function StrategyComparison({
             </p>
             {lockedStrategy != null && sortedRows.length === 0 && (
               <p style={{ fontSize: 14 }}>
-                先前這次比較沒有納入目前鎖定的範本，其他範本的列已依鎖定隱藏；重新執行策略比較即可產生它的結果。
+                先前這次比較沒有納入目前鎖定的範本，其他範本的列已依鎖定隱藏；重新執行回測結果比較即可產生它的結果。
               </p>
             )}
             <div className="tbl-scroll">

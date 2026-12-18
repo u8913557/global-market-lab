@@ -1,16 +1,18 @@
 import { useRef, useState, type ReactNode } from "react";
 import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
+keepPreviousData,
+useMutation,
+useQuery,
+useQueryClient,
 } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
 PageLink,
 PredictionSnapshot,
 chgCls,
+dirLabel,
 fmtInt,
+fmtMd,
 fmtPct,
 fmtPrice,
 fmtSigned,
@@ -233,43 +235,6 @@ function intlGroupDir(rows: IntlRow[]): string {
         : `漲跌互見（漲 ${up} 檔、跌 ${down} 檔）`;
 }
 
-type SectorRow = NonNullable<Report["sectors"]>["strong"][number];
-
-function SectorGroup({
-  title,
-  rows,
-  count,
-  leaderWord,
-}: {
-  title: string;
-  rows: SectorRow[];
-  count: number;
-  leaderWord: string;
-}) {
-  return (
-    <>
-      <h4 className="sim-h">
-        {title}
-        {count > rows.length ? `（前 ${rows.length} 名・共 ${count} 個）` : ""}
-      </h4>
-      {rows.length === 0 ? (
-        <p style={{ fontSize: 14 }}>本日沒有{title.replace(/板塊$/, "")}板塊。</p>
-      ) : (
-        <div className="rot-chips">
-          {rows.map((s) => (
-            <span key={s.name} className="rot-chip">
-              {s.name} <b className={chgCls(s.chg1d)}>{fmtPct(s.chg1d)}</b>
-              {s.leaderName
-                ? `・${leaderWord} ${s.leaderName}${s.leaderPct != null ? ` ${fmtPct(s.leaderPct)}` : ""}`
-                : ""}
-            </span>
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
 /** Functional groups of the 日報 page (same button-switch pattern
  *  as 今日／持股／觀察名單／板塊／行事曆／成績）: one group's
  *  blocks show at a time, default 總結. The dateline, 重新產生
@@ -288,21 +253,20 @@ const REPORT_GROUPS = [
 
 type ReportGroupKey = (typeof REPORT_GROUPS)[number]["key"];
 
-/** 晨間筆記 (added 2026-12-13; ported from Space): a five-segment
- *  summary resident at the top of the 日報 page — 大盤 / 隔夜美股 /
- *  持股異動 / 今日事件 / 八法共識狀態. It is a summary of data the
- *  page and its sibling pages already hold, never a second report:
- *  大盤 and 隔夜美股 read the selected report's stored market
- *  snapshot (the same numbers the 市場國際 group shows), 持股異動
- *  reads getHoldingsTotals （總市值 + 未實現損益 only, no individual
- *  holdings — the morning-briefing rule; 帳號一＋帳號二， never
- *  broker names), 今日事件 reads the 行事曆 events spanning the
- *  report date, and 八法共識狀態 reads the consensus timeline entry
- *  for the report date. Each segment names its source and data
- *  date, and tapping a segment switches to the corresponding report
- *  group. Facts only — no trading advice, buy points, target prices
- *  or price predictions; the consensus direction is the
- *  already-locked vote restated. */
+/** 晨間筆記 (added 2026-12-13): a five-segment summary resident at
+ *  the top of the 日報 page — 大盤 / 隔夜美股 / 持股異動 / 今日事件 /
+ *  八法共識狀態. It is a summary of data the page and its sibling
+ *  pages already hold, never a second report: 大盤 and 隔夜美股 read
+ *  the selected report's stored market snapshot (the same numbers
+ *  the 市場國際 group shows), 持股異動 reads getHoldingsTotals
+ *  （總市值 + 未實現損益 only, no individual holdings — the
+ *  morning-briefing rule), 今日事件 reads the 行事曆 events spanning
+ *  the report date, and 八法共識狀態 reads the consensus timeline
+ *  entry for the report date. Each segment names its source and
+ *  data date, and tapping a segment switches to the corresponding
+ *  report group. Facts only — no trading advice, buy points,
+ *  target prices or price predictions; the consensus direction is
+ *  the already-locked vote restated. */
 const MORNING_KIND_LABEL: Record<string, string> = {
   exdiv: "除權息",
   conference: "法說會",
@@ -310,12 +274,6 @@ const MORNING_KIND_LABEL: Record<string, string> = {
   domestic: "國內市場",
   announce: "公告",
   company: "公司事件",
-};
-
-const MORNING_DIR_TEXT: Record<string, string> = {
-  up: "漲",
-  down: "跌",
-  flat: "盤整",
 };
 
 function MorningNote({
@@ -585,8 +543,7 @@ function MorningNotes({
                 <>
                   共識
                   <b>
-                    {MORNING_DIR_TEXT[consensusShown.consensusDirection] ??
-                      consensusShown.consensusDirection}
+                    {dirLabel(consensusShown.consensusDirection, "short")}
                   </b>
                   ，{consensusShown.consensusCount}／
                   {consensusShown.voterCount} 票（共識度{" "}
@@ -599,7 +556,7 @@ function MorningNotes({
                     (v) =>
                       `${v.label.split("・")[0] ?? v.label} ${
                         v.direction
-                          ? (MORNING_DIR_TEXT[v.direction] ?? v.direction)
+                          ? dirLabel(v.direction, "short")
                           : "—"
                       }`,
                   )
@@ -613,6 +570,43 @@ function MorningNotes({
         </MorningNote>
       </div>
     </section>
+  );
+}
+
+type SectorRow = NonNullable<Report["sectors"]>["strong"][number];
+
+function SectorGroup({
+  title,
+  rows,
+  count,
+  leaderWord,
+}: {
+  title: string;
+  rows: SectorRow[];
+  count: number;
+  leaderWord: string;
+}) {
+  return (
+    <>
+      <h4 className="sim-h">
+        {title}
+        {count > rows.length ? `（前 ${rows.length} 名・共 ${count} 個）` : ""}
+      </h4>
+      {rows.length === 0 ? (
+        <p style={{ fontSize: 14 }}>本日沒有{title.replace(/板塊$/, "")}板塊。</p>
+      ) : (
+        <div className="rot-chips">
+          {rows.map((s) => (
+            <span key={s.name} className="rot-chip">
+              {s.name} <b className={chgCls(s.chg1d)}>{fmtPct(s.chg1d)}</b>
+              {s.leaderName
+                ? `・${leaderWord} ${s.leaderName}${s.leaderPct != null ? ` ${fmtPct(s.leaderPct)}` : ""}`
+                : ""}
+            </span>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -845,7 +839,7 @@ function ReportBody({
                       <b className={chgCls(r.changePct)}>
                         {fmtPct(r.changePct)}
                       </b>
-                      {dates.length > 1 ? `・${r.date.slice(5).replace("-", "/")}` : ""}
+                      {dates.length > 1 ? `・${fmtMd(r.date)}` : ""}
                     </span>
                   ))}
                 </div>
@@ -859,6 +853,7 @@ function ReportBody({
           )}
         </section>
       )}
+
       </>
       )}
 
@@ -900,7 +895,7 @@ function ReportBody({
             <p className="sub">
               {sectors.tradeDate} 收盤・強勢 {sectors.counts.strong}、轉強{" "}
               {sectors.counts.turningUp}、轉弱 {sectors.counts.turningDown}、弱勢{" "}
-              {sectors.counts.weak}（分類規則同板塊頁）
+              {sectors.counts.weak}（分類規則同市場頁台股板塊）
               {!hasAllSectorLists &&
                 "；此份日報只保存強勢與轉弱名單，轉強與弱勢僅有計數"}
             </p>
@@ -998,6 +993,7 @@ function ReportBody({
           </p>
         )}
       </section>
+
       </>
       )}
 
@@ -1072,19 +1068,18 @@ export function ReportPage({
   const [selectedDate, setSelectedDate] = useState<string | undefined>(
     undefined,
   );
-  const [genError, setGenError] = useState("");
   // Selected functional group (see REPORT_GROUPS). Starts on 總結
   // every time the page opens and survives history-date switches,
   // so a historical report opens in the group being read.
   const [group, setGroup] = useState<ReportGroupKey>("summary");
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   // Scroll so the toolbar sticks at the top with the group content
-  // under it. Work in the actual scrollable ancestor's coordinates
-  // when the page scrolls inside one (same approach as the 行事曆
-  // toolbar), falling back to the window. The toolbar's natural
-  // position is derived from the element above it （晨間筆記 / the
-  // generate row), which never sticks, so the math holds whether or
-  // not the toolbar is currently stuck.
+  // under it. The page scrolls inside the SDK root container, not
+  // the window, so work in the actual scrollable ancestor's
+  // coordinates (same approach as the 行事曆 toolbar). The
+  // toolbar's natural position is derived from the element above
+  // it （晨間筆記 / the generate row), which never sticks, so the
+  // math holds whether or not the toolbar is currently stuck.
   const scrollToToolbar = (onlyIfBelow: boolean, smooth: boolean) => {
     const bar = toolbarRef.current;
     if (!bar) return;
@@ -1139,6 +1134,7 @@ export function ReportPage({
     setGroup(key);
     requestAnimationFrame(() => scrollToToolbar(false, true));
   };
+  const [genError, setGenError] = useState("");
   const query = useQuery({
     queryKey: ["daily-reports", selectedDate ?? "latest"],
     queryFn: () => api.getDailyReports({ date: selectedDate }),
@@ -1246,7 +1242,7 @@ export function ReportPage({
                 }}
                 title={r.headline || r.date}
               >
-                {r.date.slice(5).replace("-", "/")}（{weekdayText(r.date)}）
+                {fmtMd(r.date)}（{weekdayText(r.date)}）
                 {i === 0 ? "・最新" : ""}
               </button>
             ))}

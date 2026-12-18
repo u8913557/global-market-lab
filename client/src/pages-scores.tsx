@@ -1,9 +1,10 @@
-// 成績 page module (eight prediction methods, scored separately).
+// 成績 page module (six prediction methods, scored separately).
 // Split out of pages.tsx; pages.tsx re-exports.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
+GroupBar,
 HoldingsTable,
 InfoTip,
 OutcomeTag,
@@ -12,15 +13,19 @@ VotesTable,
 XRow,
 arrow,
 chgCls,
+dirLabel,
 fmtInt,
+fmtMd,
 fmtPct,
 fmtPrice,
-fmtSigned
+fmtSigned,
+paramDiffLines,
+useGroupScroll
 } from "./shared";
 import { MANTRAS, MANTRA_NOTES, SNAPSHOT_HOLDINGS, WATCHLIST } from "./data";
 import { SCORE_METHOD_LABELS, SnapshotsSection, type ScoreMethod } from "./snapshots";
 import { ConsensusSection } from "./consensus";
-import { SignalReplayLatestSection } from "./signal-replay";
+import { SignalReplaySummaryCard } from "./signal-replay";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Preview = ApiResponse<typeof api, "getPredictionPreview">;
@@ -47,16 +52,6 @@ function dayOutcome(day: DayRow): "right" | "wrong" | "unclear" {
   if (day.verdict.includes("方向錯")) return "wrong";
   if (day.verdict.includes("方向對")) return "right";
   return "unclear";
-}
-
-function dirText(direction: string): string {
-  return direction === "up"
-    ? "偏漲"
-    : direction === "down"
-      ? "偏跌"
-      : direction === "flat"
-        ? "持平"
-        : "—";
 }
 
 // Actual direction class under the same ±0.3% flat band the model uses.
@@ -174,7 +169,10 @@ function LatestLockZone({
       .slice()
       .sort(
         (a, b) =>
-          b.date.localeCompare(a.date) || (a.kind === "final" ? -1 : 1),
+          b.date.localeCompare(a.date) ||
+          (a.kind === b.kind ? 0 : a.kind === "final" ? -1 : 1) ||
+          (b.probability ?? -1) - (a.probability ?? -1) ||
+          b.id - a.id,
       )[0] ?? null;
   if (!latest) return null;
   const live = liveVerify(latest, indexQuote);
@@ -185,7 +183,7 @@ function LatestLockZone({
         className={`pred-dir ${latest.direction === "up" ? "up" : latest.direction === "down" ? "down" : ""}`}
         style={{ fontSize: 22, margin: "4px 0 0" }}
       >
-        {dirText(latest.direction)}・上漲機率{" "}
+        {dirLabel(latest.direction)}・上漲機率{" "}
         {latest.probability != null
           ? `${latest.probability.toFixed(1)}%`
           : "—"}
@@ -218,19 +216,88 @@ function LatestLockZone({
 
 type HubView = "lock" | "backtest" | "compare";
 
+/** Minimal row shape the shared tally loop needs. Daily lock rows
+ *  (LockRowLike) satisfy it directly; weekly lock rows
+ *  (getWeeklyExpectation locks) satisfy it too — verified server-side
+ *  they carry targetWeekEnd / expectedPct and NO kind or dataQuality
+ *  field, so nothing here may assume either exists. */
+type LockStatsRow = {
+  date?: string;
+  targetWeekEnd?: string;
+  actualChangePct: number | null;
+  outcome: "right" | "wrong" | "unclear" | null;
+  dataQuality?: string | null;
+};
+
+type LockStats = {
+  graded: number;
+  right: number;
+  actualKnown: number;
+  upHits: number;
+  prevHits: number;
+  prevTotal: number;
+  excluded: number;
+};
+
+/** Shared lock tally loop for all eight methods. The CALLER decides
+ *  the scope by pre-filtering (finalLockStat: final + graded only;
+ *  MethodLockScores: the selected kind tab; WeeklyScores: one window
+ *  + graded only) — this loop never re-filters by kind or window, so
+ *  each call site keeps its exact previous 口徑. Within the given
+ *  rows: data-quality-flagged rows count only into `excluded` and
+ *  are removed from every other figure; graded/right count stored
+ *  outcomes; the two control groups （固定猜漲 / 沿用前一日方向）
+ *  run over rows whose actual change is known, in ascending date
+ *  order (the prev-direction control depends on that ordering). */
+function lockStats(rows: readonly LockStatsRow[]): LockStats {
+  const excluded = rows.filter((l) => l.dataQuality).length;
+  const asc = rows
+    .filter((l) => !l.dataQuality)
+    .slice()
+    .sort((a, b) =>
+      (a.date ?? a.targetWeekEnd ?? "").localeCompare(
+        b.date ?? b.targetWeekEnd ?? "",
+      ),
+    );
+  let graded = 0;
+  let right = 0;
+  let actualKnown = 0;
+  let upHits = 0;
+  let prevHits = 0;
+  let prevTotal = 0;
+  asc.forEach((p, i) => {
+    if (p.outcome != null) {
+      graded += 1;
+      if (p.outcome === "right") right += 1;
+    }
+    const cls = actualClass(p.actualChangePct);
+    if (cls == null) return;
+    actualKnown += 1;
+    if (cls === "up") upHits += 1;
+    const prevCls =
+      i > 0 ? actualClass(asc[i - 1]?.actualChangePct ?? null) : null;
+    if (prevCls != null) {
+      prevTotal += 1;
+      if (prevCls === cls) prevHits += 1;
+    }
+  });
+  return { graded, right, actualKnown, upHits, prevHits, prevTotal, excluded };
+}
+
 /** 定案 lock record tally for one track (graded rows only;
- *  data-quality-flagged rows never count). */
+ *  data-quality-flagged rows never count). Scope is filtered here,
+ *  before the shared loop — unlike MethodLockScores, which tallies
+ *  whichever kind tab is selected. */
 function finalLockStat(locks: LockRowLike[]): {
   graded: number;
   right: number;
 } {
-  const finals = locks.filter(
-    (l) => l.kind === "final" && l.outcome != null && !l.dataQuality,
+  const { graded, right } = lockStats(
+    locks.filter(
+      (l) => l.kind === "final" && l.outcome != null && !l.dataQuality,
+    ),
   );
-  return {
-    graded: finals.length,
-    right: finals.filter((l) => l.outcome === "right").length,
-  };
+  return { graded, right };
 }
 
 function ScoreLine({ children }: { children: ReactNode }) {
@@ -245,9 +312,6 @@ function ScoreLine({ children }: { children: ReactNode }) {
 // is guarded by the 20 graded locked days rule and walk-forward
 // validation, and large moves wait here as pending proposals.
 
-type MethodParamsData = ApiResponse<typeof api, "getMethodParams">;
-type MethodParamsEntry = MethodParamsData["methods"][number];
-
 const PARAM_SOURCE_LABEL: Record<string, string> = {
   manual: "手動調整",
   auto: "自動套用",
@@ -255,19 +319,6 @@ const PARAM_SOURCE_LABEL: Record<string, string> = {
   approve: "核准套用",
   reject: "駁回提案",
 };
-
-function paramDiffLines(
-  entry: MethodParamsEntry,
-  from: Record<string, number>,
-  to: Record<string, number>,
-): string[] {
-  return entry.defs
-    .filter((d) => (from[d.key] ?? d.def) !== (to[d.key] ?? d.def))
-    .map(
-      (d) =>
-        `${d.label}：${(from[d.key] ?? d.def).toFixed(d.decimals)} → ${(to[d.key] ?? d.def).toFixed(d.decimals)}`,
-    );
-}
 
 function MethodParamsPanel({ method }: { method: ScoreMethod }) {
   const queryClient = useQueryClient();
@@ -364,7 +415,7 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
                 : ""}
               ：{entry.pending.note}
               <ul>
-                {paramDiffLines(entry, entry.current, entry.pending.params).map(
+                {paramDiffLines(entry.defs, entry.current, entry.pending.params).map(
                   (line) => (
                     <li key={line}>{line}</li>
                   ),
@@ -453,7 +504,7 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
               {showLog && (
                 <ul className="params-log">
                   {entry.log.map((l) => {
-                    const diffs = paramDiffLines(entry, l.before, l.after);
+                    const diffs = paramDiffLines(entry.defs, l.before, l.after);
                     return (
                       <li key={l.id}>
                         <b>{l.createdAt.slice(0, 10)}</b>・
@@ -617,7 +668,7 @@ function ScoringRules() {
         <div className="rules-body">
           <h3>分開計分</h3>
           <p>
-            八種方法各自計分、互不合計；每種方法的實際鎖定紀錄與歷史回測也分開呈現、分開計算，不相加。方法6為週頻（每週五鎖定下週方向），與七種日頻方法分開看，兩個窗口（3
+            八種方法各自計分、互不合計；每種方法的實際鎖定紀錄與歷史回測也分開呈現、分開計算，不相加。本頁的歷史回測是方向命中率回放（看預測方向對不對），與「回測」頁的交易績效回測（報酬／回撤／夏普）是不同的東西。方法6為週頻（每週五鎖定下週方向），與七種日頻方法分開看，兩個窗口（3
             個月／6 個月）也分開計分。
           </p>
           <h3>方向門檻與驗收</h3>
@@ -707,7 +758,7 @@ function ModelScores({
 
       {view === "backtest" && (
       <>
-      <h3 style={{ marginTop: 20 }}>歷史回測（近 60 個交易日・技術訊號子模型）</h3>
+      <h3 style={{ marginTop: 20 }}>歷史回測・方向命中率回放（近 60 個交易日・技術訊號子模型）</h3>
       {!bt ? (
         <p style={{ fontSize: 14 }}>
           {preview?.ok === false
@@ -780,74 +831,6 @@ function ModelScores({
   );
 }
 
-// --- 個股模型榜驗證（獨立區塊，非方法成績） -------------------------------
-// Moved out of the 方法1 card (2026-12-11 layout pass): it validates the
-// 排行頁連漲／連空榜， not any of the eight prediction methods, and
-// sitting inside 方法1's backtest view read as 方法1's own score.
-function StockBoardValidation() {
-  const boards = useQuery({
-    queryKey: ["stock-boards"],
-    queryFn: () => api.getStockBoards({}),
-  });
-  return (
-    <section className="card" aria-label="個股模型榜驗證">
-      <h2>個股模型榜驗證（連漲／連空・相對大盤）</h2>
-      <p className="sub">排行頁連漲／連空榜的歷史回放驗證，不屬於八種預測方法任何一法的成績。</p>
-      {boards.isPending ? (
-        <p style={{ fontSize: 14 }}>個股驗證資料計算中…</p>
-      ) : !boards.data?.ok || !boards.data.validation ? (
-        <p style={{ fontSize: 14 }}>
-          {boards.data?.message ?? "個股驗證資料暫時無法取得。"}
-        </p>
-      ) : (
-        <>
-          <div className="stat-grid">
-            <div className="stat">
-              <div className="v num">
-                {boards.data.validation.upHitRate != null
-                  ? `${boards.data.validation.upHitRate}%`
-                  : "—"}
-              </div>
-              <div className="l">
-                連漲榜・次日贏過大盤（{boards.data.validation.upSamples} 檔次）
-              </div>
-            </div>
-            <div className="stat">
-              <div className="v num">
-                {boards.data.validation.downHitRate != null
-                  ? `${boards.data.validation.downHitRate}%`
-                  : "—"}
-              </div>
-              <div className="l">
-                連空榜・次日輸給大盤（{boards.data.validation.downSamples} 檔次）
-              </div>
-            </div>
-            <div className="stat">
-              <div className="v num">
-                {fmtPct(boards.data.validation.upAvgExcess)}
-              </div>
-              <div className="l">連漲榜・平均次日相對漲跌</div>
-            </div>
-            <div className="stat">
-              <div className="v num">
-                {fmtPct(boards.data.validation.downAvgExcess)}
-              </div>
-              <div className="l">連空榜・平均次日相對漲跌</div>
-            </div>
-          </div>
-          <p className="sub">
-            驗證方法：以個股模型榜同一套規則回放最近{" "}
-            {boards.data.validation.evalDays}{" "}
-            個交易日，每日榜單（相對機率排序前段，連漲／連空各前 20
-            名）看次一交易日相對加權指數的表現；樣本為檔次合計。
-            這是歷史回放；個股層級不做每日定案／初估鎖定，榜單每日依最新收盤重算（排行頁）。
-          </p>
-        </>
-      )}
-    </section>
-  );
-}
-
 // --- 方法2・口訣歷史回測（1999 至今・日線近似） ---------------------------
 
 type MantraBacktest = ApiResponse<typeof api, "getMantraBacktest">;
@@ -901,7 +884,7 @@ function MantraBacktestSection() {
       autoRef.current = true;
       refresh.mutate();
     }
-  }, [query.data, refresh]);
+  }, [query.data, refresh.isPending]);
 
   const snap = query.data?.snapshot ?? null;
   const computing = refresh.isPending;
@@ -919,7 +902,7 @@ function MantraBacktestSection() {
 
   return (
     <section className="card" aria-label="口訣歷史回測">
-      <h2 style={{ fontSize: 19 }}>口訣歷史回測（長歷史）</h2>
+      <h2 style={{ fontSize: 19 }}>口訣歷史回測・方向命中率回放（長歷史）</h2>
       <p className="sub">
         把八條口訣的規則逐日套用到交易所公布的加權指數每日開高低收，統計每條口訣的出現次數與方向對／錯／未明確判定。
         資料來源：台灣證券交易所「發行量加權股價指數歷史資料」，自 1999-01-05（交易所提供之下限）起。
@@ -1048,6 +1031,14 @@ function MantraBacktestSection() {
  *  shown inside that day's row (the three formerly separate sections
  *  repeated the same day three times; 2026-12-11 layout pass). */
 function MantraDayDetail({ day }: { day: DayRow }) {
+  // 缺值不畫成 0 元：區間位置只在收／高／低三者齊全且高 > 低時才算。
+  const rangePos =
+    day.close != null && day.high != null && day.low != null && day.high > day.low
+      ? Math.min(
+          100,
+          Math.max(0, ((day.close - day.low) / (day.high - day.low)) * 100),
+        )
+      : null;
   const steps = day.matched
     .split("；")
     .map((seg) => seg.trim())
@@ -1091,7 +1082,9 @@ function MantraDayDetail({ day }: { day: DayRow }) {
         <div className="m2-rec-lab">收盤回顧</div>
         <div className="m2-close">
           <span className="m2-close-lab">加權指數收盤</span>
-          <span className="m2-close-val num">{fmtPrice(day.close ?? 0)}</span>
+          <span className="m2-close-val num">
+            {day.close != null ? fmtPrice(day.close) : "—"}
+          </span>
           <span className={`m2-close-chg num ${chgCls(day.changePct)}`}>
             {arrow(day.changePct)}
             {day.changePoints != null && day.changePoints >= 0
@@ -1111,22 +1104,30 @@ function MantraDayDetail({ day }: { day: DayRow }) {
         <div className="m2-ohlc">
           <div className="m2-ohlc-item">
             <div className="l">開盤</div>
-            <div className="v num">{fmtPrice(day.open ?? 0)}</div>
+            <div className="v num">
+              {day.open != null ? fmtPrice(day.open) : "—"}
+            </div>
           </div>
           <div className="m2-ohlc-item">
             <div className="l">最高</div>
-            <div className="v num up">{fmtPrice(day.high ?? 0)}</div>
+            <div className="v num up">
+              {day.high != null ? fmtPrice(day.high) : "—"}
+            </div>
           </div>
           <div className="m2-ohlc-item">
             <div className="l">最低</div>
-            <div className="v num down">{fmtPrice(day.low ?? 0)}</div>
+            <div className="v num down">
+              {day.low != null ? fmtPrice(day.low) : "—"}
+            </div>
           </div>
           <div className="m2-ohlc-item">
             <div className="l">昨收</div>
-            <div className="v num">{fmtPrice(day.prevClose ?? 0)}</div>
+            <div className="v num">
+              {day.prevClose != null ? fmtPrice(day.prevClose) : "—"}
+            </div>
           </div>
         </div>
-        {(day.high ?? 0) > (day.low ?? 0) && (
+        {rangePos != null && day.low != null && day.high != null && (
           <div className="m2-range" aria-hidden="true">
             <div className="m2-range-track">
               <span
@@ -1135,15 +1136,13 @@ function MantraDayDetail({ day }: { day: DayRow }) {
               />
               <span
                 className="m2-range-close"
-                style={{
-                  left: `${Math.min(100, Math.max(0, (((day.close ?? 0) - (day.low ?? 0)) / ((day.high ?? 1) - (day.low ?? 0))) * 100))}%`,
-                }}
+                style={{ left: `${rangePos}%` }}
               />
             </div>
             <div className="m2-range-labs">
-              <span>低 {fmtPrice(day.low ?? 0)}</span>
+              <span>低 {fmtPrice(day.low)}</span>
               <span>收盤在當日區間的位置</span>
-              <span>高 {fmtPrice(day.high ?? 0)}</span>
+              <span>高 {fmtPrice(day.high)}</span>
             </div>
           </div>
         )}
@@ -1205,7 +1204,7 @@ function MantraScores({
         </p>
         <ScoreLine>
           <span>
-            每日判定（{days.length} 日）：方向對 {formalRight}・方向錯 {formalWrong}・未明確判定 {formalUnclear}
+            每日判定（{days.length} 日，不含 05 弱訊號）：方向對 {formalRight}・方向錯 {formalWrong}・未明確判定 {formalUnclear}
           </span>
         </ScoreLine>
         <p className="sub" style={{ marginTop: 0 }}>
@@ -1316,7 +1315,7 @@ function MantraScores({
                 head={
                   <>
                     <span className="m2-rec-date">
-                      <span className="d">{d.date.slice(5).replace("-", "/")}</span>
+                      <span className="d">{fmtMd(d.date)}</span>
                       <span className="y">{d.date.slice(0, 4)}</span>
                     </span>
                     <span className="m2-rec-main">
@@ -1461,7 +1460,7 @@ function MantraScores({
             <span className="sq" />
             未出現
           </span>
-          <span>走勢點由左至右：{days.slice().reverse().map((d) => d.date.slice(5).replace("-", "/")).join("、")}</span>
+          <span>走勢點由左至右：{days.slice().reverse().map((d) => fmtMd(d.date)).join("、")}</span>
         </div>
         {/* The mantra texts already appear in the stats table above;
             the full-text grid is an appendix, collapsed by default. */}
@@ -1577,6 +1576,20 @@ export function MantraLedgerDetail({
                 <div className="val num">{mantraTrades.length}</div>
               </div>
             </div>
+            {(() => {
+              // Self-hosted getLedger portfolio carries no
+              // staleSymbols/quotedCount; derive them from the
+              // positions' latestPrice (null = no usable quote).
+              const stale = pf.positions.filter((p) => p.latestPrice == null);
+              if (stale.length === 0) return null;
+              return (
+                <p className="kv" style={{ margin: "4px 0" }}>
+                  部分報價過期：{stale.map((p) => p.symbol).join("、")}
+                  無最新報價（無報價者以平均成本、舊價者以最後報價計入市值與總值，未實現損益可能失真）；已取得最新報價{" "}
+                  {pf.positions.length - stale.length} 檔。
+                </p>
+              );
+            })()}
             <p className="kv" style={{ margin: "4px 0" }}>
               開局（{pf.openDate}）：現金 NT$1,000,000、持股
               0。交易全由口訣觸發（費用 0、整張買賣）。
@@ -1922,6 +1935,132 @@ type LockRowLike = {
   dataQuality?: string | null;
 };
 
+/** Weekly lock row (方法6): no kind / probability / actualClose /
+ *  dataQuality - targetWeekEnd + expectedPct instead (verified
+ *  against getWeeklyExpectation). */
+type WeeklyLockRow = Weekly["locks"][number];
+
+/** Shared lock-record table (table + OutcomeTag / liveVerify rows
+ *  only; stat grids, basis and footer notes stay with the caller).
+ *  columns="daily": target date / probability / direction / actual
+ *  close / actual change / outcome, with the live post-close
+ *  fallback and the data-quality tag. columns="weekly": target
+ *  Friday / expected weekly change / direction / actual weekly
+ *  change / outcome (no probability or close column, no live
+ *  fallback). Row order is exactly the order passed in. */
+function LockTable(
+  props:
+    | {
+        columns: "daily";
+        locks: LockRowLike[];
+        indexQuote?: IndexQuoteLike | null;
+      }
+    | { columns: "weekly"; locks: WeeklyLockRow[] },
+) {
+  if (props.columns === "weekly") {
+    const { locks } = props;
+    return (
+      <table className="mini">
+        <thead>
+          <tr>
+            <th>目標週五</th>
+            <th className="r">期望週漲幅</th>
+            <th>方向</th>
+            <th className="r">實際週漲幅</th>
+            <th>結果</th>
+          </tr>
+        </thead>
+        <tbody>
+          {locks.map((p) => (
+            <tr key={p.id}>
+              <td className="num">{p.targetWeekEnd}</td>
+              <td className={`r num ${chgCls(p.expectedPct)}`}>
+                {fmtPct(p.expectedPct)}
+              </td>
+              <td>{dirLabel(p.direction)}</td>
+              <td className={`r num ${chgCls(p.actualChangePct)}`}>
+                {fmtPct(p.actualChangePct)}
+              </td>
+              <td>
+                {p.outcome ? (
+                  <OutcomeTag outcome={p.outcome} />
+                ) : (
+                  "—"
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+  const { locks, indexQuote } = props;
+  return (
+    <table className="mini">
+      <thead>
+        <tr>
+          <th>目標日</th>
+          <th className="r">機率</th>
+          <th>方向</th>
+          <th className="r">實際收盤</th>
+          <th className="r">實際漲跌</th>
+          <th>結果</th>
+        </tr>
+      </thead>
+      <tbody>
+        {locks.map((p) => {
+          // Stored outcome wins; before it is written, fall back
+          // to the live post-close comparison (display only —
+          // the tallies never see these values).
+          const live = liveVerify(p, indexQuote);
+          const actualClose = p.actualClose ?? live?.actualClose ?? null;
+          const actualPct =
+            p.actualChangePct ?? live?.actualChangePct ?? null;
+          return (
+          <tr key={p.id}>
+            <td className="num">{p.date}</td>
+            <td className="r num">
+              {p.probability != null ? `${p.probability.toFixed(1)}%` : "—"}
+            </td>
+            <td>{dirLabel(p.direction)}</td>
+            <td className="r num">
+              {actualClose != null ? fmtPrice(actualClose) : "—"}
+            </td>
+            <td className={`r num ${chgCls(actualPct)}`}>
+              {fmtPct(actualPct)}
+            </td>
+            <td>
+              {p.dataQuality ? (
+                <span
+                  className="tag mid"
+                  title="鎖定時輸入資料異常（過舊序列），本列不驗收、不計入命中率"
+                >
+                  資料異常・不計入
+                </span>
+              ) : p.outcome ? (
+                <OutcomeTag outcome={p.outcome} />
+              ) : live ? (
+                <>
+                  <OutcomeTag outcome={live.outcome} />{" "}
+                  <span
+                    className="tag"
+                    title="以即時指數收盤對照的結果，尚未寫入紀錄；命中率只計已寫入的列"
+                  >
+                    即時・未寫入
+                  </span>
+                </>
+              ) : (
+                "—"
+              )}
+            </td>
+          </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 function MethodLockScores({
   locks,
   emptyText,
@@ -1944,35 +2083,12 @@ function MethodLockScores({
     kindSel ??
     (finalCount > 0 ? "final" : prelimCount > 0 ? "preliminary" : "final");
   const rows = locks.filter((l) => l.kind === kind);
-  // Data-quality-flagged rows stay in the table as records but are
-  // removed from every statistic below (hit rate and both control
-  // groups), exactly as if the invalid lock had never been scored.
-  const excluded = rows.filter((l) => l.dataQuality).length;
-  const asc = rows
-    .filter((l) => !l.dataQuality)
-    .slice()
-    .sort((a, b) => a.date.localeCompare(b.date));
-  let graded = 0;
-  let right = 0;
-  let actualKnown = 0;
-  let upHits = 0;
-  let prevHits = 0;
-  let prevTotal = 0;
-  asc.forEach((p, i) => {
-    if (p.outcome != null) {
-      graded += 1;
-      if (p.outcome === "right") right += 1;
-    }
-    const cls = actualClass(p.actualChangePct);
-    if (cls == null) return;
-    actualKnown += 1;
-    if (cls === "up") upHits += 1;
-    const prevCls = i > 0 ? actualClass(asc[i - 1]?.actualChangePct ?? null) : null;
-    if (prevCls != null) {
-      prevTotal += 1;
-      if (prevCls === cls) prevHits += 1;
-    }
-  });
+  // Scope = the selected kind tab (all its rows, graded or not);
+  // lockStats then removes data-quality-flagged rows from every
+  // statistic (they stay in the table as records) and tallies the
+  // hit rate plus both control groups in ascending date order.
+  const { graded, right, actualKnown, upHits, prevHits, prevTotal, excluded } =
+    lockStats(rows);
   return (
     <>
       <div className="seg" role="group" aria-label="定案或初估">
@@ -2023,68 +2139,7 @@ function MethodLockScores({
               筆因資料品質異常（鎖定時誤用過舊資料）標註排除，不計入命中率與對照組；原始紀錄保留於下表。
             </p>
           )}
-          <table className="mini">
-            <thead>
-              <tr>
-                <th>目標日</th>
-                <th className="r">機率</th>
-                <th>方向</th>
-                <th className="r">實際收盤</th>
-                <th className="r">實際漲跌</th>
-                <th>結果</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((p) => {
-                // Stored outcome wins; before it is written, fall back
-                // to the live post-close comparison (display only —
-                // the stats above never see these values).
-                const live = liveVerify(p, indexQuote);
-                const actualClose = p.actualClose ?? live?.actualClose ?? null;
-                const actualPct =
-                  p.actualChangePct ?? live?.actualChangePct ?? null;
-                return (
-                <tr key={p.id}>
-                  <td className="num">{p.date}</td>
-                  <td className="r num">
-                    {p.probability != null ? `${p.probability.toFixed(1)}%` : "—"}
-                  </td>
-                  <td>{dirText(p.direction)}</td>
-                  <td className="r num">
-                    {actualClose != null ? fmtPrice(actualClose) : "—"}
-                  </td>
-                  <td className={`r num ${chgCls(actualPct)}`}>
-                    {fmtPct(actualPct)}
-                  </td>
-                  <td>
-                    {p.dataQuality ? (
-                      <span
-                        className="tag mid"
-                        title="鎖定時輸入資料異常（過舊序列），本列不驗收、不計入命中率"
-                      >
-                        資料異常・不計入
-                      </span>
-                    ) : p.outcome ? (
-                      <OutcomeTag outcome={p.outcome} />
-                    ) : live ? (
-                      <>
-                        <OutcomeTag outcome={live.outcome} />{" "}
-                        <span
-                          className="tag"
-                          title="以即時指數收盤對照的結果，尚未寫入紀錄；命中率只計已寫入的列"
-                        >
-                          即時・未寫入
-                        </span>
-                      </>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <LockTable locks={rows} indexQuote={indexQuote} columns="daily" />
           {showBasis && (
             <p className="sub" style={{ marginTop: 6 }}>
               鎖定當下另存依據：{rows[0]?.basis || "—"}
@@ -2181,7 +2236,7 @@ function TechScores({
           <div
             className={`pred-dir ${t.direction === "up" ? "up" : t.direction === "down" ? "down" : ""}`}
           >
-            {dirText(t.direction)}・上漲機率 {t.probability.toFixed(1)}%
+            {dirLabel(t.direction)}・上漲機率 {t.probability.toFixed(1)}%
           </div>
           <ProbBar probability={t.probability} direction={t.direction} />
           <VotesTable votes={t.votes} />
@@ -2208,7 +2263,7 @@ function TechScores({
       )}
       {view === "backtest" && (
       <>
-      <h3>歷史回測（近 60 個交易日）</h3>
+      <h3>歷史回測・方向命中率回放（近 60 個交易日）</h3>
       <MethodBacktestBlock
         bt={bt}
         note="回測以同一套八指標投票規則逐日回放（技術指標只用當日以前的收盤計算；國際票用目標日之前最近一個該市場交易日）。"
@@ -2262,7 +2317,7 @@ function ArimaScores({
           <div
             className={`pred-dir ${a.direction === "up" ? "up" : a.direction === "down" ? "down" : ""}`}
           >
-            {dirText(a.direction)}・上漲機率 {a.probability.toFixed(1)}%
+            {dirLabel(a.direction)}・上漲機率 {a.probability.toFixed(1)}%
           </div>
           <ProbBar probability={a.probability} direction={a.direction} />
           <table className="mini">
@@ -2327,7 +2382,7 @@ function ArimaScores({
       )}
       {view === "backtest" && (
       <>
-      <h3>歷史回測（近 60 個交易日）</h3>
+      <h3>歷史回測・方向命中率回放（近 60 個交易日）</h3>
       <MethodBacktestBlock
         bt={bt}
         note="回測逐日以當日以前的收盤重新配適 ARIMAX（滾動視窗 160 日；外生變數只用目標日之前已收盤的美股／日韓交易日）再預測次日。"
@@ -2382,7 +2437,7 @@ function LstmScores({
           <div
             className={`pred-dir ${l.direction === "up" ? "up" : l.direction === "down" ? "down" : ""}`}
           >
-            {dirText(l.direction)}・上漲機率{" "}
+            {dirLabel(l.direction)}・上漲機率{" "}
             {l.probability != null ? `${l.probability.toFixed(1)}%` : "—"}
           </div>
           {l.probability != null && (
@@ -2431,14 +2486,18 @@ function WeeklyScores({
   const locks = (weekly?.locks ?? []).filter(
     (l) => l.windowDays === sel,
   );
+  // Weekly scope stays exactly as before: window + graded only.
+  // Weekly rows carry no kind / dataQuality field (verified against
+  // getWeeklyExpectation), so lockStats' data-quality exclusion is a
+  // no-op here and no final-only filter is applied — the weekly hit
+  // rate cannot change from sharing the loop.
   const tally = (days: number) => {
-    const rows = (weekly?.locks ?? []).filter(
-      (l) => l.windowDays === days && l.outcome != null,
+    const { graded, right } = lockStats(
+      (weekly?.locks ?? []).filter(
+        (l) => l.windowDays === days && l.outcome != null,
+      ),
     );
-    return {
-      graded: rows.length,
-      right: rows.filter((r) => r.outcome === "right").length,
-    };
+    return { graded, right };
   };
   const selTally = tally(sel);
   const band = weekly?.flatBand ?? 0.3;
@@ -2489,7 +2548,7 @@ function WeeklyScores({
               <div
                 className={`pred-dir ${win.direction === "up" ? "up" : win.direction === "down" ? "down" : ""}`}
               >
-                {dirText(win.direction)}・期望週漲幅 {fmtPct(win.expectedPct)}
+                {dirLabel(win.direction)}・期望週漲幅 {fmtPct(win.expectedPct)}
               </div>
               <table className="mini">
                 <tbody>
@@ -2507,7 +2566,7 @@ function WeeklyScores({
                   </tr>
                   <tr>
                     <td>下週方向（±{band}% 持平帶）</td>
-                    <td>{dirText(win.direction)}</td>
+                    <td>{dirLabel(win.direction)}</td>
                   </tr>
                 </tbody>
               </table>
@@ -2540,38 +2599,7 @@ function WeeklyScores({
                   </div>
                 </div>
               </div>
-              <table className="mini">
-                <thead>
-                  <tr>
-                    <th>目標週五</th>
-                    <th className="r">期望週漲幅</th>
-                    <th>方向</th>
-                    <th className="r">實際週漲幅</th>
-                    <th>結果</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {locks.map((p) => (
-                    <tr key={p.id}>
-                      <td className="num">{p.targetWeekEnd}</td>
-                      <td className={`r num ${chgCls(p.expectedPct)}`}>
-                        {fmtPct(p.expectedPct)}
-                      </td>
-                      <td>{dirText(p.direction)}</td>
-                      <td className={`r num ${chgCls(p.actualChangePct)}`}>
-                        {fmtPct(p.actualChangePct)}
-                      </td>
-                      <td>
-                        {p.outcome ? (
-                          <OutcomeTag outcome={p.outcome} />
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <LockTable locks={locks} columns="weekly" />
               <p className="sub" style={{ marginTop: 6 }}>
                 鎖定當下另存依據：{locks[0]?.basis || "—"}
               </p>
@@ -2581,7 +2609,7 @@ function WeeklyScores({
       )}
       {view === "backtest" && (
         <>
-          <h3>歷史回測（週頻回放・{win?.label ?? ""}窗口）</h3>
+          <h3>歷史回測・方向命中率回放（週頻・{win?.label ?? ""}窗口）</h3>
           <MethodBacktestBlock
             bt={win?.backtest ?? null}
             recentLabel="最近 20 週回測（由新到舊）"
@@ -2640,7 +2668,7 @@ function HhtScores({
           <div
             className={`pred-dir ${h.direction === "up" ? "up" : h.direction === "down" ? "down" : ""}`}
           >
-            {dirText(h.direction)}・上漲機率 {h.probability.toFixed(1)}%
+            {dirLabel(h.direction)}・上漲機率 {h.probability.toFixed(1)}%
           </div>
           <ProbBar probability={h.probability} direction={h.direction} />
           <table className="mini">
@@ -2726,7 +2754,7 @@ function HhtScores({
       )}
       {view === "backtest" && (
       <>
-      <h3>歷史回測（近 60 個交易日）</h3>
+      <h3>歷史回測・方向命中率回放（近 60 個交易日）</h3>
       <MethodBacktestBlock
         bt={bt}
         note="回測逐日只用當日以前的收盤做 EMD 分解與希爾伯特轉換（窗口 160 日）再預測次日。"
@@ -2780,7 +2808,7 @@ function BbandsScores({
           <div
             className={`pred-dir ${b.direction === "up" ? "up" : b.direction === "down" ? "down" : ""}`}
           >
-            {dirText(b.direction)}・上漲機率 {b.probability.toFixed(1)}%
+            {dirLabel(b.direction)}・上漲機率 {b.probability.toFixed(1)}%
           </div>
           <ProbBar probability={b.probability} direction={b.direction} />
           <table className="mini">
@@ -2832,7 +2860,7 @@ function BbandsScores({
       )}
       {view === "backtest" && (
       <>
-      <h3>歷史回測（近 60 個交易日）</h3>
+      <h3>歷史回測・方向命中率回放（近 60 個交易日）</h3>
       <MethodBacktestBlock
         bt={bt}
         note="回測逐日只用當日以前的收盤計算布林帶：前一日收盤穿越軌道才是當日的方向訊號，未穿越記持平。穿越日稀少，二元命中率的樣本會比其他方法少。"
@@ -2848,11 +2876,13 @@ function CompareSummary({
   ledger,
   preview,
   methods,
+  methodsError,
   weekly,
 }: {
   ledger: Ledger | undefined;
   preview: Preview | undefined;
   methods: Methods | undefined;
+  methodsError: boolean;
   weekly: Weekly | undefined;
 }) {
   const bt = preview?.backtest ?? null;
@@ -2909,7 +2939,9 @@ function CompareSummary({
   ) =>
     b
       ? `三向命中率 ${b.threeWayRate ?? "—"}%（對照組較強者 ${methodBestControl(b) ?? "—"}%）`
-      : "回測載入中";
+      : methodsError
+        ? "回測載入失敗"
+        : "回測載入中";
 
   const rows: Array<{
     name: string;
@@ -2927,7 +2959,7 @@ function CompareSummary({
     },
     {
       name: "方法2・口訣預測",
-      lock: `每日判定 ${days.length} 日：對 ${fr}・錯 ${fw}・未明確判定 ${fu}`,
+      lock: `每日判定 ${days.length} 日（不含 05 弱訊號）：對 ${fr}・錯 ${fw}・未明確判定 ${fu}`,
       backtest:
         mantraSnap && mantraBest && mantraWorst
           ? `命中率最高 ${mantraBest.mantra} 號 ${mantraBest.hitRate}%・最低 ${mantraWorst.mantra} 號 ${mantraWorst.hitRate}%（${fmtInt(mantraSnap.sessions)} 個交易日）`
@@ -2958,11 +2990,15 @@ function CompareSummary({
       name: "方法6・週期望值預測",
       lock: (() => {
         const t = (days: number) => {
-          const rows = (weekly?.locks ?? []).filter(
-            (l) => l.windowDays === days && l.outcome != null,
+          // Same weekly scope as WeeklyScores.tally: window + graded
+          // only (weekly rows have no kind / dataQuality to filter).
+          const { graded, right } = lockStats(
+            (weekly?.locks ?? []).filter(
+              (l) => l.windowDays === days && l.outcome != null,
+            ),
           );
-          return rows.length > 0
-            ? `命中 ${rows.filter((r) => r.outcome === "right").length}／${rows.length} 筆`
+          return graded > 0
+            ? `命中 ${right}／${graded} 筆`
             : "尚無鎖定紀錄";
         };
         const wins = weekly?.windows ?? [];
@@ -3043,29 +3079,74 @@ function CompareSummary({
 // 資料切換到該組時才載入（沿用現有 action 與快取）。頁尾計分規則
 // 維持收合、不參與切換；上方的方法選擇器常駐，參數區與鎖定快照
 // 跟著方法選擇走，連動不變。
-//   方法成績：八張方法卡（鎖定／回測視圖）與八種方法比較表
+//   方法成績：八張方法卡（鎖定／回測視圖）與八種方法比較表，
+//     底部另有燈號回放近 1 年摘要卡（完整回放在回測頁）與鎖定
+//     快照摺疊區（點一筆展開單筆 payload 明細）
 //   八法共識：八法共識區
-//   個股驗證：個股模型榜驗證
-//   燈號回放：美股／台股燈號回放最近一次存檔結論與執行時間
-//     （2026-12-13；只讀 signal_replay_runs，不重算）
 //   參數優化：參數與自動優化區
-//   鎖定快照：鎖定輸入快照
+// 2026-12-16 整併：個股驗證移至市場頁連漲／連空榜組（它驗證的
+// 是那兩張榜）；燈號回放組摘要化；鎖定快照組收進方法成績。
 const SCORE_GROUPS = [
   { key: "methods", label: "方法成績" },
   { key: "consensus", label: "八法共識" },
-  { key: "stock", label: "個股驗證" },
-  { key: "lights", label: "燈號回放" },
   { key: "params", label: "參數優化" },
-  { key: "snapshots", label: "鎖定快照" },
 ] as const;
 type ScoreGroupKey = (typeof SCORE_GROUPS)[number]["key"];
+
+/** 鎖定快照收進方法成績組 (2026-12-16 整併）: collapsed by
+ *  default so its query only runs once expanded; inside, the
+ *  locked-record rows expand one by one to the single payload. */
+function SnapshotsFold({
+  methodFilter,
+}: {
+  methodFilter: ScoreMethod | null;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!open) {
+    return (
+      <section className="card" aria-label="鎖定快照">
+        <h2 style={{ fontSize: 19 }}>鎖定快照</h2>
+        <p className="sub">
+          每次鎖定預測的完整輸入快照，跟著上方「方法」選單篩選；展開後點任一筆看單筆
+          payload 明細。
+        </p>
+        <button
+          type="button"
+          className="refresh-btn"
+          aria-expanded={false}
+          onClick={() => setOpen(true)}
+        >
+          展開鎖定快照 ▾
+        </button>
+      </section>
+    );
+  }
+  return (
+    <>
+      <SnapshotsSection methodFilter={methodFilter} />
+      <p style={{ marginTop: 8 }}>
+        <button
+          type="button"
+          className="refresh-btn"
+          aria-expanded={true}
+          onClick={() => setOpen(false)}
+        >
+          收合鎖定快照 ▴
+        </button>
+      </p>
+    </>
+  );
+}
 
 export function ScoresPage({
   ledger,
   preview,
+  onGoBacktestLights,
 }: {
   ledger: Ledger | undefined;
   preview: Preview | undefined;
+  /** Jump to the 回測 page's 燈號回放 group (full replay). */
+  onGoBacktestLights: () => void;
 }) {
   // Selected functional group (see SCORE_GROUPS). Starts on 方法成績
   // every time the page opens; switching only changes which blocks
@@ -3073,18 +3154,10 @@ export function ScoresPage({
   // the group is first opened.
   const [group, setGroup] = useState<ScoreGroupKey>("methods");
   const groupBarRef = useRef<HTMLDivElement | null>(null);
+  const alignToBar = useGroupScroll(groupBarRef);
   const selectGroup = (key: ScoreGroupKey) => {
     setGroup(key);
-    // If the toolbar is already stuck to the top (the user scrolled
-    // deep into the previous group), align the new group's top
-    // under the bar instead of leaving the viewport stranded
-    // mid-page; near the top, leave the scroll untouched.
-    const bar = groupBarRef.current;
-    if (!bar) return;
-    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
-    const target =
-      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
-    if (window.scrollY > target) window.scrollTo({ top: target });
+    alignToBar();
   };
   const [view, setView] = useState<HubView>("lock");
   // Method filter （方法下拉選單）: defaults to 方法1 (gp) so the
@@ -3181,21 +3254,15 @@ export function ScoresPage({
           the top bar so they stay reachable while scrolling; the
           category button row scrolls horizontally on phones. The
           method selector below the buttons never switches — the
-          參數優化 and 鎖定快照 groups follow its selection. */}
+          參數優化 group and the 鎖定快照 fold follow its selection. */}
       <div className="scores-toolbar" ref={groupBarRef}>
-        <nav className="scores-groupbar" aria-label="成績頁分類">
-          {SCORE_GROUPS.map((g) => (
-            <button
-              key={g.key}
-              type="button"
-              className={group === g.key ? "on" : ""}
-              aria-pressed={group === g.key}
-              onClick={() => selectGroup(g.key)}
-            >
-              {g.label}
-            </button>
-          ))}
-        </nav>
+        <GroupBar
+          groups={SCORE_GROUPS}
+          value={group}
+          onSelect={selectGroup}
+          ariaLabel="成績頁分類"
+          className="scores-groupbar"
+        />
         <div className="scores-controls">
         <label
           style={{
@@ -3261,6 +3328,15 @@ export function ScoresPage({
           </button>
         </div>
         {!showAll && <span className="compare-hint">選全部方法可比較</span>}
+        {showAll && (
+          <button
+            type="button"
+            className="anchor-chip"
+            onClick={() => goMethod("consensus")}
+          >
+            八法共識
+          </button>
+        )}
         {showAll &&
           (
             [
@@ -3283,80 +3359,73 @@ export function ScoresPage({
               {label}
             </button>
           ))}
-        {showAll && (
-          <button
-            type="button"
-            className="anchor-chip"
-            onClick={() => goMethod("consensus")}
-          >
-            八法共識
-          </button>
-        )}
         </div>
       </div>
       {group === "consensus" && <ConsensusSection />}
       {group === "methods" &&
         (view === "compare" && showAll ? (
-        <CompareSummary
-          ledger={ledger}
-          preview={preview}
-          methods={methods.data}
-          weekly={weekly.data}
-        />
-      ) : (
-        <>
-          {(showAll || methodSel === "method-1") && (
-            <ModelScores ledger={ledger} preview={preview} view={effView} />
-          )}
-          {(showAll || methodSel === "method-2") && (
-            <MantraScores ledger={ledger} view={effView} />
-          )}
-          {(showAll || methodSel === "method-3") && (
-            <TechScores
-              methods={methods.data}
-              view={effView}
-              indexQuote={ledger?.indexQuote ?? null}
-            />
-          )}
-          {(showAll || methodSel === "method-4") && (
-            <ArimaScores
-              methods={methods.data}
-              view={effView}
-              indexQuote={ledger?.indexQuote ?? null}
-            />
-          )}
-          {(showAll || methodSel === "method-5") && (
-            <LstmScores
-              methods={methods.data}
-              view={effView}
-              indexQuote={ledger?.indexQuote ?? null}
-            />
-          )}
-          {(showAll || methodSel === "method-6") && (
-            <WeeklyScores weekly={weekly.data} view={effView} />
-          )}
-          {(showAll || methodSel === "method-7") && (
-            <HhtScores
-              methods={methods.data}
-              view={effView}
-              indexQuote={ledger?.indexQuote ?? null}
-            />
-          )}
-          {(showAll || methodSel === "method-8") && (
-            <BbandsScores
-              methods={methods.data}
-              view={effView}
-              indexQuote={ledger?.indexQuote ?? null}
-            />
-          )}
-        </>
+          <CompareSummary
+            ledger={ledger}
+            preview={preview}
+            methods={methods.data}
+            methodsError={methods.isError}
+            weekly={weekly.data}
+          />
+        ) : (
+          <>
+            {(showAll || methodSel === "method-1") && (
+              <ModelScores ledger={ledger} preview={preview} view={effView} />
+            )}
+            {(showAll || methodSel === "method-2") && (
+              <MantraScores ledger={ledger} view={effView} />
+            )}
+            {(showAll || methodSel === "method-3") && (
+              <TechScores
+                methods={methods.data}
+                view={effView}
+                indexQuote={ledger?.indexQuote ?? null}
+              />
+            )}
+            {(showAll || methodSel === "method-4") && (
+              <ArimaScores
+                methods={methods.data}
+                view={effView}
+                indexQuote={ledger?.indexQuote ?? null}
+              />
+            )}
+            {(showAll || methodSel === "method-5") && (
+              <LstmScores
+                methods={methods.data}
+                view={effView}
+                indexQuote={ledger?.indexQuote ?? null}
+              />
+            )}
+            {(showAll || methodSel === "method-6") && (
+              <WeeklyScores weekly={weekly.data} view={effView} />
+            )}
+            {(showAll || methodSel === "method-7") && (
+              <HhtScores
+                methods={methods.data}
+                view={effView}
+                indexQuote={ledger?.indexQuote ?? null}
+              />
+            )}
+            {(showAll || methodSel === "method-8") && (
+              <BbandsScores
+                methods={methods.data}
+                view={effView}
+                indexQuote={ledger?.indexQuote ?? null}
+              />
+            )}
+          </>
         ))}
-      {group === "stock" && <StockBoardValidation />}
-      {group === "lights" && <SignalReplayLatestSection />}
-      {group === "params" && <ParamsHub method={selMethod} />}
-      {group === "snapshots" && (
-        <SnapshotsSection methodFilter={selMethod} />
+      {group === "methods" && (
+        <>
+          <SignalReplaySummaryCard onGoFull={onGoBacktestLights} />
+          <SnapshotsFold methodFilter={selMethod} />
+        </>
       )}
+      {group === "params" && <ParamsHub method={selMethod} />}
       <ScoringRules />
     </div>
   );

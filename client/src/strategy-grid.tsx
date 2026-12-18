@@ -25,6 +25,8 @@ DateRangeControls,
 rangeDates,
 sharedArgsOf,
 StaleResultCard,
+useLockedResult,
+ResultStateCards,
 type SharedBacktestSettings,
 type AppliedParams,
 type GridRow,
@@ -163,6 +165,10 @@ export function GridSearch({
 
   const gridMut = useMutation({
     mutationFn: async (args: GridArgs) => await api.runGridSearch(args),
+    onError: (e) =>
+      setFormError(
+        `網格搜尋執行失敗：${e instanceof Error ? e.message : "請稍後再試。"}`,
+      ),
   });
 
   const isMulti = MULTI_STRATEGY_KEYS.has(gStrategy);
@@ -270,11 +276,10 @@ export function GridSearch({
   // before the lock changed is hidden rather than shown under the
   // locked template — this also keeps 「套用最佳參數」 from applying
   // the old template's parameters under the locked template's key.
-  const resultStale =
-    lockedStrategy != null &&
-    rawResult != null &&
-    rawResult.strategy !== lockedStrategy;
-  const result = resultStale ? undefined : rawResult;
+  const { result, resultStale } = useLockedResult({
+    lockedStrategy,
+    rawResult,
+  });
   const best = result?.ok ? result.rows[0] : undefined;
   const stratDef = STRATEGIES.find((s) => s.key === gStrategy);
 
@@ -561,7 +566,7 @@ export function GridSearch({
             ? `${estCombos.toLocaleString("en-US")} 組（上限 1,000 組）`
             : "參數範圍不正確，無法估算"}
           {gSymbols.length > 1 &&
-            "。多檔標的會逐檔載入歷史資料，上市個股約 7 個月、櫃買約 66 個交易日，超出範圍自動收斂到實際資料範圍。"}
+            "。多檔標的會逐檔載入歷史資料，上市個股已回補日線自 2023 年起（0050 自 2017 年起）、00679B 自 2017-01-17 掛牌日起、其他櫃買約 66 個交易日，超出範圍自動收斂到實際資料範圍。"}
           {gRange === "all" &&
             gSymbols.includes("t00") &&
             "完整歷史首次執行需逐月抓取指數月資料，可能需要一至兩分鐘。"}
@@ -573,42 +578,28 @@ export function GridSearch({
         )}
       </section>
 
-      {resultStale && rawResult && (
-        <StaleResultCard
-          toolLabel="網格搜尋"
-          runLabel="執行網格搜尋"
-          resultLabel={rawResult.strategyLabel}
-          lockedLabel={
-            STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
-            String(lockedStrategy)
-          }
-        />
-      )}
-
-      {gridMut.isError && <p className="note-box" role="alert">本次計算失敗。{result ? "下方保留上次的結果。" : "請稍後再試。"}</p>}
-      {gridMut.isPending && !result && (
-        <section className="card" aria-label="網格搜尋計算中">
-          <p style={{ fontSize: 14 }}>
-            網格搜尋計算中…（逐檔載入歷史資料，全部組合整欄計算指標、訊號與績效）
-          </p>
-        </section>
-      )}
-
-      {result && !result.ok && (
-        <section className="card" aria-label="網格搜尋無法執行">
-          <h3>尚無法完成網格搜尋</h3>
-          <p style={{ fontSize: 14 }}>{result.message || "資料待更新。"}</p>
-          {result.skipped.length > 0 && (
-            <ul className="plain">
-              {result.skipped.map((s) => (
-                <li key={s.symbol}>
-                  {s.name}（{s.symbol}）：{s.message}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
+      <ResultStateCards
+        isPending={gridMut.isPending}
+        result={result}
+        stale={
+          resultStale && rawResult ? (
+            <StaleResultCard
+              toolLabel="網格搜尋"
+              runLabel="執行網格搜尋"
+              resultLabel={rawResult.strategyLabel}
+              lockedLabel={
+                STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
+                String(lockedStrategy)
+              }
+            />
+          ) : undefined
+        }
+        pendingLabel="網格搜尋計算中"
+        pendingDetail="網格搜尋計算中…（逐檔載入歷史資料，全部組合整欄計算指標、訊號與績效）"
+        failLabel="網格搜尋無法執行"
+        failTitle="尚無法完成網格搜尋"
+        skipped={result?.skipped}
+      />
 
       {result?.ok && (
         <>

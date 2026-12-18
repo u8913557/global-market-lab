@@ -30,6 +30,8 @@ DateRangeControls,
 rangeDates,
 sharedArgsOf,
 StaleResultCard,
+useLockedResult,
+ResultStateCards,
 type SharedBacktestSettings,
 pts,
 type SortKey,
@@ -139,6 +141,13 @@ export function WalkForward({
 
   const wfMut = useMutation({
     mutationFn: async (args: WfArgs) => await api.runWalkForward(args),
+    // Surface failures next to the run button (formError below);
+    // without this a failed run silently leaves the previous
+    // result on screen looking freshly computed.
+    onError: (e) =>
+      setFormError(
+        `Walk-Forward 執行失敗：${e instanceof Error ? e.message : "請稍後再試。"}`,
+      ),
   });
 
   const isMulti = MULTI_STRATEGY_KEYS.has(wStrategy);
@@ -267,11 +276,10 @@ export function WalkForward({
   // Page-level 範本 lock: a result computed for another template
   // before the lock changed is hidden rather than shown under the
   // locked template (same guard as the single / grid tabs).
-  const resultStale =
-    lockedStrategy != null &&
-    rawResult != null &&
-    rawResult.strategy !== lockedStrategy;
-  const result = resultStale ? undefined : rawResult;
+  const { result, resultStale } = useLockedResult({
+    lockedStrategy,
+    rawResult,
+  });
   const stratDef = STRATEGIES.find((s) => s.key === wStrategy);
 
   return (
@@ -544,7 +552,7 @@ export function WalkForward({
           {Number.isFinite(estCombos)
             ? `${estCombos.toLocaleString("en-US")} 組（上限 1,000 組）`
             : "參數範圍不正確，無法估算"}
-          。{isMulti ? "組合標的資料：上市個股近 7 個月、櫃買債券 ETF 近 66 個交易日，窗口數會受實際資料長度限制（訓練期需縮短到資料長度內）。" : rangeNote(wSymbol)}
+          。{isMulti ? "組合標的資料：再平衡成分（0050／00679B）已回補日線自 2017 年起、ETF 輪動成分自 2023 年起、其他櫃買成分近 66 個交易日，窗口數會受實際資料長度限制（訓練期需縮短到資料長度內）。" : rangeNote(wSymbol)}
           {!isMulti &&
             wSymbol !== "t00" &&
             "個股資料範圍較短，窗口數會受實際資料長度限制，結果會標明實際區間。"}
@@ -556,33 +564,27 @@ export function WalkForward({
         )}
       </section>
 
-      {resultStale && rawResult && (
-        <StaleResultCard
-          toolLabel="Walk-Forward"
-          runLabel="執行 Walk-Forward"
-          resultLabel={rawResult.strategyLabel}
-          lockedLabel={
-            STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
-            String(lockedStrategy)
-          }
-        />
-      )}
-
-      {wfMut.isError && <p className="note-box" role="alert">本次計算失敗。{result ? "下方保留上次的結果。" : "請稍後再試。"}</p>}
-      {wfMut.isPending && !result && (
-        <section className="card" aria-label="Walk-Forward 計算中">
-          <p style={{ fontSize: 14 }}>
-            Walk-Forward 計算中…（逐窗口在訓練期選參數、測試期驗證，全部即時計算）
-          </p>
-        </section>
-      )}
-
-      {result && !result.ok && (
-        <section className="card" aria-label="Walk-Forward 無法執行">
-          <h3>尚無法完成 Walk-Forward</h3>
-          <p style={{ fontSize: 14 }}>{result.message || "資料待更新。"}</p>
-        </section>
-      )}
+      <ResultStateCards
+        isPending={wfMut.isPending}
+        result={result}
+        stale={
+          resultStale && rawResult ? (
+            <StaleResultCard
+              toolLabel="Walk-Forward"
+              runLabel="執行 Walk-Forward"
+              resultLabel={rawResult.strategyLabel}
+              lockedLabel={
+                STRATEGIES.find((x) => x.key === lockedStrategy)?.label ??
+                String(lockedStrategy)
+              }
+            />
+          ) : undefined
+        }
+        pendingLabel="Walk-Forward 計算中"
+        pendingDetail="Walk-Forward 計算中…（逐窗口在訓練期選參數、測試期驗證，全部即時計算）"
+        failLabel="Walk-Forward 無法執行"
+        failTitle="尚無法完成 Walk-Forward"
+      />
 
       {result?.ok && result.summary && (
         <>

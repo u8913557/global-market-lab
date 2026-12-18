@@ -22,7 +22,7 @@ type StrategyKey,
 // ---------------------------------------------------------------------------
 // 回測比較 (backtest archive, 2026-12-14): every explicitly-run
 // template backtest — 單一回測 one template at a time and each
-// 策略比較 row — is archived automatically; this tab lists the
+// 回測結果比較 row — is archived automatically; this tab lists the
 // archive and compares runs side by side across templates and
 // periods. The progress matrix tracks which of the 12 templates
 // have a genuine run （實際區間接近所選期間） for each of the six
@@ -392,7 +392,7 @@ export function BacktestArchiveTab({
           <span className="tag ok nature-tag">回測結果存檔</span>
         </h2>
         <p className="sub">
-          單一回測按「執行回測」、策略比較按「執行策略比較」後，每個範本的結果都會自動存檔在這裡，
+          單一回測按「執行回測」、回測結果比較按「執行回測結果比較」後，每個範本的結果都會自動存檔在這裡，
           可並排比較不同範本、不同期間（近 1／3／5／10／20 年、完整歷史等）的年化報酬、總報酬、最大回撤等關鍵指標。
           網格搜尋、Walk-Forward 與鄰近參數檢查是參數搜尋，不存檔。
           目前共 {fmtInt(total)} 筆存檔

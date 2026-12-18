@@ -53,14 +53,14 @@ function dateLabel(iso: string): string {
 export function HoldingsHealthCard({
   rows,
   missingCount,
-  account1TotalMV,
-  account2TotalMV,
+  twTotalMV,
+  kgiTotalMV,
   onGoDetail,
 }: {
   rows: HealthRow[];
   missingCount: number;
-  account1TotalMV: number | null;
-  account2TotalMV: number | null;
+  twTotalMV: number | null;
+  kgiTotalMV: number | null;
   onGoDetail: (code: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -144,12 +144,25 @@ export function HoldingsHealthCard({
   const highDiv = categories.find((c) => c.label === "高股息");
 
   // --- ETF constituents: overlap + effective exposure ---
-  const etfs = constQ.data?.etfs ?? [];
-  const heldEtfCodes = sorted
-    .map((r) => r.code)
-    .filter((code) => etfs.some((e) => e.etfCode === code));
-  const withData = etfs.filter(
-    (e) => heldEtfCodes.includes(e.etfCode) && e.constituents.length > 0,
+  // Memoized so overlapPairs/effective below do not recompute on
+  // every render: a fresh heldEtfCodes/withData array each render
+  // would bust their useMemo deps (overlapPairs is
+  // O(ETF² × constituents)). etfs is memoized too so the `?? []`
+  // fallback is not a new array while the query is loading.
+  const etfs = useMemo(() => constQ.data?.etfs ?? [], [constQ.data]);
+  const heldEtfCodes = useMemo(
+    () =>
+      sorted
+        .map((r) => r.code)
+        .filter((code) => etfs.some((e) => e.etfCode === code)),
+    [sorted, etfs],
+  );
+  const withData = useMemo(
+    () =>
+      etfs.filter(
+        (e) => heldEtfCodes.includes(e.etfCode) && e.constituents.length > 0,
+      ),
+    [etfs, heldEtfCodes],
   );
   const missingEtfs = etfs.filter(
     (e) => heldEtfCodes.includes(e.etfCode) && e.constituents.length === 0,
@@ -261,8 +274,8 @@ export function HoldingsHealthCard({
       </h2>
       <p className="sub">
         兩帳戶合併・總市值 NT$ {fmtInt(total)}
-        {account1TotalMV != null && account2TotalMV != null
-          ? `（帳號一 ${fmtInt(account1TotalMV)}＋帳號二 ${fmtInt(account2TotalMV)}）`
+        {twTotalMV != null && kgiTotalMV != null
+          ? `（帳號一 ${fmtInt(twTotalMV)}＋帳號二 ${fmtInt(kgiTotalMV)}）`
           : ""}
         ・價格日期 {dateLabel(priceDate)}
         {priceDates.length > 1

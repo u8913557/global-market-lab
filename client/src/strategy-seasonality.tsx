@@ -44,8 +44,12 @@ export function SeasonalityTab() {
       <section className="card" aria-label="季節性分析設定">
         <h2>
           季節性分析
+          <span className="tag mid nature-tag">歷史統計・不是策略回測</span>
           <InfoTip text="以完整年度的月報酬計算：每月統計（平均／中位數／命中率）＋窮舉搜尋「每年只持有某幾個月、其餘時間空手」總報酬最高的月份組合，依每年來回操作次數（連續持有段數，跨年連續只算一段）分組。組合外月份報酬以 0% 計，不含交易成本。" />
         </h2>
+        <p className="sub">
+          按標的（預設加權指數）、完整年度算的月份報酬統計，沒有策略範本參數；不產生訂單或部位，也不寫入「回測比較」存檔。
+        </p>
         <div
           style={{
             display: "flex",
@@ -111,7 +115,10 @@ export function SeasonalityTab() {
 
       {d?.ok && d.buyHold ? (
         <section className="card" aria-label="最佳月份組合">
-          <h2>每年只持有這幾個月 — 最佳組合</h2>
+          <h2>
+            每年只持有這幾個月 — 最佳組合
+            <span className="tag mid nature-tag">樣本內最優・不是策略績效</span>
+          </h2>
           <p className="sub">
             同期買進持有：總報酬{" "}
             <span className={chgCls(d.buyHold.totalPct)}>

@@ -8,7 +8,9 @@ ProbBar,
 VotesTable,
 arrow,
 chgCls,
+dirLabel,
 fmtInt,
+fmtMd,
 fmtPct,
 fmtPrice,
 fmtSigned,
@@ -21,11 +23,12 @@ type TechBar,
 import { IntradayCard, OrderBookCard, TradeDetailCard } from "./intraday";
 import { FundamentalsCards } from "./fundamentals";
 import { EtfDetailCards } from "./etf-detail";
-import { PeerComparisonCard } from "./peer-comparison";
-import { ThesisCard } from "./thesis";
 import { EarningsCommentaryCard } from "./earnings-commentary";
 import { EarningsPreviewSection } from "./earnings-preview";
+import { PeerComparisonCard } from "./peer-comparison";
+import { ThesisCard } from "./thesis";
 import { FIELDS } from "./fields.generated";
+
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type FocusDetail = ApiResponse<typeof api, "getFocusDetail">;
@@ -548,7 +551,7 @@ export function FocusDetail({
                     }
                     note={
                       d.supportResistance.resistance
-                        ? `${d.supportResistance.resistance.touches} 個波段點群聚・最近 ${d.supportResistance.resistance.lastDate.slice(5).replace("-", "/")}`
+                        ? `${d.supportResistance.resistance.touches} 個波段點群聚・最近 ${fmtMd(d.supportResistance.resistance.lastDate)}`
                         : "現價之上近 120 日無波段群聚價位"
                     }
                   />
@@ -567,7 +570,7 @@ export function FocusDetail({
                     }
                     note={
                       d.supportResistance.support
-                        ? `${d.supportResistance.support.touches} 個波段點群聚・最近 ${d.supportResistance.support.lastDate.slice(5).replace("-", "/")}`
+                        ? `${d.supportResistance.support.touches} 個波段點群聚・最近 ${fmtMd(d.supportResistance.support.lastDate)}`
                         : "現價之下近 120 日無波段群聚價位"
                     }
                   />
@@ -603,7 +606,7 @@ export function FocusDetail({
                     <div className="val num" style={{ fontSize: 17 }}>
                       {fmtInt(real.shares)}
                     </div>
-                    <div className="note">期初部位</div>
+                    <div className="note">2026-11-18 券商截圖</div>
                   </div>
                   <div className="pf-box">
                     <div className="lab">平均成本</div>
@@ -826,11 +829,11 @@ export function FocusDetail({
               <section className="card" aria-label="個股模型機率">
                 <h3>個股模型・次日上漲機率</h3>
                 <p className="sub">
-                  與排行頁連漲／連空榜同一模型；公式與權重只在「榜單與篩選說明」一處公布
+                  與市場頁連漲／連空榜同一模型；公式與權重只在「榜單與篩選說明」一處公布
                   {onGoGuide && (
                     <>
                       {" "}
-                      <PageLink label="看模型說明 → 排行頁" onClick={onGoGuide} />
+                      <PageLink label="看模型說明 → 市場頁" onClick={onGoGuide} />
                     </>
                   )}
                 </p>
@@ -839,7 +842,7 @@ export function FocusDetail({
                     <div
                       className={`pred-dir ${modelDir === "up" ? "up" : modelDir === "down" ? "down" : ""}`}
                     >
-                      {modelDir === "up" ? "偏漲" : modelDir === "down" ? "偏跌" : "持平"}
+                      {dirLabel(modelDir)}
                       ・上漲機率 {d.model.probability.toFixed(1)}%
                     </div>
                     <ProbBar probability={d.model.probability} direction={modelDir} />
@@ -936,7 +939,7 @@ export function FocusDetail({
                     {d.events.map((e) => (
                       <li key={e.id}>
                         <span className="ev-date">
-                          {e.date.slice(5).replace("-", "/")}
+                          {fmtMd(e.date)}
                         </span>
                         {e.title}
                         {e.timeLabel ? `・${e.timeLabel}` : ""}

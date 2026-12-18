@@ -1,12 +1,16 @@
 // 選股篩選流程 (added 2026-12-13): four fact screens beside the
 // 排行 page 事實榜 — 價值／成長／品質／主題掃描， each its own card
 // stating 入選門檻 and 排除條件， candidates from getStockScreens
-// (same stores/numbers as the fact boards and 板塊 page). A
+// (same stores/numbers as the fact boards and 板塊 page). The
+// 價值 thresholds （本益比上限／殖利率下限／股價淨值比上限， defaults
+// 12／5%／2) are user-adjustable on the card; changing them
+// re-queries the server (never filters the top-10 client-side).
+// A
 // candidate can be added to the 篩選加入觀察股 list; after adding,
 // the card prompts to build a 論點 and mounts the thesis card
 // inline. Candidate lists only — no buy/sell advice, buy points,
 // target prices, or price predictions anywhere in this module.
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 
@@ -17,6 +21,18 @@ const ThesisCard = lazy(() =>
 type ScreensData = ApiResponse<typeof api, "getStockScreens">;
 type ScreenSection = ScreensData["sections"][number];
 type ScreenKey = ScreenSection["key"];
+type ValueThresholds = ScreensData["valueThresholds"];
+type ThresholdInputs = Record<keyof ValueThresholds, string>;
+
+const VALUE_THRESHOLD_DEFAULTS: ValueThresholds = {
+  maxPE: 12,
+  minYield: 5,
+  maxPB: 2,
+};
+
+function fmtThreshold(v: number): string {
+  return String(Number(v.toFixed(2)));
+}
 
 const SCREEN_LABEL: Record<string, string> = {
   value: "價值篩選",
@@ -208,16 +224,136 @@ function CandidateRow({
   );
 }
 
+const THRESHOLD_FIELDS: Array<{
+  key: keyof ValueThresholds;
+  label: string;
+  unit: string;
+  sliderMin: number;
+  sliderMax: number;
+  step: number;
+}> = [
+  { key: "maxPE", label: "本益比上限", unit: "倍", sliderMin: 1, sliderMax: 30, step: 0.5 },
+  { key: "minYield", label: "殖利率下限", unit: "%", sliderMin: 0, sliderMax: 15, step: 0.1 },
+  { key: "maxPB", label: "股價淨值比上限", unit: "倍", sliderMin: 0.1, sliderMax: 5, step: 0.1 },
+];
+
+/** Adjustable 價值 thresholds: number input + slider per leg.
+ *  Edits are debounced in StockScreensSection and re-queried from
+ *  the server; this component only holds the raw input strings. */
+function ValueThresholdControls({
+  inputs,
+  error,
+  updating,
+  onChange,
+  onReset,
+}: {
+  inputs: ThresholdInputs;
+  error: string;
+  updating: boolean;
+  onChange: (key: keyof ValueThresholds, value: string) => void;
+  onReset: () => void;
+}) {
+  const isDefault = THRESHOLD_FIELDS.every(
+    (f) => inputs[f.key] === String(VALUE_THRESHOLD_DEFAULTS[f.key]),
+  );
+  return (
+    <div style={{ margin: "2px 0 12px" }}>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+          gap: "10px 18px",
+        }}
+      >
+        {THRESHOLD_FIELDS.map((f) => {
+          const parsed = Number.parseFloat(inputs[f.key]);
+          const sliderValue = Number.isFinite(parsed)
+            ? Math.min(f.sliderMax, Math.max(f.sliderMin, parsed))
+            : VALUE_THRESHOLD_DEFAULTS[f.key];
+          const inputId = `value-threshold-${f.key}`;
+          return (
+            <div key={f.key} className="strat-field">
+              <label htmlFor={inputId}>
+                {f.label}（預設 {fmtThreshold(VALUE_THRESHOLD_DEFAULTS[f.key])}
+                {f.unit}）
+              </label>
+              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <input
+                  id={inputId}
+                  type="number"
+                  inputMode="decimal"
+                  aria-label={`價值篩選${f.label}（${f.unit}）`}
+                  step={f.step}
+                  value={inputs[f.key]}
+                  style={{ width: 110 }}
+                  onChange={(e) => onChange(f.key, e.target.value)}
+                />
+                <span aria-hidden="true">{f.unit}</span>
+              </span>
+              <input
+                type="range"
+                aria-label={`價值篩選${f.label}滑桿（${f.unit}）`}
+                min={f.sliderMin}
+                max={f.sliderMax}
+                step={f.step}
+                value={sliderValue}
+                style={{ width: "100%", minHeight: 32 }}
+                onChange={(e) => onChange(f.key, e.target.value)}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <p className="sub" style={{ margin: "4px 0 0" }}>
+        調整門檻後，清單與符合總數會依新門檻重新計算（最新一期快照）。
+        {!isDefault && (
+          <button
+            type="button"
+            className="refresh-btn"
+            style={{ marginLeft: 8 }}
+            onClick={onReset}
+          >
+            回到預設門檻（12／5%／2）
+          </button>
+        )}
+        {updating && (
+          <span role="status" style={{ marginLeft: 8 }}>
+            依新門檻更新中…
+          </span>
+        )}
+      </p>
+      {error && (
+        <p role="alert" style={{ fontSize: 13, margin: "6px 0 0" }}>
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ScreenCard({
   section,
   notice,
   onAdded,
+  valueThresholds,
+  valueControls,
 }: {
   section: ScreenSection;
   notice: { code: string; name: string; message: string } | null;
   onAdded: (screen: ScreenKey, code: string, name: string, message: string) => void;
+  /** Thresholds the server actually applied (value card only). */
+  valueThresholds?: ValueThresholds;
+  valueControls?: ReactNode;
 }) {
   const copy = SCREEN_COPY[section.key];
+  const thresholds =
+    section.key === "value" && valueThresholds
+      ? [
+          `本益比大於 0 且不超過 ${fmtThreshold(valueThresholds.maxPE)} 倍`,
+          `殖利率不低於 ${fmtThreshold(valueThresholds.minYield)}%`,
+          `股價淨值比不超過 ${fmtThreshold(valueThresholds.maxPB)} 倍`,
+        ]
+      : copy.thresholds;
   const [thesisOpen, setThesisOpen] = useState(false);
   return (
     <section className="card" aria-label={copy.title}>
@@ -228,6 +364,7 @@ function ScreenCard({
           : `符合門檻共 ${section.total} 檔，下表列前 ${section.candidates.length} 檔・${section.universeNote}`}
         {section.dataDate ? `・資料日期：${section.dataDate}` : ""}
       </p>
+      {section.key === "value" && valueControls}
       <div
         style={{
           display: "grid",
@@ -239,7 +376,7 @@ function ScreenCard({
         <div>
           <h3 style={{ fontSize: 14.5, margin: "4px 0" }}>入選門檻</h3>
           <ul className="plain" style={{ margin: 0 }}>
-            {copy.thresholds.map((t) => (
+            {thresholds.map((t) => (
               <li key={t}>{t}</li>
             ))}
           </ul>
@@ -317,10 +454,62 @@ function ScreenCard({
 
 /** The four screens, mounted under the 事實榜 on the 排行 page. */
 export function StockScreensSection() {
+  const [thresholdInputs, setThresholdInputs] = useState<ThresholdInputs>({
+    maxPE: String(VALUE_THRESHOLD_DEFAULTS.maxPE),
+    minYield: String(VALUE_THRESHOLD_DEFAULTS.minYield),
+    maxPB: String(VALUE_THRESHOLD_DEFAULTS.maxPB),
+  });
+  const [appliedThresholds, setAppliedThresholds] =
+    useState<ValueThresholds>(VALUE_THRESHOLD_DEFAULTS);
+  const [thresholdError, setThresholdError] = useState("");
+  // Debounce edits, then re-query the server with the new
+  // thresholds (the qualifying total and top-10 must be recomputed
+  // over the whole universe, not filtered from the current list).
+  // Invalid input keeps the last valid thresholds and says why.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const parsed: ValueThresholds = {
+        maxPE: Number.parseFloat(thresholdInputs.maxPE),
+        minYield: Number.parseFloat(thresholdInputs.minYield),
+        maxPB: Number.parseFloat(thresholdInputs.maxPB),
+      };
+      const valid =
+        Number.isFinite(parsed.maxPE) &&
+        parsed.maxPE > 0 &&
+        parsed.maxPE <= 100 &&
+        Number.isFinite(parsed.minYield) &&
+        parsed.minYield >= 0 &&
+        parsed.minYield <= 100 &&
+        Number.isFinite(parsed.maxPB) &&
+        parsed.maxPB > 0 &&
+        parsed.maxPB <= 20;
+      if (!valid) {
+        setThresholdError(
+          "門檻需為有效數字：本益比上限大於 0 且不超過 100、殖利率下限 0–100%、股價淨值比上限大於 0 且不超過 20；目前清單維持上一個有效門檻。",
+        );
+        return;
+      }
+      setThresholdError("");
+      setAppliedThresholds((prev) =>
+        prev.maxPE === parsed.maxPE &&
+        prev.minYield === parsed.minYield &&
+        prev.maxPB === parsed.maxPB
+          ? prev
+          : parsed,
+      );
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [thresholdInputs]);
   const query = useQuery({
-    queryKey: ["stock-screens"],
-    queryFn: () => api.getStockScreens({}),
+    queryKey: [
+      "stock-screens",
+      appliedThresholds.maxPE,
+      appliedThresholds.minYield,
+      appliedThresholds.maxPB,
+    ],
+    queryFn: () => api.getStockScreens(appliedThresholds),
     staleTime: 5 * 60 * 1000,
+    placeholderData: (prev) => prev,
   });
   const [notice, setNotice] = useState<{
     screen: ScreenKey;
@@ -334,7 +523,7 @@ export function StockScreensSection() {
       <section className="card" aria-label="選股篩選流程">
         <h2>選股篩選流程</h2>
         <p className="sub" style={{ marginBottom: 0 }}>
-          四種篩選（價值／成長／品質／主題掃描）用事實榜與板塊頁同一批數據，各自寫明入選門檻與排除條件，篩出候選名單與關鍵數字（標來源與資料日期）。候選名單只產名單，不寫買賣建議、不寫買點、不寫目標價、不預測股價；點一檔候選可加入觀察名單，加入後請去論點卡建立論點。
+          四種篩選（價值／成長／品質／主題掃描）用市場頁事實榜與台股板塊同一批數據，各自寫明入選門檻與排除條件，篩出候選名單與關鍵數字（標來源與資料日期）。候選名單只產名單，不寫買賣建議、不寫買點、不寫目標價、不預測股價；點一檔候選可加入觀察名單，加入後請去論點卡建立論點。
         </p>
         {query.isPending ? (
           <p style={{ fontSize: 14, marginTop: 10 }}>
@@ -366,6 +555,28 @@ export function StockScreensSection() {
             notice={notice?.screen === section.key ? notice : null}
             onAdded={(screen, code, name, message) =>
               setNotice({ screen, code, name, message })
+            }
+            valueThresholds={
+              section.key === "value" ? data.valueThresholds : undefined
+            }
+            valueControls={
+              section.key === "value" ? (
+                <ValueThresholdControls
+                  inputs={thresholdInputs}
+                  error={thresholdError}
+                  updating={query.isFetching && !query.isPending}
+                  onChange={(key, value) =>
+                    setThresholdInputs((prev) => ({ ...prev, [key]: value }))
+                  }
+                  onReset={() =>
+                    setThresholdInputs({
+                      maxPE: String(VALUE_THRESHOLD_DEFAULTS.maxPE),
+                      minYield: String(VALUE_THRESHOLD_DEFAULTS.minYield),
+                      maxPB: String(VALUE_THRESHOLD_DEFAULTS.maxPB),
+                    })
+                  }
+                />
+              ) : undefined
             }
           />
         ))}
@@ -404,7 +615,7 @@ export function WatchlistAdditionsSection() {
         <span className="mode-badge real">{additions.length} 檔</span>
       </h2>
       <p className="sub">
-        從排行頁選股篩選（價值／成長／品質／主題掃描）加入的候選，列在這裡追蹤並建立論點；不進模擬交易、口訣自選池與燈號計算，原觀察名單不變。
+        從市場頁選股篩選（價值／成長／品質／主題掃描）加入的候選，列在這裡追蹤並建立論點；不進模擬交易、口訣自選池與燈號計算，原觀察名單不變。
       </p>
       {additions.map((a) => (
         <div

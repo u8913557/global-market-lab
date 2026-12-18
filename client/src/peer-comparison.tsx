@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { chgCls, fmtPct } from "./shared";
+import { chgCls, fmtPct, fmtYiMax2 } from "./shared";
 
 // 同業比較卡 (added 2026-12-13): 觀察名單深入區、基本面三圖
 // 下方，只在選取台股普通股時載入（ETF 不掛載、美股沒有深入
@@ -32,16 +32,6 @@ const STAT_ROWS: Array<{ key: keyof PeerStat; label: string }> = [
  *  without wrapping every cell on a phone). */
 function shortDate(iso: string): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.slice(5) : iso;
-}
-
-function fmtYi(v: number | null): string {
-  if (v == null) return "—";
-  if (Math.abs(v) >= 10000)
-    return `${v.toLocaleString("en-US", { maximumFractionDigits: 0 })} 億`;
-  return `${v.toLocaleString("en-US", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  })} 億`;
 }
 
 function Cell({
@@ -293,7 +283,7 @@ export function PeerComparisonCard({ symbol }: { symbol: string }) {
                       }
                     />
                     <Cell
-                      value={fmtYi(row.revenueYi)}
+                      value={fmtYiMax2(row.revenueYi)}
                       sub={
                         row.revenueYi != null
                           ? `${row.revenueYearMonth}${row.revenueReportDate ? `・出表 ${shortDate(row.revenueReportDate)}` : ""}`
@@ -310,7 +300,7 @@ export function PeerComparisonCard({ symbol }: { symbol: string }) {
                       }
                     />
                     <Cell
-                      value={fmtYi(row.marketCapYi)}
+                      value={fmtYiMax2(row.marketCapYi)}
                       sub={
                         row.marketCapYi != null
                           ? `${shortDate(row.closeDate)} 收盤 ${row.close != null ? row.close.toLocaleString("en-US", { maximumFractionDigits: 2 }) : "—"}・${row.closeSource.replace("證交所 STOCK_DAY_ALL 每日收盤行情", "證交所收盤行情")}`

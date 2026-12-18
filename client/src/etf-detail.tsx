@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { chgCls, fmtInt, fmtPct, fmtPrice, fmtSigned } from "./shared";
+import { chgCls, fmtInt, fmtPct, fmtPp, fmtPrice, fmtSigned, fmtYiMax1, footnote } from "./shared";
 
 // ETF 專屬區塊 (added 2026-12-14, user request: ETF 深入區不放
 // 月營收／基本面空卡，改放 ETF 才有的七個區塊 — 成分股明細、
@@ -14,19 +14,6 @@ import { chgCls, fmtInt, fmtPct, fmtPrice, fmtSigned } from "./shared";
 // 不硬塞假資料。
 
 type EtfDetail = ApiResponse<typeof api, "getFocusEtfDetail">;
-
-function footnote(text: string) {
-  return (
-    <p className="sub" style={{ margin: "8px 0 0", fontSize: 11, lineHeight: 1.55 }}>
-      {text}
-    </p>
-  );
-}
-
-function fmtYi(v: number | null): string {
-  if (v == null) return "—";
-  return `${v.toLocaleString("en-US", { maximumFractionDigits: 1 })} 億`;
-}
 
 /** Simple line chart for the daily NAV history (downsampled to
  *  at most ~240 points so the polyline stays light). */
@@ -105,10 +92,10 @@ function ScaleChart({ d }: { d: EtfDetail["scale"] }) {
       viewBox={`0 0 ${W} ${H}`}
       style={{ width: "100%", height: "auto", display: "block", marginTop: 6 }}
       role="img"
-      aria-label={`月規模走勢，${monthly[0]?.label ?? ""} ${fmtYi(monthly[0]?.scaleYi ?? null)}，${monthly[monthly.length - 1]?.label ?? ""} ${fmtYi(monthly[monthly.length - 1]?.scaleYi ?? null)}`}
+      aria-label={`月規模走勢，${monthly[0]?.label ?? ""} ${fmtYiMax1(monthly[0]?.scaleYi ?? null)}，${monthly[monthly.length - 1]?.label ?? ""} ${fmtYiMax1(monthly[monthly.length - 1]?.scaleYi ?? null)}`}
     >
       <text x={PAD_L - 6} y={y(max) + 4} textAnchor="end" fontSize={11} fill="var(--dim)">
-        {fmtYi(max)}
+        {fmtYiMax1(max)}
       </text>
       {monthly.map((m, i) => (
         <g key={m.label}>
@@ -421,9 +408,7 @@ export function EtfDetailCards({ symbol }: { symbol: string }) {
                   {fmtPct(p.benchmarkReturnPct, 1)}
                 </td>
                 <td className={`r num ${chgCls(p.diffPct)}`}>
-                  {p.diffPct != null
-                    ? `${p.diffPct > 0 ? "+" : ""}${p.diffPct.toFixed(1)} pp`
-                    : "—"}
+                  {p.diffPct != null ? fmtPp(p.diffPct) : "—"}
                 </td>
               </tr>
             ))}
@@ -492,7 +477,7 @@ export function EtfDetailCards({ symbol }: { symbol: string }) {
               style={{ fontSize: 17 }}
             >
               {d.tracking.difference1yPct != null
-                ? `${d.tracking.difference1yPct > 0 ? "+" : ""}${d.tracking.difference1yPct.toFixed(1)} pp`
+                ? fmtPp(d.tracking.difference1yPct)
                 : "—"}
             </div>
             <div className="note">
@@ -512,7 +497,7 @@ export function EtfDetailCards({ symbol }: { symbol: string }) {
           <div className="tile">
             <div className="lab">目前規模</div>
             <div className="val num" style={{ fontSize: 17 }}>
-              {fmtYi(scale.currentYi)}
+              {fmtYiMax1(scale.currentYi)}
             </div>
             <div className="note">基金淨資產規模</div>
           </div>
@@ -539,7 +524,7 @@ export function EtfDetailCards({ symbol }: { symbol: string }) {
             </div>
             <div className="note">
               {scale.monthly.length >= 2
-                ? `${scale.monthly[0]?.label} ${fmtYi(scale.monthly[0]?.scaleYi ?? null)} → ${scale.monthly[scale.monthly.length - 1]?.label} ${fmtYi(scale.monthly[scale.monthly.length - 1]?.scaleYi ?? null)}`
+                ? `${scale.monthly[0]?.label} ${fmtYiMax1(scale.monthly[0]?.scaleYi ?? null)} → ${scale.monthly[scale.monthly.length - 1]?.label} ${fmtYiMax1(scale.monthly[scale.monthly.length - 1]?.scaleYi ?? null)}`
                 : "月規模歷史缺資料"}
             </div>
           </div>

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { fmtInt, fmtPrice } from "./shared";
+import { SCAN_KINDS } from "./scan-kinds";
+import { fmtInt, fmtMd, fmtPrice } from "./shared";
 
 // Broker-style technical chart shared by the Today page's 大盤走勢
 // (TAIEX) and the focus page's 個股走勢: candlesticks (or a close
@@ -67,36 +68,18 @@ export type ChartLevels = {
 
 /** Short on-chart code + full label + which side of the candle the
  *  marker sits on, per scan kind. The codes are what the legend
- *  under the chart explains. */
+ *  under the chart explains. Derived from the shared scan-kind
+ *  table (scan-kinds.ts), the single source for every scan kind's
+ *  label / def / chart code / side. */
 const ANNO_META: Record<
   string,
   { code: string; label: string; side: "above" | "below" }
-> = {
-  bullish_engulfing: { code: "多吞", label: "多頭吞噬", side: "below" },
-  bearish_engulfing: { code: "空吞", label: "空頭吞噬", side: "above" },
-  doji: { code: "十字", label: "十字線", side: "above" },
-  hammer: { code: "錘子", label: "錘子線", side: "below" },
-  hanging_man: { code: "上吊", label: "上吊線", side: "above" },
-  double_bottom: { code: "雙底", label: "雙底", side: "below" },
-  head_shoulders_top: { code: "頭肩頂", label: "頭肩頂", side: "above" },
-  head_shoulders_bottom: { code: "頭肩底", label: "頭肩底", side: "below" },
-  gap_up: { code: "缺口↑", label: "向上跳空缺口", side: "above" },
-  gap_down: { code: "缺口↓", label: "向下跳空缺口", side: "below" },
-  volume_surge: { code: "爆量", label: "爆量", side: "above" },
-  up_shrink: { code: "漲縮", label: "價漲量縮", side: "above" },
-  down_expand: { code: "跌增", label: "價跌量增", side: "below" },
-  rsi_bullish_divergence: { code: "R底背離", label: "RSI 底背離", side: "below" },
-  rsi_bearish_divergence: { code: "R頂背離", label: "RSI 頂背離", side: "above" },
-  macd_bullish_divergence: { code: "M底背離", label: "MACD 底背離", side: "below" },
-  macd_bearish_divergence: { code: "M頂背離", label: "MACD 頂背離", side: "above" },
-  break_support: { code: "跌破支撐", label: "跌破支撐", side: "below" },
-  break_resistance: { code: "突破壓力", label: "突破壓力", side: "above" },
-  bias_extreme: { code: "乖離", label: "乖離過大", side: "above" },
-  bb_squeeze: { code: "壓縮", label: "布林帶寬壓縮", side: "above" },
-  bb_expand: { code: "擴張", label: "布林帶寬擴張", side: "above" },
-  atr_surge: { code: "ATR放大", label: "波動放大（ATR）", side: "above" },
-  drawdown_60: { code: "回檔", label: "自高點回檔", side: "below" },
-};
+> = {};
+for (const [kind, info] of Object.entries(SCAN_KINDS)) {
+  if (info.code && info.side) {
+    ANNO_META[kind] = { code: info.code, label: info.label, side: info.side };
+  }
+}
 
 const ANNO_GROUP_COLOR: Record<ChartAnnotationGroup, string> = {
   pattern: "#7e57c2",
@@ -349,7 +332,7 @@ export function TechChart({
       ? `K ${last.k != null ? last.k.toFixed(1) : "—"}／D ${last.d != null ? last.d.toFixed(1) : "—"}`
       : indicator === "RSI"
         ? `RSI ${last.rsi != null ? last.rsi.toFixed(1) : "—"}`
-        : `DIF ${last.dif != null ? fmtPrice(last.dif) : "—"}／DEA ${last.dea != null ? fmtPrice(last.dea) : "—"}／柱 ${last.hist != null ? `${last.hist >= 0 ? "+" : "−"}${fmtPrice(Math.abs(last.hist))}` : "—"}`;
+        : `DIF ${last.dif != null ? last.dif.toFixed(3) : "—"}／DEA ${last.dea != null ? last.dea.toFixed(3) : "—"}／柱 ${last.hist != null ? `${last.hist >= 0 ? "+" : "−"}${Math.abs(last.hist).toFixed(3)}` : "—"}`;
 
   const toggleMa = (key: MaKey) =>
     setHiddenMas((prev) => {
@@ -800,7 +783,7 @@ export function TechChart({
                       <b>{meta.label}</b>
                       <span className="num" style={{ color: DIM }}>
                         {" "}
-                        {a.date.slice(5).replace("-", "/")}
+                        {fmtMd(a.date)}
                       </span>
                       <span style={{ color: DIM }}>：{a.note}</span>
                     </li>
@@ -809,7 +792,7 @@ export function TechChart({
             </ul>
           ) : (
             <p style={{ fontSize: 12.5, color: DIM, margin: 0 }}>
-              目前顯示區間內沒有開啟中的掃描結果（掃描基準日較舊或已用上方開關關閉）。
+              目前顯示區間內沒有開啟中的標注（掃描基準日較舊或已用上方開關關閉）。
             </p>
           )}
         </div>

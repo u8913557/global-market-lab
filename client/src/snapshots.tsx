@@ -6,34 +6,34 @@
 // Locks from before the feature have no snapshot — the list simply
 // starts empty and accumulates from the next lock on; nothing is
 // backfilled.
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiRequest, type ApiResponse } from "./api";
-import { fmtInt } from "./shared";
+import { dirLabel, fmtInt, fmtSignedPct, XRow } from "./shared";
 
 type Snapshots = ApiResponse<typeof api, "getPredictionSnapshots">;
 type SnapshotRow = Snapshots["snapshots"][number];
+type MethodFilter =
+  | "gp"
+  | "mantra"
+  | "tech"
+  | "arima"
+  | "lstm"
+  | "hht"
+  | "weekly"
+  | "bbands"
+  | null;
+
 export type ScoreMethod = NonNullable<ApiRequest<typeof api, "getPredictionSnapshots">["method"]>;
 export const SCORE_METHOD_LABELS: Record<ScoreMethod, string> = {
-  gp: "方法 1・大盤預測模型",
-  mantra: "方法 2・口訣預測",
-  tech: "方法 3・技術指標投票",
-  arima: "方法 4・ARIMAX 統計基準",
-  lstm: "方法 5・LSTM 深度學習",
-  weekly: "方法 6・週期望值預測",
-  hht: "方法 7・HHT 週期預測",
-  bbands: "布林通道策略（方法8・布林帶均值回歸）",
+  gp: "方法1・大盤預測模型",
+  mantra: "方法2・口訣預測",
+  tech: "方法3・技術指標投票",
+  arima: "方法4・ARIMAX 統計基準",
+  lstm: "方法5・LSTM 深度學習",
+  weekly: "方法6・週期望值預測",
+  hht: "方法7・HHT 週期預測",
+  bbands: "方法8・布林帶均值回歸",
 };
-
-function dirText(direction: string): string {
-  return direction === "up"
-    ? "偏漲"
-    : direction === "down"
-      ? "偏跌"
-      : direction === "flat"
-        ? "持平"
-        : "—";
-}
 
 function kindText(row: SnapshotRow): string {
   if (row.method === "weekly") {
@@ -47,17 +47,13 @@ function kindText(row: SnapshotRow): string {
   return row.kind === "preliminary" ? "初估" : "定案";
 }
 
-function scoreMethodLabel(method: string): string {
-  return SCORE_METHOD_LABELS[method as ScoreMethod] ?? method;
-}
-
 function resultText(row: SnapshotRow): string {
   if (row.method === "mantra") return "當日判斷與驗收";
   if (row.method === "weekly") {
     const p = row.probability;
-    return `期望週漲幅 ${p == null ? "—" : `${p >= 0 ? "+" : ""}${p.toFixed(2)}%`}・${dirText(row.direction)}`;
+    return `期望週漲幅 ${p == null ? "—" : fmtSignedPct(p)}・${dirLabel(row.direction)}`;
   }
-  return `上漲機率 ${row.probability == null ? "—" : `${row.probability.toFixed(1)}%`}・${dirText(row.direction)}`;
+  return `上漲機率 ${row.probability == null ? "—" : `${row.probability.toFixed(1)}%`}・${dirLabel(row.direction)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -144,7 +140,7 @@ const COL_LABELS: Record<string, string> = {
 
 function cellText(col: string, v: unknown): string {
   if (v == null) return "—";
-  if (col === "signal" && typeof v === "string") return dirText(v);
+  if (col === "signal" && typeof v === "string") return dirLabel(v);
   if (col === "outcome" && typeof v === "string") {
     return v === "right" ? "對" : v === "wrong" ? "錯" : "未明確判定";
   }
@@ -201,7 +197,40 @@ function ObjectTable({ rows }: { rows: Array<Record<string, unknown>> }) {
   );
 }
 
+// Fallback for values the structured renderers cannot show (nested
+// objects, non-number series elements): the raw JSON, so no stored
+// value is silently dropped or printed as [object Object].
+function JsonBlock({ label, value }: { label: string; value: unknown }) {
+  return (
+    <div>
+      <div className="sub" style={{ marginBottom: 4 }}>
+        {label}
+      </div>
+      <pre
+        style={{
+          maxHeight: 280,
+          overflowY: "auto",
+          whiteSpace: "pre-wrap",
+          wordBreak: "break-all",
+          fontSize: 12,
+          margin: 0,
+        }}
+      >
+        {JSON.stringify(value, null, 2) ?? String(value)}
+      </pre>
+    </div>
+  );
+}
+
 function NumberSeries({ values, label }: { values: number[]; label: string }) {
+  // Callers cast unchecked payload arrays; verify before joining so
+  // object elements never render as [object Object].
+  if (
+    !Array.isArray(values) ||
+    !values.every((v) => typeof v === "number")
+  ) {
+    return <JsonBlock label={label} value={values} />;
+  }
   return (
     <div>
       <div className="sub" style={{ marginBottom: 4 }}>
@@ -256,6 +285,11 @@ function PayloadView({ payload }: { payload: Record<string, unknown> }) {
   const entries = Object.entries(payload);
   const kvEntries = entries.filter(([, v]) => isScalar(v) || isFlatObject(v));
   const blocks = entries.filter(([, v]) => Array.isArray(v));
+  // Anything else (an object containing arrays/objects) would fall
+  // between the two renderers above and vanish; show it as JSON.
+  const fallbacks = entries.filter(
+    ([, v]) => !isScalar(v) && !isFlatObject(v) && !Array.isArray(v),
+  );
   return (
     <div style={{ display: "grid", gap: 14 }}>
       {kvEntries.length > 0 && (
@@ -285,6 +319,9 @@ function PayloadView({ payload }: { payload: Record<string, unknown> }) {
       {blocks.map(([k, v]) => (
         <PayloadBlock key={k} k={k} v={v} />
       ))}
+      {fallbacks.map(([k, v]) => (
+        <JsonBlock key={k} label={KEY_LABELS[k] ?? k} value={v} />
+      ))}
     </div>
   );
 }
@@ -310,19 +347,13 @@ function SnapshotDetail({ id }: { id: number }) {
 }
 
 function SnapshotRowView({ row }: { row: SnapshotRow }) {
-  const [open, setOpen] = useState(false);
   return (
-    <div className="xrow">
-      <button
-        className="xhead"
-        type="button"
-        aria-expanded={open}
-        aria-label={`${scoreMethodLabel(row.method)} ${row.targetDate} 快照`}
-        onClick={() => setOpen((o) => !o)}
-      >
+    <XRow
+      aria-label={`${SCORE_METHOD_LABELS[row.method as ScoreMethod] ?? row.method} ${row.targetDate} 快照`}
+      head={
         <span style={{ display: "grid", gap: 2, textAlign: "left" }}>
           <span>
-            <b>{scoreMethodLabel(row.method)}</b>
+            <b>{SCORE_METHOD_LABELS[row.method as ScoreMethod] ?? row.method}</b>
             {"・"}
             {row.method === "weekly"
               ? `目標週五 ${row.targetDate}`
@@ -339,22 +370,22 @@ function SnapshotRowView({ row }: { row: SnapshotRow }) {
               : `${row.payloadBytes} B`}
           </span>
         </span>
-        <span className="chev">{open ? "▴" : "▾"}</span>
-      </button>
-      {open && (
-        <div className="xbody">
-          <SnapshotDetail id={row.id} />
-        </div>
-      )}
-    </div>
+      }
+    >
+      <SnapshotDetail id={row.id} />
+    </XRow>
   );
 }
 
 export function SnapshotsSection({
-  methodFilter: method,
+  methodFilter = null,
 }: {
-  methodFilter: ScoreMethod | null;
+  methodFilter?: MethodFilter;
 }) {
+  // Page-level filter: the 成績 page's method dropdown drives this
+  // section too — a single method selected there shows only that
+  // method's snapshots; 全部方法 (null) shows every method.
+  const method = methodFilter;
   const q = useQuery({
     queryKey: ["prediction-snapshots", method],
     queryFn: () =>
@@ -366,15 +397,31 @@ export function SnapshotsSection({
     <section className="card" id="snapshots" aria-label="鎖定輸入快照">
       <h2>鎖定輸入快照</h2>
       <p className="sub" style={{ marginTop: 2 }}>
-        展開任一筆即可查看此方法鎖定當時的輸入與結果。
+        每次鎖定預測時，當時用來計算的完整輸入會連同結果一起存檔——方法5的
+        30 日指標序列、法人買賣超、融資增減、夜盤與美股／日韓收盤，方法7的
+        IMF 分量，其餘方法各自的訊號、票數、階數與序列——供日後誠實回放、自動優化與長期
+        AI 預測使用。展開任一筆即可查看當時存下的全部輸入。
       </p>
+      {method ? (
+        <p className="sub" role="status" style={{ margin: "10px 0" }}>
+          目前依上方「方法」選單只顯示
+          <b>{SCORE_METHOD_LABELS[method] ?? method}</b>
+          的快照；在上方選「全部方法」即可查看全部方法的快照。
+        </p>
+      ) : (
+        <p className="sub" style={{ margin: "10px 0" }}>
+          目前顯示全部方法的快照；在上方「方法」選單選定單一方法時，這裡也會只顯示該方法的快照。
+        </p>
+      )}
       {q.isPending ? (
         <p className="sub">快照清單載入中…</p>
       ) : q.isError ? (
         <p className="sub">快照清單讀取失敗，請稍後再試。</p>
       ) : rows.length === 0 ? (
         <p className="sub">
-          這個方法尚無輸入快照。
+          {method
+            ? "這個方法尚無快照，將於下一次鎖定時自動存下第一筆。"
+            : "尚無快照。快照自本功能上線後、於每次鎖定預測時自動累積；先前鎖定的紀錄只有摘要，未保存完整輸入，不會補造。"}
         </p>
       ) : (
         <div>

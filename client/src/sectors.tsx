@@ -1,13 +1,14 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
-  arrow,
-  chgCls,
-  fmtInt,
-  fmtPct,
-  fmtPrice,
-  fmtSigned,
+arrow,
+chgCls,
+fmtInt,
+fmtPct,
+fmtPrice,
+fmtSigned,
+fmtYiSigned1,
 } from "./shared";
 
 type Rotation = ApiResponse<typeof api, "getSectorRotation">;
@@ -30,6 +31,27 @@ const CAT_TAG: Record<Category, string> = {
 };
 type CountCat = "strong" | "turningUp" | "turningDown" | "weak";
 const CAT_ORDER: CountCat[] = ["strong", "turningUp", "turningDown", "weak"];
+
+// 板塊頁 functional groups (2026-12-12): the page's blocks are split
+// into three groups behind a sticky button bar (same pattern as the
+// 今日 / 持股 / 觀察名單 pages) so the page no longer grows block
+// after block. One group shows at a time (default: 台股板塊）; the
+// collapsed 板塊說明 footer stays below the groups and never
+// switches. Grouping is presentation only — every block keeps its
+// content, numbers and data source, and each group's query only
+// runs once that group is opened (same actions, same query keys /
+// cache as before; 台股板塊 and 資金流向 share the one
+// getSectorRotation payload, so switching between them never
+// refetches).
+//   台股板塊：台股輪動總覽、板塊卡片（37 個板塊，每卡六段）
+//   資金流向：資金流向分布（三大法人淨流入／流出排行）
+//   美股板塊：美股輪動總覽、板塊卡片（11 個板塊，每卡六段；成分股段列 13 檔個股對照（QQQ 為 ETF，不歸單一板塊））
+const SECTOR_GROUPS = [
+  { key: "tw", label: "台股板塊" },
+  { key: "flow", label: "資金流向" },
+  { key: "us", label: "美股板塊" },
+] as const;
+export type SectorGroupKey = (typeof SECTOR_GROUPS)[number]["key"];
 
 /** A switch row with a small visible group label （市場／期間／法人別／
  *  分類）, mirroring the boards page's LabeledSeg so switch layers no
@@ -84,16 +106,6 @@ function flowVal(
         : r.dealer5dYi;
 }
 
-/** Signed NT$ 億 with one decimal, e.g. +123.4 / −45.6. */
-function fmtYi(v: number | null): string {
-  if (v == null) return "—";
-  const s = Math.abs(v).toLocaleString("en-US", {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  });
-  return (v > 0 ? "+" : v < 0 ? "−" : "") + s;
-}
-
 function FlowList({
   items,
   gross,
@@ -125,7 +137,7 @@ function FlowList({
               <span className="stk-name">{x.r.name}</span>
               <span className="flow-amt">
                 <span className={`num ${chgCls(x.v)}`} style={{ fontSize: 15 }}>
-                  {fmtYi(x.v)}
+                  {fmtYiSigned1(x.v)}
                 </span>
                 <span className="flow-share">
                   占{dir === "in" ? "淨流入" : "淨流出"} {share.toFixed(1)}%
@@ -144,7 +156,7 @@ function FlowList({
                 return (
                   <span key={p} style={{ marginRight: 10 }}>
                     {PARTY_LABEL[p]}{" "}
-                    <b className={chgCls(sv)}>{fmtYi(sv)}</b>
+                    <b className={chgCls(sv)}>{fmtYiSigned1(sv)}</b>
                   </span>
                 );
               })}
@@ -155,6 +167,7 @@ function FlowList({
     </div>
   );
 }
+
 
 /* ---------- 六段板塊卡（2026-12-13） ----------
  * 每個板塊一張卡，依序六段：定義、成分股、強弱、資金流向、
@@ -407,10 +420,10 @@ function TwSectorCard({
             {PARTY_LABEL[flowParty]}
             {flowPeriod === "d5" ? "近 5 個交易日累計" : "最新一天"}
             {flowDir}{" "}
-            <b className={`num ${chgCls(flowV)}`}>{fmtYi(flowV)} 億元</b>
-            ；拆分：外資 {fmtYi(flowVal(r, "foreign", flowPeriod))}、投信{" "}
-            {fmtYi(flowVal(r, "trust", flowPeriod))}、自營商{" "}
-            {fmtYi(flowVal(r, "dealer", flowPeriod))}（億元）。
+            <b className={`num ${chgCls(flowV)}`}>{fmtYiSigned1(flowV)} 億元</b>
+            ；拆分：外資 {fmtYiSigned1(flowVal(r, "foreign", flowPeriod))}、投信{" "}
+            {fmtYiSigned1(flowVal(r, "trust", flowPeriod))}、自營商{" "}
+            {fmtYiSigned1(flowVal(r, "dealer", flowPeriod))}（億元）。
           </p>
         )}
         <p>
@@ -587,27 +600,6 @@ function UsSectorCard({
   );
 }
 
-// 板塊頁 functional groups (2026-12-12): the page's blocks are split
-// into three groups behind a sticky button bar (same pattern as the
-// 今日 / 持股 / 觀察名單 pages) so the page no longer grows block
-// after block. One group shows at a time (default: 台股板塊）; the
-// collapsed 板塊說明 footer stays below the groups and never
-// switches. Grouping is presentation only — every block keeps its
-// content, numbers and data source, and each group's query only
-// runs once that group is opened (same actions, same query keys /
-// cache as before; 台股板塊 and 資金流向 share the one
-// getSectorRotation payload, so switching between them never
-// refetches).
-//   台股板塊：台股輪動總覽、板塊卡片（37 個板塊，每卡六段）
-//   資金流向：資金流向分布（三大法人淨流入／流出排行）
-//   美股板塊：美股輪動總覽、板塊卡片（11 個板塊，每卡六段；成分股段列 13 檔個股對照（QQQ 為 ETF，不歸單一板塊））
-const SECTOR_GROUPS = [
-  { key: "tw", label: "台股板塊" },
-  { key: "flow", label: "資金流向" },
-  { key: "us", label: "美股板塊" },
-] as const;
-type SectorGroupKey = (typeof SECTOR_GROUPS)[number]["key"];
-
 function TwSectorsContent({
   section,
   filter,
@@ -616,7 +608,7 @@ function TwSectorsContent({
   setFlowPeriod,
   flowParty,
   setFlowParty,
-} : {
+}: {
   /** Which functional group is showing: 台股板塊 (overview + table)
    *  or 資金流向 (money-flow distribution). Both read the same
    *  getSectorRotation query/cache. */
@@ -801,7 +793,7 @@ function TwSectorsContent({
                 <div className="stat-grid" style={{ marginTop: 2 }}>
                   {flowTiles.map((t) => (
                     <div className="stat" key={t.label}>
-                      <div className={`v num ${chgCls(t.v)}`}>{fmtYi(t.v)}</div>
+                      <div className={`v num ${chgCls(t.v)}`}>{fmtYiSigned1(t.v)}</div>
                       <div className="l">{t.label}・全市場（億元）</div>
                     </div>
                   ))}
@@ -946,7 +938,7 @@ type UsSectorRow = UsRotation["sectors"][number];
 function UsSectorsContent({
   filter,
   setFilter,
-} : {
+}: {
   filter: Category | "all";
   setFilter: (v: Category | "all") => void;
 }) {
@@ -979,7 +971,7 @@ function UsSectorsContent({
         <section className="card" aria-label="美股板塊輪動載入中">
           <h2>美股板塊輪動</h2>
           <p style={{ fontSize: 14 }}>
-            板塊資料彙整中…（11 檔板塊 ETF 與 14 檔美股近一年日線，首次計算較久）
+            板塊資料彙整中…（11 檔板塊 ETF 與名單個股近一年日線，首次計算較久）
           </p>
         </section>
       ) : !data || !data.ok ? (
@@ -1083,7 +1075,7 @@ function UsSectorsContent({
  *  index definitions, money-flow caliber and data sources for BOTH
  *  markets live here exactly once, and the page's single disclaimer
  *  sits at its end. Each section above keeps only a one-line pointer. */
-function SectorGuide() {
+export function SectorGuide() {
   const [open, setOpen] = useState(false);
   return (
     <section className="card" aria-label="板塊說明" style={{ marginTop: 14 }}>
@@ -1141,7 +1133,7 @@ function SectorGuide() {
             與櫃買中心三大法人買賣超日報（外資含外資自營商；自營商為自行買賣＋避險合計），
             金額以買賣超股數 × 當日收盤價估算；全市場合計涵蓋兩份報表的全部股票，不受產業歸類影響；
             占比＝該板塊淨額 ÷ 全部主要板塊同向淨額合計，各板塊的三方拆分列在每列下方。
-            板塊卡資金流向段的外資＋投信買賣超合計（張），與排行頁連買／連賣同一口徑，與資金流向分布的三方金額口徑不同。
+            板塊卡資金流向段的外資＋投信買賣超合計（張），與市場頁連買／連賣同一口徑，與資金流向分布的三方金額口徑不同。
           </p>
           <h3 style={{ marginTop: 16 }}>美股口徑與來源</h3>
           <p style={{ fontSize: 14 }}>
@@ -1151,7 +1143,8 @@ function SectorGuide() {
             Finance
             日線；板塊以該 ETF 為代表（每檔背後為該產業數十至上百檔股票），11
             檔 ETF 僅供顯示，不進觀察名單、模擬交易與口訣。14
-            檔美股觀察名單中，13 檔個股的板塊歸屬：科技 XLK＝NVDA、QCOM、AMD、AVGO、TSM、MSFT、AAPL、FTNT；通訊服務
+            檔美股觀察名單中，13 檔個股的板塊歸屬：科技
+            XLK＝NVDA、QCOM、AMD、AVGO、TSM、MSFT、AAPL、FTNT；通訊服務
             XLC＝GOOGL、META；非必需消費 XLY＝AMZN、TSLA；醫療
             XLV＝BIIB。QQQ 是 Nasdaq-100 ETF，橫跨多個板塊，不歸入單一板塊。
             美股不提供資金流向：美國市場不公布逐檔法人買賣超，本站沒有可用的資料來源，不以其他數據替代。
@@ -1165,69 +1158,29 @@ function SectorGuide() {
   );
 }
 
-export function SectorsPage() {
-  // Selected functional group (see SECTOR_GROUPS). Starts on 台股板塊
-  // every time the page opens; switching only changes which blocks
-  // render — data comes from the same actions/cache, fetched when
-  // the group is first opened.
-  const [group, setGroup] = useState<SectorGroupKey>("tw");
-  const groupBarRef = useRef<HTMLElement | null>(null);
-  const selectGroup = (key: SectorGroupKey) => {
-    setGroup(key);
-    // If the button bar is already stuck to the top (the user
-    // scrolled deep into the previous group), align the new
-    // group's top under the bar instead of leaving the viewport
-    // stranded mid-page; near the top, leave the scroll untouched.
-    const bar = groupBarRef.current;
-    if (!bar) return;
-    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
-    const target =
-      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
-    if (window.scrollY > target) window.scrollTo({ top: target });
-  };
-  // Per-block switch state lives here so switching groups (which
-  // unmounts the previous group's blocks) does not reset the
-  // reader's 篩選 / 期間 / 法人別 choices.
+/** 板塊三組內容 (2026-12-16 整併：排行＋板塊合併為市場頁）:
+ *  the market page owns the nine-group button bar and passes the
+ *  selected sector group in; per-block switch state lives here so
+ *  switching groups does not reset 篩選 / 期間 / 法人別 choices.
+ *  Each group's query only runs once that group is opened
+ *  （台股板塊 and 資金流向 share the one getSectorRotation
+ *  payload, so switching between them never refetches). */
+export function SectorsContent({ group }: { group: SectorGroupKey }) {
   const [twFilter, setTwFilter] = useState<Category | "all">("all");
   const [flowPeriod, setFlowPeriod] = useState<FlowPeriod>("latest");
   const [flowParty, setFlowParty] = useState<FlowParty>("total");
   const [usFilter, setUsFilter] = useState<Category | "all">("all");
-  return (
-    <div className="wrap">
-      {/* Functional group switcher: sticky under the top bar so it
-          stays reachable while scrolling; horizontally scrollable
-          on phones. The 板塊說明 footer below never switches. */}
-      <nav
-        className="sectors-groupbar"
-        aria-label="板塊頁分類"
-        ref={groupBarRef}
-      >
-        {SECTOR_GROUPS.map((g) => (
-          <button
-            key={g.key}
-            type="button"
-            className={group === g.key ? "on" : ""}
-            aria-pressed={group === g.key}
-            onClick={() => selectGroup(g.key)}
-          >
-            {g.label}
-          </button>
-        ))}
-      </nav>
-      {group === "us" ? (
-        <UsSectorsContent filter={usFilter} setFilter={setUsFilter} />
-      ) : (
-        <TwSectorsContent
-          section={group === "flow" ? "flow" : "sectors"}
-          filter={twFilter}
-          setFilter={setTwFilter}
-          flowPeriod={flowPeriod}
-          setFlowPeriod={setFlowPeriod}
-          flowParty={flowParty}
-          setFlowParty={setFlowParty}
-        />
-      )}
-      <SectorGuide />
-    </div>
+  return group === "us" ? (
+    <UsSectorsContent filter={usFilter} setFilter={setUsFilter} />
+  ) : (
+    <TwSectorsContent
+      section={group === "flow" ? "flow" : "sectors"}
+      filter={twFilter}
+      setFilter={setTwFilter}
+      flowPeriod={flowPeriod}
+      setFlowPeriod={setFlowPeriod}
+      flowParty={flowParty}
+      setFlowParty={setFlowParty}
+    />
   );
 }

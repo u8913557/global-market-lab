@@ -7,8 +7,7 @@
 // accounts never feed the backtest or the prediction tallies.
 //
 // 2026-12-11 收斂（排版與文字六步）: the page-head long text folds
-// into one 細則 collapse and expired sentences are gone; the eight
-// per-account parameter panels converge into one 參數區 that follows
+// into one 細則 collapse and expired sentences are gone; the per-account parameter panels converge into one 參數區 that follows
 // the 顯示帳本 selection (each account card keeps a one-line link,
 // mirroring 成績頁）; duplicated numbers are shown once (compare
 // table owns total / return / max drawdown, detail grids own the
@@ -17,19 +16,14 @@
 // accounts; anchor chips, phone card table, trade cost/signal on a
 // second row, and last/next checkpoint beside the run button.
 //
-// The mantra account restarted 2026-12-10 as era 1 with NT$1,000,000
-// cash and zero shares and joins the comparison ranking on the same
-// starting line; the old era's archive renders once, inside the
-// 口訣帳本明細 below. Later restarts are purely manual, from the
-// restart button below — no date gate.
-//
 // 2026-12-12 功能分類按鈕切換 (same pattern as 今日／持股／觀察名單／
 // 板塊／行事曆／成績／日報／回測）: the blocks below the page head
-// group into four functional groups — 策略比較 (the nine-account
+// group into three functional groups — 策略比較 (the nine-account
 // compare table), 範本帳本 (the eight template account details,
-// archives staying inside each account), 口訣帳本 (the mantra
-// account + its ledger detail) and 參數區 (the parameter hub that
-// follows the 顯示帳本 selection). The sticky toolbar under the
+// archives staying inside each account) and 口訣帳本 (the mantra
+// account + its ledger detail). 2026-12-16 整併： the former
+// 參數區 group folds into each template account's detail card
+// （帳戶參數 collapse; mantra and channel have no panel). The sticky toolbar under the
 // page head holds the group buttons and the resident 顯示帳本
 // selector; the page head itself (run button with last/next
 // checkpoint, 細則 fold) stays in place above it and scrolls away.
@@ -42,12 +36,16 @@ import { Fragment, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
-  HoldingsTable,
-  chgCls,
-  fmtInt,
-  fmtPct,
-  fmtPrice,
-  fmtSigned,
+GroupBar,
+HoldingsTable,
+chgCls,
+fmtInt,
+fmtMd,
+fmtPct,
+fmtPrice,
+fmtSigned,
+paramDiffLines,
+useGroupScroll,
 } from "./shared";
 import { MantraLedgerDetail } from "./pages-scores";
 
@@ -55,21 +53,6 @@ type Ledger = ApiResponse<typeof api, "getLedger">;
 type SimData = ApiResponse<typeof api, "getSimAccounts">;
 type SimAccount = SimData["accounts"][number];
 type SimTrade = SimAccount["trades"][number];
-
-/** Display labels, unified as「方法 N・名稱」for method accounts
- *  (the stored labels predate the unification, so this maps at the
- *  display layer only — no server or stored data changes). */
-const SIM_LABEL: Record<string, string> = {
-  gp_model: "方法 1・大盤預測模型",
-  ma_cross: "雙均線交叉（DMAC）",
-  dca: "定期定額（DCA）",
-  buyhold: "買進持有（對照基準）",
-  weekly: "方法 6・週期望值",
-  hht: "方法 7・HHT 週期",
-  bbands: "方法 8・布林通道（布林帶均值回歸）",
-  channel: "轉折通道",
-  mantra: "方法 2・口訣策略",
-};
 
 /** Shared y-domain across every account curve on the page, so the
  *  curves are visually comparable; always includes the NT$1,000,000
@@ -254,21 +237,8 @@ const SIM_PARAM_SOURCE_LABELS: Record<string, string> = {
   manual: "手動調整",
 };
 
-function simParamDiffLines(
-  account: SimAccount,
-  from: Record<string, number>,
-  to: Record<string, number>,
-): string[] {
-  return account.paramDefs
-    .filter((d) => (from[d.key] ?? d.def) !== (to[d.key] ?? d.def))
-    .map(
-      (d) =>
-        `${d.label}：${(from[d.key] ?? d.def).toFixed(d.decimals)} → ${(to[d.key] ?? d.def).toFixed(d.decimals)}`,
-    );
-}
-
-/** One account's parameter panel, rendered only inside the single
- *  參數區 hub. New values steer future checkpoints only. */
+/** One account's parameter panel, rendered inside that account's
+ *  detail card fold. New values steer future checkpoints only. */
 function SimParamsPanel({ account }: { account: SimAccount }) {
   const queryClient = useQueryClient();
   const [draftText, setDraftText] = useState<Record<string, string> | null>(
@@ -395,7 +365,7 @@ function SimParamsPanel({ account }: { account: SimAccount }) {
           {showLog && (
             <ul className="params-log">
               {account.paramLog.map((l) => {
-                const diffs = simParamDiffLines(account, l.before, l.after);
+                const diffs = paramDiffLines(account.paramDefs, l.before, l.after);
                 return (
                   <li key={l.id}>
                     <b>
@@ -423,42 +393,190 @@ function SimParamsPanel({ account }: { account: SimAccount }) {
   );
 }
 
-function SimArchives({ accountKey }: {
-  accountKey: Parameters<typeof api.getSimAccountArchives>[0]["accountKey"];
+type RestartKey =
+  | "mantra"
+  | "gp_model"
+  | "ma_cross"
+  | "dca"
+  | "buyhold"
+  | "weekly"
+  | "hht"
+  | "bbands"
+  | "channel";
+
+/** Per-account restart button （重新開局）: two-step confirm, then
+ *  restartSimAccount freezes the current generation into its
+ *  archive and reopens today with NT$1,000,000 cash. */
+function RestartAccountButton({
+  accountKey,
+  label,
+  era,
+  startDate,
+}: {
+  accountKey: RestartKey;
+  label: string;
+  era: number;
+  startDate: string;
 }) {
-  const [showArchives, setShowArchives] = useState(false);
-  const archives = useQuery({
-    queryKey: ["sim-account-archives", accountKey],
-    queryFn: () => api.getSimAccountArchives({ accountKey }),
-    enabled: showArchives,
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const [msg, setMsg] = useState("");
+  const mut = useMutation({
+    // Self-hosted server: restart requires the current generation
+    // (era === generation) plus explicit confirmation, and the
+    // mantra account restarts through its own action.
+    mutationFn: async () =>
+      accountKey === "mantra"
+        ? await api.restartMantraAccount({ generation: era, confirmed: true })
+        : await api.restartSimAccount({ accountKey, generation: era, confirmed: true }),
+    onSuccess: (r) => {
+      setMsg(r.message);
+      setConfirming(false);
+      void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["ledger"] });
+    },
+    onError: (error) =>
+      setMsg(error instanceof Error ? error.message : "重新開局失敗，請稍後再試。"),
   });
   return (
-    <>
-      <button className="refresh-btn" type="button" aria-expanded={showArchives}
-        onClick={() => setShowArchives((current) => !current)}>
-        {showArchives ? "收合封存紀錄" : "查看封存紀錄"}
-      </button>
-      {showArchives && (
-        <div>
-          {archives.isPending && <p className="sub">封存紀錄載入中…</p>}
-          {archives.isError && <p className="sub">封存紀錄載入失敗。</p>}
-          {archives.data?.map((archive) => (
-            <details key={archive.id}>
-              <summary>{archive.startDate} ～ {archive.endDate}・結算 NT$${fmtInt(archive.finalTotal)}・{archive.trades.length} 筆交易</summary>
-              {archive.trades.length === 0 && <p className="sub">這期沒有交易。</p>}
-              <ul>
-                {archive.trades.map((trade) => (
-                  <li key={trade.id}>{trade.date} {trade.checkpoint}・{trade.symbol} {trade.name}・
-                    {trade.side === "buy" ? "買進" : "賣出"} {fmtInt(trade.shares)} 股 @ {fmtPrice(trade.price)}
-                    ・手續費與稅 {fmtPrice(trade.commission + trade.tax)} 元
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ))}
+    <div style={{ marginTop: 10 }}>
+      {!confirming ? (
+        <div className="params-btnrow">
+          <button
+            type="button"
+            className="refresh-btn"
+            disabled={mut.isPending}
+            onClick={() => setConfirming(true)}
+          >
+            重新開局（封存第 {era} 代）
+          </button>
+          <span className="sub" style={{ margin: 0 }}>
+            只影響「{label}」這一本帳，其他帳戶不受影響。
+          </span>
+        </div>
+      ) : (
+        <div
+          style={{
+            border: "1px solid var(--border)",
+            borderRadius: "var(--radius)",
+            padding: "10px 12px",
+          }}
+        >
+          <p style={{ fontSize: 14, margin: "0 0 8px" }}>
+            確定要讓「{label}」重新開局嗎？目前第 {era} 代（{startDate}{" "}
+            開局）會以按下當下的總值<b>封存</b>（最終持股、全部交易與總值曲線保留在下方封存紀錄，不刪除、不重算），持股清空、現金重置為
+            NT$1,000,000，<b>今天</b>以第 {era + 1}{" "}
+            代重新開局；參數設定保留沿用。其他帳戶、成績頁分數與真實持股都不受影響。
+          </p>
+          <div className="params-btnrow">
+            <button
+              type="button"
+              className="refresh-btn"
+              disabled={mut.isPending}
+              onClick={() => mut.mutate()}
+            >
+              {mut.isPending ? "重新開局中…" : "確認重新開局"}
+            </button>
+            <button
+              type="button"
+              className="refresh-btn"
+              disabled={mut.isPending}
+              onClick={() => setConfirming(false)}
+            >
+              取消
+            </button>
+          </div>
         </div>
       )}
-    </>
+      {msg && (
+        <p className="sub" style={{ marginTop: 6 }} role="status">
+          {msg}
+        </p>
+      )}
+    </div>
+  );
+}
+
+type SimArchive = SimAccount["archives"][number];
+
+/** One closed generation, rendered from the frozen archive row. */
+function SimArchiveSection({
+  label,
+  archive,
+}: {
+  label: string;
+  archive: SimArchive;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ marginTop: 12 }}>
+      <button
+        type="button"
+        className="params-logtoggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        封存紀錄・第 {archive.era} 代（{archive.startDate} – {archive.endDate}）{" "}
+        {open ? "▾" : "▸"}
+      </button>
+      {open && (
+        <div style={{ marginTop: 8 }}>
+          <p className="kv" style={{ margin: "4px 0" }}>
+            開局總值 NT${fmtInt(archive.openingTotal)} → 封存總值 NT$
+            {fmtInt(archive.finalTotalAssets)}（
+            <b className={chgCls(archive.returnPct)}>
+              {archive.returnPct != null ? fmtPct(archive.returnPct) : "—"}
+            </b>
+            ）；封存時現金 NT${fmtInt(archive.finalCash)}、持股市值 NT$
+            {fmtInt(archive.finalPositionsValue)}、交易 {archive.trades.length}{" "}
+            筆。
+            {archive.staleSymbols.length > 0 &&
+              `部分缺報價：${archive.staleSymbols.join("、")} 封存時無報價，未計入持股市值，封存總值為部分總值（不以成本計價）。`}
+          </p>
+          <EquityCurve
+            label={`${label}第 ${archive.era} 代封存`}
+            curve={archive.curve}
+          />
+          <h4 className="sim-h">封存時持股</h4>
+          {archive.positions.length > 0 ? (
+            <div className="tbl-scroll">
+              <table className="mini">
+                <thead>
+                  <tr>
+                    <th>代號</th>
+                    <th>名稱</th>
+                    <th className="r">股數</th>
+                    <th className="r">均價</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {archive.positions.map((p) => (
+                    <tr key={p.symbol}>
+                      <td className="num">{p.symbol}</td>
+                      <td>{p.name}</td>
+                      <td className="r num">{fmtInt(p.shares)}</td>
+                      <td className="r num">{fmtPrice(p.avgCost)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="kv" style={{ margin: "4px 0" }}>
+              封存時無持股（全現金）。
+            </p>
+          )}
+          <h4 className="sim-h">這一代的交易紀錄</h4>
+          {archive.trades.length > 0 ? (
+            <SimTradesTable trades={archive.trades} />
+          ) : (
+            <p className="kv" style={{ margin: "4px 0" }}>
+              這一代沒有交易。
+            </p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -786,37 +904,18 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
 function TemplateAccountDetail({
   account,
   domain,
-  onGoParams,
 }: {
   account: SimAccount;
   domain: { min: number; max: number };
-  onGoParams: (key: string) => void;
 }) {
-  const queryClient = useQueryClient();
-  const [restartNotice, setRestartNotice] = useState("");
-  const accountKey = account.key as Parameters<typeof api.restartSimAccount>[0]["accountKey"];
-  const archiveKey = ["sim-account-archives", accountKey];
-  const restart = useMutation({
-    mutationFn: (generation: number) => api.restartSimAccount({ accountKey, generation, confirmed: true }),
-    onSuccess: async (result) => {
-      setRestartNotice(result.message);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["sim-accounts"] }),
-        queryClient.invalidateQueries({ queryKey: archiveKey }),
-      ]);
-    },
-    onError: () => setRestartNotice("重新開局未完成，請重新整理後確認帳戶狀態。"),
-  });
   const trades = account.trades;
   const realized = trades.reduce((s, t) => s + (t.realizedPnl ?? 0), 0);
   const totalFees = trades.reduce((s, t) => s + t.commission + t.tax, 0);
   const totalSlippage = trades.reduce((s, t) => s + t.slippageAmount, 0);
-  const unrealized = account.positions.reduce(
-    (s, p) => s + p.unrealizedPnl,
-    0,
-  );
+  const unrealized = account.positions.some((p) => p.unrealizedPnl == null)
+    ? null
+    : account.positions.reduce((s, p) => s + (p.unrealizedPnl ?? 0), 0);
   const empty = account.positions.length === 0 && trades.length === 0;
-  const generation = account.generation ?? 1;
   const paramSummary = account.paramDefs
     .map(
       (d) =>
@@ -831,7 +930,11 @@ function TemplateAccountDetail({
       <div className="sim-grid">
         <div className="pf-box">
           <div className="lab">帳本總值</div>
-          <div className="val num">{fmtInt(account.totalAssets)}</div>
+          <div className="val num">
+            {account.totalAssets != null
+              ? fmtInt(account.totalAssets)
+              : "部分缺報價"}
+          </div>
         </div>
         <div className="pf-box">
           <div className="lab">現金</div>
@@ -839,12 +942,16 @@ function TemplateAccountDetail({
         </div>
         <div className="pf-box">
           <div className="lab">持股市值</div>
-          <div className="val num">{fmtInt(account.positionsValue)}</div>
+          <div className="val num">
+            {account.positionsValue != null
+              ? fmtInt(account.positionsValue)
+              : "部分缺報價"}
+          </div>
         </div>
         <div className="pf-box">
           <div className="lab">未實現損益</div>
           <div className={`val num ${chgCls(unrealized)}`}>
-            {fmtSigned(unrealized)}
+            {unrealized != null ? fmtSigned(unrealized) : "部分缺報價"}
           </div>
         </div>
         <div className="pf-box">
@@ -864,46 +971,54 @@ function TemplateAccountDetail({
           </div>
         )}
       </div>
+      {account.staleSymbols.length > 0 && (
+        <p className="kv" style={{ margin: "4px 0" }}>
+          {account.key === "mantra" ? (
+            <>
+              部分報價過期：{account.staleSymbols.join("、")}
+              無最新報價（無報價者以平均成本、舊價者以最後報價計入市值與總值，未實現損益可能失真）；已取得最新報價{" "}
+              {account.quotedCount} 檔。
+            </>
+          ) : (
+            <>
+              部分缺報價：{account.staleSymbols.join("、")}
+              無可用報價（無報價或報價日期舊於最新交易日），未計入市值與總值，不以成本計價；已計價{" "}
+              {account.quotedCount} 檔。
+            </>
+          )}
+        </p>
+      )}
       <p className="kv" style={{ margin: "4px 0" }}>
-        第 {generation} 代開局（{account.startDate}）：現金 NT$
+        第 {account.era} 代開局（{account.startDate}）：現金 NT$
         {fmtInt(account.startingCash)}、持股 0。
       </p>
 
-      <p className="params-link">
-        <span>帳戶參數{paramSummary ? `：${paramSummary}` : ""}</span>
-        <button
-          type="button"
-          className="params-link-btn"
-          onClick={() => onGoParams(account.key)}
-        >
-          前往參數區 →
-        </button>
-      </p>
-
-      <div style={{ marginTop: 10 }}>
-        <div className="params-btnrow">
-          <button
-            type="button"
-            className="refresh-btn"
-            disabled={restart.isPending}
-            onClick={() => {
-              if (window.confirm(`要重新開局「${account.label}」嗎？舊帳和交易會封存，新帳以現金 NT$1,000,000、零持股開始。`)) {
-                restart.mutate(generation);
-              }
-            }}
-          >
-            {restart.isPending ? "封存舊帳中…" : `重新開局（封存第 ${generation} 代）`}
-          </button>
-          <span className="sub" style={{ margin: 0 }}>
-            只影響「{account.label}」這一本帳，其他帳戶不受影響。
-          </span>
+      {/* 參數區併入明細卡（2026-12-16 整併）：參數面板收在卡內
+          摺疊區，展開才顯示；轉折通道參數固定、無可調面板，
+          只留說明。參數只影響之後的檢查點。 */}
+      <details className="bt-fold">
+        <summary>
+          帳戶參數{paramSummary ? `：${paramSummary}` : ""}
+          <span className="bt-fold-note">展開調整（只影響之後的檢查點）</span>
+        </summary>
+        <div className="bt-fold-body">
+          {account.paramDefs.length > 0 ? (
+            <SimParamsPanel account={account} />
+          ) : (
+            <p style={{ fontSize: 14, margin: 0 }}>
+              {account.paramNote ||
+                "本帳參數照策略報告固定，沒有可調面板。"}
+            </p>
+          )}
         </div>
-        {restartNotice && (
-          <p className="sub" style={{ marginTop: 6 }} role="status">
-            {restartNotice}
-          </p>
-        )}
-      </div>
+      </details>
+
+      <RestartAccountButton
+        accountKey={account.key as RestartKey}
+        label={account.label}
+        era={account.era}
+        startDate={account.startDate}
+      />
 
       <h4 className="sim-h">持股</h4>
       {account.positions.length > 0 ? (
@@ -938,7 +1053,9 @@ function TemplateAccountDetail({
         </p>
       )}
 
-      {generation > 1 && <SimArchives accountKey={accountKey} />}
+      {account.archives.map((a) => (
+        <SimArchiveSection key={a.era} label={account.label} archive={a} />
+      ))}
     </>
   );
   return (
@@ -988,7 +1105,7 @@ function nextCheckpointLabel(now: Date): string {
     get("weekday"),
   );
   const label = (iso: string, d: number, time: string) =>
-    `${iso.slice(5).replace("-", "/")}（週${"日一二三四五六"[d]}）${time}`;
+    `${fmtMd(iso)}（週${"日一二三四五六"[d]}）${time}`;
   if (dow >= 1 && dow <= 5) {
     const next = CHECKPOINTS.find((c) => c > hm);
     if (next) return label(today, dow, next);
@@ -1004,13 +1121,12 @@ function nextCheckpointLabel(now: Date): string {
   return label(base.toISOString().slice(0, 10), d, CHECKPOINTS[0] ?? "09:05");
 }
 
-type SimGroup = "compare" | "templates" | "mantra" | "params";
+type SimGroup = "compare" | "templates" | "mantra";
 
 const SIM_GROUPS: Array<{ key: SimGroup; label: string }> = [
   { key: "compare", label: "策略比較" },
   { key: "templates", label: "範本帳本" },
   { key: "mantra", label: "口訣帳本" },
-  { key: "params", label: "參數區" },
 ];
 
 export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
@@ -1030,39 +1146,22 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
     () => new Set<SimGroup>(["compare"]),
   );
   const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const alignToToolbar = () => {
-    // If the toolbar is already stuck to the top (the reader
-    // scrolled deep into the previous group), align the new
-    // group's top under it instead of leaving the viewport
-    // stranded mid-page; near the top, leave the scroll untouched.
-    const bar = toolbarRef.current;
-    if (!bar) return;
-    const stickyTop = Number.parseFloat(getComputedStyle(bar).top) || 0;
-    const target =
-      bar.getBoundingClientRect().top + window.scrollY - stickyTop;
-    if (window.scrollY > target) window.scrollTo({ top: target });
-  };
+  const alignToBar = useGroupScroll(toolbarRef);
   const selectGroup = (g: SimGroup) => {
     setGroup(g);
     setVisited((v) => (v.has(g) ? v : new Set(v).add(g)));
-    alignToToolbar();
+    alignToBar();
   };
-  const restartMut = useMutation({
-    mutationFn: (generation: number) => api.restartMantraAccount({ generation, confirmed: true }),
-    onSuccess: (result) => {
-      setNotice(result.message);
-      void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
-      void queryClient.invalidateQueries({ queryKey: ["ledger"] });
-      void queryClient.invalidateQueries({ queryKey: ["sim-account-archives", "mantra"] });
-    },
-    onError: () => setNotice("重新開局未完成，請重新整理後確認帳戶狀態。"),
-  });
   const seedMut = useMutation({
     mutationFn: async () => await api.seedSimAccounts({}),
     onSuccess: (r) => {
       setNotice(r.message);
       void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
     },
+    onError: (e) =>
+      setNotice(
+        `建立帳本失敗：${e instanceof Error ? e.message : "請稍後再試。"}`,
+      ),
   });
   const runMut = useMutation({
     mutationFn: async () => await api.runSimCheckpoint({}),
@@ -1075,17 +1174,32 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
       void queryClient.invalidateQueries({ queryKey: ["ledger"] });
     },
+    onError: (e) =>
+      setNotice(
+        `執行檢查失敗：${e instanceof Error ? e.message : "請稍後再試。"}`,
+      ),
   });
-  const accounts = (sim.data?.accounts ?? []).map((a) => ({
-    ...a,
-    label: SIM_LABEL[a.key] ?? a.label,
-  }));
+  const accounts = sim.data?.accounts ?? [];
   const compare = accounts.filter((a) => a.inComparison);
   const ranked = [...compare].sort(
     (a, b) =>
       (b.returnSinceStartPct ?? -Infinity) -
       (a.returnSinceStartPct ?? -Infinity),
   );
+  // Majority (plurality) opening date among the ranked accounts:
+  // an account restarted into a new era has a shorter return
+  // window than the rest, so its returnSinceStartPct is not
+  // directly comparable — the ranking table flags it and the page
+  // head drops the 同一起跑點 claim. Ties go to the earliest date,
+  // so the later-opening group is the one flagged as new.
+  const startDateCounts = new Map<string, number>();
+  for (const a of compare)
+    startDateCounts.set(a.startDate, (startDateCounts.get(a.startDate) ?? 0) + 1);
+  const majorityStartDate =
+    [...startDateCounts.entries()].sort(
+      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+    )[0]?.[0] ?? null;
+  const startsDiffer = startDateCounts.size > 1;
   const mantra = accounts.find((a) => a.key === "mantra") ?? null;
   const mantraLabel = mantra?.label ?? "方法 2・口訣策略";
   const archive = ledger?.portfolio.archive ?? null;
@@ -1097,19 +1211,12 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       .flatMap((a) => a.curve.map((c) => c.date))
       .sort()
       .at(-1) ?? null;
-  const paramsAccount =
-    view === "all" ? null : (accounts.find((a) => a.key === view) ?? null);
-  const goParams = (key: string) => {
-    setView(key);
-    selectGroup("params");
-  };
   // Compare-table row: show that account's detail group.
   const openAccount = (key: string) => {
     setView(key);
     selectGroup(key === "mantra" ? "mantra" : "templates");
   };
-  // 顯示帳本 selector: the 參數區 linkage follows the selection in
-  // place; from a detail group, picking an account of the other
+  // 顯示帳本 selector: from a detail group, picking an account of the other
   // kind follows it to its own group instead of showing an empty one.
   const pickView = (key: string) => {
     setView(key);
@@ -1126,8 +1233,17 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
       <section className="card" aria-label="模擬交易說明">
         <h2>模擬交易・事後實盤演練</h2>
         <p className="sub">
-          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。{accounts.length || 9}
-          本帳同一起跑點（現金 NT$1,000,000 開局・持股 0、同三個檢查點），只比策略本身；與回測結果、成績頁命中率分開計算、永不混算。
+          策略先在「回測」頁用歷史驗過，再在這裡用未來的真實走勢繼續跑。
+          {sim.isLoading
+            ? "帳本載入中。"
+            : !sim.data
+              ? "帳本尚未載入。"
+              : !sim.data.seeded
+                ? "尚未建立帳本；建立後各帳以現金 NT$1,000,000、持股 0 開局，同三個檢查點。"
+                : startsDiffer
+                  ? `${accounts.length} 本帳各以現金 NT$1,000,000、持股 0 開局，同三個檢查點，但開局日不一致（開局較晚者累積窗口較短，排名表已標註），報酬率不直接比較；`
+                  : `${accounts.length} 本帳同一起跑點（現金 NT$1,000,000 開局・持股 0、同三個檢查點），只比策略本身；`}
+          與回測結果、成績頁命中率分開計算、永不混算。
         </p>
         <div
           style={{
@@ -1160,8 +1276,6 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
             {nextCheckpointLabel(new Date())}（交易日 09:05／12:10／13:20）
           </span>
         </div>
-        {seedMut.isError && <p className="note-box" role="alert">建立策略帳本失敗。</p>}
-        {runMut.isError && <p className="note-box" role="alert">本次策略檢查失敗，下方保留上次載入的帳本。</p>}
         {notice && (
           <p className="sub" style={{ marginTop: 8 }} role="status">
             {notice}
@@ -1195,7 +1309,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               為指數代理，故都只交易 0050。轉折通道不在盤中檢查點交易，訊號每日收盤後計算、下一個交易日收盤由收盤批次調整。
             </p>
             <p className="sub">
-              <b>參數與重新開局</b>：範本帳的關鍵參數在「參數區」分類調整（跟著「顯示帳本」選擇；轉折通道參數照策略報告固定、無可調面板），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
+              <b>參數與重新開局</b>：範本帳的關鍵參數在各帳明細卡內的「帳戶參數」摺疊區調整（轉折通道參數照策略報告固定、無可調面板；口訣帳無參數面板），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金
               NT$1,000,000 重新開局，其他帳戶完全不受影響。
             </p>
             <p className="sub" style={{ marginBottom: 0 }}>
@@ -1210,20 +1324,14 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         {/* Functional group switcher: sticky under the top bar so
             it stays reachable while scrolling; horizontally
             scrollable on phones. The 顯示帳本 selector stays
-            resident under it (the 參數區 follows it). */}
-        <nav className="sim-groupbar" aria-label="模擬交易頁分類">
-          {SIM_GROUPS.map((g) => (
-            <button
-              key={g.key}
-              type="button"
-              className={group === g.key ? "on" : ""}
-              aria-pressed={group === g.key}
-              onClick={() => selectGroup(g.key)}
-            >
-              {g.label}
-            </button>
-          ))}
-        </nav>
+            resident under it. */}
+        <GroupBar
+          groups={SIM_GROUPS}
+          value={group}
+          onSelect={selectGroup}
+          ariaLabel="模擬交易頁分類"
+          className="sim-groupbar"
+        />
         <div className="sim-controls">
           <label
             style={{
@@ -1268,11 +1376,12 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         ) : compare.length === 0 ? (
           <p className="sub">策略比較帳本尚未建立。</p>
         ) : (
-          <table className="mini compare-table">
+          <table className="mini compare-table sim-compare-table">
             <thead>
               <tr>
                 <th>名次</th>
                 <th>策略帳本</th>
+                <th>開局日／era</th>
                 <th className="r">總值</th>
                 <th className="r">報酬率</th>
                 <th className="r">最大回撤</th>
@@ -1292,27 +1401,50 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
                         : undefined,
                   }}
                 >
-                  <td className="num" data-label="名次">
+                  <td className="num compare-rank" data-label="名次">
                     {i + 1}
                   </td>
                   <td className="compare-name">
                     <b>{a.label}</b>
+                    {/* 手機卡片版把開局日／era 縮在策略名下小字顯示，
+                        桌機版仍看右邊的開局日欄（此 span 桌機隱藏）。 */}
+                    <span className="compare-start-m num">
+                      {a.startDate}・第 {a.era} 代
+                      {majorityStartDate != null &&
+                        a.startDate !== majorityStartDate &&
+                        "・新開局，窗口不同不直接比較"}
+                    </span>
                   </td>
-                  <td className="r num" data-label="總值">
-                    {fmtInt(a.totalAssets)}
+                  <td className="compare-start" data-label="開局日／era">
+                    <span className="num">{a.startDate}</span>・第 {a.era} 代
+                    {majorityStartDate != null &&
+                      a.startDate !== majorityStartDate && (
+                        <span
+                          style={{
+                            display: "block",
+                            fontSize: 12,
+                            color: "var(--dim)",
+                          }}
+                        >
+                          新開局，窗口不同不直接比較
+                        </span>
+                      )}
+                  </td>
+                  <td className="r num compare-total" data-label="總值">
+                    {a.totalAssets != null ? fmtInt(a.totalAssets) : "部分缺報價"}
                   </td>
                   <td
-                    className={`r num ${chgCls(a.returnSinceStartPct)}`}
+                    className={`r num compare-ret ${chgCls(a.returnSinceStartPct)}`}
                     data-label="報酬率"
                   >
                     {fmtPct(a.returnSinceStartPct)}
                   </td>
-                  <td className="r num" data-label="最大回撤">
+                  <td className="r num compare-dd" data-label="最大回撤">
                     {a.maxDrawdownPct != null
                       ? fmtPct(a.maxDrawdownPct)
                       : "—"}
                   </td>
-                  <td className="r num" data-label="交易">
+                  <td className="r num compare-trades" data-label="交易">
                     {a.tradeCount}
                   </td>
                 </tr>
@@ -1324,31 +1456,6 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
         </div>
       )}
 
-      {visited.has("params") && (
-        <div style={{ display: group === "params" ? undefined : "none" }}>
-      <section
-        className="card report-anchor"
-        id="sim-params"
-        aria-label="帳戶參數區"
-      >
-        <h2>參數區</h2>
-        <p className="sub">
-          跟著上方「顯示帳本」選擇顯示；參數只影響之後的檢查點，既有交易與快照不重算。
-        </p>
-        {paramsAccount == null ? (
-          <p style={{ fontSize: 14 }}>
-            目前選「全部帳本」。在上方選一本帳（或點帳本明細的「前往參數區」），這裡就顯示該帳的參數。
-          </p>
-        ) : paramsAccount.key === "mantra" ? (
-          <p style={{ fontSize: 14 }}>
-            {mantraLabel}沒有參數面板——它的規則就是口訣本身，見「口訣帳本」分類的帳本明細。
-          </p>
-        ) : (
-          <SimParamsPanel key={paramsAccount.key} account={paramsAccount} />
-        )}
-      </section>
-        </div>
-      )}
 
       {visited.has("templates") && (
         <div style={{ display: group === "templates" ? undefined : "none" }}>
@@ -1358,7 +1465,6 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
                 key={a.key}
                 account={a}
                 domain={domain}
-                onGoParams={goParams}
               />
             ))
           ) : (
@@ -1393,10 +1499,13 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               {mantra ? (
                 <>
                   自 <b>{mantra.startDate}</b> 以現金 NT$1,000,000、零持股開局（第{" "}
-                  {mantra.generation ?? 1} 代），與其他帳同一起跑點，列入「策略比較」分類排名。
+                  {mantra.era} 代），
+                  {startsDiffer
+                    ? "列入「策略比較」分類排名（各帳開局日不一致，窗口不同不直接比較）。"
+                    : "與其他帳同一起跑點，列入「策略比較」分類排名。"}
                 </>
               ) : (
-                "與其他帳同一起跑點，列入「策略比較」分類排名。"
+                "列入「策略比較」分類排名。"
               )}
               交易規則：整張買賣、不買零股、當日買進當日不可賣、費用
               0、任選最多 10 檔（自選池為觀察名單，16
@@ -1410,26 +1519,13 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
                 domain={domain}
               />
             )}
-            {mantra?.generation != null && (
-              <div style={{ marginTop: 10 }}>
-                <div className="params-btnrow">
-                  <button
-                    className="refresh-btn"
-                    type="button"
-                    disabled={restartMut.isPending}
-                    onClick={() => {
-                      if (window.confirm("要重新開局嗎？舊口訣帳戶與歷史交易將封存，新帳以現金 NT$1,000,000、零持股開始。")) {
-                        restartMut.mutate(mantra.generation!);
-                      }
-                    }}
-                  >
-                    {restartMut.isPending ? "封存舊帳中…" : `重新開局（封存第 ${mantra.generation} 代）`}
-                  </button>
-                  <span className="sub" style={{ margin: 0 }}>
-                    只影響「{mantraLabel}」這一本帳，其他帳戶不受影響。
-                  </span>
-                </div>
-              </div>
+            {mantra && (
+              <RestartAccountButton
+                accountKey="mantra"
+                label={mantraLabel}
+                era={mantra.era}
+                startDate={mantra.startDate}
+              />
             )}
           </section>
           <MantraLedgerDetail

@@ -12,9 +12,10 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { api, type ApiResponse } from "./api";
 import { FIELDS } from "./fields.generated";
+import { api, type ApiResponse } from "./api";
 import { InfoTip } from "./shared";
+
 
 type AskResult = ApiResponse<typeof api, "askQuestion">;
 type AskTurn = { question: string; result: AskResult };
@@ -84,7 +85,7 @@ export function AskCard() {
     <section className="card ask-card" aria-label="問一問">
       <h2>
         問一問
-        <InfoTip text="用中文問持股損益與市值、個股股價／支撐壓力／燈號／基本面、大盤走勢、股息入帳、八法共識與命中率、行事曆除息與法說會。回答的數字全部來自本系統既有的資料（持股總覽、股息入帳紀錄、成績頁鎖定紀錄、觀察名單深入區、行事曆等），附資料日期與來源，展開「依據與來源」可逐項對帳；查不到的資料會明說查不到，不會猜。不給個人化買賣建議或買點，不預測個股未來股價；八法方向只轉述已鎖定的結果。問答紀錄只保留在本次開啟的頁面，重新開啟會清空。" />
+        <InfoTip text="用中文問持股損益與市值、個股股價／支撐壓力／燈號／基本面、大盤走勢、股息入帳、八法共識與命中率、行事曆除息與法說會。回答的數字全部來自這個 Space 既有的資料（持股總覽、股息入帳紀錄、成績頁鎖定紀錄、觀察名單深入區、行事曆等），附資料日期與來源，展開「依據與來源」可逐項對帳；查不到的資料會明說查不到，不會猜。不給個人化買賣建議或買點，不預測個股未來股價；八法方向只轉述已鎖定的結果。問答紀錄只保留在本次開啟的頁面，重新開啟會清空。" />
       </h2>
       <p className="sub">
         查持股、股息、共識、支撐壓力與行事曆——數字附日期與來源，查不到就明說。
@@ -101,6 +102,7 @@ export function AskCard() {
             placeholder="例如：我的 0050 現在賺多少？"
             aria-label="你的問題"
             autoComplete="off"
+            disabled={ask.isPending}
           />
         </label>
         <button

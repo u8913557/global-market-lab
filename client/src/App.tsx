@@ -17,25 +17,24 @@ import {
 InfoTip,
 IntlIndicesCard,
 PageLink,
+PreOpenEstimateCard,
 ProbBar,
 chgCls,
+dirLabel,
 fmtInt,
+fmtMd,
 fmtPct,
 fmtPrice,
 isTwMarketOpen,
 useFavorites
 } from "./shared";
 import {
-  HoldingsPage,
-  WatchlistPage,
-  type WatchlistGroupKey,
+HoldingsPage,
+WatchlistPage,
+type WatchlistGroupKey,
 } from "./pages-personal";
-import {
-BoardsPage,
-CalendarPage,
-ScoresPage,
-type BoardTabKey,
-} from "./pages";
+import { CalendarPage } from "./pages";
+import type { MarketGroupKey } from "./market";
 import { LatestReportLink, ReportPage } from "./report";
 import { AskCard } from "./ask";
 import { TechChart, type TechBar } from "./tech-chart";
@@ -47,8 +46,14 @@ import { TechChart, type TechBar } from "./tech-chart";
 const FocusDetail = lazy(() =>
   import("./focus").then((m) => ({ default: m.FocusDetail })),
 );
-const SectorsPage = lazy(() =>
-  import("./sectors").then((m) => ({ default: m.SectorsPage })),
+// 市場頁 (排行＋板塊合併，2026-12-16) and 成績頁 are lazy: neither
+// chunk (boards/sectors content, pages-scores) rides the main
+// bundle, so first paint only pays for 今日.
+const MarketPage = lazy(() =>
+  import("./market").then((m) => ({ default: m.MarketPage })),
+);
+const ScoresPage = lazy(() =>
+  import("./pages-scores").then((m) => ({ default: m.ScoresPage })),
 );
 const BacktestPage = lazy(() =>
   import("./strategy").then((m) => ({ default: m.BacktestPage })),
@@ -56,8 +61,14 @@ const BacktestPage = lazy(() =>
 const SimTradingPage = lazy(() =>
   import("./sim-trading").then((m) => ({ default: m.SimTradingPage })),
 );
-const DowPage = lazy(() =>
-  import("./dow").then((m) => ({ default: m.DowPage })),
+const DowSection = lazy(() =>
+  import("./dow").then((m) => ({ default: m.DowSection })),
+);
+const AiPage = lazy(() =>
+  import("./ai-page").then((m) => ({ default: m.AiPage })),
+);
+const WarRoomPage = lazy(() =>
+  import("./war-room").then((m) => ({ default: m.WarRoomPage })),
 );
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
@@ -112,21 +123,46 @@ function nextSessionLabel(iso: string): string {
   return `${d.getMonth() + 1}/${d.getDate()}（星期${names[d.getDay()] ?? ""}）`;
 }
 
-function dirLabel(direction: string): string {
-  return direction === "up"
-    ? "偏漲"
-    : direction === "down"
-      ? "偏跌"
-      : direction === "flat"
-        ? "持平"
-        : "—";
+// Display-only cleanup for 法說會 details in the Today's 近期大事
+// summary list: the stored detail is "地點：{venue}・{agenda}" where
+// the venue carries a full street address in parentheses and the
+// agenda is the same MOPS boilerplate sentence on every row. The
+// summary keeps the venue (minus the parenthetical address) and the
+// hosting broker when the boilerplate names one; the full text
+// stays untouched on the 行事曆 page.
+function slimEventDetail(e: CalEvent): string | null {
+  const d = e.detail;
+  if (!d) return d;
+  if (e.kind !== "conference") return d;
+  const parts = d.split("・");
+  const first = parts[0] ?? "";
+  const hasVenue = first.startsWith("地點：");
+  const venue = hasVenue
+    ? first
+        .replace(/^地點：/, "")
+        .replace(/[（(][^（）()]*[）)]/g, "")
+        .trim()
+    : "";
+  const rest = (hasVenue ? parts.slice(1) : parts).join("・");
+  const host = rest.match(/受邀參加由?(.+?)(?:所)?舉辦/)?.[1]
+    ?.replace(/股份有限公司$/, "")
+    .trim();
+  const out: string[] = [];
+  if (venue) out.push(`地點：${venue}`);
+  if (host) out.push(`${host}主辦`);
+  else if (
+    rest &&
+    !/受邀參加|舉辦之|營運概況|公司簡介|說明本公司|報告本公司/.test(rest)
+  )
+    out.push(rest);
+  return out.length > 0 ? out.join("・") : d;
 }
 
 // Switchable methods for the Today page's 大盤預測 hero. Only tracks
 // that issue a next-session direction call under the shared
-// >=55% / <=45% rule are listed: gp (方法 1, the default), tech
-// （方法 3）, arima （方法 4）, lstm （方法 5）, hht （方法 7） and
-// bbands （方法 8）.
+// >=55% / <=45% rule are listed: gp (方法1, the default), tech
+// （方法3）, arima （方法4）, lstm （方法5）, hht （方法7） and
+// bbands （方法8）.
 // 方法2・口訣 is a same-day scenario record, not a next-session
 // forecast, and 方法6・週期望值 is a weekly-frequency call, so
 // neither is deliberately offered here.
@@ -164,53 +200,27 @@ const PRED_METHODS = [
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];
 
-// Display-only cleanup for 法說會 details in the Today's 近期大事
-// summary list: the stored detail is "地點：{venue}・{agenda}" where
-// the venue carries a full street address in parentheses and the
-// agenda is the same MOPS boilerplate sentence on every row. The
-// summary keeps the venue (minus the parenthetical address) and the
-// hosting broker when the boilerplate names one; the full text
-// stays untouched on the 行事曆 page.
-function slimEventDetail(e: CalEvent): string | null {
-  const d = e.detail;
-  if (!d) return d;
-  if (e.kind !== "conference") return d;
-  const parts = d.split("・");
-  const first = parts[0] ?? "";
-  const hasVenue = first.startsWith("地點：");
-  const venue = hasVenue
-    ? first
-        .replace(/^地點：/, "")
-        .replace(/[（(][^（）()]*[）)]/g, "")
-        .trim()
-    : "";
-  const rest = (hasVenue ? parts.slice(1) : parts).join("・");
-  const host = rest.match(/受邀參加由?(.+?)(?:所)?舉辦/)?.[1]
-    ?.replace(/股份有限公司$/, "")
-    .trim();
-  const out: string[] = [];
-  if (venue) out.push(`地點：${venue}`);
-  if (host) out.push(`${host}主辦`);
-  else if (
-    rest &&
-    !/受邀參加|舉辦之|營運概況|公司簡介|說明本公司|報告本公司/.test(rest)
-  )
-    out.push(rest);
-  return out.length > 0 ? out.join("・") : d;
-}
-
-
-
-// ---------------------------------------------------------------------------
-// Today page
-// ---------------------------------------------------------------------------
-
-//   大盤：大盤總覽（含道氏判定摘要列，點進道氏頁）、大盤走勢
+// Today page functional groups (2026-12-12): the page's blocks are
+// split into five groups behind a sticky button bar so the page no
+// longer grows block after block. One group shows at a time
+// (default: the first, 大盤）; the 問一問 card and the dateline stay
+// above the bar and never switch. Grouping is presentation only —
+// every block keeps its content, numbers and data source, and each
+// group's queries only run once that group is opened (same actions,
+// same query keys / cache as before).
+//   大盤：大盤總覽（含道氏判定摘要列，點進道氏組）、大盤走勢
+//   預測：大盤預測、國際指數、AI 日報
+//   排行：類股強弱、全市場排行・行情
+//   事件：近期大事、持股相關公告
+//   道氏：道氏理論完整工具（2026-12-16 自獨立主頁併入，理論
+//     長文預設收合；與大盤組摘要列共用同一 getDowTheory 快取）
+//   來源：資料來源
 const TODAY_GROUPS = [
   { key: "market", label: "大盤" },
   { key: "forecast", label: "預測" },
   { key: "rank", label: "排行" },
   { key: "events", label: "事件" },
+  { key: "dow", label: "道氏" },
   { key: "sources", label: "來源" },
 ] as const;
 type TodayGroupKey = (typeof TODAY_GROUPS)[number]["key"];
@@ -222,31 +232,34 @@ type TodayGroupKey = (typeof TODAY_GROUPS)[number]["key"];
 // ---------------------------------------------------------------------------
 
 function TodayPage({
-  publicDemo,
   ledger,
   preview,
   dataStatus,
   refreshing,
+  group,
+  onSelectGroup,
+  publicDemo,
   onGoScores,
-  onGoBoards,
-  onGoSectors,
+  onGoMarket,
   onGoCalendar,
   onGoReport,
-  onGoDow,
 }: {
-  publicDemo: boolean;
   ledger: Ledger | undefined;
   preview: ApiResponse<typeof api, "getPredictionPreview"> | undefined;
   dataStatus: ApiResponse<typeof api, "getDataStatus"> | undefined;
   /** True while a manual quote refresh is in flight: sections keep
    *  their current values and only carry a 更新中 badge. */
   refreshing: boolean;
+  /** Selected group, owned by App so legacy 道氏 links and the
+   *  reload-resume state can land on the 道氏 group directly. */
+  group: TodayGroupKey;
+  onSelectGroup: (group: TodayGroupKey) => void;
+  /** Public demo build: closing-snapshot indices, no live actions. */
+  publicDemo: boolean;
   onGoScores: () => void;
-  onGoBoards: () => void;
-  onGoSectors: () => void;
+  onGoMarket: (group: MarketGroupKey) => void;
   onGoCalendar: () => void;
   onGoReport: () => void;
-  onGoDow: () => void;
 }) {
   // All figures come from the live MIS quotes / market snapshot /
   // FMTQIK history — no fixed snapshot constants. Missing data shows
@@ -274,13 +287,9 @@ function TodayPage({
     : ledger?.otcIndexQuote ?? null;
   const mstats = preview?.marketStats ?? null;
 
-  // Selected functional group (see TODAY_GROUPS). Starts on the
-  // first group every time the page opens; switching only changes
-  // which blocks render — data comes from the same actions/cache.
-  const [group, setGroup] = useState<TodayGroupKey>("market");
   const groupBarRef = useRef<HTMLElement | null>(null);
   const selectGroup = (key: TodayGroupKey) => {
-    setGroup(key);
+    onSelectGroup(key);
     // If the button bar is already stuck to the top (the user
     // scrolled deep into the previous group), align the new
     // group's top under the bar instead of leaving the viewport
@@ -322,14 +331,14 @@ function TodayPage({
 
   const market = ledger?.market ?? null;
   // Sector summary reads the SAME getSectorRotation payload as the
-  // 板塊 page (one source, one labeled date) — top / bottom 3 by the
+  // 市場頁台股板塊 group (one source, one labeled date) — top / bottom 3 by the
   // latest session's change.
   const rotation = useQuery({
     queryKey: ["sector-rotation"],
     queryFn: () => api.getSectorRotation({}),
     staleTime: 5 * 60 * 1000,
     // 類股強弱 lives in the 排行 group: fetch on first open, then
-    // reuse the shared cache （板塊頁 uses the same key).
+    // reuse the shared cache （市場頁台股板塊 uses the same key).
     enabled: !publicDemo && group === "rank",
     // Refetches keep the previous sectors on screen until the new
     // payload lands — never blank the card mid-refresh.
@@ -350,9 +359,10 @@ function TodayPage({
   // 道氏判定 summary strip inside 大盤總覽 (2026-12-14): the Dow
   // Theory reading is a market-level call, so its headline
   // （主要／次級／小型趨勢＋階段） sits in the 大盤 group where it can
-  // be read at a glance; the full tool and explanation stay on the
-  // 道氏 page. Same action and query key as that page, so the two
-  // always show the same判定 and clicking through reuses the cache.
+  // be read at a glance; the full tool and explanation live in
+  // the 道氏 group (merged into 今日 2026-12-16). Same action and
+  // query key, so the two always show the same判定 and clicking
+  // through reuses the cache.
   const dow = useQuery({
     queryKey: ["dow-theory"],
     queryFn: () => api.getDowTheory({}),
@@ -409,12 +419,21 @@ function TodayPage({
   // Sector card keeps only the day's strongest / weakest three; the
   // full 37-sector rotation table lives on the 板塊 page.
   const rotationOk = rotation.data?.ok ? rotation.data : null;
-  const sectorsSorted = (rotationOk?.sectors ?? [])
-    .filter((s) => s.chg1d != null)
-    .slice()
-    .sort((a, b) => (b.chg1d ?? 0) - (a.chg1d ?? 0));
+  const sectorsSorted = useMemo(
+    () =>
+      (rotationOk?.sectors ?? [])
+        .filter((s) => s.chg1d != null)
+        .slice()
+        .sort((a, b) => (b.chg1d ?? 0) - (a.chg1d ?? 0)),
+    [rotationOk],
+  );
   const sectorTop = sectorsSorted.slice(0, 3);
-  const sectorBottom = sectorsSorted.slice(Math.max(3, sectorsSorted.length - 3)).reverse();
+  // Bottom three must not overlap the top three: with fewer than six
+  // sectors, slice(-3) would repeat sectors already listed as
+  // strongest. Take the tail of what remains after the top three;
+  // when that leaves fewer than three rows, the card shows
+  // 「資料不足」 instead of padding with repeats.
+  const sectorBottom = sectorsSorted.slice(3).slice(-3).reverse();
 
   const predictions = ledger?.predictions ?? [];
   const finalPredictions = predictions.filter((p) => p.kind === "final");
@@ -441,14 +460,18 @@ function TodayPage({
     actualChangePct: number | null;
   };
   const mf = methodForecasts.data ?? null;
-  const methodLocks = (mf?.locks ?? [])
-    .filter((l) => l.method === predMethod && l.dataQuality == null)
-    .slice()
-    .sort((a, b) => {
-      if (a.date !== b.date) return b.date.localeCompare(a.date);
-      if (a.kind === b.kind) return 0;
-      return a.kind === "final" ? -1 : 1;
-    });
+  const methodLocks = useMemo(
+    () =>
+      (mf?.locks ?? [])
+        .filter((l) => l.method === predMethod && l.dataQuality == null)
+        .slice()
+        .sort((a, b) => {
+          if (a.date !== b.date) return b.date.localeCompare(a.date);
+          if (a.kind === b.kind) return 0;
+          return a.kind === "final" ? -1 : 1;
+        }),
+    [mf, predMethod],
+  );
   const methodFinal = methodLocks.find((l) => l.kind === "final") ?? null;
   let selHead: PredHead | null = null;
   let selLock: PredLock | null = null;
@@ -526,31 +549,34 @@ function TodayPage({
   // to the live index quote's closing change so the badge appears
   // right after the close instead of the next morning.
   const todayIso = taipeiTodayIso();
-  let verify: {
+  const verify = useMemo<{
     outcome: "right" | "wrong" | "unclear";
     actualChangePct: number;
     isToday: boolean;
-  } | null = null;
-  if (
-    headLock &&
-    (headLock.direction === "up" ||
-      headLock.direction === "down" ||
-      headLock.direction === "flat")
-  ) {
+  } | null>(() => {
+    if (
+      !headLock ||
+      (headLock.direction !== "up" &&
+        headLock.direction !== "down" &&
+        headLock.direction !== "flat")
+    ) {
+      return null;
+    }
     if (headLock.outcome != null && headLock.actualChangePct != null) {
-      verify = {
+      return {
         outcome: headLock.outcome,
         actualChangePct: headLock.actualChangePct,
         isToday: headLock.date === todayIso,
       };
-    } else if (
+    }
+    if (
       headLock.date === index.tradeDate &&
       index.changePct != null &&
       (index.tradeDate < todayIso || index.tradeTime >= "13:30")
     ) {
       const actual =
         index.changePct > 0.3 ? "up" : index.changePct < -0.3 ? "down" : "flat";
-      verify = {
+      return {
         outcome:
           headLock.direction === actual
             ? "right"
@@ -561,7 +587,8 @@ function TodayPage({
         isToday: headLock.date === todayIso,
       };
     }
-  }
+    return null;
+  }, [headLock, index.tradeDate, index.changePct, index.tradeTime, todayIso]);
   const verifyPending =
     headLock != null && verify == null && headLock.date === todayIso;
 
@@ -570,14 +597,14 @@ function TodayPage({
   // Sources with no stored snapshot (fetched live on each open)
   // honestly read 開啟時即時取得 instead of inventing a time.
   const srcTimeQuote = live
-    ? `${index.tradeDate.slice(5).replace("-", "/")} ${index.tradeTime}`
+    ? `${fmtMd(index.tradeDate)} ${index.tradeTime}`
     : dataStatus?.quote.fetchedAt
       ? `${fmtFetchedAt(dataStatus.quote.fetchedAt)} 更新`
       : "待更新";
   const srcTimeMarket = dataStatus?.market.fetchedAt
     ? `${
         dataStatus.market.tradeDate
-          ? `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤・`
+          ? `${fmtMd(dataStatus.market.tradeDate)} 收盤・`
           : ""
       }${fmtFetchedAt(dataStatus.market.fetchedAt)} 更新`
     : "待更新";
@@ -617,12 +644,12 @@ function TodayPage({
         <span>
           最後更新：全市場{" "}
           {dataStatus?.market.tradeDate
-            ? `${dataStatus.market.tradeDate.slice(5).replace("-", "/")} 收盤（${fmtFetchedAt(dataStatus?.market.fetchedAt)}）`
+            ? `${fmtMd(dataStatus.market.tradeDate)} 收盤（${fmtFetchedAt(dataStatus?.market.fetchedAt)}）`
             : "待更新"}
           ・行事曆 {fmtFetchedAt(dataStatus?.calendar.updatedAt)}・國際{" "}
           {fmtFetchedAt(dataStatus?.intl.fetchedAt)}・歷史{" "}
           {dataStatus?.history.sessions
-            ? `${dataStatus.history.sessions} 日（最新 ${dataStatus.history.latestDate?.slice(5).replace("-", "/") ?? "—"}）`
+            ? `${dataStatus.history.sessions} 日（最新 ${dataStatus.history.latestDate ? fmtMd(dataStatus.history.latestDate) : "—"}）`
             : "尚無"}
           ・看板{" "}
           {dataStatus?.boards.computedAt
@@ -676,7 +703,7 @@ function TodayPage({
           >
             <h2>
               大盤總覽
-              <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。卡片下方道氏判定列與道氏頁是同一份判定（加權指數近兩年轉折結構判主要／次級／小型趨勢，階段為規則推估），點列進道氏頁看完整內容。" />
+              <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。卡片下方道氏判定列與道氏組是同一份判定（加權指數近兩年轉折結構判主要／次級／小型趨勢，階段為規則推估），點列進道氏組看完整內容。" />
             </h2>
             {/* Tiles: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 / 週線.
                 Open/high/low and the intraday range fold into the index
@@ -688,7 +715,7 @@ function TodayPage({
             <div className="tiles">
               <div className="tile">
                 {index.tradeDate && (
-                  <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
+                  <span className="tdate">{fmtMd(index.tradeDate)}</span>
                 )}
                 <div className="lab">加權指數{live ? (publicDemo ? "・收盤" : "・最新") : "・待更新"}</div>
                 <div className="val num">
@@ -715,7 +742,7 @@ function TodayPage({
               </div>
               <div className="tile">
                 {index.tradeDate && (
-                  <span className="tdate">{index.tradeDate.slice(5).replace("-", "/")}</span>
+                  <span className="tdate">{fmtMd(index.tradeDate)}</span>
                 )}
                 <div className="lab">漲跌</div>
                 {publicDemo && index.change == null && index.changePct != null ? (
@@ -748,7 +775,7 @@ function TodayPage({
               {mstats?.tradeValueYi != null && (
                 <div className="tile">
                   {preview?.asOf && (
-                    <span className="tdate">{preview.asOf.slice(5).replace("-", "/")}</span>
+                    <span className="tdate">{fmtMd(preview.asOf)}</span>
                   )}
                   <div className="lab">成交值</div>
                   <div className="val num">
@@ -763,7 +790,7 @@ function TodayPage({
               )}
               <div className="tile">
                 {otcIdx?.latest != null && (
-                  <span className="tdate">{otcIdx.tradeDate.slice(5).replace("-", "/")}</span>
+                  <span className="tdate">{fmtMd(otcIdx.tradeDate)}</span>
                 )}
                 <div className="lab">櫃買指數</div>
                 {otcIdx?.latest != null ? (
@@ -785,7 +812,7 @@ function TodayPage({
               </div>
               <div className="tile">
                 {market != null && (
-                  <span className="tdate">{market.tradeDate.slice(5).replace("-", "/")}</span>
+                  <span className="tdate">{fmtMd(market.tradeDate)}</span>
                 )}
                 <div className="lab">漲跌家數（上市）</div>
                 {market != null && market.breadth.listedUp != null ? (
@@ -826,7 +853,7 @@ function TodayPage({
               {mstats?.weekChangePoints != null && (
                 <div className="tile">
                   {mstats.weekBaseDate && (
-                    <span className="tdate">自 {mstats.weekBaseDate.slice(5).replace("-", "/")}</span>
+                    <span className="tdate">自 {fmtMd(mstats.weekBaseDate)}</span>
                   )}
                   <div className="lab">週線表現</div>
                   <div className={`val num ${chgCls(mstats.weekChangePoints)}`}>
@@ -851,30 +878,30 @@ function TodayPage({
                 （證交所 FMTQIK 收盤資料，取得後自動補上）
               </p>
             )}
-            {/* 道氏判定： headline of the 道氏 page's reading, shown
-                here so the market direction is visible without
-                leaving the Today page; the whole strip is one
-                button into the 道氏 page for the full tool. */}
+            {/* 道氏判定： headline of the 道氏 group's reading, shown
+                here so the market direction is visible at a glance;
+                the whole strip is one button into the 道氏 group
+                for the full tool (same getDowTheory cache). */}
             {!publicDemo && (
             <button
               type="button"
               className="dow-summary"
-              onClick={onGoDow}
+              onClick={() => selectGroup("dow")}
               aria-label={
                 dowData
-                  ? `道氏判定：主要趨勢${dowPrimary?.label ?? ""}、次級趨勢${dowSecondary?.label ?? ""}、小型趨勢${dowData.minor?.label ?? "—"}${dowData.stage ? `、階段${dowData.stage.name}` : ""}。前往道氏頁看完整判定`
-                  : "道氏判定，前往道氏頁看完整判定"
+                  ? `道氏判定：主要趨勢${dowPrimary?.label ?? ""}、次級趨勢${dowSecondary?.label ?? ""}、小型趨勢${dowData.minor?.label ?? "—"}${dowData.stage ? `、階段${dowData.stage.name}` : ""}。前往道氏組看完整判定`
+                  : "道氏判定，前往道氏組看完整判定"
               }
             >
               <span className="dow-summary-head">
                 <span className="dow-summary-title">道氏判定</span>
                 {dowData?.asOf && (
                   <span className="dow-summary-date">
-                    {dowData.asOf.slice(5).replace("-", "/")}
+                    {fmtMd(dowData.asOf)}
                     {dowData.live ? "・盤中暫值" : "・收盤"}
                   </span>
                 )}
-                <span className="dow-summary-go">看完整判定 → 道氏頁</span>
+                <span className="dow-summary-go">看完整判定 → 道氏組</span>
               </span>
               {dowData && dowPrimary && dowSecondary ? (
                 <>
@@ -906,7 +933,7 @@ function TodayPage({
                 <span className="dow-summary-note">
                   {dow.isPending
                     ? "判定載入中…（讀加權指數近兩年走勢判定主要／次級／小型趨勢與階段）"
-                    : "判定資料暫時無法取得，點進道氏頁可重新整理。"}
+                    : "判定資料暫時無法取得，點進道氏組可重新整理。"}
                 </span>
               )}
             </button>
@@ -1045,7 +1072,7 @@ function TodayPage({
                             : ""}
                         {verify.isToday
                           ? "今日已驗證"
-                          : `已驗證（目標日 ${headLock.date.slice(5).replace("-", "/")}）`}
+                          : `已驗證（目標日 ${fmtMd(headLock.date)}）`}
                         ：
                         {verify.outcome === "right"
                           ? "方向對"
@@ -1090,6 +1117,9 @@ function TodayPage({
                 </button>
               </p>
             </section>
+            {/* 今日台股開盤前預估 — standalone 5-vote pre-open card
+                （夜盤×2＋納斯達克/道瓊/VIX), independent of 方法1–8. */}
+            {!publicDemo && <PreOpenEstimateCard />}
             {/* 最新日報 — the daily summary lives only on the 日報 page;
                 here just the newest report's date + headline + link. */}
             <LatestReportLink onGoReport={onGoReport} />
@@ -1123,7 +1153,7 @@ function TodayPage({
               <h3>類股強弱</h3>
               <p className="sub">
                 {rotationOk
-                  ? `${rotationOk.tradeDate} 收盤・與板塊頁同一份類股輪動資料・漲幅前 3 與後 3`
+                  ? `${rotationOk.tradeDate} 收盤・與市場頁台股板塊同一份類股輪動資料・漲幅前 3 與後 3`
                   : "類股輪動資料（尚待更新）"}
               </p>
               {rotationOk && sectorTop.length === 0 ? (
@@ -1178,10 +1208,13 @@ function TodayPage({
                       </span>
                     </div>
                   ))}
+                  {sectorBottom.length < 3 && (
+                    <p style={{ fontSize: 14, marginTop: 6 }}>資料不足</p>
+                  )}
                 </>
               ) : null}
               <p style={{ marginTop: 6 }}>
-                <PageLink label="看完整輪動 → 板塊頁" onClick={onGoSectors} />
+                <PageLink label="看完整輪動 → 市場頁台股板塊" onClick={() => onGoMarket("twSectors")} />
               </p>
             </section>
           </div>
@@ -1223,11 +1256,11 @@ function TodayPage({
                     </div>
                   ))}
                   <p style={{ marginTop: 6 }}>
-                    <PageLink label="全部排行與全表行情 → 排行頁" onClick={onGoBoards} />
+                    <PageLink label="全部排行與全表行情 → 市場頁" onClick={() => onGoMarket("facts")} />
                   </p>
                 </>
               ) : (
-                <PageLink label="前往排行頁 →" onClick={onGoBoards} />
+                <PageLink label="前往市場頁 →" onClick={() => onGoMarket("facts")} />
               )}
             </section>
           </div>
@@ -1260,7 +1293,7 @@ function TodayPage({
                   {shownEvents.map((e) => (
                     <li key={e.id}>
                       <span className="ev-date ev-chip">
-                        {e.date.slice(5).replace("-", "/")}
+                        {fmtMd(e.date)}
                       </span>
                       <span
                         aria-hidden="true"
@@ -1307,7 +1340,7 @@ function TodayPage({
                       <li key={`${n.code}-${n.date}-${i}`}>
                         <span className="ev-date ev-chip">
                           {/^\d{4}-\d{2}-\d{2}$/.test(n.date)
-                            ? n.date.slice(5).replace("-", "/")
+                            ? fmtMd(n.date)
                             : n.date}
                         </span>
                         <span
@@ -1360,6 +1393,8 @@ function TodayPage({
         </div>
       )}
 
+      {group === "dow" && !publicDemo && <DowSection />}
+
       {group === "sources" && (
         <>
           <section className="sources-foot" aria-label="資料來源">
@@ -1407,7 +1442,8 @@ function TodayPage({
               <div className="src-row">
                 <span className="src-name">Yahoo Finance</span>
                 <span className="src-data">
-                  國際指數、美股日線、台股 1 分鐘線（證交所公開分時只有 5
+                  國際指數（含 VIX 恐慌指數）、美股日線、台股 1
+                  分鐘線（證交所公開分時只有 5
                   分鐘線）與上櫃個股日線備援
                 </span>
                 <span className="src-time">{srcTimeIntl}</span>
@@ -1419,7 +1455,7 @@ function TodayPage({
               <div className="src-row">
                 <span className="src-name">證交所逐日指數行情</span>
                 <span className="src-data">
-                  類股強弱（與板塊頁同一份類股輪動彙整）
+                  類股強弱（與市場頁台股板塊同一份類股輪動彙整）
                 </span>
                 <span className="src-time">開啟時即時取得</span>
               </div>
@@ -1477,8 +1513,8 @@ function TodayPage({
 // Global search — covers the watchlist, all listed ETFs and
 // every listed / OTC code (via the same whole-market tables the 行情
 // and ETF views use). A hit routes to its page: watchlist → 觀察名單
-// with that stock's 深入區 expanded, ETF → 排行頁的 ETF 分頁， any
-// other stock → 排行頁的行情分頁.
+// with that stock's 深入區 expanded, ETF → 市場頁的 ETF 組， any
+// other stock → 市場頁的行情組.
 // ---------------------------------------------------------------------------
 
 type SearchItem = {
@@ -1645,18 +1681,25 @@ function GlobalSearch({
 
 const NAV_STATE_KEY = "taigu-nav-state-v1";
 const NAV_STATE_MAX_AGE_MS = 4 * 60 * 60 * 1000;
-const BOARD_TAB_KEYS: readonly BoardTabKey[] = [
+const MARKET_GROUP_KEYS: readonly MarketGroupKey[] = [
   "up",
-  "down",
   "facts",
+  "twSectors",
+  "down",
   "factors",
   "quotes",
   "etf",
+  "flow",
+  "usSectors",
 ];
+const TODAY_GROUP_KEYS: readonly TodayGroupKey[] = TODAY_GROUPS.map(
+  (g) => g.key,
+);
 
 type PersistedNav = {
   page: PageKey;
-  boardTab: BoardTabKey;
+  marketGroup: MarketGroupKey;
+  todayGroup: TodayGroupKey;
   watchlistGroup: WatchlistGroupKey;
   detailCode: string | null;
   stockFocus: string;
@@ -1677,13 +1720,40 @@ function loadPersistedNav(): PersistedNav | null {
     if (typeof savedAt !== "number" || !Number.isFinite(savedAt)) return null;
     const age = Date.now() - savedAt;
     if (age < 0 || age > NAV_STATE_MAX_AGE_MS) return null;
-    const page = PAGES.find((p) => p.key === parsed.page)?.key;
+    // Legacy pages (pre-2026-12-16 整併）: 排行/板塊 resume on the
+    // merged 市場 page (keeping the board tab / landing on 台股板塊）,
+    // 道氏 resumes on 今日's 道氏 group.
+    const legacy = parsed as { page?: string; boardTab?: string };
+    let page = PAGES.find((p) => p.key === parsed.page)?.key;
+    let marketGroup: MarketGroupKey = MARKET_GROUP_KEYS.includes(
+      parsed.marketGroup as MarketGroupKey,
+    )
+      ? (parsed.marketGroup as MarketGroupKey)
+      : "up";
+    let todayGroup: TodayGroupKey = TODAY_GROUP_KEYS.includes(
+      parsed.todayGroup as TodayGroupKey,
+    )
+      ? (parsed.todayGroup as TodayGroupKey)
+      : "market";
+    if (!page && legacy.page === "boards") {
+      page = "market";
+      if (
+        MARKET_GROUP_KEYS.includes(legacy.boardTab as MarketGroupKey)
+      ) {
+        marketGroup = legacy.boardTab as MarketGroupKey;
+      }
+    } else if (!page && legacy.page === "sectors") {
+      page = "market";
+      marketGroup = "twSectors";
+    } else if (!page && legacy.page === "dow") {
+      page = "today";
+      todayGroup = "dow";
+    }
     if (!page) return null;
     return {
       page,
-      boardTab: BOARD_TAB_KEYS.includes(parsed.boardTab as BoardTabKey)
-        ? (parsed.boardTab as BoardTabKey)
-        : "up",
+      marketGroup,
+      todayGroup,
       watchlistGroup: parsed.watchlistGroup === "us" ? "us" : "tw",
       detailCode:
         typeof parsed.detailCode === "string" && parsed.detailCode
@@ -1724,9 +1794,31 @@ export function App() {
   // ago) keeps the original defaults, starting on 今日.
   const [restoredNav] = useState(loadPersistedNav);
   const [page, setPage] = useState<PageKey>(restoredNav?.page ?? "today");
-  const [boardTab, setBoardTab] = useState<BoardTabKey>(
-    restoredNav?.boardTab ?? "up",
+  const [marketGroup, setMarketGroup] = useState<MarketGroupKey>(
+    restoredNav?.marketGroup ?? "up",
   );
+  const [todayGroup, setTodayGroup] = useState<TodayGroupKey>(
+    restoredNav?.todayGroup ?? "market",
+  );
+  // Pending 「看完整回放」 intent from the 成績 page summary card,
+  // handed to BacktestPage so it lands on 燈號回放 whenever its
+  // chunk mounts (same pattern as pendingBoardGuideOpen).
+  const [pendingBacktestLights, setPendingBacktestLights] =
+    useState(false);
+  // Pending 「看每段明細與損益對照」 intent from the 作戰室
+  // 「轉折通道即時追蹤」 group, handed to BacktestPage so it lands
+  // on 轉折通道分段明細 (same pattern as pendingBacktestLights).
+  const [pendingBacktestChannel, setPendingBacktestChannel] =
+    useState(false);
+  // Pending 「看模型說明」 navigation intent: set by the 深入區 link
+  // below and handed to MarketPage/BoardGuide as a prop, so it is
+  // still there whenever that page actually mounts (however long
+  // its chunk takes to load) instead of being a one-shot event
+  // fired after a fixed delay that a not-yet-mounted listener
+  // would miss. BoardGuide expands + scrolls on mount, then calls
+  // back to clear this, so returning to 市場 via the nav later
+  // does not re-trigger the jump.
+  const [pendingBoardGuideOpen, setPendingBoardGuideOpen] = useState(false);
   const [stockFocus, setStockFocus] = useState(restoredNav?.stockFocus ?? "");
   const [stockMarket, setStockMarket] = useState<"listed" | "otc">(
     restoredNav?.stockMarket ?? "listed",
@@ -1738,6 +1830,16 @@ export function App() {
   const focusMut = useMutation({
     mutationFn: async (symbol: string) =>
       await api.setFocusSymbol({ symbol }),
+    // The 深入區 still opens locally on failure; surface that the
+    // server-side last-selection record was not saved (a reload
+    // within 4 hours may not restore it) instead of failing
+    // silently. Reuses the refreshError alert bar below the header.
+    onError: (err) => {
+      console.warn("setFocusSymbol failed", err);
+      setRefreshError(
+        `最後選取紀錄儲存失敗，重載後可能無法恢復深入區：${err instanceof Error ? err.message : String(err)}`,
+      );
+    },
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: ["focus-state"] }),
   });
@@ -1775,7 +1877,8 @@ export function App() {
   // heartbeat listeners below never save a stale page.
   const navStateRef = useRef<Omit<PersistedNav, "savedAt" | "scrollY">>({
     page,
-    boardTab,
+    marketGroup,
+    todayGroup,
     watchlistGroup,
     detailCode: detailSel?.code ?? null,
     stockFocus,
@@ -1784,7 +1887,8 @@ export function App() {
   });
   navStateRef.current = {
     page,
-    boardTab,
+    marketGroup,
+    todayGroup,
     watchlistGroup,
     detailCode: detailSel?.code ?? null,
     stockFocus,
@@ -1802,7 +1906,7 @@ export function App() {
       return;
     }
     savePersistedNav({ ...navStateRef.current, scrollY: window.scrollY });
-  }, [page, boardTab, watchlistGroup, detailSel, stockFocus, stockMarket, etfFocus]);
+  }, [page, marketGroup, todayGroup, watchlistGroup, detailSel, stockFocus, stockMarket, etfFocus]);
   // Save the scroll position as it moves (throttled), when the page is
   // hidden or unloaded (the moment a background update may recreate
   // the webview), and once a minute while visible so a long read
@@ -1915,8 +2019,8 @@ export function App() {
   const goStock = (code: string, market: "listed" | "otc") => {
     setStockFocus(code);
     setStockMarket(market);
-    setBoardTab("quotes");
-    setPage("boards");
+    setMarketGroup("quotes");
+    setPage("market");
     window.scrollTo({ top: 0 });
   };
 
@@ -1925,33 +2029,46 @@ export function App() {
       goWatchlistDetail(item.code);
     } else if (item.kind === "etf") {
       setEtfFocus(item.code);
-      setBoardTab("etf");
-      setPage("boards");
+      setMarketGroup("etf");
+      setPage("market");
       window.scrollTo({ top: 0 });
     } else {
       goStock(item.code, item.kind);
     }
   };
 
+  // Top-level queries only run on the pages that actually consume
+  // them (ledger: 今日/持股/觀察名單/市場/成績/模擬交易;
+  // preview: 今日/成績; dataStatus: 今日/持股/觀察名單), so
+  // landing on 行事曆/日報/回測 etc. does not fetch them.
   const ledger = useQuery({
     queryKey: ["ledger"],
-    enabled: !publicDemo,
     queryFn: () => api.getLedger({}),
+    enabled:
+      !publicDemo && (
+      page === "today" ||
+      page === "holdings" ||
+      page === "watchlist" ||
+      page === "market" ||
+      page === "scores" ||
+      page === "sim"),
     // A refetch never blanks the page: the previous ledger stays on
     // screen until the new one lands, then values swap in place.
     placeholderData: keepPreviousData,
   });
   const preview = useQuery({
     queryKey: ["prediction-preview"],
-    enabled: !publicDemo,
     queryFn: () => api.getPredictionPreview({}),
+    enabled: !publicDemo && (page === "today" || page === "scores"),
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   });
   const dataStatus = useQuery({
     queryKey: ["data-status"],
-    enabled: !publicDemo,
     queryFn: () => api.getDataStatus({}),
+    enabled:
+      !publicDemo &&
+      (page === "today" || page === "holdings" || page === "watchlist"),
     staleTime: 60 * 1000,
     placeholderData: keepPreviousData,
   });
@@ -1998,6 +2115,7 @@ export function App() {
       queryClient.invalidateQueries({ queryKey: ["sector-rotation"] });
       queryClient.invalidateQueries({ queryKey: ["prediction-preview"] });
       queryClient.invalidateQueries({ queryKey: ["usMarket"] });
+      queryClient.invalidateQueries({ queryKey: ["preOpenEstimate"] });
       queryClient.invalidateQueries({ queryKey: ["index-chart"] });
     },
     onError: (err) => {
@@ -2010,9 +2128,17 @@ export function App() {
     mutationFn: (vars?: { force?: boolean }) =>
       api.refreshMarketData({ force: vars?.force }),
     onSuccess: (res) => {
-      if (!res.ok) return;
+      if (!res.ok) {
+        setRefreshError(res.message);
+        return;
+      }
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
+    },
+    onError: (err) => {
+      setRefreshError(
+        `全市場快照更新失敗：${err instanceof Error ? err.message : String(err)}`,
+      );
     },
   });
   // Calendar refresh, owned here because the top-bar 更新資料
@@ -2020,7 +2146,7 @@ export function App() {
   // market refreshes. The 行事曆 page's own auto-refresh (when it
   // opens with no auto events yet) goes through the same mutation,
   // and a failure message is handed back down for display in the
-  // page, where the page's old refresh button used to report it.
+  // page, where the old 更新行事曆 button used to report it.
   const [calendarRefreshMessage, setCalendarRefreshMessage] =
     useState<string | null>(null);
   const refreshCalendarMut = useMutation({
@@ -2040,12 +2166,18 @@ export function App() {
   });
   const refreshedOnce = useRef(false);
   useEffect(() => {
+    // Mount auto-refresh only on 今日/持股/觀察名單; landing on
+    // another page defers it until one of those pages is opened.
+    // refreshedOnce still guards against StrictMode double-invoke
+    // (and against re-running on later page switches).
     if (publicDemo || refreshedOnce.current) return;
+    if (page !== "today" && page !== "holdings" && page !== "watchlist")
+      return;
     refreshedOnce.current = true;
     refreshQuoteMut.mutate(undefined);
     refreshMarketMut.mutate(undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [page]);
 
   // 盤中自動更新 (user request 2026-12-03): while the 持股 or
   // 觀察名單 page is open during the TWSE session (Mon–Fri
@@ -2095,10 +2227,10 @@ export function App() {
   const isCalendarPage = page === "calendar";
   const topRefreshing =
     refreshing || (isCalendarPage && refreshCalendarMut.isPending);
-  const navigation = publicDemo
-    ? PAGES.filter(({ key }) => key === "today" || key === "holdings" || key === "sectors" || key === "sim")
-    : PAGES;
 
+  const navigation = publicDemo
+    ? PAGES.filter(({ key }) => key === "today" || key === "holdings" || key === "market" || key === "sim")
+    : PAGES;
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
       <header className="topbar">
@@ -2119,7 +2251,7 @@ export function App() {
               </button>
             ))}
           </nav>
-          {!publicDemo && <div className="top-right">
+          {!publicDemo && (<div className="top-right">
             <GlobalSearch onPick={onSearchPick} />
             <button
               type="button"
@@ -2138,7 +2270,7 @@ export function App() {
                   ? "更新資料"
                   : "更新行情"}
             </button>
-          </div>}
+          </div>)}
         </div>
       </header>
 
@@ -2170,19 +2302,17 @@ export function App() {
         >
         {page === "today" && (
           <TodayPage
-            publicDemo={publicDemo}
             ledger={ledger.data}
             preview={preview.data}
             dataStatus={dataStatus.data}
             refreshing={refreshing}
+            publicDemo={publicDemo}
+            group={todayGroup}
+            onSelectGroup={setTodayGroup}
             onGoScores={() => setPage("scores")}
-            onGoBoards={() => {
-              setBoardTab("facts");
-              setPage("boards");
-              window.scrollTo({ top: 0 });
-            }}
-            onGoSectors={() => {
-              setPage("sectors");
+            onGoMarket={(group) => {
+              setMarketGroup(group);
+              setPage("market");
               window.scrollTo({ top: 0 });
             }}
             onGoCalendar={() => {
@@ -2191,10 +2321,6 @@ export function App() {
             }}
             onGoReport={() => {
               setPage("report");
-              window.scrollTo({ top: 0 });
-            }}
-            onGoDow={() => {
-              setPage("dow");
               window.scrollTo({ top: 0 });
             }}
           />
@@ -2208,7 +2334,8 @@ export function App() {
             onGoDetail={goWatchlistDetail}
           />
         ))}
-        {page === "watchlist" && (
+
+        {!publicDemo && page === "watchlist" && (
           <WatchlistPage
             ledger={ledger.data}
             refreshing={refreshing}
@@ -2230,46 +2357,42 @@ export function App() {
                     window.scrollTo({ top: 0 });
                   }}
                   onGoGuide={() => {
-                    setBoardTab("up");
-                    setPage("boards");
-                    window.setTimeout(() => {
-                      // The guide is collapsed by default; expand it
-                      // first so this link lands on the actual model
-                      // write-up.
-                      window.dispatchEvent(new Event("open-board-guide"));
-                      window.setTimeout(() => {
-                        document
-                          .getElementById("board-guide")
-                          ?.scrollIntoView({ behavior: "smooth" });
-                      }, 60);
-                    }, 350);
+                    setMarketGroup("up");
+                    // Record the intent before switching pages; the
+                    // guide is collapsed by default, and BoardGuide
+                    // expands + scrolls itself once mounted, so this
+                    // lands on the actual model write-up no matter
+                    // when the market page finishes loading.
+                    setPendingBoardGuideOpen(true);
+                    setPage("market");
                   }}
                 />
               ) : null
             }
           />
         )}
-        {page === "boards" && (
-          <BoardsPage
+        {page === "market" && (publicDemo ? <div className="wrap"><PublicSectors /></div> : (
+          <MarketPage
             ledger={ledger.data}
             favs={favs}
             toggleFav={toggleFav}
-            tab={boardTab}
-            onTabChange={setBoardTab}
+            group={marketGroup}
+            onGroupChange={setMarketGroup}
             focusCode={stockFocus}
             focusMarket={stockMarket}
             etfFocusCode={etfFocus}
             onGoDetail={goWatchlistDetail}
+            guideOpenPending={pendingBoardGuideOpen}
+            onGuideOpenConsumed={() => setPendingBoardGuideOpen(false)}
           />
-        )}
-        {page === "sectors" && (publicDemo ? <div className="wrap"><PublicSectors /></div> : <SectorsPage />)}
-        {page === "dow" && <DowPage />}
-        {page === "calendar" && (
+        ))}
+
+        {!publicDemo && page === "calendar" && (
           <CalendarPage
             onAutoRefreshCalendar={() => refreshCalendarMut.mutate()}
             calendarRefreshMessage={calendarRefreshMessage}
-            onGoDetail={goWatchlistDetail}
             onGoStock={(code) => goStock(code, "listed")}
+            onGoDetail={goWatchlistDetail}
             onGoUsStock={() => {
               setDetailSel(null);
               setWatchlistGroup("us");
@@ -2282,13 +2405,18 @@ export function App() {
             }}
           />
         )}
-        {page === "scores" && (
+        {!publicDemo && page === "scores" && (
           <ScoresPage
             ledger={ledger.data}
             preview={preview.data}
+            onGoBacktestLights={() => {
+              setPendingBacktestLights(true);
+              setPage("backtest");
+              window.scrollTo({ top: 0 });
+            }}
           />
         )}
-        {page === "report" && (
+        {!publicDemo && page === "report" && (
           <ReportPage
             onGoToday={() => {
               setPage("today");
@@ -2296,7 +2424,24 @@ export function App() {
             }}
           />
         )}
-        {page === "backtest" && <BacktestPage />}
+        {!publicDemo && page === "ai" && <AiPage />}
+        {!publicDemo && page === "warroom" && (
+          <WarRoomPage
+            onGoBacktestChannel={() => {
+              setPendingBacktestChannel(true);
+              setPage("backtest");
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+        {!publicDemo && page === "backtest" && (
+          <BacktestPage
+            openLightsPending={pendingBacktestLights}
+            onOpenLightsConsumed={() => setPendingBacktestLights(false)}
+            openChannelPending={pendingBacktestChannel}
+            onOpenChannelConsumed={() => setPendingBacktestChannel(false)}
+          />
+        )}
         {page === "sim" && (publicDemo ? <PublicSimulation /> : <SimTradingPage ledger={ledger.data} />)}
         </Suspense>
       </main>
