@@ -22218,6 +22218,80 @@ async function loadDividendRecords(
   };
 }
 
+/** Disclosure object for general (non-dividend-strategy) backtests
+ *  whose prices were restated with calendar ex-dividend records.
+ *  Records dated after the run window are forecast rows that adjusted
+ *  nothing, so recordsTotal and the coverage span count only records
+ *  up to the window end. `symbolCount` is the number of non-index
+ *  symbols considered, so the note can state how many of them have no
+ *  usable record at all; index symbols (t00/o00) are excluded by the
+ *  caller. Pure disclosure: callers degrade to null on query failure
+ *  instead of failing the backtest. */
+function dividendCoverageDisclosure(
+  recordsBySymbol: Map<string, DividendRecord[]>,
+  symbolCount: number,
+  winFrom: string,
+  winTo: string,
+  subject: string,
+  failedCount = 0,
+): NonNullable<StrategyBacktestOut["dividendCoverage"]> {
+  let recordsTotal = 0;
+  let recordsInWindow = 0;
+  let futureCount = 0;
+  let symbolsWithRecords = 0;
+  let coverageFrom: string | null = null;
+  let coverageTo: string | null = null;
+  for (const records of recordsBySymbol.values()) {
+    let past = 0;
+    for (const r of records) {
+      if (r.date > winTo) {
+        futureCount += 1;
+        continue;
+      }
+      past += 1;
+      recordsTotal += 1;
+      if (r.date >= winFrom) recordsInWindow += 1;
+      if (coverageFrom == null || r.date < coverageFrom) coverageFrom = r.date;
+      if (coverageTo == null || r.date > coverageTo) coverageTo = r.date;
+    }
+    if (past > 0) symbolsWithRecords += 1;
+  }
+  const noRecordCount = Math.max(0, symbolCount - symbolsWithRecords);
+  const parts: string[] = [];
+  if (recordsTotal === 0) {
+    parts.push(
+      `行事曆中查無${subject}的除息紀錄（附金額者），本次回測價格未經除息還原。`,
+    );
+  } else {
+    parts.push(
+      `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），${subject}合計涵蓋 ${coverageFrom} 至 ${coverageTo} 共 ${recordsTotal} 筆；本次區間內 ${recordsInWindow} 筆。`,
+    );
+    if (recordsInWindow === 0) {
+      parts.push("本次區間內一筆除息都沒有還原到，價格跳水仍留在序列裡。");
+    }
+    parts.push(
+      "本次回測不發放現金股利，報酬以還原價計算；涵蓋期間以外的歷史配息不在資料內，未納入還原。",
+    );
+  }
+  if (symbolCount > 1 && noRecordCount > 0) {
+    parts.push(`組合中 ${noRecordCount} 檔查無除息紀錄，該等標的價格未經除息還原。`);
+  }
+  if (futureCount > 0) {
+    parts.push(`區間結束後的 ${futureCount} 筆除息預告未計入上述筆數與涵蓋區間。`);
+  }
+  if (failedCount > 0) {
+    parts.push(`${failedCount} 檔除息紀錄查詢失敗，覆蓋資訊可能不完整。`);
+  }
+  return {
+    recordsTotal,
+    recordsInWindow,
+    coverageFrom,
+    coverageTo,
+    totalDividends: 0,
+    note: parts.join(""),
+  };
+}
+
 // --- Multi-symbol (rotation / rebalance) plumbing -------------------------
 
 type BasketLoad = {
@@ -38525,9 +38599,17 @@ export const Actions = {
         // Reward layer: score this basket run from its own legs /
         // order log plus each member's calendar dividend records.
         const basketRecords = new Map<string, DividendRecord[]>();
+        let basketRecordFailures = 0;
         for (const s of basketSymbols) {
-          const cov = await loadDividendRecords(ctx, s);
-          if (cov.records.length > 0) basketRecords.set(s, cov.records);
+          try {
+            const cov = await loadDividendRecords(ctx, s);
+            if (cov.records.length > 0) basketRecords.set(s, cov.records);
+          } catch {
+            // Records feed the reward layer and the coverage
+            // disclosure only; a failed lookup degrades those, it
+            // must not fail the backtest itself.
+            basketRecordFailures += 1;
+          }
         }
         const basketReward = rewardForRun({
           stats,
@@ -38572,6 +38654,34 @@ export const Actions = {
                 : null,
             })
           : null;
+        // The basket's prices were restated with the calendar's
+        // ex-dividend records (adjustMode "full") but the response
+        // reported no coverage; disclose the aggregate coverage the
+        // same way the dividend strategy does for a single symbol.
+        // Reuse the reward layer's per-symbol records instead of
+        // querying the calendar a second time, and exclude index
+        // members (t00/o00), which have no ex-dividend records.
+        let basketDividendCoverage: StrategyBacktestOut["dividendCoverage"] = null;
+        if (config.useAdjusted) {
+          const coveredSymbols = basketSymbols.filter(
+            (s) => s !== "t00" && s !== "o00",
+          );
+          if (coveredSymbols.length > 0) {
+            const coveredRecords = new Map<string, DividendRecord[]>();
+            for (const s of coveredSymbols) {
+              const records = basketRecords.get(s);
+              if (records) coveredRecords.set(s, records);
+            }
+            basketDividendCoverage = dividendCoverageDisclosure(
+              coveredRecords,
+              coveredSymbols.length,
+              axis[0] ?? "",
+              axis[axis.length - 1] ?? "",
+              "組合標的",
+              basketRecordFailures,
+            );
+          }
+        }
         return {
           ok: true,
           message: "",
@@ -38635,7 +38745,7 @@ export const Actions = {
             reason: l.reason,
           })),
           dividendEvents: [],
-          dividendCoverage: null,
+          dividendCoverage: basketDividendCoverage,
           totalInvested: null,
           investedReturnPct: null,
           corporateActions: [],
@@ -38771,6 +38881,31 @@ export const Actions = {
               ? `行事曆共有 ${coverage.records.length} 筆此標的的除息紀錄（${coverage.from} 至 ${coverage.to}），但都不在本次回測區間內，本次結果與買進持有相同。行事曆涵蓋期間以外的歷史配息不在資料內，未納入計算。`
               : `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），涵蓋 ${coverage.from} 至 ${coverage.to} 共 ${coverage.records.length} 筆；本次區間內 ${inWindow.length} 筆。涵蓋期間以外的歷史配息不在資料內，未納入計算，數字不是完整的歷史總報酬。`,
         };
+      } else if (
+        config.useAdjusted &&
+        args.symbol !== "t00" &&
+        args.symbol !== "o00"
+      ) {
+        // General backtests restate prices with the calendar's
+        // ex-dividend records (adjustMode "full") but reported no
+        // coverage; disclose it the same way the dividend strategy
+        // does, so a reader can see how much of the window's
+        // dividend history the adjustment actually used. Index
+        // symbols have no ex-dividend records, so no disclosure
+        // block for them. Disclosure only: a failed lookup leaves
+        // dividendCoverage null instead of failing the backtest.
+        try {
+          const coverage = await loadDividendRecords(ctx, args.symbol);
+          dividendCoverage = dividendCoverageDisclosure(
+            new Map([[args.symbol, coverage.records]]),
+            1,
+            winBars.dates[0] ?? "",
+            winBars.dates[winBars.dates.length - 1] ?? "",
+            "此標的",
+          );
+        } catch {
+          dividendCoverage = null;
+        }
       }
 
       let dcaSim: ReturnType<typeof simulateDca> | null = null;
