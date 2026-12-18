@@ -75,6 +75,18 @@ export function startScheduler(invoke: Invoke, sqlite: Database) {
   schedule("20 14 * * 1-5", [["refreshDataBatch", { batch: "closing" }]]);
   schedule("10 15 * * 1-5", [["refreshDataBatch", { batch: "boards" }]]);
   schedule("5 6 * * *", [["refreshDataBatch", { batch: "intl" }]]);
+  // 到價提醒 (price-alerts): intraday check every 15 minutes on
+  // weekdays; the action itself gates to 09:00-13:35 Asia/Taipei
+  // and latches each crossing so a trigger fires once. Triggered
+  // events are recorded for the AI研判 page (self-hosted has no
+  // proactive push channel).
+  schedule("*/15 9-13 * * 1-5", [["checkPriceAlerts", {}]]);
+  // 每日 AI 綜合研判 (ai-judgment): pre-open 08:00 (writes the
+  // immutable prediction ledger), post-close 15:00 (grades the
+  // ledger), Friday 15:30 weekly accuracy report.
+  schedule("0 8 * * 1-5", [["generateAiJudgment", { phase: "pre", notify: true }]]);
+  schedule("0 15 * * 1-5", [["generateAiJudgment", { phase: "post", notify: true }]]);
+  schedule("30 15 * * 5", [["generateAiJudgment", { phase: "weekly", notify: true }]]);
 }
 
 const taipeiClock = new Intl.DateTimeFormat("en-CA", {
