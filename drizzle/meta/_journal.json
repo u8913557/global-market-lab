@@ -421,6 +421,13 @@
       "when": 1797230409593,
       "tag": "0060_add_price_alerts_ai_signals_judgments_prediction_ledger",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "6",
+      "when": 1797230409594,
+      "tag": "0061_add_channel_vote_version_columns",
+      "breakpoints": true
     }
   ]
 }

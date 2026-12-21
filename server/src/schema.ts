@@ -1944,7 +1944,8 @@ export const earningsCommentaries = sqliteTable("earnings_commentaries", {
 // has already acted on (so a rerun or a missed day never trades
 // twice or skips a session), applied_target is the multiple the
 // holdings were last adjusted toward, and the remaining columns
-// cache the latest computed channel (lower / S / upper, ATR,
+// cache the latest computed channel (k=3 reference lower / S /
+// upper, ATR, five-k vote state,
 // tracking candidate, mode, switch history) for display. Paper
 // simulation only. (Self-hosted: the era column carries the
 // account's generation, like sim_positions / sim_trades /
@@ -1970,8 +1971,17 @@ export const simChannelState = sqliteTable("sim_channel_state", {
   tracking: text("tracking"),
   candidate: real("candidate"),
   candidateDate: text("candidate_date"),
-  // "in" | "upbreak" | "downbreak".
+  // "in" | "upbreak" | "downbreak" (the k=3 reference channel).
   mode: text("mode"),
+  // Signal rule in force at signalDate: "k3" before the five-k
+  // vote switch (2026-12-21), "vote5" from then on. Null on rows
+  // written before the vote columns existed (= k3 era).
+  signalRule: text("signal_rule"),
+  // Bullish votes among k = 1.5 / 2 / 2.5 / 3 / 4 at signalDate.
+  bullishVotes: integer("bullish_votes"),
+  // JSON [{k, target, lower, mid, upper, mode, tracking,
+  // candidate, candidateDate}] per-voter state at signalDate.
+  votesJson: text("votes_json").notNull().default("[]"),
   lastSwitchDate: text("last_switch_date"),
   // JSON [{date, to, close}] signal switches, oldest first.
   switchesJson: text("switches_json").notNull().default("[]"),
@@ -2006,8 +2016,16 @@ export const simChannelSignalLocks = sqliteTable(
     channelUpper: real("channel_upper").notNull(),
     indexClose: real("index_close").notNull(),
     atr: real("atr").notNull(),
-    // "in" | "upbreak" | "downbreak".
+    // "in" | "upbreak" | "downbreak" (the k=3 reference channel).
     mode: text("mode").notNull().default("in"),
+    // Signal rule the lock was written under: "k3" / "vote5".
+    // Null on locks written before the vote switch (= k3 era);
+    // those rows are never rewritten.
+    signalRule: text("signal_rule"),
+    // Bullish votes (of five k) when the lock is a vote5 lock.
+    bullishVotes: integer("bullish_votes"),
+    // JSON per-voter state for vote5 locks; "[]" for k3 locks.
+    votesJson: text("votes_json").notNull().default("[]"),
     // JSON [{condition, price, result}] trigger prices.
     triggersJson: text("triggers_json").notNull().default("[]"),
     lockedAt: integer("locked_at", { mode: "timestamp_ms" })
