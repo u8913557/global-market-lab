@@ -57,6 +57,11 @@ type SQL,
 import * as schema from "./schema";
 import { ETF_ISSUERS, fetchEtfConstituents } from "./etf-constituents";
 import {
+ETF_CATEGORIES,
+classifyEtf,
+dividendCadence,
+} from "./etf-categories";
+import {
 DEFAULT_STRATEGY_PARAMS,
 IndicatorFactory,
 TICK_TABLE_ETF,
@@ -13987,6 +13992,9 @@ type HistStock = {
   name: string;
   close: number;
   changePct: number;
+  // Signed price change vs the previous close, when the source
+  // table carries it (optional: older stored sessions lack it).
+  change?: number;
   value: number;
   // Shares traded that session （成交股數） — the sector rotation
   // page aggregates these into per-sector volume.
@@ -14137,6 +14145,7 @@ async function fetchListedDay(iso: string): Promise<{
       name: (r[col.name] ?? "").trim(),
       close,
       changePct: prev > 0 ? Math.round((change / prev) * 10000) / 100 : 0,
+      change,
       value: parseNum(r[col.value]) ?? 0,
       volume: parseNum(r[col.volume]) ?? 0,
     });
@@ -14144,7 +14153,15 @@ async function fetchListedDay(iso: string): Promise<{
   return { indexChangePct, stocks, sectorCloses, taiexClose };
 }
 
-async function fetchOtcDay(iso: string): Promise<Map<string, HistStock>> {
+/** TPEx daily quote table for one date. With keepNoCloseEtf, OTC
+ *  ETFs that had no trade that session (close "----") are kept
+ *  with close 0 so the ETF card list can include them as dormant
+ *  instead of silently dropping them; every other caller keeps
+ *  the close>0 filter. */
+async function fetchOtcDay(
+  iso: string,
+  opts?: { keepNoCloseEtf?: boolean },
+): Promise<Map<string, HistStock>> {
   const data = (await fetchJson(TPEX_DAY_URL(rocSlashOf(iso)), 25000, {
     Referer: TPEX_DAY_REFERER,
   })) as {
@@ -14186,12 +14203,26 @@ async function fetchOtcDay(iso: string): Promise<Map<string, HistStock>> {
     const code = (r[col.code] ?? "").trim();
     const close = parseNum(r[col.close]);
     const change = parseNum(r[col.change]);
-    if (!code || close == null || close <= 0 || change == null) continue;
+    if (!code) continue;
+    if (close == null || close <= 0 || change == null) {
+      if (opts?.keepNoCloseEtf && code.startsWith("00")) {
+        stocks.set(code, {
+          name: (r[col.name] ?? "").trim(),
+          close: 0,
+          changePct: 0,
+          change: 0,
+          value: parseNum(r[col.value]) ?? 0,
+          volume: parseNum(r[col.volume]) ?? 0,
+        });
+      }
+      continue;
+    }
     const prev = close - change;
     stocks.set(code, {
       name: (r[col.name] ?? "").trim(),
       close,
       changePct: prev > 0 ? Math.round((change / prev) * 10000) / 100 : 0,
+      change,
       // TPEx daily table: 成交股數 = shares, 成交金額（元） = value.
       value: parseNum(r[col.value]) ?? 0,
       volume: parseNum(r[col.volume]) ?? 0,
@@ -15312,6 +15343,7 @@ async function computeYearBoards(ctx: Ctx): Promise<YearBoards> {
 const ETF_BASICS_URL =
   "https://openapi.twse.com.tw/v1/opendata/t187ap47_L";
 type EtfBasicDetail = {
+  name: string;
   indexName: string;
   fundType: string;
   listingDate: string;
@@ -15344,6 +15376,7 @@ async function fetchEtfBasics(): Promise<{
     const units = parseNum(r["發行單位數/轉換數"]);
     if (units != null) map.set(code, units);
     details.set(code, {
+      name: (r["基金簡稱"] ?? "").trim(),
       indexName: (r["標的指數/追蹤指數名稱"] ?? "").trim(),
       fundType: (r["基金類型"] ?? "").trim(),
       listingDate: r["上市日期"] ? rocToIso(r["上市日期"].trim()) : "",
@@ -21948,6 +21981,32 @@ async function syncCorporateActions(ctx: Ctx): Promise<void> {
     source: "證交所 STOCK_DAY 核對（2025-06-10 收 188.65、次一交易日 2025-06-18 收 47.57）",
     note: "1 拆 4（每 1 股拆為 4 股），2025-06-18 起以分割後價格交易",
   });
+  // Seed: 00685L 群益臺灣加權正2 1 拆 24, resumed trading
+  // 2026-07-07 (TWSE 分割/反分割預告表 ratio 24; pre-split last
+  // close 2026-06-30 NT$306, reference price NT$12.75).
+  // Seed: 0053 元大科技市值 1 拆 8, resumed trading 2026-12-08
+  // (TWSE 分割/反分割預告表 ratio 8; pre-split last close
+  // 2026-12-01 NT$214.75, reference price NT$26.84).
+  // Both surfaced by the ETF card list's year-return series,
+  // which showed fabricated ~-90% returns across the splits.
+  add({
+    symbol: "00685L",
+    actionDate: "2026-07-07",
+    kind: "split",
+    ratio: 24,
+    cashAmount: null,
+    source: "證交所分割/反分割預告表（比率 24）",
+    note: "1 拆 24，2026-07-07 恢復交易",
+  });
+  add({
+    symbol: "0053",
+    actionDate: "2026-12-08",
+    kind: "split",
+    ratio: 8,
+    cashAmount: null,
+    source: "證交所分割/反分割預告表（比率 8）",
+    note: "1 拆 8，2026-12-08 恢復交易",
+  });
   if (inserts.length > 0) {
     // Idempotent replay: the (symbol, action_date, kind) unique
     // index drops any row a concurrent sync already wrote.
@@ -25578,6 +25637,1185 @@ async function beginnerListsData(ctx: Ctx): Promise<BeginnerLists> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// ETF 卡片列表 (added 2026-12-21, user request: ETF 分類＋卡片頁,
+// modeled on the 存股 App max ETF list the user compared against).
+// Scope is listed + OTC ETFs (the reference app's 370; verified
+// 2026-12-21: 289 listed in t187ap47_L + 118 OTC in the TPEx
+// daily table = 407 before future-listing/no-close exclusions).
+// TPEx publishes no historical ex-dividend aggregate and no ETF
+// basics file, so OTC cards carry no yield / monthly tag and say
+// so per-field instead of being excluded wholesale; their scale
+// uses MIS-disclosed units (below).
+//
+// Per card: category tags (etf-categories.ts — 基金類型 + code
+// suffix + name/index keywords + actual dividend cadence; funds
+// matching nothing stay 未歸類）, latest close/change/volume from
+// the TWSE closing table (OTC: TPEx dated daily table), estimated
+// scale (units outstanding × close), and derived series:
+//   * 區間含息總報酬 — 當日／近1月／近3月／近6月／近1年 total
+//     return with distributions added back simply (no
+//     reinvestment), bases aligned on weekly sampled closes;
+//     funds listed inside a window report since-listing with
+//     the actual day count, never annualized or padded. OTC
+//     totals are price-only (no dividend history) and labeled
+//     未含息. 年報酬 (price-only) is kept alongside for sorting
+//     history and labeled 未含息 wherever shown.
+//   * 折溢價 — issuer estimated NAV / premium % / previous NAV
+//     from 證交所 MIS all_etf.txt (listed + OTC, ~366 of 407
+//     funds disclosed; the rest are null per-field), overlaid
+//     fresh on the daily snapshot at read time.
+//   * 週KD(9) — stochastic K/D over the weekly sampled closes
+//     (close-only approximation, same convention as the focus
+//     page KD; the page labels it 收盤近似）.
+//   * 殖利率 — trailing-12-month actual cash distributions from
+//     TWSE TWT49U （除權除息計算結果表， one range fetch) divided
+//     by the latest close. This is the reliable official source
+//     the old browser lacked (BWIBBU covers stocks only); funds
+//     listed under a year show the actual partial sum, labeled
+//     未年化， and funds with no distribution in 12 months show
+//     近12月無配息 instead of a fabricated yield.
+// Sampled-date closes and the dividend history are cached in
+// board_snapshots per date, so the first compute (~53 weekly
+// dates + listing dates for young funds) is the only expensive
+// one; the boards background batch pre-computes it daily and the
+// finished payload is served from its snapshot while it belongs
+// to the latest session.
+// ---------------------------------------------------------------------------
+
+const etfRangeReturn = z.object({
+  key: z.enum(["day", "m1", "m3", "m6", "y1"]),
+  // 含息總報酬 (simple add-back, see computeEtfCards) and the
+  // price-only return over the same window; null when the fund
+  // has no usable base close for the window.
+  totalReturnPct: z.number().nullable(),
+  priceReturnPct: z.number().nullable(),
+  // Cash distributions per unit with ex-date inside the window
+  // (split-restated). 0 with divKnown=false means unknown, not
+  // zero — the total then equals the price return and the page
+  // labels it 未含息.
+  divSum: z.number(),
+  baseDate: z.string(),
+  days: z.number().nullable(),
+  // full = base at/before the window start; listing = fund
+  // listed inside the window, base is its listing-day close;
+  // sample = earliest sampled close inside the window;
+  // none = no base.
+  basis: z.enum(["full", "listing", "sample", "none"]),
+});
+
+const etfCardsResponse = z.object({
+  ok: z.boolean(),
+  // Payload shape version; the snapshot guard recomputes when a
+  // stored payload predates the current shape.
+  payloadVersion: z.number(),
+  message: z.string(),
+  tradeDate: z.string(),
+  basicsDate: z.string(),
+  computedAt: z.string(),
+  total: z.number(),
+  listedCount: z.number(),
+  otcCount: z.number(),
+  // 折溢價 coverage from 證交所 MIS all_etf.txt: how many rows
+  // carry an issuer estimated NAV, and the modal disclosure
+  // date among them (pre-open only some issuers have posted
+  // today; per-row timestamps carry the exact disclosure time;
+  // "" when the feed was unreachable).
+  premiumCovered: z.number(),
+  premiumDate: z.string(),
+  counts: z.array(z.object({ category: z.string(), count: z.number() })),
+  unclassified: z.number(),
+  rows: z.array(
+    z.object({
+      code: z.string(),
+      name: z.string(),
+      market: z.enum(["listed", "otc"]),
+      tags: z.array(z.string()),
+      close: z.number(),
+      change: z.number(),
+      changePct: z.number(),
+      volumeLots: z.number(),
+      valueYi: z.number(),
+      traded: z.boolean(),
+      scaleYi: z.number().nullable(),
+      listingDate: z.string(),
+      listedDays: z.number().nullable(),
+      yearReturnPct: z.number().nullable(),
+      yearReturnDays: z.number().nullable(),
+      yearBaseDate: z.string(),
+      yearBaseKind: z.enum(["year", "listing", "sample", "none"]),
+      weeklyK: z.number().nullable(),
+      weeklyD: z.number().nullable(),
+      spark: z.array(z.number()),
+      yieldPct: z.number().nullable(),
+      yieldBasis: z.enum(["ttm", "partial", "none"]),
+      divSum12m: z.number(),
+      divCount12m: z.number(),
+      freqLabel: z.string(),
+      // 區間含息總報酬：當日／近1月／近3月／近6月／近1年.
+      ranges: z.array(etfRangeReturn),
+      // True when TWT49U dividend history covers this fund
+      // (listed ETFs with the history fetched); OTC funds and a
+      // failed history fetch are false and their range totals
+      // are price-only, labeled 未含息 on the page.
+      divKnown: z.boolean(),
+      // 預估折溢價 (證交所 MIS all_etf.txt, issuer estimated NAV):
+      // premiumPct = (price / estNav − 1) × 100 as disclosed;
+      // null when the feed has no row for this fund.
+      premiumPct: z.number().nullable(),
+      estNav: z.number().nullable(),
+      prevNav: z.number().nullable(),
+      premiumDate: z.string(),
+      premiumTime: z.string(),
+    }),
+  ),
+});
+type EtfCards = z.infer<typeof etfCardsResponse>;
+
+function isoDiffDays(fromIso: string, toIso: string): number {
+  return Math.round(
+    (new Date(`${toIso}T00:00:00`).getTime() -
+      new Date(`${fromIso}T00:00:00`).getTime()) /
+      86400000,
+  );
+}
+
+type EtfClosesSnap = { resolvedDate: string; closes: Record<string, number> };
+
+/** ETF closes for one calendar date (MI_INDEX whole-market table,
+ *  ETF rows only), cached per date in board_snapshots. A
+ *  non-trading date resolves backward to the previous session
+ *  (weekly samples) — the resolved date travels with the data so
+ *  base dates are never mislabeled. Returns null when the source
+ *  cannot supply the date at all. */
+async function etfClosesForDate(
+  ctx: Ctx,
+  targetIso: string,
+  market: "listed" | "otc" = "listed",
+): Promise<EtfClosesSnap | null> {
+  const cacheKey =
+    market === "listed"
+      ? `etf_closes:${targetIso}`
+      : `etf_closes_otc:${targetIso}`;
+  const snap = await loadBoardSnapshot<EtfClosesSnap>(ctx, cacheKey);
+  if (snap && snap.payload && Object.keys(snap.payload.closes).length > 0) {
+    return snap.payload;
+  }
+  for (let back = 0; back <= 6; back++) {
+    const iso = isoAddDays(targetIso, -back);
+    const dow = new Date(`${iso}T00:00:00`).getDay();
+    if (dow === 0 || dow === 6) continue;
+    const stocks =
+      market === "listed"
+        ? (await fetchListedDay(iso).catch(() => null))?.stocks
+        : await fetchOtcDay(iso).catch(() => null);
+    if (!stocks || stocks.size < 100) continue;
+    const closes: Record<string, number> = {};
+    for (const [code, st] of stocks) {
+      if (code.startsWith("00")) closes[code] = st.close;
+    }
+    if (Object.keys(closes).length === 0) continue;
+    const payload: EtfClosesSnap = { resolvedDate: iso, closes };
+    await saveBoardSnapshot(ctx, cacheKey, iso, payload);
+    return payload;
+  }
+  return null;
+}
+
+/** Run async jobs with bounded concurrency (TWSE politeness:
+ *  the first ETF-card compute needs ~90 sampled dates). */
+async function mapPool<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length) as R[];
+  let next = 0;
+  async function worker(): Promise<void> {
+    while (next < items.length) {
+      const i = next;
+      next += 1;
+      const item = items[i] as T;
+      out[i] = await fn(item);
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, () => worker()),
+  );
+  return out;
+}
+
+type EtfDivHistory = {
+  from: string;
+  to: string;
+  events: Record<string, Array<{ date: string; cash: number }>>;
+};
+
+/** Trailing ex-dividend history for listed ETFs from TWSE
+ *  TWT49U （除權除息計算結果表） — one range request covering
+ *  ~13 months, cached in board_snapshots keyed by its end date.
+ *  權值+息值 for an ETF is the cash distribution per unit. */
+async function etfDividendHistory(
+  ctx: Ctx,
+  tradeDate: string,
+): Promise<EtfDivHistory | null> {
+  const snap = await loadBoardSnapshot<EtfDivHistory>(
+    ctx,
+    "etf_div_history",
+  );
+  if (
+    snap &&
+    snap.payload &&
+    snap.payload.to >= tradeDate &&
+    Object.keys(snap.payload.events).length > 0
+  ) {
+    return snap.payload;
+  }
+  const from = isoAddDays(tradeDate, -400);
+  const url =
+    "https://www.twse.com.tw/rwd/zh/exRight/TWT49U" +
+    `?startDate=${from.replace(/-/g, "")}&endDate=${tradeDate.replace(/-/g, "")}&response=json`;
+  const data = (await fetchJson(url, 60000).catch(() => null)) as {
+    stat?: string;
+    fields?: string[];
+    data?: string[][];
+  } | null;
+  if (!data || data.stat !== "OK" || !Array.isArray(data.data)) return null;
+  const dateCol = fieldIndex(data.fields, "資料日期");
+  const codeCol = fieldIndex(data.fields, "股票代號");
+  const cashCol = fieldIndex(data.fields, "權值+息值");
+  if (dateCol < 0 || codeCol < 0 || cashCol < 0) return null;
+  const events: EtfDivHistory["events"] = {};
+  for (const r of data.data) {
+    const code = (r[codeCol] ?? "").trim();
+    if (!code.startsWith("00")) continue;
+    // 資料日期 is ROC text: 115年12月02日.
+    const m = /^(\d+)年(\d+)月(\d+)日$/.exec((r[dateCol] ?? "").trim());
+    if (!m) continue;
+    const iso = `${Number(m[1]) + 1911}-${String(Number(m[2])).padStart(2, "0")}-${String(Number(m[3])).padStart(2, "0")}`;
+    const cash = parseNum(r[cashCol]);
+    if (cash == null || cash <= 0) continue;
+    (events[code] ??= []).push({ date: iso, cash });
+  }
+  if (Object.keys(events).length === 0) return null;
+  const payload: EtfDivHistory = { from, to: tradeDate, events };
+  await saveBoardSnapshot(ctx, "etf_div_history", tradeDate, payload);
+  return payload;
+}
+
+/** Weekly stochastic KD(9,3,3) over sampled weekly closes —
+ *  close-only RSV, K/D smoothed 1/3 from a 50 seed (the same
+ *  convention as computeIndicatorSeries). Null under 9 points. */
+function weeklyKd(closes: number[]): { k: number; d: number } | null {
+  if (closes.length < 9) return null;
+  let k = 50;
+  let d = 50;
+  for (let i = 8; i < closes.length; i++) {
+    const win = closes.slice(i - 8, i + 1);
+    const hi = Math.max(...win);
+    const lo = Math.min(...win);
+    const cur = closes[i] ?? lo;
+    const rsv = hi > lo ? ((cur - lo) / (hi - lo)) * 100 : 50;
+    k = (2 / 3) * k + (1 / 3) * rsv;
+    d = (2 / 3) * d + (1 / 3) * k;
+  }
+  return { k: Math.round(k * 10) / 10, d: Math.round(d * 10) / 10 };
+}
+
+let etfCardsInflight: Promise<EtfCards> | null = null;
+
+async function computeEtfCards(ctx: Ctx): Promise<EtfCards> {
+  const [table, otcTable] = await Promise.all([
+    marketTableData(ctx, "listed"),
+    marketTableData(ctx, "otc"),
+  ]);
+  const tradeDate = table.tradeDate;
+  // OTC universe comes from the dated TPEx daily table for the
+  // same session, not the TPEx OpenAPI quote file: that file is
+  // ~5 MB / 13k rows and regularly outruns its fetch timeout, and
+  // a timed-out OTC leg used to degrade the whole payload to
+  // listed-only (257 rows, no OTC) which then got cached for the
+  // day. The dated table also keeps no-trade OTC ETFs (close 0
+  // sentinel) so they surface as dormant instead of vanishing.
+  // The OpenAPI table remains the fallback when the dated table
+  // cannot supply the session.
+  let otcRows: Array<{
+    code: string;
+    name: string;
+    market: "otc";
+    open: number | null;
+    high: number | null;
+    low: number | null;
+    close: number;
+    change: number;
+    changePct: number;
+    volume: number;
+    value: number;
+  }> = [];
+  if (tradeDate) {
+    const otcDay = await fetchOtcDay(tradeDate, {
+      keepNoCloseEtf: true,
+    }).catch(() => null);
+    if (otcDay) {
+      otcRows = [...otcDay.entries()]
+        .filter(([code]) => code.startsWith("00"))
+        .map(([code, st]) => ({
+          code,
+          name: st.name || code,
+          market: "otc" as const,
+          open: null,
+          high: null,
+          low: null,
+          close: st.close,
+          change: st.change ?? 0,
+          changePct: st.changePct,
+          volume: st.volume,
+          value: st.value,
+        }));
+    }
+  }
+  if (otcRows.length < 50) {
+    const fallback = otcTable.rows
+      .filter((r) => r.code.startsWith("00"))
+      .map((r) => ({ ...r, market: "otc" as const }));
+    if (fallback.length > otcRows.length) otcRows = fallback;
+  }
+  const otcMissing = otcRows.length === 0;
+  const etfRows = [
+    ...table.rows
+      .filter((r) => r.code.startsWith("00"))
+      .map((r) => ({ ...r, market: "listed" as const })),
+    ...otcRows,
+  ];
+  if (!table.ok || !tradeDate || etfRows.length === 0) {
+    return {
+      ok: false,
+      payloadVersion: 3,
+      message: table.message || "上市行情表暫時無法取得，請稍後再試。",
+      tradeDate,
+      basicsDate: "",
+      computedAt: new Date().toISOString(),
+      total: 0,
+      listedCount: 0,
+      otcCount: 0,
+      premiumCovered: 0,
+      premiumDate: "",
+      counts: [],
+      unclassified: 0,
+      rows: [],
+    };
+  }
+  const basics = await fetchEtfBasics().catch(() => null);
+  // Known splits (corporate_actions seeds) restate pre-split
+  // sampled closes; unknown future splits fall to the seam
+  // repair in the row computation below.
+  await ensureCorporateActions(ctx).catch(() => undefined);
+  const splitRows = await ctx
+    .db<typeof schema>()
+    .select()
+    .from(schema.corporateActions)
+    .where(eq(schema.corporateActions.kind, "split"))
+    .catch(() => []);
+  const splitsByCode = new Map<string, Array<{ date: string; ratio: number }>>();
+  for (const s of splitRows) {
+    if (s.ratio != null && s.ratio > 0) {
+      (splitsByCode.get(s.symbol) ?? splitsByCode.set(s.symbol, []).get(s.symbol))?.push({
+        date: s.actionDate,
+        ratio: s.ratio,
+      });
+    }
+  }
+
+  // Weekly sampled closes: tradeDate, -7d, ..., -364d (53 points).
+  // The newest point is the closing table itself.
+  const weekTargets: string[] = [];
+  for (let w = 52; w >= 1; w--) weekTargets.push(isoAddDays(tradeDate, -7 * w));
+  const [weekSnaps, otcWeekSnaps] = await Promise.all([
+    mapPool(weekTargets, 6, (iso) => etfClosesForDate(ctx, iso, "listed")),
+    mapPool(weekTargets, 6, (iso) => etfClosesForDate(ctx, iso, "otc")),
+  ]);
+  const missingWeeks =
+    weekSnaps.filter((s) => s == null).length +
+    otcWeekSnaps.filter((s) => s == null).length;
+
+  // One extra sampled date at tradeDate−30 so the 近1月 range
+  // base lands on the nominal window start instead of the
+  // weekly grid's −35d point (30 is not a multiple of 7; the
+  // other windows align with the grid). Cached per date like
+  // the weekly samples; used only as a range base, never in
+  // the sparkline/KD series.
+  const [m1Snap, otcM1Snap] = await Promise.all([
+    etfClosesForDate(ctx, isoAddDays(tradeDate, -30), "listed"),
+    etfClosesForDate(ctx, isoAddDays(tradeDate, -30), "otc"),
+  ]);
+
+  // Listing-day closes for funds listed within ~a year (their
+  // 年報酬 base), one sampled date per distinct listing date.
+  const youngListingDates = new Set<string>();
+  for (const r of etfRows) {
+    const listing = basics?.details.get(r.code)?.listingDate ?? "";
+    if (listing && isoDiffDays(listing, tradeDate) < 364) {
+      youngListingDates.add(listing);
+    }
+  }
+  const listingSnaps = new Map<string, EtfClosesSnap | null>();
+  await mapPool([...youngListingDates], 6, async (iso) => {
+    listingSnaps.set(iso, await etfClosesForDate(ctx, iso));
+  });
+
+  const divHistory = await etfDividendHistory(ctx, tradeDate).catch(
+    () => null,
+  );
+
+  // 預估折溢價：證交所 MIS ETF 淨值揭露 (all_etf.txt) — issuer
+  // estimated NAV / premium % / previous NAV / units for listed
+  // + OTC ETFs, cached 60 s in fetchMisEtfNav. A failed fetch
+  // leaves every premium null and is disclosed in the notes;
+  // no premium is ever estimated locally.
+  const navMap = await fetchMisEtfNav().catch(
+    () => new Map<string, MisEtfNavRow>(),
+  );
+
+  // OTC ETFs with no trade this session arrive with close 0
+  // (keepNoCloseEtf sentinel); fill their close from the latest
+  // weekly sampled OTC close, flagged traded=false via volume 0,
+  // exactly like listed dormant funds below. Funds with no
+  // sampled close at all are excluded and counted for disclosure.
+  let otcDormantExcluded = 0;
+  for (let i = etfRows.length - 1; i >= 0; i--) {
+    const r = etfRows[i];
+    if (!r || r.market !== "otc" || r.close > 0) continue;
+    let close: number | null = null;
+    for (let w = otcWeekSnaps.length - 1; w >= 0; w--) {
+      const c = otcWeekSnaps[w]?.closes[r.code];
+      if (c != null && c > 0) {
+        close = c;
+        break;
+      }
+    }
+    if (close == null) {
+      otcDormantExcluded += 1;
+      etfRows.splice(i, 1);
+    } else {
+      r.close = close;
+      r.change = 0;
+      r.changePct = 0;
+      r.volume = 0;
+      r.value = 0;
+    }
+  }
+
+  // Listed ETFs absent from the closing table had no trades that
+  // session (illiquid funds); include them from the basics file
+  // with their latest sampled close, flagged traded=false, so
+  // the list covers every listed ETF instead of only traded ones.
+  // Funds whose listing date is still in the future are excluded.
+  let dormantExcluded = 0;
+  let futureListingExcluded = 0;
+  if (basics) {
+    const present = new Set(etfRows.map((r) => r.code));
+    for (const [code, detail] of basics.details) {
+      if (present.has(code)) continue;
+      if (detail.listingDate && detail.listingDate > tradeDate) {
+        futureListingExcluded += 1;
+        continue;
+      }
+      let close: number | null = null;
+      for (let i = weekSnaps.length - 1; i >= 0; i--) {
+        const c = weekSnaps[i]?.closes[code];
+        if (c != null && c > 0) {
+          close = c;
+          break;
+        }
+      }
+      if (close == null) {
+        dormantExcluded += 1;
+        continue;
+      }
+      etfRows.push({
+        code,
+        name: detail.name || code,
+        market: "listed" as const,
+        open: null,
+        high: null,
+        low: null,
+        close,
+        change: 0,
+        changePct: 0,
+        volume: 0,
+        value: 0,
+      });
+    }
+  }
+
+  const counts = new Map<string, number>();
+  let unclassified = 0;
+  let seamRepaired = 0;
+  const rows: EtfCards["rows"] = etfRows.map((r) => {
+    const detail = basics?.details.get(r.code);
+    const listingDate = detail?.listingDate ?? "";
+    const listedDays = listingDate
+      ? isoDiffDays(listingDate, tradeDate)
+      : null;
+
+    // Weekly close series, oldest → newest, ending at the
+    // closing table's close. Weeks before listing are absent
+    // (the fund simply has no row that week).
+    const spark: number[] = [];
+    const sparkDates: string[] = [];
+    let base52: { date: string; close: number } | null = null;
+    (r.market === "listed" ? weekSnaps : otcWeekSnaps).forEach((snap, i) => {
+      const close = snap?.closes[r.code];
+      if (snap && close != null && close > 0) {
+        spark.push(close);
+        sparkDates.push(snap.resolvedDate);
+        if (i === 0) base52 = { date: snap.resolvedDate, close };
+      }
+    });
+    spark.push(r.close);
+    sparkDates.push(tradeDate);
+    // Split adjustment: restate pre-split samples (and the
+    // year-ago base) onto the post-split scale. Known splits use
+    // their announced ratio; a remaining >45% weekly cliff whose
+    // implied factor snaps to an integer is repaired with that
+    // integer and counted for disclosure (a real ETF crash of
+    // that size in one sampled week would be misread, which the
+    // footnote states).
+    const adjustBefore = (date: string, ratio: number) => {
+      for (let i = 0; i < spark.length; i++) {
+        if ((sparkDates[i] ?? "") < date) spark[i] = (spark[i] ?? 0) / ratio;
+      }
+      if (base52 && base52.date < date) {
+        base52 = { date: base52.date, close: base52.close / ratio };
+      }
+    };
+    // Every split restatement applied to this row (announced +
+    // seam-estimated), so dividend amounts inside a return
+    // window can be restated onto the same post-split scale.
+    const appliedSplits: Array<{ date: string; ratio: number }> = [];
+    for (const s of splitsByCode.get(r.code) ?? []) {
+      adjustBefore(s.date, s.ratio);
+      appliedSplits.push(s);
+    }
+    for (let i = 1; i < spark.length; i++) {
+      const prev = spark[i - 1] ?? 0;
+      const cur = spark[i] ?? 0;
+      if (prev > 0 && cur > 0 && cur / prev < 0.55) {
+        const factor = Math.round(prev / cur);
+        if (factor >= 2 && Math.abs(prev / cur / factor - 1) < 0.2) {
+          const seamDate = sparkDates[i] ?? tradeDate;
+          adjustBefore(seamDate, factor);
+          appliedSplits.push({ date: seamDate, ratio: factor });
+          seamRepaired += 1;
+        }
+      }
+    }
+
+    let yearReturnPct: number | null = null;
+    let yearReturnDays: number | null = null;
+    let yearBaseDate = "";
+    let yearBaseKind: EtfCards["rows"][number]["yearBaseKind"] = "none";
+    let listingClose =
+      listingDate && listedDays != null && listedDays < 364
+        ? listingSnaps.get(listingDate)?.closes[r.code]
+        : undefined;
+    if (listingClose != null && listingDate) {
+      for (const s of splitsByCode.get(r.code) ?? []) {
+        if (listingDate < s.date) listingClose /= s.ratio;
+      }
+    }
+    if (listedDays != null && listedDays >= 364 && base52) {
+      const base: { date: string; close: number } = base52;
+      yearReturnPct = round2((r.close / base.close - 1) * 100);
+      yearReturnDays = isoDiffDays(base.date, tradeDate);
+      yearBaseDate = base.date;
+      yearBaseKind = "year";
+    } else if (
+      listingDate &&
+      listedDays != null &&
+      listingClose != null &&
+      listingClose > 0
+    ) {
+      yearReturnPct = round2((r.close / listingClose - 1) * 100);
+      yearReturnDays = listedDays;
+      yearBaseDate = listingDate;
+      yearBaseKind = "listing";
+    } else if (spark.length >= 2) {
+      const first = spark[0] ?? 0;
+      if (first > 0) {
+        yearReturnPct = round2((r.close / first - 1) * 100);
+        yearReturnDays = Math.min(364, (spark.length - 1) * 7);
+        yearBaseKind = "sample";
+      }
+    }
+
+    const kd = weeklyKd(spark);
+    // TPEx publishes no historical ex-dividend aggregate (its
+    // exright_daily endpoint serves only the latest day), so OTC
+    // cards state the gap per-field instead of inventing a yield
+    // or a monthly-dividend tag.
+    const cadence =
+      divHistory && r.market === "listed"
+        ? dividendCadence(divHistory.events[r.code] ?? [], tradeDate)
+        : null;
+    const yieldPct =
+      cadence && cadence.count12m > 0 && r.close > 0
+        ? round2((cadence.sum12m / r.close) * 100)
+        : null;
+    const tags = classifyEtf({
+      code: r.code,
+      name: r.name,
+      indexName: detail?.indexName ?? "",
+      fundType: detail?.fundType ?? "",
+      monthlyDividend: cadence?.monthly ?? false,
+    });
+    if (tags.length === 0) unclassified += 1;
+    for (const t of tags) counts.set(t, (counts.get(t) ?? 0) + 1);
+
+    // 區間含息總報酬 (added 2026-12-21, user request:
+    // 區間含息報酬＋獎盃＋折溢價都做）. 口徑：簡單加回 — total =
+    // (close + Σ distributions with ex-date in (base, tradeDate])
+    // / baseClose − 1, no reinvestment compounding; the page
+    // states this. Window starts align on the weekly sampled
+    // closes: the base is the latest sampled close on/before
+    // tradeDate − windowDays (so every fund in a comparison
+    // shares the same nominal window; actual base dates travel
+    // with the result). A fund listed inside the window uses its
+    // listing-day close (basis listing, actual day count shown,
+    // never annualized or padded to the full window); without a
+    // listing close the earliest sampled close inside the window
+    // is the base (basis sample). 當日 uses the closing table's
+    // own change, with a distribution ex-dated that session
+    // added back. OTC funds have no TWT49U history (TPEx
+    // publishes no aggregate), so their totals are price-only
+    // and divKnown=false labels them 未含息 — never a silent 0.
+    const divKnown = divHistory != null && r.market === "listed";
+    const divEvents = divKnown ? (divHistory.events[r.code] ?? []) : [];
+    const divSumBetween = (fromExclusive: string): number => {
+      let sum = 0;
+      for (const e of divEvents) {
+        if (e.date <= fromExclusive || e.date > tradeDate) continue;
+        let cash = e.cash;
+        for (const s of appliedSplits) {
+          if (e.date < s.date) cash /= s.ratio;
+        }
+        sum += cash;
+      }
+      return Math.round(sum * 10000) / 10000;
+    };
+    const traded = r.volume > 0;
+    const rangeDefs: Array<{
+      key: "day" | "m1" | "m3" | "m6" | "y1";
+      days: number;
+    }> = [
+      { key: "day", days: 0 },
+      { key: "m1", days: 30 },
+      { key: "m3", days: 91 },
+      { key: "m6", days: 182 },
+      { key: "y1", days: 364 },
+    ];
+    const ranges: EtfCards["rows"][number]["ranges"] = rangeDefs.map(
+      (def) => {
+        const none = {
+          key: def.key,
+          totalReturnPct: null,
+          priceReturnPct: null,
+          divSum: 0,
+          baseDate: "",
+          days: null,
+          basis: "none" as const,
+        };
+        if (r.close <= 0) return none;
+        if (def.key === "day") {
+          if (!traded) return none;
+          const prev = r.close - r.change;
+          if (prev <= 0) return none;
+          const divSum = divSumBetween(isoAddDays(tradeDate, -1));
+          return {
+            key: def.key,
+            totalReturnPct: round2(((r.close + divSum) / prev - 1) * 100),
+            priceReturnPct: round2((r.close / prev - 1) * 100),
+            divSum,
+            baseDate: "",
+            days: 1,
+            basis: "full" as const,
+          };
+        }
+        const target = isoAddDays(tradeDate, -def.days);
+        // Latest sampled close on/before the window start
+        // (spark's last point is tradeDate itself, excluded by
+        // the date test). A base more than 21 days before the
+        // target means sampled weeks are missing around the
+        // window start — still the honest aligned base, with
+        // its real date shown.
+        let base: { date: string; close: number } | null = null;
+        for (let i = 0; i < spark.length; i++) {
+          const d = sparkDates[i] ?? "";
+          const c = spark[i] ?? 0;
+          if (d && d <= target && c > 0 && (!base || d > base.date)) {
+            base = { date: d, close: c };
+          }
+        }
+        if (def.key === "m1") {
+          const snap = r.market === "listed" ? m1Snap : otcM1Snap;
+          const c = snap?.closes[r.code];
+          if (snap && c != null && c > 0 && snap.resolvedDate <= target) {
+            let close = c;
+            for (const s of appliedSplits) {
+              if (snap.resolvedDate < s.date) close /= s.ratio;
+            }
+            if (!base || snap.resolvedDate > base.date) {
+              base = { date: snap.resolvedDate, close };
+            }
+          }
+        }
+        let basis: "full" | "listing" | "sample" = "full";
+        if (!base) {
+          if (
+            listingDate &&
+            listingDate > target &&
+            listingClose != null &&
+            listingClose > 0
+          ) {
+            base = { date: listingDate, close: listingClose };
+            basis = "listing";
+          } else {
+            // Earliest sampled close inside the window (fund
+            // listed inside it without a listing close, or the
+            // sampled history simply starts there).
+            for (let i = 0; i < spark.length; i++) {
+              const d = sparkDates[i] ?? "";
+              const c = spark[i] ?? 0;
+              if (d && d > target && d < tradeDate && c > 0) {
+                base = { date: d, close: c };
+                basis = "sample";
+                break;
+              }
+            }
+          }
+        }
+        if (!base || base.close <= 0) return none;
+        const divSum = divSumBetween(base.date);
+        return {
+          key: def.key,
+          totalReturnPct: round2(
+            ((r.close + divSum) / base.close - 1) * 100,
+          ),
+          priceReturnPct: round2((r.close / base.close - 1) * 100),
+          divSum,
+          baseDate: base.date,
+          days: isoDiffDays(base.date, tradeDate),
+          basis,
+        };
+      },
+    );
+
+    const nav = navMap.get(r.code);
+    // Scale: t187ap47_L units for listed funds; OTC funds (and
+    // listed funds missing from the basics file) use the MIS
+    // disclosure's units outstanding — same units × close
+    // estimate, source stated on the page.
+    const units = detail?.units ?? nav?.units ?? null;
+
+    return {
+      code: r.code,
+      name: r.name,
+      market: r.market,
+      tags,
+      close: r.close,
+      change: r.change,
+      changePct: r.changePct,
+      volumeLots: Math.round(r.volume / 1000),
+      valueYi: round2(r.value / 1e8),
+      traded: r.volume > 0,
+      scaleYi:
+        units != null && units > 0
+          ? round2((units * r.close) / 1e8)
+          : null,
+      listingDate,
+      listedDays,
+      yearReturnPct,
+      yearReturnDays,
+      yearBaseDate,
+      yearBaseKind,
+      weeklyK: kd?.k ?? null,
+      weeklyD: kd?.d ?? null,
+      spark,
+      yieldPct,
+      yieldBasis:
+        yieldPct == null
+          ? "none"
+          : listedDays != null && listedDays < 365
+            ? "partial"
+            : "ttm",
+      divSum12m: cadence?.sum12m ?? 0,
+      divCount12m: cadence?.count12m ?? 0,
+      freqLabel:
+        cadence?.freqLabel ??
+        (r.market === "otc" ? "櫃買無除息彙總" : "配息資料暫缺"),
+      ranges,
+      divKnown,
+      premiumPct: nav?.premiumPct ?? null,
+      estNav: nav?.estNav ?? null,
+      prevNav: nav?.prevNav ?? null,
+      premiumDate: nav?.date ?? "",
+      premiumTime: nav?.time ?? "",
+    };
+  });
+  rows.sort((a, b) => b.volumeLots - a.volumeLots);
+
+  const listedCount = rows.filter((r) => r.market === "listed").length;
+  const otcCount = rows.length - listedCount;
+  const premiumCovered = rows.filter((r) => r.premiumPct != null).length;
+  const premiumDateCounts = new Map<string, number>();
+  for (const r of rows) {
+    if (r.premiumPct != null && r.premiumDate) {
+      premiumDateCounts.set(
+        r.premiumDate,
+        (premiumDateCounts.get(r.premiumDate) ?? 0) + 1,
+      );
+    }
+  }
+  const premiumDate =
+    [...premiumDateCounts.entries()].sort(
+      (a, b) => b[1] - a[1] || b[0].localeCompare(a[0]),
+    )[0]?.[0] ?? "";
+
+  const notes: string[] = [];
+  if (otcMissing)
+    notes.push(
+      "上櫃 ETF 行情暫時無法取得（櫃買中心逐日表與 OpenAPI 皆未回應），本次僅列上市 ETF，稍後重新整理會再試",
+    );
+  if (!basics) notes.push("ETF 基本資料暫時無法取得，分類僅依代號與名稱");
+  if (missingWeeks > 0)
+    notes.push(`週取樣收盤缺 ${missingWeeks} 週，年報酬與週KD 以可用週計算`);
+  if (!divHistory)
+    notes.push("除息歷史暫時無法取得，殖利率與月配息標籤暫缺");
+  if (dormantExcluded > 0)
+    notes.push(
+      `${dormantExcluded} 檔上市 ETF 長期無成交、近一年週取樣皆無收盤，未列入`,
+    );
+  if (futureListingExcluded > 0)
+    notes.push(
+      `${futureListingExcluded} 檔上市 ETF 上市日在未來、尚未掛牌，不列入`,
+    );
+  if (otcDormantExcluded > 0)
+    notes.push(
+      `${otcDormantExcluded} 檔上櫃 ETF 無成交且近一年週取樣皆無收盤，未列入`,
+    );
+  if (seamRepaired > 0)
+    notes.push(
+      `${seamRepaired} 檔期間內分割比例以價格斷層推估調整（已知分割用公告比例）`,
+    );
+  if (navMap.size === 0)
+    notes.push(
+      "折溢價暫時無法取得（證交所 MIS ETF 淨值揭露未回應），逐欄標示無資料",
+    );
+  else if (premiumCovered < rows.length)
+    notes.push(
+      `折溢價涵蓋 ${premiumCovered}/${rows.length} 檔（證交所 MIS 淨值揭露未含其餘 ${rows.length - premiumCovered} 檔，逐欄標示無資料）`,
+    );
+
+  return {
+    ok: true,
+    payloadVersion: 3,
+    message:
+      notes.length > 0
+        ? notes.join("；")
+        : `上市櫃 ETF ${rows.length} 檔（上市 ${listedCount}・上櫃 ${otcCount}，${tradeDate} 收盤）`,
+    tradeDate,
+    basicsDate: basics?.tradeDate ?? "",
+    computedAt: new Date().toISOString(),
+    total: rows.length,
+    listedCount,
+    otcCount,
+    premiumCovered,
+    premiumDate,
+    counts: ETF_CATEGORIES.map((category) => ({
+      category,
+      count: counts.get(category) ?? 0,
+    })),
+    unclassified,
+    rows,
+  };
+}
+
+async function etfCardsData(ctx: Ctx): Promise<EtfCards> {
+  const market = await loadMarket(ctx).catch(() => null);
+  if (market?.tradeDate) {
+    const snap = await loadBoardSnapshot<EtfCards>(ctx, "etf_cards");
+    if (
+      snap &&
+      snap.tradeDate === market.tradeDate &&
+      snap.payload.ok &&
+      snap.payload.rows.length > 0 &&
+      // Shape guard: snapshots stored before the ranges/premium
+      // fields existed must recompute, not fail validation or
+      // serve a listed-only payload from before OTC coverage.
+      snap.payload.payloadVersion >= 3 &&
+      Array.isArray(snap.payload.rows[0]?.ranges) &&
+      typeof snap.payload.otcCount === "number" &&
+      snap.payload.otcCount > 0
+    ) {
+      // Premium disclosure updates intraday (~15 s feed, 60 s
+      // server cache) while the card snapshot is daily: overlay
+      // the freshest all_etf.txt values on the stored rows so
+      // 折溢價 and its timestamp stay current. A failed overlay
+      // keeps the stored values with their original timestamp.
+      const navMap = await fetchMisEtfNav().catch(() => null);
+      if (navMap && navMap.size > 0) {
+        let covered = 0;
+        const dateCounts = new Map<string, number>();
+        for (const row of snap.payload.rows) {
+          const nav = navMap.get(row.code);
+          if (!nav) continue;
+          row.premiumPct = nav.premiumPct;
+          row.estNav = nav.estNav;
+          row.prevNav = nav.prevNav;
+          row.premiumDate = nav.date;
+          row.premiumTime = nav.time;
+          if (nav.premiumPct != null) {
+            covered += 1;
+            if (nav.date) {
+              dateCounts.set(nav.date, (dateCounts.get(nav.date) ?? 0) + 1);
+            }
+          }
+        }
+        snap.payload.premiumCovered = covered;
+        snap.payload.premiumDate =
+          [...dateCounts.entries()].sort(
+            (a, b) => b[1] - a[1] || b[0].localeCompare(a[0]),
+          )[0]?.[0] ?? snap.payload.premiumDate;
+      }
+      return snap.payload;
+    }
+  }
+  if (etfCardsInflight) return etfCardsInflight;
+  etfCardsInflight = (async () => {
+    try {
+      const result = await computeEtfCards(ctx);
+      // A degraded payload with no OTC leg is served for this
+      // request but never stored: caching it would pin the
+      // listed-only list for the whole session (the 257-row
+      // bug). The next open retries the OTC fetch.
+      if (result.ok && result.tradeDate && result.otcCount > 0) {
+        await saveBoardSnapshot(ctx, "etf_cards", result.tradeDate, result);
+      }
+      return result;
+    } catch (err) {
+      return {
+        ok: false,
+        payloadVersion: 3,
+        message: `ETF 卡片計算失敗：${err instanceof Error ? err.message : String(err)}`,
+        tradeDate: "",
+        basicsDate: "",
+        computedAt: new Date().toISOString(),
+        total: 0,
+        listedCount: 0,
+        otcCount: 0,
+        premiumCovered: 0,
+        premiumDate: "",
+        counts: [],
+        unclassified: 0,
+        rows: [],
+      };
+    } finally {
+      etfCardsInflight = null;
+    }
+  })();
+  return etfCardsInflight;
+}
+
+// ETF 比較籃成分重疊 (added 2026-12-21, user request: 警示橫幅＋
+// 比較籃一起做). Constituent snapshots exist only for the 16 ETFs
+// in ETF_ISSUERS (issuer official sites, refreshed monthly; see
+// etf-constituents.ts) — every other ETF is reported 未涵蓋 and no
+// overlap is estimated for it. Weighted overlap between two covered
+// ETFs = Σ over common constituents of min(weightA, weightB), the
+// standard holdings-overlap definition; weights are the issuers'
+// published % of net assets from each fund's latest stored snapshot
+// (data dates may differ per fund and travel with the result).
+
+const etfCompareOverlapResponse = z.object({
+  coveredCodes: z.array(z.string()),
+  funds: z.array(
+    z.object({
+      code: z.string(),
+      covered: z.boolean(),
+      reason: z.string(),
+      issuer: z.string(),
+      source: z.string(),
+      dataDate: z.string(),
+      constituentCount: z.number(),
+      totalWeight: z.number(),
+    }),
+  ),
+  pairs: z.array(
+    z.object({
+      a: z.string(),
+      b: z.string(),
+      covered: z.boolean(),
+      commonCount: z.number(),
+      overlapPct: z.number().nullable(),
+      commonWeightA: z.number().nullable(),
+      commonWeightB: z.number().nullable(),
+      topCommon: z.array(
+        z.object({
+          code: z.string(),
+          name: z.string(),
+          weightA: z.number(),
+          weightB: z.number(),
+        }),
+      ),
+    }),
+  ),
+});
+type EtfCompareOverlap = z.infer<typeof etfCompareOverlapResponse>;
+
+async function etfCompareOverlap(
+  ctx: Ctx,
+  rawCodes: string[],
+): Promise<EtfCompareOverlap> {
+  const codes = [...new Set(rawCodes.map((c) => c.trim().toUpperCase()))]
+    .filter((c) => /^[0-9][0-9A-Z]{3,6}$/.test(c))
+    .slice(0, 4);
+  const issuerOf = new Map(ETF_ISSUERS.map((e) => [e.etfCode, e.issuer]));
+  const db = ctx.db<typeof schema>();
+  type Holding = { code: string; name: string; weight: number };
+  const holdings = new Map<string, Map<string, Holding>>();
+  const funds: EtfCompareOverlap["funds"] = [];
+  for (const code of codes) {
+    const issuer = issuerOf.get(code) ?? "";
+    if (!issuer) {
+      funds.push({
+        code,
+        covered: false,
+        reason: "未抓成分股（成分股快照僅涵蓋觀察名單 16 檔 ETF）",
+        issuer: "",
+        source: "",
+        dataDate: "",
+        constituentCount: 0,
+        totalWeight: 0,
+      });
+      continue;
+    }
+    const dateRows = await db
+      .select({ dataDate: schema.etfConstituents.dataDate })
+      .from(schema.etfConstituents)
+      .where(eq(schema.etfConstituents.etfCode, code))
+      .groupBy(schema.etfConstituents.dataDate)
+      .orderBy(desc(schema.etfConstituents.dataDate))
+      .limit(1)
+      .catch(() => []);
+    const latestDate = dateRows[0]?.dataDate ?? "";
+    const rows = latestDate
+      ? await db
+          .select()
+          .from(schema.etfConstituents)
+          .where(
+            and(
+              eq(schema.etfConstituents.etfCode, code),
+              eq(schema.etfConstituents.dataDate, latestDate),
+            ),
+          )
+          .catch(() => [])
+      : [];
+    if (rows.length === 0) {
+      funds.push({
+        code,
+        covered: false,
+        reason: "成分股快照尚無資料（待每月成分股更新抓取）",
+        issuer,
+        source: "",
+        dataDate: "",
+        constituentCount: 0,
+        totalWeight: 0,
+      });
+      continue;
+    }
+    const map = new Map<string, Holding>();
+    for (const r of rows) {
+      const prev = map.get(r.constituentCode);
+      if (prev) prev.weight += r.weight;
+      else
+        map.set(r.constituentCode, {
+          code: r.constituentCode,
+          name: r.constituentName,
+          weight: r.weight,
+        });
+    }
+    holdings.set(code, map);
+    funds.push({
+      code,
+      covered: true,
+      reason: "",
+      issuer,
+      source: rows[0]?.source || `${issuer}官網`,
+      dataDate: latestDate,
+      constituentCount: map.size,
+      totalWeight: round2([...map.values()].reduce((s, h) => s + h.weight, 0)),
+    });
+  }
+  const pairs: EtfCompareOverlap["pairs"] = [];
+  for (let i = 0; i < codes.length; i++) {
+    for (let j = i + 1; j < codes.length; j++) {
+      const a = codes[i] ?? "";
+      const b = codes[j] ?? "";
+      const ha = holdings.get(a);
+      const hb = holdings.get(b);
+      if (!ha || !hb) {
+        pairs.push({
+          a,
+          b,
+          covered: false,
+          commonCount: 0,
+          overlapPct: null,
+          commonWeightA: null,
+          commonWeightB: null,
+          topCommon: [],
+        });
+        continue;
+      }
+      const common: Array<{
+        code: string;
+        name: string;
+        weightA: number;
+        weightB: number;
+      }> = [];
+      for (const [cc, va] of ha) {
+        const vb = hb.get(cc);
+        if (!vb) continue;
+        common.push({
+          code: cc,
+          name: va.name || vb.name,
+          weightA: round2(va.weight),
+          weightB: round2(vb.weight),
+        });
+      }
+      common.sort(
+        (x, y) => Math.min(y.weightA, y.weightB) - Math.min(x.weightA, x.weightB),
+      );
+      pairs.push({
+        a,
+        b,
+        covered: true,
+        commonCount: common.length,
+        overlapPct: round2(
+          common.reduce((s, c) => s + Math.min(c.weightA, c.weightB), 0),
+        ),
+        commonWeightA: round2(common.reduce((s, c) => s + c.weightA, 0)),
+        commonWeightB: round2(common.reduce((s, c) => s + c.weightB, 0)),
+        topCommon: common.slice(0, 10),
+      });
+    }
+  }
+  return {
+    coveredCodes: ETF_ISSUERS.map((e) => e.etfCode),
+    funds,
+    pairs,
+  };
+}
+
 async function sectorRotationData(ctx: Ctx): Promise<SectorRotation> {
   const snap = await loadBoardSnapshot<SectorRotation>(
     ctx,
@@ -26042,6 +27280,10 @@ async function doRefreshDataBatch(
     });
     await runBatchStep(steps, "sectors", "板塊輪動快照", async () => {
       const r = await sectorRotationData(ctx);
+      return { ok: r.ok, message: r.message };
+    });
+    await runBatchStep(steps, "etfcards", "ETF 卡片快照", async () => {
+      const r = await etfCardsData(ctx);
       return { ok: r.ok, message: r.message };
     });
     await runBatchStep(steps, "tables", "行情表快照（上市／櫃買）", async () => {
@@ -42225,7 +43467,7 @@ export const Actions = {
 
   refreshDataBatch: defineAction({
     description:
-      "Runs one classified batch of the scheduled background refresh (user request 2026-12-11: downloaded data is stored in the database and refreshed in the background in batches). batch=quotes: TWSE MIS quotes for the watchlist + TAIEX (local reuse makes off-hours runs no-ops). batch=closing: the whole-market closing snapshot + the calendar (both skip when the stored copy already is the latest completed session), then the TAIEX + Taiwan-stock weekly-expectation snapshots pre-computed from the day's closes. batch=boards: the durable history store increment (only sessions not yet stored are downloaded; stored sessions are final and never refetched) plus the board snapshots （模型榜／法人榜／一年新高低／新手名單／板塊輪動）, the listed/OTC market tables, and a second-chance weekly-expectation snapshot step — every step serves/skips when its stored copy is already current, so post-close data that cannot change is never re-downloaded or overwritten. batch=intl: the international indices plus the US weekly-expectation snapshot. Run by the data-batch-* crons; each step is isolated and reported with its own ok/message/duration.",
+      "Runs one classified batch of the scheduled background refresh (user request 2026-12-11: downloaded data is stored in the database and refreshed in the background in batches). batch=quotes: TWSE MIS quotes for the watchlist + TAIEX (local reuse makes off-hours runs no-ops). batch=closing: the whole-market closing snapshot + the calendar (both skip when the stored copy already is the latest completed session), then the TAIEX + Taiwan-stock weekly-expectation snapshots pre-computed from the day's closes. batch=boards: the durable history store increment (only sessions not yet stored are downloaded; stored sessions are final and never refetched) plus the board snapshots （模型榜／法人榜／一年新高低／新手名單／板塊輪動）, the listed/OTC market tables, the listed+OTC ETF card snapshot (category tags, year return, weekly KD, trailing-12-month distribution yield), and a second-chance weekly-expectation snapshot step — every step serves/skips when its stored copy is already current, so post-close data that cannot change is never re-downloaded or overwritten. batch=intl: the international indices plus the US weekly-expectation snapshot. Run by the data-batch-* crons; each step is isolated and reported with its own ok/message/duration.",
     request: z.object({
       batch: z.enum(["quotes", "closing", "boards", "intl"]),
     }),
@@ -43451,6 +44693,28 @@ export const Actions = {
       } catch {
         return { ok: false, tradeDate: "", rows: [] };
       }
+    },
+  }),
+
+  getEtfCards: defineAction({
+    description:
+      "Returns the listed+OTC ETF card list （市場頁 ETF 分組）: every TWSE-listed and TPEx-listed ETF (listedCount/otcCount split the total; category counts are multi-label and sum above it) with category tags （市值型/高股息/月配息/美股型/主動式/槓桿反向/債券/海外/主題， derived from the t187ap47_L fund type + code suffix + name/index keywords + actual dividend cadence; funds matching nothing are counted as 未歸類， never forced), latest close/change/volume (TWSE closing table; OTC from the TPEx dated daily table, no-trade funds included as dormant with their latest sampled close), estimated scale (units outstanding × close; t187ap47_L for listed, MIS disclosure units for OTC), range total returns 當日/近1月/近3月/近6月/近1年 with distributions added back simply (no reinvestment; bases aligned on weekly sampled closes with actual base dates; funds listed inside a window report since-listing with the day count, never annualized), price-only 年報酬 alongside, weekly KD(9) over sampled weekly closes (close-only approximation), the weekly-close sparkline, trailing-12-month cash-distribution yield from TWSE TWT49U (partial actual sum, labeled, under a year; 近12月無配息 when none) with frequency label, and issuer estimated NAV / premium % / previous NAV with disclosure timestamp from TWSE MIS all_etf.txt (premiumCovered/premiumDate summarize coverage; undisclosed funds are null per-field). TPEx publishes no historical ex-dividend aggregate, so OTC rows carry no yield/monthly tag and their range totals are price-only with divKnown=false (labeled 未含息）. The payload is stored in board_snapshots and served from the stored copy while it belongs to the latest session, with premium values overlaid fresh at read time; a payload whose OTC leg failed is served but never stored, so the next open retries.",
+    request: z.object({}),
+    response: etfCardsResponse,
+    async handler(ctx): Promise<EtfCards> {
+      return etfCardsData(ctx);
+    },
+  }),
+
+  getEtfCompareOverlap: defineAction({
+    description:
+      "Returns constituent-overlap data for the ETF 比較籃 (2–4 ETF codes): per-fund coverage from the stored etf_constituents snapshots (issuer official sites, refreshed monthly — only the 16 watchlist ETFs in ETF_ISSUERS are covered; every other ETF returns covered=false with the reason, never an estimate) and, for each pair where both funds are covered, the weighted overlap Σ min(weightA, weightB) over common constituents with the common count, each side's common-weight sum, and the top 10 common holdings with both weights. Each fund carries its snapshot source and data date (dates may differ per fund). Read-only; no buy/sell advice.",
+    request: z.object({
+      codes: z.array(z.string().trim().min(4).max(7)).min(2).max(4),
+    }),
+    response: etfCompareOverlapResponse,
+    async handler(ctx, args): Promise<EtfCompareOverlap> {
+      return etfCompareOverlap(ctx, args.codes);
     },
   }),
 

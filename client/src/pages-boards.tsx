@@ -46,6 +46,7 @@ fmtYiSigned2,
 type Mover
 } from "./shared";
 import { WATCHLIST } from "./data";
+import { EtfCards } from "./etf-cards";
 import { lazy, Suspense } from "react";
 const FactorScreenerContent = lazy(() =>
   import("./factors").then((m) => ({ default: m.FactorScreenerContent })),
@@ -226,12 +227,31 @@ export function BoardGuide({
         因子選股美股版是縮減版：只做動能／波動／技術面三個家族（Yahoo
         日線與本站指標工廠計算），價值／品質／成長／新聞情緒沒有美股來源，不做。
       </p>
+      <h3 style={{ marginTop: 16 }}>ETF 卡片列表（分類／年報酬／週KD／殖利率）</h3>
+      <p style={{ fontSize: 14 }}>
+        範圍為上市＋上櫃 ETF；上櫃 ETF 櫃買中心無歷史除息彙總與 ETF 基本資料，殖利率/月配息標籤/規模逐欄標示無資料，分類依代號尾碼與名稱判定。
+        分類標籤為多標籤（一檔可同時屬多類）：主動式與槓桿反向依證交所 ETF
+        基本資料（t187ap47_L）的基金類型判定、代號尾碼（A/D 主動式、L/R
+        槓桿反向、B 債券）交叉確認；高股息／美股型／市值型／債券／海外／主題依基金名稱與追蹤指數名稱關鍵字歸類，名稱看不出來的檔在程式內有人工對照表維護；
+        月配息不看名稱，依證交所除權除息計算結果表（TWT49U）的實際除息間隔判定（近
+        12 個月至少 3 次、間隔中位數 ≤ 40 天且最近一次在 50 天內）。
+        全部標籤都不符合的檔列「未歸類」（含新上市待歸類），不硬塞分類。
+        年報酬為價格報酬（未含配息）：以約 52 週前的週取樣收盤（證交所
+        MI_INDEX 每週取樣一日）為基準；上市未滿一年者改列上市以來報酬並標示天數，不年化灌水。
+        週KD(9) 以週取樣收盤計算（收盤近似，與專注頁 KD 同一口徑）。
+        殖利率為近 12 個月實際配息合計 ÷ 最新收盤價（TWT49U
+        逐次除息金額加總；證交所殖利率彙總 BWIBBU 僅含個股、不含 ETF，
+        故不用該表）；上市未滿一年者為實際合計、未年化，卡上會標示；
+        近 12 個月無配息者直接標示，不給假殖利率。
+        價值排序未提供：ETF 無可靠估值口徑（折溢價需逐檔淨值、官方無彙總來源），
+        不以他欄冒充。規模為估算值：發行單位數（t187ap47_L）× 最新收盤價。
+      </p>
       <h3 style={{ marginTop: 16 }}>長期篩選（ETF）</h3>
       <p style={{ fontSize: 14 }}>
         篩選想法：先看流動性（近 20 日平均成交金額，金額大代表買賣容易）、再看規模與期間漲跌、最大跌幅
         （回檔時跌多深）。規模為估算值：發行單位數（證交所 ETF 基本資料）× 最新收盤價；
-        ETF 殖利率方面，證交所殖利率彙總僅含個股、不含 ETF，官方無 ETF 殖利率彙總來源，故不列該欄；
-        折溢價需逐檔淨值，官方同樣無彙總來源，也不在 ETF 瀏覽器列出，不以他欄冒充。
+        殖利率口徑見上方「ETF 卡片列表」一節；
+        折溢價需逐檔淨值，官方無彙總來源，不在 ETF 瀏覽器列出，不以他欄冒充。
         篩選結果在上方 ETF 分頁的「長期篩選」。
       </p>
       <h3 style={{ marginTop: 16 }}>短期篩選（個股・四項條件）</h3>
@@ -2279,38 +2299,6 @@ function QuotesContent({
 }
 
 
-const ETF_CATEGORIES = [
-  "全部",
-  "市值型",
-  "高股息",
-  "債券",
-  "海外",
-  "主題",
-  "槓桿反向",
-] as const;
-
-// Category from the fund's own name (the exchanges publish no
-// category field in the quote feeds); keyword rules are disclosed
-// here and applied in order.
-function etfCategory(name: string): string {
-  if (/債|公債|公司債|投等債|金融債|美債/.test(name)) return "債券";
-  if (/正2|反1|反向|槓桿/.test(name)) return "槓桿反向";
-  if (/高股息|高息|優利|股息/.test(name)) return "高股息";
-  if (
-    /S&P|NASDAQ|那斯達克|道瓊|美國|日本|日經|印度|越南|中國|A50|韓國|KOSPI|全球|歐洲|新興|MSCI|富時|標普|費城|羅素/.test(
-      name,
-    )
-  )
-    return "海外";
-  if (
-    /半導體|電動車|5G|AI|科技|生技|綠能|ESG|永續|智能|機器人|資安|雲端|未來|特選|動能|成長|收益/.test(
-      name,
-    )
-  )
-    return "主題";
-  return "市值型";
-}
-
 type BeginnerData = ApiResponse<typeof api, "getBeginnerLists">;
 
 /** The ETF browser's 長期篩選 tab: the old 新手 page's long-term ETF
@@ -2454,20 +2442,14 @@ function EtfBrowser({
   toggleFav,
   focusCode,
   jumpToScreen,
-  onGoDetail,
 }: FavProps & {
   focusCode?: string;
   jumpToScreen?: number;
   onGoDetail?: (code: string) => void;
 }) {
   const [tab, setTab] = useState<"all" | "bullish" | "long">("all");
-  const [cat, setCat] = useState<string>("全部");
-  const [q, setQ] = useState("");
   useEffect(() => {
-    if (focusCode) {
-      setQ(focusCode);
-      setTab("all");
-    }
+    if (focusCode) setTab("all");
   }, [focusCode]);
   useEffect(() => {
     if (jumpToScreen && jumpToScreen > 0) {
@@ -2480,18 +2462,6 @@ function EtfBrowser({
       return () => window.clearTimeout(t);
     }
   }, [jumpToScreen]);
-  const query = useQuery({
-    queryKey: ["market-table", "listed"],
-    queryFn: () => api.getMarketTable({ market: "listed" }),
-    staleTime: 5 * 60 * 1000,
-    placeholderData: keepPreviousData,
-  });
-  const etfData = useQuery({
-    queryKey: ["etf-data"],
-    queryFn: () => api.getEtfData({}),
-    staleTime: 5 * 60 * 1000,
-    placeholderData: keepPreviousData,
-  });
   const boards = useQuery({
     queryKey: ["stock-boards"],
     queryFn: () => api.getStockBoards({}),
@@ -2508,37 +2478,11 @@ function EtfBrowser({
     staleTime: 5 * 60 * 1000,
     placeholderData: keepPreviousData,
   });
-  const unitsByCode = useMemo(() => {
-    const map = new Map(
-      (etfData.data?.rows ?? []).map((r) => [r.code, r.units] as const),
-    );
-    return map;
-  }, [etfData.data]);
-  const etfs = useMemo(() => {
-    const all = (query.data?.rows ?? []).filter((r) => r.code.startsWith("00"));
-    const kw = q.trim().toLowerCase();
-    const filtered = all.filter((r) => {
-      if (cat !== "全部" && etfCategory(r.name) !== cat) return false;
-      if (
-        kw &&
-        !(
-          r.code.toLowerCase().includes(kw) ||
-          r.name.toLowerCase().includes(kw)
-        )
-      )
-        return false;
-      return true;
-    });
-    return filtered.slice().sort((a, b) => b.value - a.value).slice(0, 100);
-  }, [query.data, q, cat]);
 
   return (
     <>
         <p className="sub">
-          上市 ETF 瀏覽器・價格來源：證交所公開收盤資料
-          {query.data?.tradeDate ? `（${query.data.tradeDate}）` : ""}
-          ・發行單位數來源：證交所 ETF 基本資料
-          {etfData.data?.tradeDate ? `（${etfData.data.tradeDate}）` : ""}
+          上市櫃 ETF 卡片列表・價格來源：證交所/櫃買中心每日收盤行情・分類與殖利率口徑見下方「榜單與篩選說明」
         </p>
         <LabeledSeg label="分頁">
           <div className="seg" role="group" aria-label="ETF 分頁">
@@ -2605,104 +2549,7 @@ function EtfBrowser({
             toggleFav={toggleFav}
           />
         ) : (
-          <>
-            <LabeledSeg label="類別">
-              <div
-                className="seg segwrap"
-                role="group"
-                aria-label="ETF 類別篩選"
-                style={{ marginTop: 2 }}
-              >
-                {ETF_CATEGORIES.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    className={cat === c ? "on" : ""}
-                    aria-pressed={cat === c}
-                    onClick={() => setCat(c)}
-                  >
-                    {c}
-                  </button>
-                ))}
-              </div>
-            </LabeledSeg>
-            <div style={{ margin: "4px 0 10px" }}>
-              <input
-                type="search"
-                aria-label="篩選 ETF 代號或名稱"
-                placeholder="輸入代號或名稱篩選"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                style={{
-                  width: "100%",
-                  border: "1px solid var(--border)",
-                  borderRadius: 4,
-                  padding: "8px 10px",
-                  fontSize: 14,
-                  minHeight: 38,
-                }}
-              />
-            </div>
-            <WatchJumpLink q={q} onGoDetail={onGoDetail} />
-            {query.isPending ? (
-              <p style={{ fontSize: 14 }}>載入中…</p>
-            ) : (
-              <>
-                <p className="search-note">
-                  依成交金額排序顯示 {etfs.length} 檔（上限 100）・類別依基金名稱關鍵字歸類
-                  （交易所行情來源無類別欄位）・規模為估算值（發行單位數 × 收盤價）；
-                  殖利率與折溢價不列的原因見下方「榜單與篩選說明」
-                </p>
-                <table className="hold">
-                  <thead>
-                    <tr>
-                      <th>代號／名稱</th>
-                      <th className="hide-m">類別</th>
-                      <th className="r">價格</th>
-                      <th className="r">漲跌幅</th>
-                      <th className="r">規模（估算）</th>
-                      <th className="r hide-m">成交金額</th>
-                      <th aria-label="最愛" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {etfs.map((r) => {
-                      const units = unitsByCode.get(r.code);
-                      return (
-                        <tr key={r.code}>
-                          <td>
-                            <span className="num">{r.code}</span>　{r.name}
-                          </td>
-                          <td className="hide-m">{etfCategory(r.name)}</td>
-                          <td className="r num">{fmtPrice(r.close)}</td>
-                          <td className={`r num ${chgCls(r.changePct)}`}>
-                            {arrow(r.changePct)}
-                            {fmtPct(r.changePct)}
-                          </td>
-                          <td className="r num">
-                            {units != null
-                              ? `${fmtInt((units * r.close) / 1e8)} 億`
-                              : "—"}
-                          </td>
-                          <td className="r num hide-m">{fmtInt(r.value)}</td>
-                          <td>
-                            <FavStar code={r.code} favs={favs} toggle={toggleFav} />
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {etfs.length === 0 && (
-                      <tr>
-                        <td colSpan={7} style={{ color: "var(--dim)" }}>
-                          此類別目前沒有符合的 ETF。
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </>
-            )}
-          </>
+          <EtfCards favs={favs} toggleFav={toggleFav} focusCode={focusCode} />
         )}
     </>
   );
