@@ -612,17 +612,50 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
           <div className="lab">ATR（14 天・對數）</div>
           <div className="val num">{(channel.atr * 100).toFixed(2)}%／日</div>
         </div>
+        <div className="pf-box">
+          <div className="lab">五 k 投票（偏多票數）</div>
+          <div className="val num">{channel.votes}／5 票</div>
+        </div>
       </div>
       <p className="kv" style={{ margin: "4px 0" }}>
-        通道下緣 <b className="num">{fmtIdx(channel.lower)}</b>／S{" "}
+        k=3 參考通道下緣 <b className="num">{fmtIdx(channel.lower)}</b>／S{" "}
         <b className="num">{fmtIdx(channel.mid)}</b>／上緣{" "}
         <b className="num">{fmtIdx(channel.upper)}</b>・{channel.modeLabel}；
         {channel.tracking === "down"
-          ? `目前追蹤低點 ${fmtIdx(channel.candidate)}（${channel.candidateDate}）`
-          : `目前追蹤高點 ${fmtIdx(channel.candidate)}（${channel.candidateDate}）`}
+          ? `k=3 目前追蹤低點 ${fmtIdx(channel.candidate)}（${channel.candidateDate}）`
+          : `k=3 目前追蹤高點 ${fmtIdx(channel.candidate)}（${channel.candidateDate}）`}
         。
       </p>
-      <h4 className="sim-h">觸發價（模擬帳本訊號規則）</h4>
+      {channel.voters.length > 0 && (
+        <div className="tbl-scroll">
+          <table className="mini">
+            <thead>
+              <tr>
+                <th>五 k 投票</th>
+                <th>方向</th>
+                <th className="r">下緣／S／上緣</th>
+                <th>追蹤候選</th>
+              </tr>
+            </thead>
+            <tbody>
+              {channel.voters.map((v) => (
+                <tr key={v.k}>
+                  <td className="num">k={v.k}</td>
+                  <td>{v.target >= 1 ? "偏多 1.5 倍" : "偏空 0.5 倍"}</td>
+                  <td className="r num">
+                    {fmtIdx(v.lower)}／{fmtIdx(v.mid)}／{fmtIdx(v.upper)}
+                  </td>
+                  <td>
+                    {v.tracking === "down" ? "低點" : "高點"}{" "}
+                    {fmtIdx(v.candidate)}（{v.candidateDate}）
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <h4 className="sim-h">觸發價（五 k 投票，收盤判定）</h4>
       <ul className="params-log" style={{ marginTop: 0 }}>
         {channel.triggers.map((t) => (
           <li key={`${t.condition}-${t.price}`}>
@@ -637,6 +670,8 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
           ? `${channel.lastSwitchDate}（訊號日，次一交易日收盤調整）`
           : "尚無"}
         。訊號每日收盤後計算，實際倍數偏離目標超過 0.1 才再平衡。
+        觸發價以最新訊號日的 ATR 與各 k 通道推估，下一交易日 ATR
+        變動會微調。
       </p>
       <h4 className="sim-h">滑價假設（{channel.slippageBps} bps）</h4>
       <p className="kv" style={{ margin: "4px 0" }}>
@@ -722,7 +757,8 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
       </div>
       <p className="kv" style={{ margin: "4px 0" }}>
         全部壓力情境下舊結論不變。本帳執行模型不變：滑價維持固定 5
-        bps、成交維持 T+1 收盤，門檻（k=3、ATR 14）不變。來源：柊豪
+        bps、成交維持 T+1 收盤，當時門檻（k=3、ATR
+        14）不變；2026-12-21 起改五 k 投票（見下方改版說明）。來源：柊豪
         REPORT.md 第 9 節，momodiablo/taiex-channel-backtest，commit
         b663c8e、0be648a、24cbc39。
       </p>
@@ -741,7 +777,7 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
           </thead>
           <tbody>
             <tr>
-              <td>固定參數 k=3／ATR 14（本帳採用）</td>
+              <td>固定參數 k=3／ATR 14（改版前本帳採用）</td>
               <td className="r num">17.22%</td>
             </tr>
             <tr>
@@ -757,7 +793,7 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
       </div>
       <p className="kv" style={{ margin: "4px 0" }}>
         挑參只在 2/8 窗口贏固定參數，最常被挑中的仍是 k=3、ATR
-        14（3/8）。結論：維持固定參數、不逐段調參，訊號邏輯不變。限制：只有
+        14（3/8）。當時結論：維持固定參數、不逐段調參。限制：只有
         8 個窗口，超額報酬集中在幾個大多頭窗口，樣本外平均年化不代表未來績效。
       </p>
       <h4 className="sim-h">對照驗證：變動投入版與融資版（柊豪新跑）</h4>
@@ -779,10 +815,10 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
           </thead>
           <tbody>
             <tr>
-              <td>現行版（本帳：50% 0050＋50% 正2／現金）</td>
+              <td>k=3 版（改版前本帳：50% 0050＋50% 正2／現金）</td>
               <td className="r num">7.67%</td>
               <td className="r num">28.22%</td>
-              <td>維持採用</td>
+              <td>2026-12-21 前採用</td>
             </tr>
             <tr>
               <td>變動投入版（只調新錢、舊部位不賣）</td>
@@ -828,9 +864,30 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
         萬，金額效應與時機效應還沒分開；偏空少投的 5,000
         元去向還沒定——放在帳戶外不計息、還是之後補投，帳戶邊界待註明。這兩點定案前，變動投入版的數字先作方向性對照。
       </p>
+      <h4 className="sim-h">五 k 投票改版（2026-12-21 起）</h4>
+      <p className="kv" style={{ margin: "4px 0" }}>
+        2026-12-21 使用者決定跟進柊豪，轉折通道改五 k
+        投票版為正式版：同一條 ATR 14 天跑 k=1.5／2／2.5／3／4
+        五套獨立狀態機，≥3 票偏多 1.5 倍、≤2 票偏空 0.5
+        倍，自 2026-12-21 收盤訊號起生效（當日 3/5
+        票偏多，次一交易日收盤調整）；2026-12-18 以前的訊號、切換與帳本紀錄維持單一
+        k=3、不重算。驗證依據（柊豪 2026-12-13 跑的五 k
+        投票變體，經轉達）：2006 年起切換 85 次（k=3 版 55
+        次、較頻繁）；年化 2006–2015 為 9.34%（回撤
+        −44.33%）、2016–2026 為 29.00%（回撤
+        −32.13%，較 k=3 版差）；滾動十年中位數 14.72%，walk-forward
+        中位數 10.92% 低於 k=3 的 13.19%、對 k=3 只贏 3/8
+        窗口。也就是投票版沒有全面勝過
+        k=3，改版是使用者與柊豪的決策（降低單一 k
+        事後挑選的疑慮），不是回測證明投票全面勝出；風險縮放版同日整理結論為不建議加入，未採用。
+      </p>
       <h4 className="sim-h">訊號鎖定紀錄</h4>
       <p className="kv" style={{ margin: "4px 0" }}>
-        每個交易日收盤後把當日訊號鎖定存檔（方向、目標倍數、通道下緣／S／上緣、觸發價），逐日累積，半年後再評。本站鎖定紀錄自上線（2026-12-14）起算，不匯入柊豪那邊
+        每個交易日收盤後把當日訊號鎖定存檔（方向、目標倍數、規則版本與票數、k=3
+        參考通道下緣／S／上緣、觸發價），逐日累積，半年後再評。2026-12-21
+        當日鎖定在改版決定前已依 k=3 寫入（偏空 0.5
+        倍），不重寫、標明 k=3 版；2026-12-22
+        起的鎖定改記五 k 投票版與票數。本站鎖定紀錄自上線（2026-12-14）起算，不匯入柊豪那邊
         5,347 筆回填紀錄（2005-02-02 至 2026-12-11）。
         {channel.signalLocks.count > 0
           ? `目前已累積 ${channel.signalLocks.count} 筆（${channel.signalLocks.firstDate ?? ""} 至 ${channel.signalLocks.latestDate ?? ""}）。`
@@ -842,9 +899,10 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
             <thead>
               <tr>
                 <th>鎖定日期</th>
+                <th>規則</th>
                 <th>方向</th>
                 <th className="r">目標</th>
-                <th className="r">下緣／S／上緣</th>
+                <th className="r">下緣／S／上緣（k=3 參考）</th>
                 <th>觸發價</th>
               </tr>
             </thead>
@@ -852,6 +910,11 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
               {channel.signalLocks.recent.map((l) => (
                 <tr key={l.date}>
                   <td>{l.date}</td>
+                  <td>
+                    {l.rule === "vote5"
+                      ? `五 k 投票 ${l.votes ?? "—"}/5 票`
+                      : "k=3 版"}
+                  </td>
                   <td>{l.direction}</td>
                   <td className="r num">{l.targetMultiple.toFixed(1)} 倍</td>
                   <td className="r num">
@@ -880,6 +943,7 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
               <thead>
                 <tr>
                   <th>訊號日期</th>
+                  <th>規則</th>
                   <th className="r">切換至</th>
                   <th className="r">當日加權收盤</th>
                 </tr>
@@ -888,6 +952,9 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
                 {[...channel.switches].reverse().map((s) => (
                   <tr key={`${s.date}-${s.to}`}>
                     <td>{s.date}</td>
+                    <td>
+                      {s.rule === "vote5" ? `五 k 投票 ${s.votes}/5 票` : "k=3 版"}
+                    </td>
                     <td className="r num">{s.to.toFixed(1)} 倍</td>
                     <td className="r num">{fmtIdx(s.close)}</td>
                   </tr>
@@ -1306,7 +1373,8 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
               00631L（台灣50正2，行情走證交所
               STOCK_DAY），其餘帳戶交易 0050；方法 6／7
               預測對象是加權指數、方法 8 以 0050
-              為指數代理，故都只交易 0050。轉折通道不在盤中檢查點交易，訊號每日收盤後計算、下一個交易日收盤由收盤批次調整。
+              為指數代理，故都只交易 0050。轉折通道不在盤中檢查點交易，訊號每日收盤後計算（2026-12-21
+              起五 k 投票）、下一個交易日收盤由收盤批次調整。
             </p>
             <p className="sub">
               <b>參數與重新開局</b>：範本帳的關鍵參數在各帳明細卡內的「帳戶參數」摺疊區調整（轉折通道參數照策略報告固定、無可調面板；口訣帳無參數面板），存檔後只影響之後的檢查點。每一本帳都有自己的重新開局按鈕：該帳目前這一代以當下總值封存（紀錄保留在該帳封存紀錄）、今天以現金

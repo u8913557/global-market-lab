@@ -27459,15 +27459,20 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
     // cash, zero shares, then the opening allocation buys 0050 with
     // 50% of the cash at that close (target 0.5x), the rest stays
     // cash. Afterwards the daily-close channel signal (log prices,
-    // 14-day ATR, k=3 pivot confirmation, S = log midpoint of the
+    // 14-day ATR, pivot confirmation, S = log midpoint of the
     // channel) sets the target multiple — 1.5x = 50% 0050 + 50%
     // 00631L, 0.5x = 50% 0050 + 50% cash — adjusted at the next
     // session's close by the closing batch, rebalancing only when
     // the actual multiple deviates from target by more than 0.1.
+    // Signal rule: single k=3 until the 2026-12-18 session; from
+    // the 2026-12-21 close (user decision that day, after the
+    // close, before the next session's adjustment) the five-k
+    // vote — k = 1.5 / 2 / 2.5 / 3 / 4 independent state machines
+    // on the same ATR, >= 3 bullish votes = 1.5x, else 0.5x.
     key: "channel",
     label: "轉折通道",
     ruleNote:
-      "照轉折通道策略報告的操作帳：每個交易日收盤後以加權指數日線算一次訊號（對數價格、ATR 14 天、k=3 確認轉折點、S 為通道上下緣對數中點），訊號決定目標倍數——偏多 1.5 倍（50% 0050＋50% 00631L 台灣50正2）、偏空 0.5 倍（50% 0050＋50% 現金，仍是做多半倉）；訊號變了在下一個交易日收盤調整到位，實際倍數偏離目標超過 0.1 才再平衡。再平衡成交價計滑價 5 bps：買入以收盤價×1.0005、賣出以收盤價×0.9995，滑價成本與手續費分開記錄於交易明細。開局以 2026-12-11 收盤為準：現金 NT$1,000,000、零持股，先以 50% 資金買進 0050、其餘現金（目標 0.5 倍）。00631L 行情走證交所 STOCK_DAY，2026-03-31 的 1 拆 22 已還原處理。本帳只在每日收盤批次調整，不在盤中檢查點交易；每日訊號收盤後鎖定存檔、逐日累積（自 2026-12-14 起，半年後再評）。",
+      "照轉折通道策略報告的操作帳：每個交易日收盤後以加權指數日線算一次訊號（對數價格、ATR 14 天、轉折點確認、S 為通道上下緣對數中點），訊號決定目標倍數——偏多 1.5 倍（50% 0050＋50% 00631L 台灣50正2）、偏空 0.5 倍（50% 0050＋50% 現金，仍是做多半倉）；訊號變了在下一個交易日收盤調整到位，實際倍數偏離目標超過 0.1 才再平衡。2026-12-21 收盤訊號起改五 k 投票版（使用者當日收盤後決定）：同一條 ATR 14 天跑 k=1.5／2／2.5／3／4 五套獨立狀態機，每天數偏多票數，≥3 票目標 1.5 倍、≤2 票 0.5 倍；2026-12-18 以前的訊號與帳本紀錄維持單一 k=3、不重算，畫面上的通道上下緣／S 是 k=3 參考通道。2026-12-21 當日訊號在改版決定前已依 k=3 鎖定存檔（偏空 0.5 倍），該筆鎖定不重寫、標明 k=3 版；執行目標自該日起依五 k 投票（當日 3/5 票偏多），2026-12-22 起的每日鎖定改記五 k 投票版與票數。再平衡成交價計滑價 5 bps：買入以收盤價×1.0005、賣出以收盤價×0.9995，滑價成本與手續費分開記錄於交易明細。開局以 2026-12-11 收盤為準：現金 NT$1,000,000、零持股，先以 50% 資金買進 0050、其餘現金（目標 0.5 倍）。00631L 行情走證交所 STOCK_DAY，2026-03-31 的 1 拆 22 已還原處理。本帳只在每日收盤批次調整，不在盤中檢查點交易；每日訊號收盤後鎖定存檔、逐日累積（自 2026-12-14 起，半年後再評）。",
     openDate: "2026-12-11",
   },
 ];
@@ -27580,10 +27585,11 @@ const SIM_PARAM_DEFS: Record<
   },
   channel: {
     label: "轉折通道",
-    // Fixed by the strategy report (ATR 14, k=3, 1.5x / 0.5x,
-    // rebalance band 0.1) — no tunable panel, like the mantra
-    // account's rules are the mantras themselves.
-    note: "參數照轉折通道策略報告固定：ATR 14 天、k=3 確認轉折點、偏多 1.5 倍／偏空 0.5 倍、實際倍數偏離目標超過 0.1 才再平衡、再平衡滑價固定 5 bps（買入收盤價×1.0005、賣出×0.9995，與手續費分開記錄），沒有可調參數。Walk-forward 驗證（訓練 5 年、測試 2 年、8 個窗口）結論維持固定 k=3／ATR 14、不逐段調參；驗證依據與每日訊號鎖定紀錄見「範本帳本」分類的轉折通道帳本明細。",
+    // Fixed by the strategy report (ATR 14, five-k vote from the
+    // 2026-12-21 signal, 1.5x / 0.5x, rebalance band 0.1) — no
+    // tunable panel, like the mantra account's rules are the
+    // mantras themselves.
+    note: "參數照轉折通道策略報告固定：ATR 14 天、五 k 投票（k=1.5／2／2.5／3／4 五套狀態機，≥3 票偏多；2026-12-21 收盤訊號起生效，之前為單一 k=3）、偏多 1.5 倍／偏空 0.5 倍、實際倍數偏離目標超過 0.1 才再平衡、再平衡滑價固定 5 bps（買入收盤價×1.0005、賣出×0.9995，與手續費分開記錄），沒有可調參數。五 k 投票的驗證依據與每日訊號鎖定紀錄見「範本帳本」分類的轉折通道帳本明細。",
     defs: [],
   },
 };
@@ -27738,6 +27744,27 @@ const simChannelOut = z.object({
   // "in" | "upbreak" | "downbreak" plus its zh-TW label.
   mode: z.string(),
   modeLabel: z.string(),
+  // Signal rule in force at signalDate ("k3" / "vote5"), the
+  // bullish vote count among the five k machines, the vote's own
+  // target, and each voter's channel state. The lower/mid/upper
+  // above are the k=3 reference channel.
+  rule: z.string(),
+  votes: z.number(),
+  voteTarget: z.number(),
+  voteStartDate: z.string(),
+  voters: z.array(
+    z.object({
+      k: z.number(),
+      target: z.number(),
+      lower: z.number(),
+      mid: z.number(),
+      upper: z.number(),
+      mode: z.string(),
+      tracking: z.string(),
+      candidate: z.number(),
+      candidateDate: z.string(),
+    }),
+  ),
   // Target multiple from the latest signal (0.5 / 1.5) and the
   // account's actual multiple at the displayed valuations.
   targetMultiple: z.number(),
@@ -27761,6 +27788,8 @@ const simChannelOut = z.object({
       date: z.string(),
       to: z.number(),
       close: z.number(),
+      rule: z.string(),
+      votes: z.number(),
     }),
   ),
   // Rebalance slippage assumption in bps (buy close x (1+bps),
@@ -27777,6 +27806,10 @@ const simChannelOut = z.object({
       z.object({
         date: z.string(),
         direction: z.string(),
+        // Rule the lock was written under ("k3" / "vote5") and
+        // its bullish vote count (null for k3 locks).
+        rule: z.string(),
+        votes: z.number().nullable(),
         targetMultiple: z.number(),
         lower: z.number(),
         mid: z.number(),
@@ -29131,10 +29164,10 @@ function smaOf(values: number[], period: number): number | null {
 // backtest engine reads):
 //   - Log prices throughout. TR = max(ln(H/L), |ln(H/prevC)|,
 //     |ln(L/prevC)|); ATR = 14-day mean of TR.
-//   - Pivot confirmation (k=3): while tracking up, remember the
-//     highest close; a close retracing more than 3xATR (log) from
-//     it confirms that high and flips tracking down (and the
-//     mirror image for lows).
+//   - Pivot confirmation (threshold k): while tracking up,
+//     remember the highest close; a close retracing more than
+//     kxATR (log) from it confirms that high and flips tracking
+//     down (and the mirror image for lows).
 //   - Channel: upper = last confirmed high, lower = last confirmed
 //     low, S = exp((ln upper + ln lower) / 2).
 //   - State: inside the channel the target follows S's last redraw
@@ -29142,11 +29175,24 @@ function smaOf(values: number[], period: number): number | null {
 //     upper bound is an up-breakout (1.5x) until the next high
 //     confirms and S redraws; a close below the lower bound is a
 //     down-breakout (0.5x) until the next low confirms.
-// Verified 2026-12-13 against the report: 2026-12-11 close
-// 36,814.39, channel 36,033 / 38,922 / 42,043, target 0.5x,
-// confirm-low trigger 41,724 (= 36,814.39 x exp(3 x ATR 4.17%)),
-// and the five recent switches (2024-09-04 -> 0.5, 2024-09-23 ->
-// 1.5, 2025-03-10 -> 0.5, 2025-08-07 -> 1.5, 2026-11-06 -> 0.5).
+// Signal rule versions: a single k=3 machine set the target until
+// the 2026-12-18 session. From the 2026-12-21 close (user
+// decision that day after the close, before the next session's
+// adjustment — 「我們也改五 k 投票版」, following 柊豪's switch to
+// the same version) the target comes from the five-k vote:
+// k = 1.5 / 2 / 2.5 / 3 / 4 independent state machines on the
+// same ATR 14, >= 3 bullish votes -> 1.5x, <= 2 -> 0.5x (the
+// variant validated 2026-12-13: 2026-12-18 was 1/5 bullish,
+// reproduced exactly by this computation; 2026-12-21 flipped to
+// 3/5). Days before the switch keep their k=3 target, switches
+// and segments — history is never recomputed under the new rule,
+// and the 2026-12-21 signal lock, written under k=3 before the
+// decision, stays frozen and labelled k3 (locks from 2026-12-22
+// record the vote). The displayed channel bounds / S / tracking
+// candidate are the k=3 machine's, labelled the reference
+// channel; each voter's own bounds travel in `voters`.
+// Verified 2026-12-13 against the report (k=3): 2026-12-11 close
+// 36,814.39, channel 36,033 / 38,922 / 42,043, target 0.5x.
 // Execution: the closing batch (refreshDataBatch batch="closing",
 // weekday 14:20) adjusts the account at each session's close
 // toward the target set by the PREVIOUS session's signal (the
@@ -29164,11 +29210,7 @@ function smaOf(values: number[], period: number): number | null {
 // separately from commission (sim_trades reference_price /
 // slippage_bps / slippage_amount). The pinned 2026-12-11 opening
 // allocation predates the slippage assumption and is not
-// rewritten. Also per §8: the fixed k=3 / ATR 14 parameters stay
-// (walk-forward 2011-2026, 8 windows: fixed 17.22% vs tuned
-// 15.42% vs DCA 12.15% mean out-of-sample annualized — shown in
-// the account detail as the validation basis), and each
-// session's signal is locked after its close into
+// rewritten. Each session's signal is locked after its close into
 // sim_channel_signal_locks from go-live (2026-12-14) onward,
 // accumulating daily for a review after half a year; no
 // historical backfill is imported.
@@ -29178,7 +29220,12 @@ function smaOf(values: number[], period: number): number | null {
 const CHANNEL_KEY = "channel";
 const CHANNEL_OPEN_DATE = "2026-12-11";
 const CHANNEL_ATR_DAYS = 14;
-const CHANNEL_K = 3;
+// Five-k vote (from the 2026-12-21 signal): five independent
+// pivot-confirmation machines on the same ATR; the k=3 machine
+// doubles as the displayed reference channel.
+const CHANNEL_KS = [1.5, 2, 2.5, 3, 4];
+const CHANNEL_REFERENCE_K = 3;
+const CHANNEL_VOTE_START = "2026-12-21";
 const CHANNEL_REBALANCE_BAND = 0.1;
 // Rebalance slippage assumption (REPORT.md §8): 5 bps each way,
 // buy = close x (1 + 0.0005), sell = close x (1 - 0.0005),
@@ -29193,10 +29240,8 @@ const CHANNEL_SIGNAL_LOCK_START = "2026-12-14";
 const CHANNEL_00631L_SPLIT_DATE = "2026-03-31";
 const CHANNEL_00631L_SPLIT_RATIO = 22;
 
-type ChannelDayState = {
-  date: string;
-  close: number;
-  atr: number;
+type ChannelVoterState = {
+  k: number;
   lower: number;
   mid: number;
   upper: number;
@@ -29207,15 +29252,49 @@ type ChannelDayState = {
   candidateDate: string;
 };
 
+type ChannelDayState = {
+  date: string;
+  close: number;
+  atr: number;
+  // k=3 reference channel bounds / S / tracking candidate.
+  lower: number;
+  mid: number;
+  upper: number;
+  mode: "in" | "upbreak" | "downbreak";
+  // Effective target under the rule in force that day.
+  target: number;
+  tracking: "up" | "down";
+  candidate: number;
+  candidateDate: string;
+  // Rule in force ("k3" before CHANNEL_VOTE_START, else "vote5"),
+  // the k=3 machine's own target, the bullish vote count, the
+  // vote's target, and every ready voter's state.
+  rule: "k3" | "vote5";
+  k3Target: number;
+  votes: number;
+  voteTarget: number;
+  voters: ChannelVoterState[];
+};
+
 type ChannelSignal = {
   days: ChannelDayState[];
   latest: ChannelDayState;
-  switches: Array<{ date: string; to: number; close: number }>;
+  switches: Array<{
+    date: string;
+    to: number;
+    close: number;
+    rule: "k3" | "vote5";
+    votes: number;
+  }>;
 };
 
 /** Pure channel-signal computation over TAIEX daily OHLC rows
- *  (ascending). Days before both channel bounds exist (warmup)
- *  carry no state and are omitted. */
+ *  (ascending): the five k machines run in parallel on one ATR
+ *  series. Days before the k=3 reference channel exists (warmup)
+ *  carry no state and are omitted. The effective target follows
+ *  k=3 before CHANNEL_VOTE_START and the five-k vote from then
+ *  on, so pre-switch history, switches and segments are exactly
+ *  what the account actually ran. */
 function computeChannelSignal(
   rows: Array<{ date: string; high: number; low: number; close: number }>,
 ): ChannelSignal | null {
@@ -29243,90 +29322,144 @@ function computeChannelSignal(
     return sum / CHANNEL_ATR_DAYS;
   };
 
-  let tracking: "up" | "down" = "up";
-  let candidate = rows[0]?.close ?? 0;
-  let candidateDate = rows[0]?.date ?? "";
-  let upper: number | null = null;
-  let lower: number | null = null;
-  let mid: number | null = null;
-  let mode: ChannelDayState["mode"] = "in";
-  let target: number | null = null;
+  type Machine = {
+    k: number;
+    tracking: "up" | "down";
+    candidate: number;
+    candidateDate: string;
+    upper: number | null;
+    lower: number | null;
+    mid: number | null;
+    mode: ChannelVoterState["mode"];
+    target: number | null;
+  };
+  const machines: Machine[] = CHANNEL_KS.map((k) => ({
+    k,
+    tracking: "up",
+    candidate: rows[0]?.close ?? 0,
+    candidateDate: rows[0]?.date ?? "",
+    upper: null,
+    lower: null,
+    mid: null,
+    mode: "in",
+    target: null,
+  }));
   const days: ChannelDayState[] = [];
   const switches: ChannelSignal["switches"] = [];
+  let prevTarget: number | null = null;
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     const atr = atrOf(i);
     if (!r || atr == null) continue;
-    const thr = CHANNEL_K * atr;
-    let confirmed = false;
-    if (tracking === "up") {
-      if (r.close > candidate) {
-        candidate = r.close;
-        candidateDate = r.date;
-      }
-      if (Math.log(candidate / r.close) > thr) {
-        upper = candidate;
-        tracking = "down";
-        candidate = r.close;
-        candidateDate = r.date;
-        confirmed = true;
-      }
-    } else {
-      if (r.close < candidate) {
-        candidate = r.close;
-        candidateDate = r.date;
-      }
-      if (Math.log(r.close / candidate) > thr) {
-        lower = candidate;
-        tracking = "up";
-        candidate = r.close;
-        candidateDate = r.date;
-        confirmed = true;
-      }
-    }
-    if (confirmed && upper != null && lower != null) {
-      const newMid = Math.exp((Math.log(upper) + Math.log(lower)) / 2);
-      if (mid != null && newMid !== mid) {
-        mode = "in";
-        const next = newMid > mid ? 1.5 : 0.5;
-        if (target != null && next !== target) {
-          switches.push({ date: r.date, to: next, close: r.close });
+    for (const m of machines) {
+      const thr = m.k * atr;
+      let confirmed = false;
+      if (m.tracking === "up") {
+        if (r.close > m.candidate) {
+          m.candidate = r.close;
+          m.candidateDate = r.date;
         }
-        target = next;
-      }
-      mid = newMid;
-    }
-    if (upper != null && lower != null && mid != null) {
-      if (r.close > upper && mode !== "upbreak") {
-        mode = "upbreak";
-        if (target != null && target !== 1.5) {
-          switches.push({ date: r.date, to: 1.5, close: r.close });
+        if (Math.log(m.candidate / r.close) > thr) {
+          m.upper = m.candidate;
+          m.tracking = "down";
+          m.candidate = r.close;
+          m.candidateDate = r.date;
+          confirmed = true;
         }
-        target = 1.5;
-      } else if (r.close < lower && mode !== "downbreak") {
-        mode = "downbreak";
-        if (target != null && target !== 0.5) {
-          switches.push({ date: r.date, to: 0.5, close: r.close });
+      } else {
+        if (r.close < m.candidate) {
+          m.candidate = r.close;
+          m.candidateDate = r.date;
         }
-        target = 0.5;
+        if (Math.log(r.close / m.candidate) > thr) {
+          m.lower = m.candidate;
+          m.tracking = "up";
+          m.candidate = r.close;
+          m.candidateDate = r.date;
+          confirmed = true;
+        }
+      }
+      if (confirmed && m.upper != null && m.lower != null) {
+        const newMid = Math.exp((Math.log(m.upper) + Math.log(m.lower)) / 2);
+        if (m.mid != null && newMid !== m.mid) {
+          m.mode = "in";
+          m.target = newMid > m.mid ? 1.5 : 0.5;
+        }
+        m.mid = newMid;
+      }
+      if (m.upper != null && m.lower != null && m.mid != null) {
+        if (r.close > m.upper && m.mode !== "upbreak") {
+          m.mode = "upbreak";
+          m.target = 1.5;
+        } else if (r.close < m.lower && m.mode !== "downbreak") {
+          m.mode = "downbreak";
+          m.target = 0.5;
+        }
       }
     }
-    if (upper != null && lower != null && mid != null && target != null) {
-      days.push({
-        date: r.date,
-        close: r.close,
-        atr,
-        lower,
-        mid,
-        upper,
-        mode,
-        target,
-        tracking,
-        candidate,
-        candidateDate,
-      });
+    const ref = machines.find((m) => m.k === CHANNEL_REFERENCE_K);
+    if (
+      !ref ||
+      ref.upper == null ||
+      ref.lower == null ||
+      ref.mid == null ||
+      ref.target == null
+    ) {
+      continue;
     }
+    const voters: ChannelVoterState[] = machines.flatMap((m) =>
+      m.upper != null && m.lower != null && m.mid != null && m.target != null
+        ? [
+            {
+              k: m.k,
+              lower: m.lower,
+              mid: m.mid,
+              upper: m.upper,
+              mode: m.mode,
+              target: m.target,
+              tracking: m.tracking,
+              candidate: m.candidate,
+              candidateDate: m.candidateDate,
+            },
+          ]
+        : [],
+    );
+    const votes = voters.filter((v) => v.target >= 1).length;
+    // Until all five machines have a channel (warmup), the vote
+    // is not formed and falls back to the k=3 target; by the vote
+    // era all five are long since ready.
+    const voteTarget =
+      voters.length === CHANNEL_KS.length
+        ? votes >= 3
+          ? 1.5
+          : 0.5
+        : ref.target;
+    const rule: ChannelDayState["rule"] =
+      r.date >= CHANNEL_VOTE_START ? "vote5" : "k3";
+    const target = rule === "vote5" ? voteTarget : ref.target;
+    if (prevTarget != null && target !== prevTarget) {
+      switches.push({ date: r.date, to: target, close: r.close, rule, votes });
+    }
+    prevTarget = target;
+    days.push({
+      date: r.date,
+      close: r.close,
+      atr,
+      lower: ref.lower,
+      mid: ref.mid,
+      upper: ref.upper,
+      mode: ref.mode,
+      target,
+      tracking: ref.tracking,
+      candidate: ref.candidate,
+      candidateDate: ref.candidateDate,
+      rule,
+      k3Target: ref.target,
+      votes,
+      voteTarget,
+      voters,
+    });
   }
   const latest = days[days.length - 1];
   if (!latest) return null;
@@ -29362,15 +29495,22 @@ async function loadChannelSignal(ctx: Ctx): Promise<ChannelSignal | null> {
 }
 
 /** Trigger prices from a channel state, worded as the strategy's
- *  own rules (paper account only). */
+ *  own rules (paper account only). Vote-era triggers are the
+ *  closes that would flip enough voters to change the majority,
+ *  approximated from today's ATR and each voter's bounds /
+ *  candidate (the same approximation the k=3 triggers always
+ *  used; tomorrow's ATR will shift them slightly). */
 function channelTriggers(
   s: ChannelDayState,
 ): Array<{ condition: string; price: number; result: string }> {
+  if (s.rule === "vote5" && s.voters.length === CHANNEL_KS.length) {
+    return channelVoteTriggers(s);
+  }
   const out: Array<{ condition: string; price: number; result: string }> = [];
-  const thr = CHANNEL_K * s.atr;
+  const thr = CHANNEL_REFERENCE_K * s.atr;
   if (s.target < 1) {
     out.push({
-      condition: "收盤站上通道上緣",
+      condition: "收盤站上 k=3 參考通道上緣",
       price: Math.round(s.upper),
       result: "向上突破，目標轉 1.5 倍",
     });
@@ -29389,13 +29529,13 @@ function channelTriggers(
       });
     }
     out.push({
-      condition: "收盤跌破通道下緣",
+      condition: "收盤跌破 k=3 參考通道下緣",
       price: Math.round(s.lower),
       result: "向下跌破，維持 0.5 倍",
     });
   } else {
     out.push({
-      condition: "收盤跌破通道下緣",
+      condition: "收盤跌破 k=3 參考通道下緣",
       price: Math.round(s.lower),
       result: "向下跌破，目標轉 0.5 倍",
     });
@@ -29414,7 +29554,7 @@ function channelTriggers(
       });
     }
     out.push({
-      condition: "收盤站上通道上緣",
+      condition: "收盤站上 k=3 參考通道上緣",
       price: Math.round(s.upper),
       result: "向上突破，維持 1.5 倍",
     });
@@ -29422,10 +29562,110 @@ function channelTriggers(
   return out;
 }
 
+/** Five-k vote triggers: each voter's first flip price in each
+ *  direction (breakout past its bound, or confirming its tracked
+ *  candidate with S redrawing across), then the close at which
+ *  enough voters flip to change the majority, plus the nearest
+ *  single-voter flips that only move the vote count. */
+function channelVoteTriggers(
+  s: ChannelDayState,
+): Array<{ condition: string; price: number; result: string }> {
+  type Flip = { k: number; price: number };
+  // Bearish voters flip bullish at the lower of: closing above
+  // their upper bound, or confirming the tracked low with S
+  // redrawing upward.
+  const upFlips: Flip[] = s.voters
+    .filter((v) => v.target < 1)
+    .map((v) => {
+      const prices = [v.upper];
+      if (v.tracking === "down") {
+        const newMid = Math.exp((Math.log(v.upper) + Math.log(v.candidate)) / 2);
+        if (newMid > v.mid) prices.push(v.candidate * Math.exp(v.k * s.atr));
+      }
+      return { k: v.k, price: Math.min(...prices) };
+    })
+    .sort((a, b) => a.price - b.price);
+  // Bullish voters flip bearish at the higher of: closing below
+  // their lower bound, or confirming the tracked high with S
+  // redrawing downward.
+  const downFlips: Flip[] = s.voters
+    .filter((v) => v.target >= 1)
+    .map((v) => {
+      const prices = [v.lower];
+      if (v.tracking === "up") {
+        const newMid = Math.exp((Math.log(v.lower) + Math.log(v.candidate)) / 2);
+        if (newMid < v.mid) prices.push(v.candidate * Math.exp(-v.k * s.atr));
+      }
+      return { k: v.k, price: Math.max(...prices) };
+    })
+    .sort((a, b) => b.price - a.price);
+  const ks = (flips: Flip[]) => flips.map((f) => `k=${f.k}`).join("、");
+  const out: Array<{ condition: string; price: number; result: string }> = [];
+  if (s.target < 1) {
+    const need = 3 - s.votes;
+    const flip = upFlips[need - 1];
+    if (flip) {
+      out.push({
+        condition: `收盤站上觸發價（${ks(upFlips.slice(0, need))} 轉偏多，投票達 3/5）`,
+        price: Math.round(flip.price),
+        result: "五 k 投票轉偏多，目標轉 1.5 倍",
+      });
+    }
+    const nearestUp = upFlips[0];
+    if (need > 1 && nearestUp) {
+      out.push({
+        condition: `收盤站上觸發價（k=${nearestUp.k} 先轉偏多，投票升至 ${s.votes + 1}/5）`,
+        price: Math.round(nearestUp.price),
+        result: "五 k 投票仍偏空，維持 0.5 倍",
+      });
+    }
+    const nearestDown = downFlips[0];
+    if (nearestDown) {
+      out.push({
+        condition: `收盤跌破觸發價（k=${nearestDown.k} 轉偏空，投票降至 ${s.votes - 1}/5）`,
+        price: Math.round(nearestDown.price),
+        result: "五 k 投票仍偏空，維持 0.5 倍",
+      });
+    }
+  } else {
+    const need = s.votes - 2;
+    const flip = downFlips[need - 1];
+    if (flip) {
+      out.push({
+        condition: `收盤跌破觸發價（${ks(downFlips.slice(0, need))} 轉偏空，投票降至 2/5）`,
+        price: Math.round(flip.price),
+        result: "五 k 投票轉偏空，目標轉 0.5 倍",
+      });
+    }
+    const nearestDown = downFlips[0];
+    if (need > 1 && nearestDown) {
+      out.push({
+        condition: `收盤跌破觸發價（k=${nearestDown.k} 先轉偏空，投票降至 ${s.votes - 1}/5）`,
+        price: Math.round(nearestDown.price),
+        result: "五 k 投票仍偏多，維持 1.5 倍",
+      });
+    }
+    const nearestUp = upFlips[0];
+    if (nearestUp) {
+      out.push({
+        condition: `收盤站上觸發價（k=${nearestUp.k} 轉偏多，投票升至 ${s.votes + 1}/5）`,
+        price: Math.round(nearestUp.price),
+        result: "五 k 投票仍偏多，維持 1.5 倍",
+      });
+    }
+  }
+  return out;
+}
+
 function channelModeLabel(s: ChannelDayState): string {
-  if (s.mode === "upbreak") return "向上突破通道";
-  if (s.mode === "downbreak") return "向下跌破通道";
-  return s.target >= 1 ? "在通道內，S 最近一次往上重畫" : "在通道內，S 最近一次往下重畫";
+  if (s.rule === "vote5") {
+    return `五 k 投票 ${s.votes}/5 票${s.target >= 1 ? "偏多" : "偏空"}（≥3 票偏多 1.5 倍、≤2 票偏空 0.5 倍）`;
+  }
+  if (s.mode === "upbreak") return "k=3 通道向上突破";
+  if (s.mode === "downbreak") return "k=3 通道向下跌破";
+  return s.target >= 1
+    ? "k=3 通道內，S 最近一次往上重畫"
+    : "k=3 通道內，S 最近一次往下重畫";
 }
 
 // STOCK_DAY closes for the channel account's two ETFs, fetched per
@@ -29555,6 +29795,9 @@ async function saveChannelState(
     candidate: s.candidate,
     candidateDate: s.candidateDate,
     mode: s.mode,
+    signalRule: s.rule,
+    bullishVotes: s.votes,
+    votesJson: JSON.stringify(s.voters),
     lastSwitchDate:
       signal.switches[signal.switches.length - 1]?.date ?? null,
     switchesJson: JSON.stringify(signal.switches.slice(-20)),
@@ -29654,6 +29897,10 @@ async function maybeLockChannelSignal(
       indexClose: day.close,
       atr: day.atr,
       mode: day.mode,
+      signalRule: day.rule,
+      bullishVotes: day.rule === "vote5" ? day.votes : null,
+      votesJson:
+        day.rule === "vote5" ? JSON.stringify(day.voters) : "[]",
       triggersJson: JSON.stringify(channelTriggers(day)),
       lockedAt: new Date(),
     })
@@ -29707,6 +29954,8 @@ async function loadChannelSignalLocks(
     recent: rows.slice(0, 30).map((r) => ({
       date: r.date,
       direction: r.direction,
+      rule: r.signalRule ?? "k3",
+      votes: r.bullishVotes,
       targetMultiple: r.targetMultiple,
       lower: r.channelLower,
       mid: r.channelMid,
@@ -29864,9 +30113,13 @@ async function runChannelClose(
           );
           break;
         }
+        const prevRuleText =
+          prev?.rule === "vote5"
+            ? `五 k 投票 ${prev.votes}/5 票`
+            : "k=3";
         const signalText = isOpening
           ? `轉折通道開局配置（${day.date} 收盤訊號目標 ${desired} 倍）：50% 資金買進 0050、其餘現金`
-          : `轉折通道訊號（${prev?.date ?? day.date} 收盤目標 ${desired} 倍）：${day.date} 收盤調整到位`;
+          : `轉折通道訊號（${prev?.date ?? day.date} 收盤${prevRuleText}，目標 ${desired} 倍）：${day.date} 收盤調整到位`;
         const lines = await rebalanceChannelAccount(
           ctx,
           account,
@@ -29959,7 +30212,7 @@ async function runChannelClose(
   const s = signal.latest;
   return {
     ok: true,
-    message: `轉折通道訊號（${s.date} 收盤 ${Math.round(s.close).toLocaleString("zh-TW")}）：通道 ${Math.round(s.lower).toLocaleString("zh-TW")}／S ${Math.round(s.mid).toLocaleString("zh-TW")}／${Math.round(s.upper).toLocaleString("zh-TW")}，目標 ${s.target} 倍${actions.length > 0 ? `，本次調整 ${actions.length} 筆` : "，無需調整"}${lockNote}${prevGapNote}`,
+    message: `轉折通道訊號（${s.date} 收盤 ${Math.round(s.close).toLocaleString("zh-TW")}，${s.rule === "vote5" ? `五 k 投票 ${s.votes}/5 票` : "k=3"}）：k=3 參考通道 ${Math.round(s.lower).toLocaleString("zh-TW")}／S ${Math.round(s.mid).toLocaleString("zh-TW")}／${Math.round(s.upper).toLocaleString("zh-TW")}，目標 ${s.target} 倍${actions.length > 0 ? `，本次調整 ${actions.length} 筆` : "，無需調整"}${lockNote}${prevGapNote}`,
     actions,
   };
 }
@@ -29969,9 +30222,10 @@ async function runChannelClose(
 // on the 回測 page, designed around the existing channel strategy).
 // Presentation only: the signal, bounds and trigger prices come from
 // the same computeChannelSignal / channelTriggers the paper account
-// already runs (ATR 14, k=3, 1.5x / 0.5x, close-computed, next-
-// session adjustment, 5 bps rebalance slippage — none of it changed
-// here), the money figures from the channel sim account's own ledger
+// already runs (ATR 14, five-k vote from the 2026-12-21 signal,
+// k=3 before it, 1.5x / 0.5x, close-computed, next-session
+// adjustment, 5 bps rebalance slippage), the money figures from
+// the channel sim account's own ledger
 // valued exactly as getSimAccounts values it, and the buy-and-hold
 // 0050 comparison from the same NT$ opening amount at the account's
 // opening-session 0050 STOCK_DAY close under the same commission
@@ -30132,6 +30386,23 @@ const channelTrackingResponse = z.object({
       upper: z.number(),
       mode: z.string(),
       modeLabel: z.string(),
+      rule: z.string(),
+      votes: z.number(),
+      voteTarget: z.number(),
+      voteStartDate: z.string(),
+      voters: z.array(
+        z.object({
+          k: z.number(),
+          target: z.number(),
+          lower: z.number(),
+          mid: z.number(),
+          upper: z.number(),
+          mode: z.string(),
+          tracking: z.string(),
+          candidate: z.number(),
+          candidateDate: z.string(),
+        }),
+      ),
       targetMultiple: z.number(),
       tracking: z.string(),
       candidate: z.number(),
@@ -30232,6 +30503,8 @@ const channelTrackingResponse = z.object({
       signalDate: z.string(),
       adjustDate: z.string().nullable(),
       targetMultiple: z.number(),
+      rule: z.string(),
+      votes: z.number(),
       entryIndexClose: z.number(),
       exitSignalDate: z.string().nullable(),
       exitIndexClose: z.number().nullable(),
@@ -30554,12 +30827,21 @@ async function loadChannelTracking(ctx: Ctx): Promise<ChannelTrackingOut> {
           adjustDate == null || adjustDate <= acc.startDate
             ? acc.openingTotal
             : (snapshotOnOrBefore(adjustDate)?.totalAssets ?? null);
+        // Exit switch is the latest session: holdings are still
+        // in this segment until the next close adjusts, so the
+        // segment runs to the current ledger total.
         const endValue = exit
           ? exitAdjustDate == null
-            ? null
+            ? account.totalAssets
             : (snapshotOnOrBefore(exitAdjustDate)?.totalAssets ?? null)
           : account.totalAssets;
-        if (startValue == null || endValue == null) {
+        if (!exit && adjustDate == null) {
+          // Switch signalled at the latest close, adjustment lands
+          // next session: no ledger P&L belongs to this segment
+          // yet (it still sits in the previous segment).
+          ledgerNote =
+            "訊號於最新收盤切換，次一交易日收盤才調整到位，本段損益自調整日起算。";
+        } else if (startValue == null || endValue == null) {
           ledgerNote =
             account.totalAssets == null && !exit
               ? "帳本部分持股缺報價，總值未知，本段損益暫缺。"
@@ -30573,12 +30855,17 @@ async function loadChannelTracking(ctx: Ctx): Promise<ChannelTrackingOut> {
           if (adjustDate != null && adjustDate < acc.startDate) {
             ledgerNote = `本段訊號早於帳本開局，損益只計開局（${acc.startDate}）之後。`;
           }
+          if (exit && exitAdjustDate == null) {
+            ledgerNote = `${ledgerNote ? `${ledgerNote}` : ""}出場訊號已出，次一交易日收盤調整，本段損益計至目前帳本總值。`;
+          }
         }
       }
       return {
         signalDate: sw.date,
         adjustDate,
         targetMultiple: sw.to,
+        rule: sw.rule,
+        votes: sw.votes,
         entryIndexClose: sw.close,
         exitSignalDate: exit?.date ?? null,
         exitIndexClose: exit?.close ?? null,
@@ -30603,7 +30890,7 @@ async function loadChannelTracking(ctx: Ctx): Promise<ChannelTrackingOut> {
 
   return {
     ok: true,
-    message: `轉折通道訊號（${latest.date} 收盤）：目標 ${latest.target} 倍`,
+    message: `轉折通道訊號（${latest.date} 收盤，${latest.rule === "vote5" ? `五 k 投票 ${latest.votes}/5 票` : "k=3"}）：目標 ${latest.target} 倍`,
     signal: {
       date: latest.date,
       indexClose: latest.close,
@@ -30613,6 +30900,11 @@ async function loadChannelTracking(ctx: Ctx): Promise<ChannelTrackingOut> {
       upper: latest.upper,
       mode: latest.mode,
       modeLabel: channelModeLabel(latest),
+      rule: latest.rule,
+      votes: latest.votes,
+      voteTarget: latest.voteTarget,
+      voteStartDate: CHANNEL_VOTE_START,
+      voters: latest.voters,
       targetMultiple: latest.target,
       tracking: latest.tracking,
       candidate: latest.candidate,
@@ -42525,6 +42817,7 @@ async function loadWarRoomUncached(ctx: Ctx): Promise<WarRoomOut> {
     lstmRows,
     weeklyRows,
     channelRows,
+    channelLive,
     judgmentRows,
     intradayRaw,
     ohlcDays,
@@ -42555,6 +42848,10 @@ async function loadWarRoomUncached(ctx: Ctx): Promise<WarRoomOut> {
       .orderBy(desc(schema.simChannelState.era))
       .limit(1)
       .catch(() => []),
+    // Live-computed signal preferred over the state cache so a
+    // rule change (five-k vote, 2026-12-21) shows immediately
+    // instead of after the next closing batch rewrites the cache.
+    loadChannelSignal(ctx).catch(() => null),
     db
       .select()
       .from(schema.aiDailyJudgments)
@@ -42694,17 +42991,26 @@ async function loadWarRoomUncached(ctx: Ctx): Promise<WarRoomOut> {
   }
   {
     const ch = channelRows[0];
-    const target = ch?.signalTarget ?? null;
+    const live = channelLive?.latest ?? null;
+    const target = live?.target ?? ch?.signalTarget ?? null;
+    const signalDate = live?.date ?? ch?.signalDate ?? null;
+    const ruleText = live
+      ? live.rule === "vote5"
+        ? `五 k 投票 ${live.votes}/5 票`
+        : "k=3"
+      : ch?.signalRule === "vote5"
+        ? `五 k 投票 ${ch.bullishVotes ?? "—"}/5 票`
+        : "k=3";
     techSignals.push({
       label: "轉折通道方向",
       weight: 15,
       score: target == null ? null : target >= 1.5 ? 60 : -60,
       value:
         target != null
-          ? `${ch?.signalDate ?? ""} 收盤訊號目標 ${target} 倍（${target >= 1.5 ? "偏多" : "偏空，仍做多半倉"}；方向換算 ±60）`
+          ? `${signalDate ?? ""} 收盤訊號（${ruleText}）目標 ${target} 倍（${target >= 1.5 ? "偏多" : "偏空，仍做多半倉"}；方向換算 ±60）`
           : "尚無轉折通道訊號狀態",
-      source: "模擬交易轉折通道帳（ATR14、k=3，收盤後算）",
-      date: ch?.signalDate ?? null,
+      source: "模擬交易轉折通道帳（ATR14、五 k 投票，2026-12-21 起；收盤後算）",
+      date: signalDate,
     });
   }
 
@@ -42977,14 +43283,32 @@ async function loadWarRoomUncached(ctx: Ctx): Promise<WarRoomOut> {
     });
   }
   const channelRow = channelRows[0];
-  if (channelRow?.channelUpper != null) {
-    rawLevels.push({ key: "channel-upper", label: "轉折通道上緣", price: channelRow.channelUpper, date: channelRow.signalDate, source: "轉折通道（ATR14、k=3，收盤後算）", kind: "channel" });
+  const channelLiveLatest = channelLive?.latest ?? null;
+  const channelBounds = channelLiveLatest
+    ? {
+        upper: channelLiveLatest.upper,
+        mid: channelLiveLatest.mid,
+        lower: channelLiveLatest.lower,
+        date: channelLiveLatest.date as string | null,
+      }
+    : channelRow
+      ? {
+          upper: channelRow.channelUpper,
+          mid: channelRow.channelMid,
+          lower: channelRow.channelLower,
+          date: channelRow.signalDate,
+        }
+      : null;
+  const channelBoundSource =
+    "轉折通道 k=3 參考通道（ATR14，收盤後算；目標自 2026-12-21 起由五 k 投票決定）";
+  if (channelBounds?.upper != null) {
+    rawLevels.push({ key: "channel-upper", label: "轉折通道參考上緣（k=3）", price: channelBounds.upper, date: channelBounds.date, source: channelBoundSource, kind: "channel" });
   }
-  if (channelRow?.channelMid != null) {
-    rawLevels.push({ key: "channel-mid", label: "轉折通道中軸 S", price: channelRow.channelMid, date: channelRow.signalDate, source: "轉折通道（ATR14、k=3，收盤後算）", kind: "channel" });
+  if (channelBounds?.mid != null) {
+    rawLevels.push({ key: "channel-mid", label: "轉折通道參考中軸 S（k=3）", price: channelBounds.mid, date: channelBounds.date, source: channelBoundSource, kind: "channel" });
   }
-  if (channelRow?.channelLower != null) {
-    rawLevels.push({ key: "channel-lower", label: "轉折通道下緣", price: channelRow.channelLower, date: channelRow.signalDate, source: "轉折通道（ATR14、k=3，收盤後算）", kind: "channel" });
+  if (channelBounds?.lower != null) {
+    rawLevels.push({ key: "channel-lower", label: "轉折通道參考下緣（k=3）", price: channelBounds.lower, date: channelBounds.date, source: channelBoundSource, kind: "channel" });
   }
   if (dow?.minor?.ma5 != null) {
     rawLevels.push({ key: "ma5", label: "5 日線", price: dow.minor.ma5, date: dow.asOf, source: "道氏頁均線（證交所 FMTQIK）", kind: "ma" });
@@ -52450,7 +52774,7 @@ export const Actions = {
 
   getSimAccounts: defineAction({
     description:
-      "The 模擬交易 page's accounts: the eight strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法6・週期望值 and hht = 方法7・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; channel = 轉折通道 — opened at the 2026-12-11 close, NT$1,000,000 cash with the opening 50% into 0050 (target 0.5x), afterwards adjusted at each session close by the closing batch toward the channel signal target (1.5x = 50% 0050 + 50% 00631L, 0.5x = 50% 0050 + 50% cash), carrying its signal state — channel bounds, S, trigger prices, switch history, the 5 bps rebalance slippage assumption (per-trade slippage recorded separately from commission) and the daily signal locks accumulated since 2026-12-14; all eight share the same real-mode costs and each carries its parameter panel — definitions, active values and change log, fixed for channel) and the mantra account （口訣策略， from the original portfolio tables). The mantra account's current era 1 opened 2026-12-09 with NT$1,000,000 cash and zero shares and joins the comparison ranking on the same starting line (the original 2026-11-26 era 1 was cleared on 2026-12-10; closed eras from manual restarts are archived, see getLedger's portfolio.archive). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, and max drawdown — accounts are never combined. Note: this read has write side effects — if an account has not been created yet it writes seed data, and it may lock the day's channel signal; the closing batch is the primary writer.",
+      "The 模擬交易 page's accounts: the eight strategy-comparison accounts (gp_model / DMAC / DCA / buy-and-hold — opened 2026-12-02 with NT$1,000,000 cash and zero shares; weekly = 方法6・週期望值 and hht = 方法7・HHT — opened with NT$1,000,000 cash on the day they were first seeded, trading only 0050 by their locked TAIEX calls; bbands = 布林帶均值回歸 — the strategy library's Bollinger template account, opened the same way, trading only 0050; channel = 轉折通道 — opened at the 2026-12-11 close, NT$1,000,000 cash with the opening 50% into 0050 (target 0.5x), afterwards adjusted at each session close by the closing batch toward the channel signal target (1.5x = 50% 0050 + 50% 00631L, 0.5x = 50% 0050 + 50% cash), carrying its signal state — five-k vote count and per-voter channels (k=3 reference bounds/S), trigger prices, switch history, the 5 bps rebalance slippage assumption (per-trade slippage recorded separately from commission) and the daily signal locks accumulated since 2026-12-14; all eight share the same real-mode costs and each carries its parameter panel — definitions, active values and change log, fixed for channel) and the mantra account （口訣策略， from the original portfolio tables). The mantra account's current era 1 opened 2026-12-09 with NT$1,000,000 cash and zero shares and joins the comparison ranking on the same starting line (the original 2026-11-26 era 1 was cleared on 2026-12-10; closed eras from manual restarts are archived, see getLedger's portfolio.archive). Each entry carries live-valued positions, its own trades, its equity curve, return since its own opening, and max drawdown — accounts are never combined. Note: this read has write side effects — if an account has not been created yet it writes seed data, and it may lock the day's channel signal; the closing batch is the primary writer.",
     request: z.object({}),
     response: simAccountsResponse,
     async handler(ctx): Promise<z.infer<typeof simAccountsResponse>> {
@@ -52780,6 +53104,11 @@ export const Actions = {
                   upper: channelSignal.latest.upper,
                   mode: channelSignal.latest.mode,
                   modeLabel: channelModeLabel(channelSignal.latest),
+                  rule: channelSignal.latest.rule,
+                  votes: channelSignal.latest.votes,
+                  voteTarget: channelSignal.latest.voteTarget,
+                  voteStartDate: CHANNEL_VOTE_START,
+                  voters: channelSignal.latest.voters,
                   targetMultiple: channelSignal.latest.target,
                   actualMultiple:
                     totalAssets != null && totalAssets > 0
@@ -54758,7 +55087,7 @@ export const Actions = {
 
   getChannelTracking: defineAction({
     description:
-      "轉折通道即時追蹤 (回測 page): the channel strategy's current 預設建議（預測） presented from existing data only — the latest close-computed signal (ATR 14, k=3; target 1.5x = 50% 0050 + 50% 00631L when 偏多， 0.5x = 50% 0050 + 50% cash when 偏空）, channel bounds/S, trigger prices that would flip the target at a close (next-session adjustment), intraday live TAIEX quote shown against those triggers as 推估 while the locked signal stands, the current segment and the channel paper account's ledger P&L since its 2026-12-11 NT$1,000,000 opening, a same-start same-amount buy-and-hold 0050 comparison (opening-session STOCK_DAY close, same commission model, price return only), switch-to-switch signal segments over the last ~3 years (ledger P&L only where the account era overlaps, measured between snapshot totals at adjustment closes; earlier segments state index moves only), and the index + channel-bounds chart series with switch markers. Read-only; missing sources state the cause, never estimated; no new signal logic.",
+      "轉折通道即時追蹤 (回測 page): the channel strategy's current 預設建議（預測） presented from existing data only — the latest close-computed signal (ATR 14; five-k vote k=1.5/2/2.5/3/4 from the 2026-12-21 signal, single k=3 before it, with each voter's channel state; target 1.5x = 50% 0050 + 50% 00631L when 偏多， 0.5x = 50% 0050 + 50% cash when 偏空; displayed bounds are the k=3 reference channel), channel bounds/S, trigger prices that would flip the target at a close (next-session adjustment), intraday live TAIEX quote shown against those triggers as 推估 while the locked signal stands, the current segment and the channel paper account's ledger P&L since its 2026-12-11 NT$1,000,000 opening, a same-start same-amount buy-and-hold 0050 comparison (opening-session STOCK_DAY close, same commission model, price return only), switch-to-switch signal segments over the last ~3 years (ledger P&L only where the account era overlaps, measured between snapshot totals at adjustment closes; earlier segments state index moves only), and the index + channel-bounds chart series with switch markers. Read-only; missing sources state the cause, never estimated; no new signal logic.",
     request: z.object({}),
     response: channelTrackingResponse,
     async handler(ctx): Promise<ChannelTrackingOut> {

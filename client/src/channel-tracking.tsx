@@ -157,12 +157,19 @@ export function ChannelLiveTab({
           )}
         </h2>
         <p className="sub">
-          轉折通道訊號 {sig.date} 收盤後算出（ATR 14 天、k=3）
+          轉折通道訊號 {sig.date} 收盤後算出（ATR 14 天、
+          {sig.rule === "vote5"
+            ? `五 k 投票 k=1.5／2／2.5／3／4，≥3 票偏多；${sig.voteStartDate} 起生效，之前為單一 k=3`
+            : "單一 k=3"}
+          ）
           {sig.lockState === "intraday-estimate"
             ? "；盤中價只是推估，訊號要等今日收盤才會變。"
             : sig.lockState === "awaiting-close"
               ? "；若今日為交易日，今日收盤訊號尚未刊出，先以此為準。"
               : "，已鎖定。"}
+          {sig.date === sig.voteStartDate
+            ? "當日鎖定紀錄是改版決定前寫入的 k=3 版（偏空 0.5 倍、不重寫），執行目標依五 k 投票；次一交易日起鎖定改記投票版與票數。"
+            : ""}
           訊號變了在次一交易日收盤調整。
         </p>
         <p className="sub">
@@ -174,7 +181,9 @@ export function ChannelLiveTab({
           style={{ fontSize: 19, fontWeight: 900, margin: "6px 0" }}
         >
           {directionText(sig.targetMultiple)}・{sig.targetMultiple.toFixed(1)}{" "}
-          倍 — {allocationText(sig.targetMultiple)}
+          倍
+          {sig.rule === "vote5" ? `（五 k 投票 ${sig.votes}/5 票）` : ""} —{" "}
+          {allocationText(sig.targetMultiple)}
         </p>
         <p className="kv" style={{ margin: "4px 0" }}>
           預設建議：維持 {sig.targetMultiple.toFixed(1)} 倍配置（
@@ -186,14 +195,52 @@ export function ChannelLiveTab({
               : ""}
         </p>
         <p className="kv" style={{ margin: "4px 0" }}>
-          通道下緣 <b className="num">{fmtIdx(sig.lower)}</b>／S{" "}
+          k=3 參考通道下緣 <b className="num">{fmtIdx(sig.lower)}</b>／S{" "}
           <b className="num">{fmtIdx(sig.mid)}</b>／上緣{" "}
           <b className="num">{fmtIdx(sig.upper)}</b>・{sig.modeLabel}；
           {sig.tracking === "down"
-            ? `追蹤低點 ${fmtIdx(sig.candidate)}（${sig.candidateDate}）`
-            : `追蹤高點 ${fmtIdx(sig.candidate)}（${sig.candidateDate}）`}
+            ? `k=3 追蹤低點 ${fmtIdx(sig.candidate)}（${sig.candidateDate}）`
+            : `k=3 追蹤高點 ${fmtIdx(sig.candidate)}（${sig.candidateDate}）`}
           。參考價 {fmtIdx(sig.referencePrice)}（{sig.referenceLabel}）。
         </p>
+        {sig.voters.length > 0 && (
+          <>
+            <h3 style={{ marginTop: 12 }}>五 k 投票明細</h3>
+            <div className="tbl-scroll">
+              <table className="mini">
+                <thead>
+                  <tr>
+                    <th>k</th>
+                    <th>方向</th>
+                    <th className="r">下緣／S／上緣</th>
+                    <th>追蹤候選</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sig.voters.map((v) => (
+                    <tr key={v.k}>
+                      <td className="num">{v.k}</td>
+                      <td>
+                        {v.target >= 1 ? "偏多 1.5 倍" : "偏空 0.5 倍"}
+                      </td>
+                      <td className="r num">
+                        {fmtIdx(v.lower)}／{fmtIdx(v.mid)}／{fmtIdx(v.upper)}
+                      </td>
+                      <td>
+                        {v.tracking === "down" ? "低點" : "高點"}{" "}
+                        {fmtIdx(v.candidate)}（{v.candidateDate}）
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="sub" style={{ margin: "4px 0 0" }}>
+              每套 k 各自確認轉折點、各自投偏多／偏空一票，票數決定目標倍數；
+              k=3 那套同時是上方標示的參考通道。
+            </p>
+          </>
+        )}
         <h3 style={{ marginTop: 12 }}>下一步觸發條件（收盤判定）</h3>
         <ul className="params-log" style={{ marginTop: 0 }}>
           {flipTriggers.map((t) => (
@@ -213,6 +260,10 @@ export function ChannelLiveTab({
             </li>
           ))}
         </ul>
+        <p className="sub" style={{ margin: "4px 0" }}>
+          觸發價以最新訊號日的 ATR 與各 k 通道推估，下一交易日 ATR
+          變動會微調；以收盤價判定。
+        </p>
         {sig.lockState === "intraday-estimate" && data.intraday && (
           <p className="kv" style={{ margin: "4px 0" }}>
             <b>盤中推估</b>：目前加權指數{" "}
@@ -253,7 +304,9 @@ export function ChannelLiveTab({
               <div className="pf-box">
                 <div className="lab">本段進場（調整日）</div>
                 <div className="val num" style={{ fontSize: 17 }}>
-                  {currentSeg?.adjustDate ?? acc.entryDate ?? "尚未進場"}
+                  {currentSeg
+                    ? (currentSeg.adjustDate ?? "次一交易日收盤")
+                    : (acc.entryDate ?? "尚未進場")}
                 </div>
                 <div className="note">
                   {currentSeg
@@ -283,10 +336,11 @@ export function ChannelLiveTab({
                 <div className="note">
                   {currentSeg?.ledgerPnl != null
                     ? `${fmtPct(currentSeg.ledgerPnlPct)}・帳本總值 ${acc.totalAssets != null ? fmtInt(acc.totalAssets) : "—"}（開局 ${fmtInt(acc.openingTotal)}）${currentSeg.ledgerNote ? `。${currentSeg.ledgerNote}` : ""}`
-                    : (currentSeg?.ledgerNote ??
-                      (acc.staleSymbols.length > 0
+                    : acc.pnl != null
+                      ? `帳本開局至今總損益${currentSeg?.ledgerNote ? `；${currentSeg.ledgerNote}` : ""}`
+                      : acc.staleSymbols.length > 0
                         ? `${acc.staleSymbols.join("、")} 缺報價，總值未知，不以成本代替`
-                        : ""))}
+                        : (currentSeg?.ledgerNote ?? "")}
                 </div>
               </div>
               <div className="pf-box">
@@ -302,14 +356,14 @@ export function ChannelLiveTab({
                 </div>
               </div>
               <div className="pf-box">
-                <div className="lab">距通道上緣 {fmtIdx(sig.upper)}</div>
+                <div className="lab">距 k=3 參考上緣 {fmtIdx(sig.upper)}</div>
                 <div className="val num" style={{ fontSize: 17 }}>
                   {boundDistText(sig.referencePrice, sig.upper)}
                 </div>
                 <div className="note">以{sig.referenceLabel}計</div>
               </div>
               <div className="pf-box">
-                <div className="lab">距通道下緣 {fmtIdx(sig.lower)}</div>
+                <div className="lab">距 k=3 參考下緣 {fmtIdx(sig.lower)}</div>
                 <div className="val num" style={{ fontSize: 17 }}>
                   {boundDistText(sig.referencePrice, sig.lower)}
                 </div>
@@ -611,19 +665,19 @@ export function ChannelSegmentsTab() {
         overlays: [
           {
             key: "upper",
-            label: "通道上緣",
+            label: "參考上緣（k=3）",
             panel: "price" as const,
             values: slice(data.chart.upper),
           },
           {
             key: "mid",
-            label: "中軸 S",
+            label: "中軸 S（k=3）",
             panel: "price" as const,
             values: slice(data.chart.mid),
           },
           {
             key: "lower",
-            label: "通道下緣",
+            label: "參考下緣（k=3）",
             panel: "price" as const,
             values: slice(data.chart.lower),
           },
@@ -738,6 +792,8 @@ export function ChannelSegmentsTab() {
           一段＝一次訊號切換到下一次切換。帳本 {acc?.startDate ?? "—"}{" "}
           才開局，開局前的段落只有訊號與指數漲跌、沒有損益，不回填。
           段損益以調整日收盤的帳本快照總值為起訖（進場調整成本已反映在起點總值）。
+          2026-12-21 起的切換段為五 k 投票版，之前的段落是單一 k=3
+          版實際跑過的紀錄、不重算。
         </p>
         {data.segments.length === 0 ? (
           <p className="sub">圖表窗內尚無訊號切換。</p>
@@ -798,7 +854,12 @@ export function ChannelSegmentsTab() {
                       lineHeight: 1.55,
                     }}
                   >
-                    訊號 {s.signalDate}（加權收盤 {fmtIdx(s.entryIndexClose)}）
+                    訊號 {s.signalDate}（加權收盤 {fmtIdx(s.entryIndexClose)}
+                    ・
+                    {s.rule === "vote5"
+                      ? `五 k 投票 ${s.votes}/5 票`
+                      : "k=3 版"}
+                    ）
                     {s.adjustDate ? `・${s.adjustDate} 收盤調整` : ""}
                     {s.exitSignalDate
                       ? ` → 出場訊號 ${s.exitSignalDate}（收盤 ${fmtIdx(s.exitIndexClose ?? s.endIndexClose)}）`
@@ -846,7 +907,8 @@ export function ChannelSegmentsTab() {
         {interval === "long" ? (
           <>
             <p className="sub">
-              加權指數收盤＋通道上緣／中軸 S／下緣（近 3 年訊號日線），
+              加權指數收盤＋k=3 參考通道上緣／中軸 S／下緣（近 3
+              年訊號日線；目標自 2026-12-21 起由五 k 投票決定），
               ▲ 為切換至該倍數的訊號日、▼ 為下一段切換日。
               {chartResult?.seg
                 ? "已放大到所選段落前後各 10 個交易日。"
@@ -896,9 +958,10 @@ export function ChannelSegmentsTab() {
               加權指數 {interval} 分 K 線（Yahoo Finance 1 分鐘線聚合，延遲；
               {candles[0]?.date} 至 {intraday.lastDate} {intraday.lastTime}
               {intraday.isToday ? "，今日盤中" : "，非今日盤中"}）。
-              虛線是日線算出的通道上緣／中軸 S／下緣（{sig.date}{" "}
-              訊號），當今日收盤觸發價位參考；訊號仍只在收盤判定，
-              盤中穿越不算翻訊號。
+              虛線是日線算出的 k=3 參考通道上緣／中軸 S／下緣（
+              {sig.date} 訊號），當收盤價位參考；目標由五 k
+              投票決定，投票觸發價見作戰室「轉折通道即時追蹤」。
+              訊號仍只在收盤判定，盤中穿越不算翻訊號。
               {inWindowSwitches.length > 0
                 ? `圖中標記本窗切換點：${inWindowSwitches
                     .map(
@@ -911,9 +974,9 @@ export function ChannelSegmentsTab() {
             <IntradayChart
               candles={candles}
               levels={[
-                { label: "通道上緣", value: sig.upper, color: "var(--grey-2)" },
-                { label: "中軸 S", value: sig.mid, color: "#1565c0" },
-                { label: "通道下緣", value: sig.lower, color: "var(--grey-2)" },
+                { label: "參考上緣（k=3）", value: sig.upper, color: "var(--grey-2)" },
+                { label: "中軸 S（k=3）", value: sig.mid, color: "#1565c0" },
+                { label: "參考下緣（k=3）", value: sig.lower, color: "var(--grey-2)" },
               ]}
               switches={inWindowSwitches.map((sg) => ({
                 date: sg.signalDate,
@@ -923,8 +986,10 @@ export function ChannelSegmentsTab() {
           </>
         )}
         <p className="sub" style={{ margin: "10px 0 0" }}>
-          口徑：參數固定 ATR 14 天、k=3、偏多 1.5 倍／偏空 0.5 倍、
-          收盤後算訊號、次一交易日收盤調整、再平衡滑價 5 bps，不因本頁改變。
+          口徑：ATR 14 天；2026-12-21 收盤訊號起五 k
+          投票（k=1.5／2／2.5／3／4，≥3 票偏多 1.5 倍、≤2 票偏空 0.5
+          倍），之前為單一 k=3；收盤後算訊號、次一交易日收盤調整、
+          再平衡滑價 5 bps。圖上通道為 k=3 參考通道。
           資料來源：證交所 MI_5MINS_HIST（指數日線）、STOCK_DAY（0050／00631L
           收盤）、MIS（盤中推估價）、Yahoo Finance ^TWII 1 分鐘線（短區間
           K 線聚合，延遲）；缺資料明示缺因，不硬湊、不以日線冒充短線。
