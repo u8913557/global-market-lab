@@ -43355,6 +43355,996 @@ async function loadWarRoomUncached(ctx: Ctx): Promise<WarRoomOut> {
 }
 
 
+// ---------------------------------------------------------------------------
+// 市場頁「大盤」組 (added 2026-12-21, user request after comparing with
+// 存股 App max's 市場 page): 加權分時主圖 + 大盤 W/M 型態回放驗證.
+//
+// 分時主圖 plots minute closes against the previous close — red
+// above the baseline, green below, intraday high/low tags, time
+// axis, blue per-minute traded-value bars underneath. Today's
+// session comes from TWSE MIS (user request 2026-12-21 「量柱也接
+// MIS」): the MIS chart endpoint
+// getChartOhlcStatis.jsp?ch=t00.tw&ex=tse returns one row per minute
+// (frequency=1; ts = the minute's END time, first row 09:01 covering
+// the opening auction) with the minute's index close `c` and traded
+// VALUE `s` in NT$ millions — verified live 2026-12-21 09:09
+// Taipei: rows 09:01–09:10, sum(s) = 109,273 （百萬元） vs
+// staticObj.tz cumulative traded value NT$109,839,899,370 (ratio
+// 0.995, the gap is update lag), and c at 09:06 equals the
+// getStockInfo t00 z at 09:06:00; staticObj.tv/tr are cumulative
+// lots/trades matching the t00 m/r fields. Price and bars from the
+// same MIS payload always align; open/high/low/prevClose/latest
+// come from the MIS t00 quote. Yahoo ^TWII 1-minute bars
+// (loadChannelIntraday) are only the non-trading-hours fallback —
+// they lag badly intraday (still on the previous session at 09:17
+// on 2026-12-21), so they can never pair with today's MIS bars.
+// On weekends / holidays MIS returns "Information Data Not Found"
+// and the card shows the last session's Yahoo price line with the
+// reason stated, never bars from a different day and never Yahoo
+// ^TWII volume as a substitute. The baseline is the MIS 昨收， else
+// the OFFICIAL previous close from TWSE FMTQIK (fetchIndexHistory),
+// else the prior session's last Yahoo minute close, labelled.
+// Failure states the cause.
+//
+// W/M 回放驗證 — a new judgment, so per the user's standing rule it is
+// replay-validated first and only goes live as a 型態卡 if it passes a
+// pre-registered gate (below). 口徑 (fixed before looking at results,
+// disclosed on the page):
+//   - Data: TWSE MI_5MINS_HIST daily OHLC 1999→ via the durable
+//     index_history cache (fetchIndexOhlcHistory), month coverage
+//     >= 95% required, same gate as the mantra backtest.
+//   - Pivots: Dow zigzag on CLOSES at the 次級趨勢 threshold 3.5%
+//     (zigzagPivots — the same close-pivot convention as the 道氏
+//     tool; intraday highs/lows are NOT used, so a spike that does
+//     not hold to the close never forms a pivot).
+//   - Geometry from the pattern scanner's double_bottom
+//     (engine.ts scanPatterns), mirrored for double_top (M 頭， which
+//     the scanner does not have): two pivot lows (highs) within 3%
+//     of each other, >= 10 sessions apart, intervening peak (trough)
+//     at least 5% above the higher low (below the lower high) — that
+//     intervening extreme is the neckline （頸線）.
+//   - 雛形出現 (signal) date: the day the second pivot is CONFIRMED
+//     by a 3.5% counter-move in closes — the first day the pattern
+//     was actually knowable, no lookahead. Entry reference = that
+//     day's close. Same-kind signals < 20 sessions apart are deduped
+//     (first kept) so one formation is not counted twice.
+//   - 確認 / 失效 race over the next 60 sessions: W confirms on a
+//     close above the neckline, invalidates on a close below the
+//     lower of the two lows (M mirrors). Neither within 60 = 未定.
+//   - Forward returns 20/60/120 sessions from the signal close,
+//     reported as a distribution (n / mean / median / p25 / p75 /
+//     direction win rate / worst) against the unconditional all-days
+//     baseline for the same horizon.
+//   - 上線門檻 (pre-registered): per direction, signals with a
+//     60-session forward return n >= 20, 60-session median in the
+//     pattern direction AND better than the baseline median, and
+//     direction win rate >= 55%. A direction that fails gets no
+//     live 型態判讀； the validation numbers still show.
+//   - 櫃買指數： no long historical series is wired in this Space, so
+//     W/M is 加權 only — stated on the page, not silently omitted.
+// Read-only apart from the index_history cache fill.
+// ---------------------------------------------------------------------------
+
+const taiexIntradayResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  /** Session date of the plotted minutes (Asia/Taipei). */
+  date: z.string().nullable(),
+  isToday: z.boolean(),
+  fetchedAt: z.string(),
+  /** Which source the price line came from, for the page label:
+   *  MIS for today's session, Yahoo for the last-session fallback. */
+  priceSource: z.string(),
+  prevClose: z.number().nullable(),
+  /** Which source the baseline came from, for the page label. */
+  prevCloseSource: z.string().nullable(),
+  latest: z.number().nullable(),
+  latestTime: z.string().nullable(),
+  change: z.number().nullable(),
+  changePct: z.number().nullable(),
+  open: z.number().nullable(),
+  high: z.number().nullable(),
+  highTime: z.string().nullable(),
+  low: z.number().nullable(),
+  lowTime: z.string().nullable(),
+  points: z.array(
+    z.object({
+      time: z.string(),
+      minutes: z.number(),
+      price: z.number(),
+    }),
+  ),
+  /** Per-minute traded value bars from TWSE MIS (blue bars under the
+   *  price line). `minutes` is the minute's END time (541 = the
+   *  09:00–09:01 opening minute); `valueYi` is NT$ 億 for that
+   *  minute; `partial` marks the still-forming current minute.
+   *  Empty when MIS has no data for the plotted session — see
+   *  volumeMessage. */
+  volumeBars: z.array(
+    z.object({
+      time: z.string(),
+      minutes: z.number(),
+      valueYi: z.number(),
+      partial: z.boolean(),
+    }),
+  ),
+  /** Session date the MIS volume payload belongs to (may differ
+   *  from `date` when bars are withheld for misalignment). */
+  volumeDate: z.string().nullable(),
+  /** Cumulative traded value so far, NT$ 億 (MIS staticObj.tz);
+   *  null when bars are withheld. */
+  volumeTotalYi: z.number().nullable(),
+  /** Volume status / missing-cause explanation for the card. */
+  volumeMessage: z.string(),
+});
+
+type TaiexIntradayOut = z.infer<typeof taiexIntradayResponse>;
+
+let taiexIntradayCache: { at: number; value: TaiexIntradayOut } | null =
+  null;
+
+// MIS index intraday from the TWSE MIS chart endpoint (same MIS
+// family as the live quotes; free, no key, userDelay 15 s — our
+// 60 s payload cache stays well inside that). Each row carries the
+// minute's index close `c` and traded value `s` (NT$ millions,
+// verified against staticObj.tz cumulative value — see the section
+// header); rows are labelled by the minute's END time (ts 090100 =
+// 09:00–09:01 including the opening auction, the forming minute
+// appears with partial c/s). The endpoint is slow and flaky under
+// load (observed 2026-12-21: 2.5–20 s latency, occasional 502 /
+// empty / timeout), so: Referer header matching the MIS chart
+// page, 25 s timeout, one retry only on a fast HTTP error (a
+// timeout already burned the budget), and a last-good copy of
+// today's payload served — labelled as cache — when a later fetch
+// fails, so the chart does not flap between MIS and the Yahoo
+// fallback minute to minute. Never throws.
+type MisTaiexIntraday = {
+  date: string | null;
+  points: TaiexIntradayOut["points"];
+  bars: TaiexIntradayOut["volumeBars"];
+  totalYi: number | null;
+  message: string;
+};
+
+let misTaiexLastGood: (MisTaiexIntraday & { at: number }) | null = null;
+
+async function fetchMisTaiexIntraday(): Promise<MisTaiexIntraday> {
+  const staleOrEmpty = (
+    message: string,
+    date: string | null = null,
+  ): MisTaiexIntraday => {
+    const good = misTaiexLastGood;
+    if (good && good.date === taipeiNowParts().today && good.points.length >= 2) {
+      const at = new Date(good.at).toLocaleTimeString("zh-TW", {
+        timeZone: "Asia/Taipei",
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      return {
+        date: good.date,
+        points: good.points,
+        bars: good.bars,
+        totalYi: good.totalYi,
+        message: `證交所 MIS 本次未回應（${message}），價格線與量柱為 ${at} 快取，稍後自動更新。`,
+      };
+    }
+    return { date, points: [], bars: [], totalYi: null, message };
+  };
+  type MisChartPayload = {
+    rtmessage?: string;
+    lastDatetime?: string;
+    staticObj?: { key?: string; tz?: string };
+    ohlcArray?: Array<{ ts?: string; c?: string; s?: string }>;
+  };
+  let data: MisChartPayload | null = null;
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2 && data == null; attempt++) {
+    try {
+      data = (await fetchJson(
+        `https://mis.twse.com.tw/stock/api/getChartOhlcStatis.jsp?ch=t00.tw&ex=tse&_=${Date.now()}`,
+        25000,
+        { Referer: "https://mis.twse.com.tw/stock/fibest.jsp?stock=t00" },
+      )) as MisChartPayload;
+    } catch (err) {
+      lastErr = err;
+      const text = err instanceof Error ? err.message : String(err);
+      // Retry once on a fast HTTP error (502 etc.); a timeout has
+      // already spent 25 s, so fall back instead of doubling it.
+      if (attempt === 0 && /^HTTP \d+/.test(text)) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      } else {
+        break;
+      }
+    }
+  }
+  if (data == null) {
+    return staleOrEmpty(
+      `證交所 MIS 分時資料抓取失敗（${lastErr instanceof Error ? lastErr.message : String(lastErr)}），量柱未畫。`,
+    );
+  }
+  const rawDate =
+    /(\d{8})$/.exec(data.staticObj?.key ?? "")?.[1] ??
+    (/^\d{8}/.test(data.lastDatetime ?? "")
+      ? (data.lastDatetime ?? "").slice(0, 8)
+      : null);
+  const date = rawDate
+    ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
+    : null;
+  const rows = data.ohlcArray ?? [];
+  if (rows.length === 0) {
+    return staleOrEmpty(
+      `證交所 MIS 分時資料本次未回傳（${data.rtmessage ?? "無資料"}；非交易時段 MIS 不提供分時），量柱未畫，不以其他量冒充。`,
+      date,
+    );
+  }
+  const now = taipeiNowParts();
+  const pointsByMinute = new Map<number, TaiexIntradayOut["points"][number]>();
+  const barsByMinute = new Map<number, TaiexIntradayOut["volumeBars"][number]>();
+  for (const row of rows) {
+    const ts = /^(\d{2})(\d{2})\d{2}$/.exec(row.ts ?? "");
+    if (!ts) continue;
+    const minutes = Number(ts[1]) * 60 + Number(ts[2]);
+    // End-labelled minutes of the cash session: 09:01 (opening)
+    // through 13:31 (closing auction minute, if MIS emits it).
+    if (minutes < 541 || minutes > 811) continue;
+    const close = parseTwsePrice(row.c);
+    if (close != null) {
+      pointsByMinute.set(minutes, {
+        time: `${ts[1]}:${ts[2]}`,
+        minutes,
+        price: round2(close),
+      });
+    }
+    const valueMillion = parseNum(row.s);
+    if (valueMillion != null && valueMillion >= 0) {
+      barsByMinute.set(minutes, {
+        time: `${ts[1]}:${ts[2]}`,
+        minutes,
+        valueYi: round2(valueMillion / 100),
+        partial: date === now.today && minutes > now.minutes,
+      });
+    }
+  }
+  const points = [...pointsByMinute.values()].sort(
+    (a, b) => a.minutes - b.minutes,
+  );
+  let bars = [...barsByMinute.values()].sort((a, b) => a.minutes - b.minutes);
+  const totalYuan = parseNum(data.staticObj?.tz);
+  const totalYi =
+    totalYuan != null && totalYuan > 0 ? round2(totalYuan / 1e8) : null;
+  let message = "量柱：證交所 MIS 每分鐘成交金額（億元）";
+  if (bars.length === 0 || !bars.some((b) => b.valueYi > 0)) {
+    bars = [];
+    message = "證交所 MIS 每分鐘成交金額尚無成交（可能尚未開盤），量柱未畫。";
+  } else if (totalYi != null) {
+    // 口徑 guard: the bars must roughly add up to MIS's own
+    // cumulative traded value (observed ratio 0.96–0.995 intraday,
+    // the gap is update lag). A gross mismatch means the field
+    // semantics changed — withhold the bars (price points stay)
+    // rather than draw a wrong scale.
+    const sumYi = bars.reduce((sum, b) => sum + b.valueYi, 0);
+    if (sumYi < totalYi * 0.5 || sumYi > totalYi * 1.1) {
+      bars = [];
+      message = `證交所 MIS 每分鐘成交金額加總（${Math.round(sumYi)} 億元）與 MIS 累計成交金額（${Math.round(totalYi)} 億元）核對不符，量柱暫不畫，以免口徑錯誤。`;
+    }
+  }
+  const result: MisTaiexIntraday = {
+    date,
+    points,
+    bars,
+    totalYi: bars.length > 0 ? totalYi : null,
+    message,
+  };
+  if (date === now.today && points.length >= 2) {
+    misTaiexLastGood = { ...result, at: Date.now() };
+  }
+  return result;
+}
+
+// Live t00 snapshot from the regular MIS quote endpoint (the same
+// one the quote refresh uses): open / intraday high / low /
+// previous close / latest for the MIS-first path, whose chart rows
+// carry minute closes only. Null on any failure — the caller falls
+// back to minute-close extremes and the FMTQIK baseline.
+async function fetchMisTaiexQuote(): Promise<{
+  date: string;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  prevClose: number | null;
+  latest: number | null;
+  time: string | null;
+} | null> {
+  try {
+    const data = (await fetchJson(
+      "https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_t00.tw&json=1&delay=0",
+      15000,
+    )) as { msgArray?: Array<Record<string, string>> };
+    const item = (data.msgArray ?? []).find((m) => m.c === "t00");
+    const rawDate = item?.d ?? "";
+    if (!item || !/^\d{8}$/.test(rawDate)) return null;
+    return {
+      date: `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`,
+      open: parseTwsePrice(item.o),
+      high: parseTwsePrice(item.h),
+      low: parseTwsePrice(item.l),
+      prevClose: parseTwsePrice(item.y),
+      latest: parseTwsePrice(item.z),
+      time: /^\d{2}:\d{2}/.test(item.t ?? "") ? (item.t ?? "").slice(0, 5) : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function loadTaiexIntraday(): Promise<TaiexIntradayOut> {
+  if (
+    taiexIntradayCache &&
+    Date.now() - taiexIntradayCache.at < INTRADAY_CACHE_MS
+  ) {
+    return taiexIntradayCache.value;
+  }
+  const fetchedAt = new Date().toISOString();
+  const fail = (message: string): TaiexIntradayOut => ({
+    ok: false,
+    message,
+    date: null,
+    isToday: false,
+    fetchedAt,
+    priceSource: "",
+    prevClose: null,
+    prevCloseSource: null,
+    latest: null,
+    latestTime: null,
+    change: null,
+    changePct: null,
+    open: null,
+    high: null,
+    highTime: null,
+    low: null,
+    lowTime: null,
+    points: [],
+    volumeBars: [],
+    volumeDate: null,
+    volumeTotalYi: null,
+    volumeMessage: "分時價格未載入，MIS 量柱未一併顯示。",
+  });
+  const hm = (minutes: number) =>
+    `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+  // MIS first, sequentially: the chart endpoint is flaky under
+  // concurrent load, and on the MIS path Yahoo is not needed at
+  // all (fetched lazily only for the baseline fallback / the
+  // non-trading-hours path).
+  const mis = await fetchMisTaiexIntraday();
+  let channelCache: ChannelIntradayOut | null = null;
+  const getChannel = async (): Promise<ChannelIntradayOut> =>
+    channelCache ?? (channelCache = await loadChannelIntraday());
+  // Baseline fallbacks shared by both paths: official previous
+  // close from FMTQIK first, then the Yahoo prior session's last
+  // minute close, each labelled.
+  const resolvePrevClose = async (
+    sessionDate: string,
+  ): Promise<{ prevClose: number | null; prevCloseSource: string | null }> => {
+    try {
+      const history = await fetchIndexHistory(2);
+      const prior = [...history].reverse().find((d) => d.date < sessionDate);
+      if (prior && prior.close > 0) {
+        return {
+          prevClose: round2(prior.close),
+          prevCloseSource: `證交所 FMTQIK ${prior.date} 收盤`,
+        };
+      }
+    } catch {
+      // Fall through to the Yahoo fallback below.
+    }
+    const channel = await getChannel();
+    const priorBars = channel.bars.filter((b) => b.date < sessionDate);
+    const priorLast = priorBars[priorBars.length - 1];
+    if (priorLast) {
+      return {
+        prevClose: priorLast.close,
+        prevCloseSource: `Yahoo ^TWII ${priorLast.date} 最後一根分鐘收盤（證交所昨收未取得時的備援）`,
+      };
+    }
+    return { prevClose: null, prevCloseSource: null };
+  };
+
+  // MIS-first path: today's session from MIS itself, price points
+  // and value bars from the same payload so they always align.
+  // (Yahoo ^TWII 1-minute bars lag badly intraday — still on the
+  // previous session at 09:17 on 2026-12-21 — so Yahoo alone can
+  // never pair with today's MIS bars during trading hours.)
+  const today = taipeiNowParts().today;
+  if (mis.date === today && mis.points.length >= 2) {
+    const misQuote = await fetchMisTaiexQuote();
+    const quote = misQuote?.date === today ? misQuote : null;
+    let prevClose = quote?.prevClose ?? null;
+    let prevCloseSource =
+      prevClose != null ? "證交所 MIS 昨收" : null;
+    if (prevClose == null) {
+      ({ prevClose, prevCloseSource } = await resolvePrevClose(today));
+    }
+    const firstPoint = mis.points[0];
+    let minuteHigh = firstPoint;
+    let minuteLow = firstPoint;
+    for (const p of mis.points) {
+      if (minuteHigh && p.price > minuteHigh.price) minuteHigh = p;
+      if (minuteLow && p.price < minuteLow.price) minuteLow = p;
+    }
+    const lastPoint = mis.points[mis.points.length - 1];
+    const latest = quote?.latest ?? lastPoint?.price ?? null;
+    const value: TaiexIntradayOut = {
+      ok: true,
+      message: "加權分時資料已載入（證交所 MIS）",
+      date: today,
+      isToday: true,
+      fetchedAt,
+      priceSource: "證交所 MIS 分時（每分鐘指數收盤）",
+      prevClose,
+      prevCloseSource,
+      latest,
+      latestTime: quote?.time ?? lastPoint?.time ?? null,
+      change:
+        latest != null && prevClose != null
+          ? round2(latest - prevClose)
+          : null,
+      changePct:
+        latest != null && prevClose != null && prevClose > 0
+          ? round2(((latest - prevClose) / prevClose) * 100)
+          : null,
+      open: quote?.open ?? null,
+      // True intraday extremes from the MIS quote when available
+      // (their minute is not reported, so no time is claimed; the
+      // chart tag sits at the extreme minute-close); otherwise the
+      // minute-close extremes with their minutes.
+      high: quote?.high ?? minuteHigh?.price ?? null,
+      highTime: quote?.high != null ? null : (minuteHigh?.time ?? null),
+      low: quote?.low ?? minuteLow?.price ?? null,
+      lowTime: quote?.low != null ? null : (minuteLow?.time ?? null),
+      points: mis.points,
+      volumeBars: mis.bars,
+      volumeDate: mis.date,
+      volumeTotalYi: mis.totalYi,
+      volumeMessage: mis.message,
+    };
+    taiexIntradayCache = { at: Date.now(), value };
+    return value;
+  }
+
+  // Yahoo fallback path (non-trading hours / MIS unavailable): the
+  // latest session Yahoo has, with MIS bars only when they belong
+  // to that same session.
+  const channel = await getChannel();
+  if (!channel.ok || channel.bars.length === 0) {
+    return fail(
+      `加權分時資料抓取失敗（Yahoo：${channel.message}；${mis.message}）；不以日線或其他資料冒充盤中走勢，請稍後重新載入。`,
+    );
+  }
+  const date = channel.lastDate;
+  if (!date) return fail("加權分時資料無交易日標記，暫時無法繪圖。");
+  const bars = channel.bars.filter((b) => b.date === date);
+  if (bars.length === 0) return fail("加權分時資料無當日分鐘，暫時無法繪圖。");
+  const points = bars.map((b) => ({
+    time: hm(b.minutes),
+    minutes: b.minutes,
+    price: b.close,
+  }));
+  let highBar = bars[0];
+  let lowBar = bars[0];
+  for (const b of bars) {
+    if (highBar && b.high > highBar.high) highBar = b;
+    if (lowBar && b.low < lowBar.low) lowBar = b;
+  }
+  const latest = bars[bars.length - 1]?.close ?? null;
+  const { prevClose, prevCloseSource } = await resolvePrevClose(date);
+  const value: TaiexIntradayOut = {
+    ok: true,
+    message: "加權分時資料已載入",
+    date,
+    isToday: channel.isToday,
+    fetchedAt,
+    priceSource: "Yahoo Finance ^TWII 1 分鐘線（延遲行情）",
+    prevClose,
+    prevCloseSource,
+    latest,
+    latestTime: points[points.length - 1]?.time ?? null,
+    change:
+      latest != null && prevClose != null
+        ? round2(latest - prevClose)
+        : null,
+    changePct:
+      latest != null && prevClose != null && prevClose > 0
+        ? round2(((latest - prevClose) / prevClose) * 100)
+        : null,
+    open: bars[0]?.open ?? null,
+    high: highBar ? highBar.high : null,
+    highTime: highBar ? hm(highBar.minutes) : null,
+    low: lowBar ? lowBar.low : null,
+    lowTime: lowBar ? hm(lowBar.minutes) : null,
+    points,
+    // MIS bars only when they belong to the plotted session;
+    // otherwise withhold them and say which dates disagreed.
+    ...(mis.date === date
+      ? {
+          volumeBars: mis.bars,
+          volumeDate: mis.date,
+          volumeTotalYi: mis.totalYi,
+          volumeMessage: mis.message,
+        }
+      : {
+          volumeBars: [],
+          volumeDate: mis.date,
+          volumeTotalYi: null,
+          volumeMessage:
+            mis.bars.length > 0
+              ? `證交所 MIS 量柱日期（${mis.date ?? "未知"}）與價格線交易日（${date}）不一致，為避免錯位量柱未畫。`
+              : mis.message,
+        }),
+  };
+  taiexIntradayCache = { at: Date.now(), value };
+  return value;
+}
+
+const WM_ZIGZAG_PCT = 3.5;
+const WM_EXTREME_GAP_PCT = 3;
+const WM_MIN_SEPARATION = 10;
+const WM_NECKLINE_PCT = 5;
+const WM_RESOLVE_WINDOW = 60;
+const WM_DEDUPE_SESSIONS = 20;
+const WM_HORIZONS = [20, 60, 120] as const;
+const WM_GATE_MIN_N = 20;
+const WM_GATE_MIN_WIN_RATE = 55;
+
+const wmStatsOut = z.object({
+  n: z.number(),
+  meanPct: z.number().nullable(),
+  medianPct: z.number().nullable(),
+  p25Pct: z.number().nullable(),
+  p75Pct: z.number().nullable(),
+  /** Share moving in the pattern direction (W: up, M: down), %. */
+  winRatePct: z.number().nullable(),
+  /** Most adverse forward return in the sample, %. */
+  worstPct: z.number().nullable(),
+});
+
+const wmKindOut = z.object({
+  kind: z.enum(["W", "M"]),
+  signals: z.number(),
+  confirmed: z.number(),
+  invalidated: z.number(),
+  unresolved: z.number(),
+  /** Median sessions from signal to confirmation, confirmed only. */
+  medianConfirmSessions: z.number().nullable(),
+  horizons: z.array(
+    z.object({
+      sessions: z.number(),
+      stats: wmStatsOut,
+      baselineMedianPct: z.number().nullable(),
+      baselineWinRatePct: z.number().nullable(),
+    }),
+  ),
+  /** Forward 60-session return from the confirmation close. */
+  afterConfirm60: wmStatsOut,
+  gatePassed: z.boolean(),
+  gateReasons: z.array(z.string()),
+});
+
+const wmCurrentOut = z.object({
+  kind: z.enum(["W", "M"]),
+  state: z.enum(["forming", "pending", "confirmed", "invalidated"]),
+  extreme1: z.number(),
+  extreme1Date: z.string(),
+  extreme2: z.number(),
+  extreme2Date: z.string(),
+  gapPct: z.number(),
+  neckline: z.number(),
+  necklineDate: z.string(),
+  signalDate: z.string().nullable(),
+  resolvedDate: z.string().nullable(),
+  latestClose: z.number(),
+  latestDate: z.string(),
+  /** Latest close vs neckline, % (W: negative = still below). */
+  distToNecklinePct: z.number(),
+  /** Latest close vs invalidation level, %. */
+  distToInvalidationPct: z.number(),
+});
+
+const taiexWmReplayResponse = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  /** History actually replayed. */
+  fromDate: z.string().nullable(),
+  toDate: z.string().nullable(),
+  sessions: z.number(),
+  monthsLoaded: z.number(),
+  monthsRequested: z.number(),
+  kinds: z.array(wmKindOut),
+  current: wmCurrentOut.nullable(),
+  /** Most recent signals, newest first, for auditability. */
+  recentSignals: z.array(
+    z.object({
+      kind: z.enum(["W", "M"]),
+      signalDate: z.string(),
+      extreme1Date: z.string(),
+      extreme1: z.number(),
+      extreme2Date: z.string(),
+      extreme2: z.number(),
+      neckline: z.number(),
+      outcome: z.enum(["confirmed", "invalidated", "unresolved"]),
+      resolvedDate: z.string().nullable(),
+      fwd60Pct: z.number().nullable(),
+    }),
+  ),
+  /** Daily closes + pivots for the 型態卡 chart (last ~160 sessions). */
+  chart: z.array(z.object({ date: z.string(), close: z.number() })),
+  chartPivots: z.array(dowPivotOut),
+  fetchedAt: z.string(),
+});
+
+type TaiexWmReplayOut = z.infer<typeof taiexWmReplayResponse>;
+type WmStats = z.infer<typeof wmStatsOut>;
+
+function wmStats(returnsPct: number[], kind: "W" | "M"): WmStats {
+  const n = returnsPct.length;
+  if (n === 0) {
+    return {
+      n: 0,
+      meanPct: null,
+      medianPct: null,
+      p25Pct: null,
+      p75Pct: null,
+      winRatePct: null,
+      worstPct: null,
+    };
+  }
+  const sorted = [...returnsPct].sort((a, b) => a - b);
+  const quantile = (q: number) => {
+    const pos = (n - 1) * q;
+    const lo = Math.floor(pos);
+    const hi = Math.ceil(pos);
+    const a = sorted[lo] ?? 0;
+    const b = sorted[hi] ?? a;
+    return round2(a + (b - a) * (pos - lo));
+  };
+  const wins = returnsPct.filter((r) => (kind === "W" ? r > 0 : r < 0)).length;
+  return {
+    n,
+    meanPct: round2(returnsPct.reduce((s, r) => s + r, 0) / n),
+    medianPct: quantile(0.5),
+    p25Pct: quantile(0.25),
+    p75Pct: quantile(0.75),
+    winRatePct: round2((wins / n) * 100),
+    worstPct: round2(kind === "W" ? (sorted[0] ?? 0) : (sorted[n - 1] ?? 0)),
+  };
+}
+
+type WmSignal = {
+  kind: "W" | "M";
+  p1: DowPivot;
+  neck: DowPivot;
+  p2: DowPivot;
+  signalIdx: number;
+  outcome: "confirmed" | "invalidated" | "unresolved";
+  resolvedIdx: number | null;
+};
+
+let taiexWmCache: { key: string; at: number; value: TaiexWmReplayOut } | null =
+  null;
+
+async function loadTaiexWmReplay(ctx: Ctx): Promise<TaiexWmReplayOut> {
+  const fetchedAt = new Date().toISOString();
+  const fail = (message: string): TaiexWmReplayOut => ({
+    ok: false,
+    message,
+    fromDate: null,
+    toDate: null,
+    sessions: 0,
+    monthsLoaded: 0,
+    monthsRequested: 0,
+    kinds: [],
+    current: null,
+    recentSignals: [],
+    chart: [],
+    chartPivots: [],
+    fetchedAt,
+  });
+  const { days, monthsLoaded, monthsRequested } =
+    await fetchIndexOhlcHistory(ctx).catch(() => ({
+      days: [] as IndexOhlcDay[],
+      monthsLoaded: 0,
+      monthsRequested: 0,
+    }));
+  if (days.length < 500) {
+    return fail(
+      "加權指數長歷史資料不足（證交所 MI_5MINS_HIST 快取未齊），W/M 回放暫時無法執行，不以短歷史冒充驗證。",
+    );
+  }
+  if (
+    monthsRequested > 0 &&
+    monthsLoaded / monthsRequested < INDEX_HISTORY_MIN_MONTH_COVERAGE
+  ) {
+    return {
+      ...fail(
+        `加權指數歷史月份覆蓋率不足（${monthsLoaded}/${monthsRequested} 個月，門檻 95%），序列有缺口，W/M 回放暫停以免數字失真。`,
+      ),
+      sessions: days.length,
+      monthsLoaded,
+      monthsRequested,
+    };
+  }
+  const lastDate = days[days.length - 1]?.date ?? "";
+  const cacheKey = `${lastDate}|${days.length}`;
+  if (
+    taiexWmCache &&
+    taiexWmCache.key === cacheKey &&
+    Date.now() - taiexWmCache.at < 6 * 60 * 60 * 1000
+  ) {
+    return taiexWmCache.value;
+  }
+  const closes = days.map((d) => d.close);
+  const n = days.length;
+  const pivots = zigzagPivots(days, WM_ZIGZAG_PCT);
+
+  // Extract W (low-high-low) and M (high-low-high) formations from
+  // consecutive pivot triples.
+  type Formation = {
+    kind: "W" | "M";
+    p1: DowPivot;
+    neck: DowPivot;
+    p2: DowPivot;
+    signalIdx: number | null;
+  };
+  const formations: Formation[] = [];
+  for (let i = 0; i + 2 < pivots.length; i++) {
+    const p1 = pivots[i];
+    const neck = pivots[i + 1];
+    const p2 = pivots[i + 2];
+    if (!p1 || !neck || !p2 || p1.kind !== p2.kind || neck.kind === p1.kind) {
+      continue;
+    }
+    const kind: "W" | "M" = p1.kind === "low" ? "W" : "M";
+    if (p2.idx - p1.idx < WM_MIN_SEPARATION) continue;
+    const gapPct = (Math.abs(p2.close - p1.close) / p1.close) * 100;
+    if (gapPct > WM_EXTREME_GAP_PCT) continue;
+    if (kind === "W") {
+      if (neck.close < Math.max(p1.close, p2.close) * (1 + WM_NECKLINE_PCT / 100)) {
+        continue;
+      }
+    } else if (
+      neck.close >
+      Math.min(p1.close, p2.close) * (1 - WM_NECKLINE_PCT / 100)
+    ) {
+      continue;
+    }
+    // Signal day: first close confirming the second pivot by a
+    // 3.5% counter-move — when the formation became knowable.
+    let signalIdx: number | null = null;
+    for (let j = p2.idx + 1; j < n; j++) {
+      const c = closes[j];
+      if (c == null) continue;
+      if (
+        kind === "W"
+          ? c >= p2.close * (1 + WM_ZIGZAG_PCT / 100)
+          : c <= p2.close * (1 - WM_ZIGZAG_PCT / 100)
+      ) {
+        signalIdx = j;
+        break;
+      }
+    }
+    formations.push({ kind, p1, neck, p2, signalIdx });
+  }
+
+  const resolve = (
+    f: Formation,
+    fromIdx: number,
+  ): { outcome: WmSignal["outcome"]; resolvedIdx: number | null } => {
+    const invalidation =
+      f.kind === "W"
+        ? Math.min(f.p1.close, f.p2.close)
+        : Math.max(f.p1.close, f.p2.close);
+    const end = Math.min(n - 1, fromIdx + WM_RESOLVE_WINDOW);
+    for (let j = fromIdx; j <= end; j++) {
+      const c = closes[j];
+      if (c == null) continue;
+      if (f.kind === "W" ? c > f.neck.close : c < f.neck.close) {
+        return { outcome: "confirmed", resolvedIdx: j };
+      }
+      if (f.kind === "W" ? c < invalidation : c > invalidation) {
+        return { outcome: "invalidated", resolvedIdx: j };
+      }
+    }
+    return { outcome: "unresolved", resolvedIdx: null };
+  };
+
+  // Historical signals: knowable formations, deduped per kind.
+  const signals: WmSignal[] = [];
+  const lastSignalIdx: Record<"W" | "M", number> = { W: -Infinity, M: -Infinity };
+  for (const f of formations) {
+    if (f.signalIdx == null) continue;
+    if (f.signalIdx - lastSignalIdx[f.kind] < WM_DEDUPE_SESSIONS) continue;
+    lastSignalIdx[f.kind] = f.signalIdx;
+    const { outcome, resolvedIdx } = resolve(f, f.signalIdx);
+    signals.push({ ...f, signalIdx: f.signalIdx, outcome, resolvedIdx });
+  }
+
+  const fwd = (fromIdx: number, horizon: number): number | null => {
+    const a = closes[fromIdx];
+    const b = closes[fromIdx + horizon];
+    if (a == null || b == null || a <= 0) return null;
+    return ((b - a) / a) * 100;
+  };
+  const baselineReturns = (horizon: number): number[] => {
+    const out: number[] = [];
+    for (let i = 0; i + horizon < n; i++) {
+      const r = fwd(i, horizon);
+      if (r != null) out.push(r);
+    }
+    return out;
+  };
+
+  const kinds: TaiexWmReplayOut["kinds"] = (["W", "M"] as const).map(
+    (kind) => {
+      const own = signals.filter((s) => s.kind === kind);
+      const horizons = WM_HORIZONS.map((h) => {
+        const rets = own
+          .map((s) => fwd(s.signalIdx, h))
+          .filter((r): r is number => r != null);
+        const base = wmStats(baselineReturns(h), kind);
+        return {
+          sessions: h,
+          stats: wmStats(rets, kind),
+          baselineMedianPct: base.medianPct,
+          baselineWinRatePct: base.winRatePct,
+        };
+      });
+      const confirmLags = own
+        .filter((s) => s.outcome === "confirmed" && s.resolvedIdx != null)
+        .map((s) => (s.resolvedIdx ?? s.signalIdx) - s.signalIdx)
+        .sort((a, b) => a - b);
+      const afterConfirm = own
+        .filter((s) => s.outcome === "confirmed" && s.resolvedIdx != null)
+        .map((s) => fwd(s.resolvedIdx ?? s.signalIdx, 60))
+        .filter((r): r is number => r != null);
+      const h60 = horizons.find((h) => h.sessions === 60);
+      const gateReasons: string[] = [];
+      const nOk = (h60?.stats.n ?? 0) >= WM_GATE_MIN_N;
+      gateReasons.push(
+        `樣本數（60 日前瞻可算）${h60?.stats.n ?? 0}，門檻 ≥${WM_GATE_MIN_N}：${nOk ? "通過" : "未通過"}`,
+      );
+      const med = h60?.stats.medianPct ?? null;
+      const baseMed = h60?.baselineMedianPct ?? null;
+      const medOk =
+        med != null &&
+        baseMed != null &&
+        (kind === "W" ? med > 0 && med > baseMed : med < 0 && med < baseMed);
+      gateReasons.push(
+        `60 日中位報酬 ${med != null ? `${med > 0 ? "+" : ""}${med}%` : "—"}（無條件基準中位 ${baseMed != null ? `${baseMed > 0 ? "+" : ""}${baseMed}%` : "—"}），須方向正確且優於基準：${medOk ? "通過" : "未通過"}`,
+      );
+      const win = h60?.stats.winRatePct ?? null;
+      const winOk = win != null && win >= WM_GATE_MIN_WIN_RATE;
+      gateReasons.push(
+        `60 日方向勝率 ${win != null ? `${win}%` : "—"}，門檻 ≥${WM_GATE_MIN_WIN_RATE}%：${winOk ? "通過" : "未通過"}`,
+      );
+      return {
+        kind,
+        signals: own.length,
+        confirmed: own.filter((s) => s.outcome === "confirmed").length,
+        invalidated: own.filter((s) => s.outcome === "invalidated").length,
+        unresolved: own.filter((s) => s.outcome === "unresolved").length,
+        medianConfirmSessions:
+          confirmLags.length > 0
+            ? (confirmLags[Math.floor((confirmLags.length - 1) / 2)] ?? null)
+            : null,
+        horizons,
+        afterConfirm60: wmStats(afterConfirm, kind),
+        gatePassed: nOk && medOk && winOk,
+        gateReasons,
+      };
+    },
+  );
+
+  // Current formation: newest triple whose second extreme is recent
+  // and which has not resolved long ago. A still-forming second
+  // extreme (unconfirmed pivot) is reported as forming; a resolved
+  // one only while the resolution is within the last 20 sessions.
+  let current: TaiexWmReplayOut["current"] = null;
+  const latestClose = closes[n - 1] ?? 0;
+  for (let i = formations.length - 1; i >= 0 && !current; i--) {
+    const f = formations[i];
+    if (!f || f.p2.idx < n - 1 - 120) break;
+    let state: z.infer<typeof wmCurrentOut>["state"];
+    let resolvedIdx: number | null = null;
+    if (f.signalIdx == null) {
+      state = "forming";
+    } else {
+      const r = resolve(f, f.signalIdx);
+      if (r.outcome === "unresolved") {
+        state = "pending";
+      } else if (r.resolvedIdx != null && r.resolvedIdx >= n - 1 - 20) {
+        state = r.outcome;
+        resolvedIdx = r.resolvedIdx;
+      } else {
+        continue;
+      }
+    }
+    const invalidation =
+      f.kind === "W"
+        ? Math.min(f.p1.close, f.p2.close)
+        : Math.max(f.p1.close, f.p2.close);
+    current = {
+      kind: f.kind,
+      state,
+      extreme1: f.p1.close,
+      extreme1Date: f.p1.date,
+      extreme2: f.p2.close,
+      extreme2Date: f.p2.date,
+      gapPct: round2((Math.abs(f.p2.close - f.p1.close) / f.p1.close) * 100),
+      neckline: f.neck.close,
+      necklineDate: f.neck.date,
+      signalDate:
+        f.signalIdx != null ? (days[f.signalIdx]?.date ?? null) : null,
+      resolvedDate:
+        resolvedIdx != null ? (days[resolvedIdx]?.date ?? null) : null,
+      latestClose: round2(latestClose),
+      latestDate: lastDate,
+      distToNecklinePct:
+        f.neck.close > 0
+          ? round2(((latestClose - f.neck.close) / f.neck.close) * 100)
+          : 0,
+      distToInvalidationPct:
+        invalidation > 0
+          ? round2(((latestClose - invalidation) / invalidation) * 100)
+          : 0,
+    };
+  }
+
+  const chartDays = days.slice(-160);
+  const chartFrom = chartDays[0]?.date ?? "";
+  const value: TaiexWmReplayOut = {
+    ok: true,
+    message: "W/M 回放驗證完成",
+    fromDate: days[0]?.date ?? null,
+    toDate: lastDate || null,
+    sessions: n,
+    monthsLoaded,
+    monthsRequested,
+    kinds,
+    current,
+    recentSignals: [...signals]
+      .reverse()
+      .slice(0, 12)
+      .map((s) => ({
+        kind: s.kind,
+        signalDate: days[s.signalIdx]?.date ?? "",
+        extreme1Date: s.p1.date,
+        extreme1: s.p1.close,
+        extreme2Date: s.p2.date,
+        extreme2: s.p2.close,
+        neckline: s.neck.close,
+        outcome: s.outcome,
+        resolvedDate:
+          s.resolvedIdx != null ? (days[s.resolvedIdx]?.date ?? null) : null,
+        fwd60Pct: (() => {
+          const r = fwd(s.signalIdx, 60);
+          return r != null ? round2(r) : null;
+        })(),
+      })),
+    chart: chartDays.map((d) => ({ date: d.date, close: round2(d.close) })),
+    chartPivots: pivots
+      .filter((p) => p.date >= chartFrom)
+      .map((p) => ({
+        date: p.date,
+        close: p.close,
+        kind: p.kind,
+        confirmed: p.confirmed,
+      })),
+    fetchedAt,
+  };
+  taiexWmCache = { key: cacheKey, at: Date.now(), value };
+  return value;
+}
+
 export const Actions = {
   getLedger: defineAction({
     description:
@@ -53786,4 +54776,24 @@ export const Actions = {
     },
   }),
 
+
+  getTaiexIntraday: defineAction({
+    description:
+      "市場頁大盤分時主圖資料：今日交易時段價格線與量柱同出證交所 MIS 分時（getChartOhlcStatis t00 每分鐘指數收盤＋每分鐘成交金額億元，每根標示該分鐘結束時間、進行中分鐘標 partial；開高低昨收最新價取 MIS t00 即時報價，累計成交金額取 MIS staticObj.tz）；非交易時段或 MIS 無資料時價格線退回 Yahoo Finance ^TWII 1 分鐘線最近交易日（延遲），量柱僅在 MIS 日期與價格線交易日一致時才畫。昨收基準 MIS 昨收優先，備援證交所 FMTQIK 官方昨收、Yahoo 前一交易日最後一根分鐘收盤並標明；量柱加總與 MIS 累計核對不符時不畫量柱並明示原因。唯讀；抓不到明示缺因，不以日線或其他量冒充。",
+    request: z.object({}),
+    response: taiexIntradayResponse,
+    async handler(): Promise<TaiexIntradayOut> {
+      return loadTaiexIntraday();
+    },
+  }),
+
+  getTaiexWmReplay: defineAction({
+    description:
+      "大盤 W 底／M 頭型態歷史回放驗證：證交所 MI_5MINS_HIST 加權指數日線 1999 年至今（index_history 快取，月份覆蓋率須 ≥95%），道氏 zigzag 收盤轉折 3.5%（次級層）＋型態掃描 double_bottom 幾何（雙極值相差 ≤3%、間隔 ≥10 日、頸線反彈／回落 ≥5%，M 頭鏡像）；雛形出現日＝第二轉折被反向 3.5% 確認當日（無未來函數），60 日內收盤破頸線為確認、破極值外側為失效；回傳 W/M 各自樣本數、確認／失效／未定、20/60/120 日前瞻報酬分布與無條件基準、預先訂定的上線門檻判定（n≥20、60 日中位方向正確且優於基準、勝率 ≥55%）、目前進行中型態與近 12 次訊號。櫃買缺長歷史序列，不在此驗證。唯讀（除 index_history 快取填補）。",
+    request: z.object({}),
+    response: taiexWmReplayResponse,
+    async handler(ctx): Promise<TaiexWmReplayOut> {
+      return loadTaiexWmReplay(ctx);
+    },
+  }),
 } satisfies ActionsModule;

@@ -16,10 +16,12 @@ import type { ApiResponse } from "./api";
 import type { api } from "./api";
 import { BoardGuide, BoardsContent, type BoardTabKey } from "./pages-boards";
 import { SectorGuide, SectorsContent, type SectorGroupKey } from "./sectors";
+import { TaiexMarketContent } from "./taiex-market";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 
 export const MARKET_GROUPS = [
+  { key: "taiex", label: "大盤" },
   { key: "up", label: "連漲榜" },
   { key: "facts", label: "事實榜" },
   { key: "twSectors", label: "台股板塊" },
@@ -68,7 +70,10 @@ export function MarketPage({
 }) {
   const [etfJump, setEtfJump] = useState(0);
   const sectorGroup = SECTOR_GROUP_OF[group];
-  const family = sectorGroup ? "sectors" : "boards";
+  // 大盤 (2026-12-21) is a third family beside boards/sectors:
+  // 加權分時主圖 + W/M 型態回放驗證.
+  const family =
+    group === "taiex" ? "taiex" : sectorGroup ? "sectors" : "boards";
   // Families mount on first visit only (see header note); the
   // initial group may come from an external jump （行情／ETF／
   // 台股板塊）, not always 連漲榜.
@@ -95,11 +100,11 @@ export function MarketPage({
   // Last board tab shown, so the hidden BoardsContent keeps its
   // tab (and visited units) while a sector group is showing.
   const [lastBoardTab, setLastBoardTab] = useState<BoardTabKey>(
-    sectorGroup ? "up" : (group as BoardTabKey),
+    family === "boards" ? (group as BoardTabKey) : "up",
   );
   useEffect(() => {
-    if (!sectorGroup) setLastBoardTab(group as BoardTabKey);
-  }, [group, sectorGroup]);
+    if (family === "boards") setLastBoardTab(group as BoardTabKey);
+  }, [group, family]);
   const [lastSectorGroup, setLastSectorGroup] =
     useState<SectorGroupKey>("tw");
   useEffect(() => {
@@ -128,13 +133,18 @@ export function MarketPage({
           </button>
         ))}
       </nav>
+      {visited.has("taiex") && (
+        <div style={{ display: family === "taiex" ? undefined : "none" }}>
+          <TaiexMarketContent />
+        </div>
+      )}
       {visited.has("boards") && (
         <div style={{ display: family === "boards" ? undefined : "none" }}>
           <BoardsContent
             ledger={ledger}
             favs={favs}
             toggleFav={toggleFav}
-            tab={sectorGroup ? lastBoardTab : (group as BoardTabKey)}
+            tab={family === "boards" ? (group as BoardTabKey) : lastBoardTab}
             focusCode={focusCode}
             focusMarket={focusMarket}
             etfFocusCode={etfFocusCode}

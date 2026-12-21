@@ -1682,6 +1682,7 @@ function GlobalSearch({
 const NAV_STATE_KEY = "taigu-nav-state-v1";
 const NAV_STATE_MAX_AGE_MS = 4 * 60 * 60 * 1000;
 const MARKET_GROUP_KEYS: readonly MarketGroupKey[] = [
+  "taiex",
   "up",
   "facts",
   "twSectors",
