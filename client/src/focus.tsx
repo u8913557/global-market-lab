@@ -746,7 +746,8 @@ export function FocusDetail({
             <h3>{d.ohlc ? "K 線圖" : "收盤走勢"}</h3>
             <p className="sub">
               {d.historyNote}・均線、成交量與 KD／MACD／RSI
-              副圖可切換；圖上記號為每日掃描結果與支撐／壓力水平線，各類可開關。
+              副圖可切換（KD 含 J 值）；黃金分割回撤線可開關、波段
+              60／120／240 日可切換，錨點口徑見圖下說明；圖上記號為每日掃描結果與支撐／壓力水平線，各類可開關。
             </p>
             {techBars.length > 0 ? (
               <TechChart
@@ -756,6 +757,8 @@ export function FocusDetail({
                 defaultRange="3M"
                 annotations={chartAnnotations}
                 levels={chartLevels}
+                fibOverlay
+                kdJ
               />
             ) : (
               <p style={{ fontSize: 14 }}>走勢資料尚未取得。</p>
