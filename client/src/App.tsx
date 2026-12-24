@@ -26,6 +26,7 @@ fmtMd,
 fmtPct,
 fmtPrice,
 isTwMarketOpen,
+quoteHealthLabel,
 useFavorites
 } from "./shared";
 import {
@@ -37,6 +38,7 @@ import { CalendarPage } from "./pages";
 import type { MarketGroupKey } from "./market";
 import { LatestReportLink, ReportPage } from "./report";
 import { AskCard } from "./ask";
+import { MacroReleaseCard } from "./macro-release";
 import { TechChart, type TechBar } from "./tech-chart";
 // Heavy pages are lazy-loaded so the first paint only pays for the
 // Today page; each chunk loads on first navigation to that page.
@@ -596,11 +598,14 @@ function TodayPage({
   // built from the same getDataStatus timestamps as the dateline.
   // Sources with no stored snapshot (fetched live on each open)
   // honestly read 開啟時即時取得 instead of inventing a time.
-  const srcTimeQuote = live
-    ? `${fmtMd(index.tradeDate)} ${index.tradeTime}`
-    : dataStatus?.quote.fetchedAt
-      ? `${fmtFetchedAt(dataStatus.quote.fetchedAt)} 更新`
-      : "待更新";
+  const quoteHealth = ledger?.quoteHealth ?? dataStatus?.quote.health ?? null;
+  const srcTimeQuote = quoteHealth
+    ? quoteHealthLabel(quoteHealth)
+    : live
+      ? `${fmtMd(index.tradeDate)} ${index.tradeTime}`
+      : dataStatus?.quote.fetchedAt
+        ? `${fmtFetchedAt(dataStatus.quote.fetchedAt)} 更新`
+        : "待更新";
   const srcTimeMarket = dataStatus?.market.fetchedAt
     ? `${
         dataStatus.market.tradeDate
@@ -629,12 +634,15 @@ function TodayPage({
           </b>
           {live ? "行情資料" : "行情待更新"}
         </span>
-        <span className={`live-badge ${live ? "live" : "snap"}`}>
-          {live
-            ? publicDemo
-              ? `${index.tradeTime}・證交所行情`
-              : `資料時間：${index.tradeDate} ${index.tradeTime}・證交所即時行情`
-            : "即時行情連線未取得・數字待更新"}
+        <span
+          className={`live-badge ${quoteHealth && !quoteHealth.stale ? "live" : "snap"}`}
+          role={quoteHealth?.stale ? "alert" : undefined}
+        >
+          {quoteHealth
+            ? quoteHealthLabel(quoteHealth)
+            : live
+              ? `資料時間：${index.tradeDate} ${index.tradeTime}`
+              : "即時行情連線未取得・數字待更新"}
         </span>
         {refreshing && (
           <span className="live-badge snap" role="status">
@@ -703,7 +711,7 @@ function TodayPage({
           >
             <h2>
               大盤總覽
-              <InfoTip text="加權指數與櫃買指數為證交所即時行情（MIS）；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。卡片下方道氏判定列與道氏組是同一份判定（加權指數近兩年轉折結構判主要／次級／小型趨勢，階段為規則推估），點列進道氏組看完整內容。" />
+              <InfoTip text="加權指數與櫃買指數為證交所 MIS 即時行情優先、抓不到或過期時切 Yahoo Finance 備援（櫃買指數無 Yahoo 備援），來源、報價時間與過期狀態見頁首報價列；成交值與週線取自證交所加權指數歷史（FMTQIK）；漲跌家數為證交所／櫃買中心收盤統計。每格右上角標示該格自己的資料日期；成交值與週線尚未取得時收合為一行待更新提示，不佔格位、不放佔位數字。卡片下方道氏判定列與道氏組是同一份判定（加權指數近兩年轉折結構判主要／次級／小型趨勢，階段為規則推估），點列進道氏組看完整內容。" />
             </h2>
             {/* Tiles: 指數 / 漲跌 / 成交值 / 櫃買 / 漲跌家數 / 週線.
                 Open/high/low and the intraday range fold into the index
@@ -1268,6 +1276,9 @@ function TodayPage({
       )}
 
       {group === "events" && (
+        <>
+        {/* 美國 PCE／GDP 公布對照：前值先放、實際值 12/23 21:30 公布後填 */}
+        <MacroReleaseCard />
         <div
           className="cols"
           aria-busy={refreshing}
@@ -1391,6 +1402,7 @@ function TodayPage({
             </section>
           </div>
         </div>
+        </>
       )}
 
       {group === "dow" && !publicDemo && <DowSection />}
@@ -1407,8 +1419,12 @@ function TodayPage({
             <div className="src-group">
               <p className="src-glabel">行情與指數</p>
               <div className="src-row">
-                <span className="src-name">台灣證券交易所 MIS 即時行情</span>
-                <span className="src-data">即時行情與加權／櫃買指數</span>
+                <span className="src-name">
+                  證交所 MIS 即時行情（優先）／Yahoo Finance（備援）
+                </span>
+                <span className="src-data">
+                  即時行情與加權／櫃買指數；過期或備援時標明來源、報價時間與原因
+                </span>
                 <span className="src-time">{srcTimeQuote}</span>
               </div>
               <div className="src-row">
@@ -1691,6 +1707,7 @@ const MARKET_GROUP_KEYS: readonly MarketGroupKey[] = [
   "quotes",
   "etf",
   "flow",
+  "radar",
   "usSectors",
 ];
 const TODAY_GROUP_KEYS: readonly TodayGroupKey[] = TODAY_GROUPS.map(
@@ -1755,7 +1772,10 @@ function loadPersistedNav(): PersistedNav | null {
       page,
       marketGroup,
       todayGroup,
-      watchlistGroup: parsed.watchlistGroup === "us" ? "us" : "tw",
+      watchlistGroup:
+        parsed.watchlistGroup === "us" || parsed.watchlistGroup === "opening"
+          ? parsed.watchlistGroup
+          : "tw",
       detailCode:
         typeof parsed.detailCode === "string" && parsed.detailCode
           ? parsed.detailCode
@@ -2105,12 +2125,11 @@ export function App() {
       api.refreshQuote({ force: vars?.force }),
     onSuccess: (res) => {
       // The action reports failure as { ok: false } rather than
-      // throwing; only a genuinely successful refresh invalidates.
-      if (!res.ok) {
-        setRefreshError(res.message);
-        return;
-      }
-      setRefreshError(null);
+      // throwing. Invalidate either way: on failure the prices
+      // stay the last stored rows, but the quote-health verdict
+      // (source / trade time / stale reason) changed and the page
+      // must show it instead of dressing old prices as live.
+      setRefreshError(res.ok ? null : res.message);
       queryClient.invalidateQueries({ queryKey: ["ledger"] });
       queryClient.invalidateQueries({ queryKey: ["data-status"] });
       queryClient.invalidateQueries({ queryKey: ["sector-rotation"] });

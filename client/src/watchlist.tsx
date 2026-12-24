@@ -24,11 +24,12 @@ useQuery,
 } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { WatchlistAdditionsSection } from "./stock-screens";
+import { OpeningListSection } from "./opening-list";
 import { KIND_INFO as PATTERN_KIND_INFO, PatternDefsDisclosure } from "./pattern-scan";
 import { KIND_LABEL as SR_VOL_KIND_LABEL, SrVolDefsDisclosure } from "./sr-vol-scan";
 import {
-REAL_HOLDINGS_1,
-REAL_HOLDINGS_2,
+REAL_HOLDINGS,
+REAL_HOLDINGS_KGI,
 SNAPSHOT_HOLDINGS,
 US_WATCHLIST,
 WATCHLIST,
@@ -566,6 +567,11 @@ function AnnoTagsCell({
 //   美股摘要：美股觀察摘要表（14 檔，沒有深入區）
 const WATCHLIST_GROUPS = [
   { key: "tw", label: "台股摘要" },
+  // 開盤法盤中清單 (2026-12-22, P0+P1): the same 33 Taiwan
+  // names as an intraday opening-method list （法人/週轉/均量比/
+  // 走勢/K棒/漲停 + 5分K判定）; its own query runs only while
+  // this group is open (opening-list.tsx).
+  { key: "opening", label: "開盤法" },
   { key: "us", label: "美股摘要" },
 ] as const;
 export type WatchlistGroupKey = (typeof WATCHLIST_GROUPS)[number]["key"];
@@ -955,7 +961,7 @@ export function WatchlistPage({
           ? `${fmtMd(q.tradeDate)} ${q.tradeTime.slice(0, 5)}・上一筆`
           : null,
       isHeld:
-        REAL_HOLDINGS_1[w.code] != null || REAL_HOLDINGS_2[w.code] != null,
+        REAL_HOLDINGS[w.code] != null || REAL_HOLDINGS_KGI[w.code] != null,
     };
   });
 
@@ -1021,7 +1027,7 @@ export function WatchlistPage({
             : { transition: "opacity .2s" }
         }
       >
-        <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
+        <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} health={ledger?.quoteHealth ?? null} />
         {/* Functional group switcher: sticky under the top bar so
             it stays reachable while scrolling; horizontally
             scrollable on phones. The quote bar above it and the
@@ -1037,6 +1043,7 @@ export function WatchlistPage({
         {/* The 漲跌幅 sort applies to both summary groups, so it
             sits resident under the group bar instead of inside
             the Taiwan card's head. */}
+        {group !== "opening" && (
         <div
           style={{
             display: "flex",
@@ -1081,6 +1088,10 @@ export function WatchlistPage({
             美股觀察跟隨同一排序
           </span>
         </div>
+        )}
+        {group === "opening" && (
+          <OpeningListSection onToggleDetail={onToggleDetail} />
+        )}
         {group === "tw" && (
         <section
           className="card wl-section"
@@ -1092,7 +1103,7 @@ export function WatchlistPage({
           <h2>
             觀察名單{" "}
             <span className="mode-badge real">{WATCHLIST.length} 檔觀察股</span>
-            <InfoTip text={`${WATCHLIST.length} 檔觀察股：${SNAPSHOT_HOLDINGS.length} 檔持有（帳號一＋帳號二兩帳戶，明細見持股頁）加上 ${WATCHLIST.length - SNAPSHOT_HOLDINGS.length} 檔自選觀察股（${WATCHLIST.filter((w) => !SNAPSHOT_HOLDINGS.some((h) => h.code === w.code)).map((w) => w.name).join("、")}，未持有真實部位）。觀察名單主要用於看行情與研究；口訣模擬帳戶的自選股池子即為觀察名單（16 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。最新價與漲跌幅為證交所即時行情，隨行情更新；點任一檔（整列、標籤或支撐壓力價位）在本頁下方展開該檔深入區深度追蹤，再點一次收起；開啟本頁只顯示摘要、不自動展開，全站搜尋、持股與市場頁帶著指定標的跳轉過來則直接展開該檔深入區。下週預測欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，不鎖定；結果存入資料庫快照，最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；樣本不足的窗口顯示「資料不足」。燈號欄與美股同一套燈號引擎（規則版本見每檔燈號明細，v1 或驗證勝出的 v2 候選）（日線來源：上市標的證交所 STOCK_DAY 官方日線，上櫃標的 Yahoo Finance）：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件與已存燈號歷史（逐日燈號、翻燈、缺存日期）。抄底觀察是觀察旗標，不是買進訊號。標注欄是同一批每日掃描（型態與背離、支撐壓力與波動提醒）在該檔的目前結果：型態／背離／波動小標籤，點任一標籤展開下方深入區，在該檔 K 線圖上看同樣的標注畫在圖上；最近支撐、壓力價位列在最新價右邊同一行，同樣可點展開深入區；只標示事實，不提供買賣建議。`} />
+            <InfoTip text={`${WATCHLIST.length} 檔觀察股：${SNAPSHOT_HOLDINGS.length} 檔持有（帳號一＋帳號二兩帳戶，明細見持股頁）加上 ${WATCHLIST.length - SNAPSHOT_HOLDINGS.length} 檔自選觀察股（${WATCHLIST.filter((w) => !SNAPSHOT_HOLDINGS.some((h) => h.code === w.code)).map((w) => w.name).join("、")}，未持有真實部位）。觀察名單主要用於看行情與研究；口訣模擬帳戶的自選股池子即為觀察名單（16 檔核心以外任選最多 10 檔，含 ETF；名單增減時池子跟著變），其餘模擬交易的可交易範圍維持原 21 檔。最新價與漲跌幅為證交所 MIS 即時行情優先、抓不到或過期時切 Yahoo Finance 備援（來源、報價時間與過期狀態見頁首報價列），隨行情更新；點任一檔（整列、標籤或支撐壓力價位）在本頁下方展開該檔深入區深度追蹤，再點一次收起；開啟本頁只顯示摘要、不自動展開，全站搜尋、持股與市場頁帶著指定標的跳轉過來則直接展開該檔深入區。下週預測欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線，過去 3 個月／6 個月的平均週漲幅為下週期望值，±0.3% 判偏漲／偏跌／持平，不鎖定；結果存入資料庫快照，最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；樣本不足的窗口顯示「資料不足」。燈號欄與美股同一套燈號引擎（規則版本見每檔燈號明細，v1 或驗證勝出的 v2 候選）（日線來源：上市標的證交所 STOCK_DAY 官方日線，上櫃標的 Yahoo Finance）：每天台股收盤後計算一次（14:05 更新），當天不變，基準日為台股交易日；點燈號可展開逐條條件與已存燈號歷史（逐日燈號、翻燈、缺存日期）。抄底觀察是觀察旗標，不是買進訊號。標注欄是同一批每日掃描（型態與背離、支撐壓力與波動提醒）在該檔的目前結果：型態／背離／波動小標籤，點任一標籤展開下方深入區，在該檔 K 線圖上看同樣的標注畫在圖上；最近支撐、壓力價位列在最新價右邊同一行，同樣可點展開深入區；只標示事實，不提供買賣建議。`} />
           </h2>
           </div>
           <p className="sub wl-sub">

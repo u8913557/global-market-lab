@@ -1,6 +1,6 @@
 // 市場頁 (2026-12-16 方案二整併）: the former 排行 page (six
 // groups) and 板塊 page (three groups) merge into one page with
-// nine functional groups behind one sticky button bar. The most
+// functional groups behind one sticky button bar. The most
 // used groups （連漲榜／事實榜／台股板塊） sit first so they are
 // visible without scrolling the bar on a phone. Merging is
 // navigation only: each group keeps its content, numbers and data
@@ -17,6 +17,7 @@ import type { api } from "./api";
 import { BoardGuide, BoardsContent, type BoardTabKey } from "./pages-boards";
 import { SectorGuide, SectorsContent, type SectorGroupKey } from "./sectors";
 import { TaiexMarketContent } from "./taiex-market";
+import { InstRadarContent } from "./inst-radar";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 
@@ -30,6 +31,7 @@ export const MARKET_GROUPS = [
   { key: "quotes", label: "行情" },
   { key: "etf", label: "ETF" },
   { key: "flow", label: "資金流向" },
+  { key: "radar", label: "資金雷達" },
   { key: "usSectors", label: "美股板塊" },
 ] as const;
 
@@ -71,9 +73,16 @@ export function MarketPage({
   const [etfJump, setEtfJump] = useState(0);
   const sectorGroup = SECTOR_GROUP_OF[group];
   // 大盤 (2026-12-21) is a third family beside boards/sectors:
-  // 加權分時主圖 + W/M 型態回放驗證.
+  // 加權分時主圖 + W/M 型態回放驗證. 資金雷達 (2026-12-23) is a
+  // fourth family: 三大法人四象限泡泡圖 over 30 thematic sectors.
   const family =
-    group === "taiex" ? "taiex" : sectorGroup ? "sectors" : "boards";
+    group === "taiex"
+      ? "taiex"
+      : group === "radar"
+        ? "radar"
+        : sectorGroup
+          ? "sectors"
+          : "boards";
   // Families mount on first visit only (see header note); the
   // initial group may come from an external jump （行情／ETF／
   // 台股板塊）, not always 連漲榜.
@@ -151,6 +160,11 @@ export function MarketPage({
             etfJump={etfJump}
             onGoDetail={onGoDetail}
           />
+        </div>
+      )}
+      {visited.has("radar") && (
+        <div style={{ display: family === "radar" ? undefined : "none" }}>
+          <InstRadarContent />
         </div>
       )}
       {visited.has("sectors") && (

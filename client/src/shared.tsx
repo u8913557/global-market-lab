@@ -788,6 +788,7 @@ export function WeeklyForecastCell({
   entry,
   loading,
   small,
+  inline,
 }: {
   entry?: StockWeeklyForecast | null;
   loading?: boolean;
@@ -795,6 +796,10 @@ export function WeeklyForecastCell({
    *  觀察名單 page only (user request 2026-12-11); every other
    *  page keeps the default size. */
   small?: boolean;
+  /** Lay the two windows side by side on one line instead of
+   *  stacking them — the phone holdings rows, where the forecast
+   *  is a single labelled line under each stock. */
+  inline?: boolean;
 }) {
   const lineSize = small ? 11 : 12.5;
   if (!entry) {
@@ -805,7 +810,13 @@ export function WeeklyForecastCell({
     );
   }
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+    <div
+      style={
+        inline
+          ? { display: "flex", flexWrap: "wrap", gap: "1px 14px" }
+          : { display: "flex", flexDirection: "column", gap: 1 }
+      }
+    >
       {entry.windows.map((w) => {
         const short =
           w.windowDays === 60
@@ -848,6 +859,7 @@ export function HoldingsTable({
   rows,
   priceLabel,
   footer,
+  phoneFooter,
   onPick,
   weeklyBySymbol,
   weeklyLoading,
@@ -857,6 +869,11 @@ export function HoldingsTable({
   rows: HoldingRow[];
   priceLabel: string;
   footer?: ReactNode;
+  /** Phone-width counterpart of the table footer (the totals
+   *  row), rendered under the stacked per-stock rows. Callers
+   *  that pass a table `footer` pass this too, so the totals
+   *  stay visible when the table gives way to rows. */
+  phoneFooter?: ReactNode;
   /** When given, each row's code/name becomes a button that opens
    *  that stock (the 持股 page routes it to the 觀察名單 深入區). */
   onPick?: (code: string) => void;
@@ -872,8 +889,20 @@ export function HoldingsTable({
   weeklyDupCodes?: Set<string>;
 }) {
   const real = mode === "real";
+  // Wide screens get the aligned table (its own horizontal scroll
+  // wrapper + min-width, so headers like 未實現損益／下週預測 never
+  // wrap character-by-character and the navy band stays one line
+  // tall). At phone / narrow-tablet width the nine-column table
+  // cannot fit without crushing, so each holding becomes a stacked
+  // row instead (.hold-rows) — same pattern as the 觀察名單 cards.
   return (
-    <table className="hold">
+    <>
+    <div className="hold-scroll">
+    <table
+      className={`hold hold-table ${real ? "hold-real" : "hold-sim"}${
+        weeklyBySymbol ? " hold-weekly" : ""
+      }`}
+    >
       <thead className={real ? "band-real" : "band-sim"}>
         <tr>
           <th>代號／名稱</th>
@@ -973,6 +1002,102 @@ export function HoldingsTable({
       </tbody>
       {footer}
     </table>
+    </div>
+    <div className={`hold-rows ${real ? "hold-rows-real" : "hold-rows-sim"}`}>
+      {rows.map((h) => (
+        <div className="hold-row" key={h.code}>
+          <div className="hold-row-head">
+            {onPick ? (
+              <button
+                type="button"
+                className="stock-link hold-row-name"
+                aria-label={`${h.code} ${h.name}・在觀察名單深入區開啟`}
+                onClick={() => onPick(h.code)}
+              >
+                <span className="num hold-code">{h.code}</span>
+                <span className="hold-stock-name">{h.name}</span>
+              </button>
+            ) : (
+              <span className="hold-row-name">
+                <span className="num hold-code">{h.code}</span>
+                <span className="hold-stock-name">{h.name}</span>
+              </span>
+            )}
+            <span className="hold-row-price">
+              <span className="hold-price-lab">{priceLabel}</span>
+              <span className="num hold-price">
+                {h.price != null ? fmtPrice(h.price) : "—"}
+              </span>
+              {real && (
+                <span className={`num ${chgCls(h.chg)}`}>
+                  {arrow(h.chg)}
+                  {fmtPct(h.chg ?? null)}
+                </span>
+              )}
+              {h.priceNote ? (
+                <span className="hold-price-note">{h.priceNote}</span>
+              ) : null}
+            </span>
+          </div>
+          <div className="hold-row-grid">
+            <div>
+              <span className="hold-lab">{real ? "股數" : "成本"}</span>
+              <span className="num">
+                {real ? fmtInt(h.shares) : fmtPrice(h.avgCost)}
+              </span>
+            </div>
+            <div>
+              <span className="hold-lab">
+                {real ? "平均成本" : "股數"}
+              </span>
+              <span className="num">
+                {real ? fmtPrice(h.avgCost) : fmtInt(h.shares)}
+              </span>
+            </div>
+            <div>
+              <span className="hold-lab">市值</span>
+              <span className="num">
+                {h.mv != null ? fmtInt(h.mv) : "—"}
+              </span>
+            </div>
+            <div>
+              <span className="hold-lab">未實現損益</span>
+              {h.pnl != null ? (
+                <>
+                  <span className={`num ${chgCls(h.pnl)}`}>
+                    {fmtSigned(h.pnl)}
+                  </span>
+                  <span className={`hold-pnl-pct ${chgCls(h.pnl)}`}>
+                    {fmtPct(h.pnlPct)}
+                  </span>
+                </>
+              ) : (
+                <span className="num">—</span>
+              )}
+            </div>
+          </div>
+          {weeklyBySymbol && (
+            <div className="hold-row-weekly">
+              <span className="hold-lab">下週預測</span>
+              {weeklyDupCodes?.has(h.code) ? (
+                <span className="hold-weekly-dup">
+                  同帳號一・見上方
+                </span>
+              ) : (
+                <WeeklyForecastCell
+                  entry={weeklyBySymbol.get(h.code)}
+                  loading={weeklyLoading}
+                  small
+                  inline
+                />
+              )}
+            </div>
+          )}
+        </div>
+      ))}
+      {phoneFooter}
+    </div>
+    </>
   );
 }
 
@@ -1701,26 +1826,63 @@ function quoteAgeLabel(iso: string | null, nowMs: number): string {
   return `${Math.floor(mins / 60)} 小時前更新`;
 }
 
-// The quote status line atop the 持股 / 觀察名單 pages: when the
-// displayed prices were last fetched (relative label only — the
-// absolute timestamp used to sit beside it saying the same
-// thing) and the in-session auto-refresh note. No 更新行情
-// button here — the top bar's is the only one (the in-page copy
-// was removed 2026-12-12 as a duplicate, same as 專注頁
-// 2026-12-11). Refresh failures are NOT repeated here — App
-// shows the failure as an alert bar under the header; this
-// line's timestamp staying old is the visible proof the numbers
-// did not move.
+export type QuoteHealth = ApiResponse<typeof api, "getLedger">["quoteHealth"];
+
+/** One-line quote provenance: source, exchange trade date/time,
+ *  session state, and the stale verdict with its reason (plus
+ *  consecutive refresh failures / partial-source notes). Shared
+ *  by the Today dateline and the 持股 / 觀察名單 quote bar so a
+ *  stale or fallback quote is labelled identically everywhere. */
+export function quoteHealthLabel(health: QuoteHealth): string {
+  const stamp =
+    health.tradeDate != null
+      ? `${health.tradeDate} ${health.tradeTime ?? ""}`.trim()
+      : "無報價";
+  const verdict = health.stale
+    ? `過期：${health.staleReason ?? "來源未更新"}`
+    : "未過期";
+  const failures =
+    health.consecutiveFailures > 0
+      ? `・連續刷新失敗 ${health.consecutiveFailures} 次`
+      : "";
+  const note =
+    !health.stale && health.lastFailureReason
+      ? `・${health.lastFailureReason}`
+      : "";
+  return `報價來源：${health.sourceLabel}・${stamp}・${health.sessionLabel}・${verdict}${failures}${note}`;
+}
+
+// The quote status line atop the 持股 / 觀察名單 pages: the quote
+// provenance line (source / trade time / stale verdict, see
+// quoteHealthLabel), when the displayed prices were last fetched
+// (relative label), and the in-session auto-refresh note. No
+// 更新行情 button here — the top bar's is the only one. A stale
+// verdict renders in the warning colour with role="alert" so an
+// old price is never mistaken for a live one.
 export function QuoteBar({
   quoteFetchedAt,
   nowMs,
+  health,
 }: {
   quoteFetchedAt: string | null;
   nowMs: number;
+  health?: QuoteHealth | null;
 }) {
   const marketOpen = isTwMarketOpen(new Date(nowMs));
   return (
     <p className="sub" style={{ margin: "0 0 12px" }}>
+      {health ? (
+        <span
+          role={health.stale ? "alert" : undefined}
+          style={
+            health.stale
+              ? { color: "var(--warn-text)", fontWeight: 700 }
+              : undefined
+          }
+        >
+          {quoteHealthLabel(health)}・
+        </span>
+      ) : null}
       {quoteAgeLabel(quoteFetchedAt, nowMs)}
       {marketOpen ? "・盤中每 60 秒自動更新" : ""}
     </p>
