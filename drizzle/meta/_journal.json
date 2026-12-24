@@ -428,6 +428,48 @@
       "when": 1797230409594,
       "tag": "0061_add_channel_vote_version_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1797230409595,
+      "tag": "0062_add_macro_release_actuals",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "6",
+      "when": 1797230409596,
+      "tag": "0063_add_opening_replay_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "6",
+      "when": 1797230409597,
+      "tag": "0064_add_quote_source_and_refresh_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1797230409598,
+      "tag": "0065_add_last_success_source_to_quote_refresh_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1797230409599,
+      "tag": "0066_add_inst_radar_days",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "6",
+      "when": 1797230409600,
+      "tag": "0067_download_cache_and_durable_market_stores",
+      "breakpoints": true
     }
   ]
 }
