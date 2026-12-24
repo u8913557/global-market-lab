@@ -13,9 +13,11 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { FIELDS } from "./fields.generated";
+import { actionFields } from "./action-fields";
+import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 
+const FIELDS = actionFields<typeof Actions>();
 import { WATCHLIST } from "./data";
 import { chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
 

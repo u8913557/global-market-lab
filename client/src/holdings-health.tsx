@@ -73,7 +73,7 @@ export function HoldingsHealthCard({
     staleTime: 10 * 60 * 1000,
   });
   const refresh = useMutation({
-    mutationFn: () => api.refreshEtfConstituents({}),
+    mutationFn: (force: boolean) => api.refreshEtfConstituents({ force }),
     onSuccess: (r) => {
       setRefreshMsg(r.message);
       void queryClient.invalidateQueries({ queryKey: ["etf-constituents"] });
@@ -270,7 +270,7 @@ export function HoldingsHealthCard({
     <section className="card" aria-label="持股健檢">
       <h2>
         持股健檢
-        <InfoTip text="兩帳戶（帳號一＋帳號二）合併計算，市值與持股總覽同一口徑（最新報價×股數，同代號兩帳戶相加）。集中度與類別分布即時計算；ETF 成分股讀庫存的持股明細（各投信官網公布為主；00878、00687B、00918 官網無法取得時以 CMoney 持股明細補齊，逐檔標示來源），每月排程更新一次，也可按「更新成分股」手動抓取。重疊度＝兩檔 ETF 共同成分股權重取小者加總；有效曝險＝各 ETF 佔比×該 ETF 內成分股權重的加總，個股以直接持有計入。本卡只呈現事實與提醒。" />
+        <InfoTip text="兩帳戶（帳號一＋帳號二）合併計算，市值與持股總覽同一口徑（最新報價×股數，同代號兩帳戶相加）。集中度與類別分布即時計算；ETF 成分股讀庫存的持股明細（各投信官網公布為主；00878、00687B、00918 官網無法取得時以 CMoney 持股明細補齊，逐檔標示來源），每月排程更新一次，也可按「更新成分股」手動更新（存檔未滿 25 天的 ETF 不重複下載；「全部重抓」才逐檔重抓）。重疊度＝兩檔 ETF 共同成分股權重取小者加總；有效曝險＝各 ETF 佔比×該 ETF 內成分股權重的加總，個股以直接持有計入。本卡只呈現事實與提醒。" />
       </h2>
       <p className="sub">
         兩帳戶合併・總市值 NT$ {fmtInt(total)}
@@ -410,10 +410,21 @@ export function HoldingsHealthCard({
           disabled={refresh.isPending}
           onClick={() => {
             setRefreshMsg(null);
-            refresh.mutate();
+            refresh.mutate(false);
           }}
         >
           {refresh.isPending ? "更新中…" : "更新成分股"}
+        </button>
+        <button
+          type="button"
+          className="hc-refresh"
+          disabled={refresh.isPending}
+          onClick={() => {
+            setRefreshMsg(null);
+            refresh.mutate(true);
+          }}
+        >
+          全部重抓
         </button>
       </h3>
       {refreshMsg && <p className="hc-note">{refreshMsg}</p>}

@@ -5,20 +5,232 @@
 // 「那帳號二呢」 resolves server-side). Answers come from the
 // askQuestion action, which gathers facts through the same loaders
 // as the holdings / dividend / consensus / focus / calendar pages
-// and rewrites them in plain Traditional Chinese; each answer shows
-// its category, data date and sources, with the exact fact lines
-// under 「依據與來源」 for reconciliation. No buy/sell advice, no
-// price prediction — the server enforces both.
+// and rewrites them in plain Traditional Chinese. Answer layout
+// (2026-12-23): conclusion first, details itemised, data date +
+// sources once in the footer; the general 八法共識 answer renders
+// the server's structured block (verdict + vote summary card,
+// per-method list, excluded/weekly aside) instead of prose. The
+// exact fact lines stay under 「依據與來源」 for reconciliation.
+// No buy/sell advice, no price prediction — the server enforces both.
 
 import { useRef, useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { FIELDS } from "./fields.generated";
+import { actionFields } from "./action-fields";
 import { api, type ApiResponse } from "./api";
+import type { Actions } from "../../server/src/actions";
 import { InfoTip } from "./shared";
 
+const FIELDS = actionFields<typeof Actions>();
 
 type AskResult = ApiResponse<typeof api, "askQuestion">;
 type AskTurn = { question: string; result: AskResult };
+
+type ConsensusBlock = NonNullable<AskResult["consensus"]>;
+
+const DIR_TEXT: Record<string, string> = {
+  up: "偏漲",
+  down: "偏跌",
+  flat: "持平",
+};
+const DIR_CLASS: Record<string, string> = {
+  up: "up",
+  down: "down",
+  flat: "flat",
+};
+
+function fmtSignedPct(v: number): string {
+  return `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}%`;
+}
+
+// 八法共識 structured answer: verdict + vote/consensus summary card,
+// per-method direction list, excluded methods + weekly aside.
+function ConsensusAnswer({ block }: { block: ConsensusBlock }) {
+  const dir = block.direction;
+  const counts = { up: 0, down: 0, flat: 0, none: 0 };
+  for (const v of block.votes) {
+    if (v.direction) counts[v.direction] += 1;
+    else counts.none += 1;
+  }
+  const segments = (
+    [
+      ["up", counts.up],
+      ["flat", counts.flat],
+      ["down", counts.down],
+      ["none", counts.none],
+    ] as const
+  ).filter(([, n]) => n > 0);
+  return (
+    <div className="ask-cons">
+      <div className="ask-cons-head">
+        <div className="ask-cons-verdict-wrap">
+          <p className="ask-cons-kicker">
+            結論 · 目標日 {block.date} · {block.kindLabel}
+          </p>
+          <p className="ask-cons-verdict">
+            {block.tied || !dir ? (
+              <>八法共識票數並列，沒有共識方向</>
+            ) : (
+              <>
+                八法共識
+                <strong className={DIR_CLASS[dir]}>{DIR_TEXT[dir]}</strong>
+              </>
+            )}
+          </p>
+          <p className="ask-cons-note">
+            {block.voterCount} 種日頻方法投票，不是盤中即時判斷。
+          </p>
+        </div>
+        <dl className="ask-cons-stats">
+          <div>
+            <dt>共識票數</dt>
+            <dd>
+              {block.consensusCount}/{block.voterCount} 票
+            </dd>
+          </div>
+          <div>
+            <dt>共識度</dt>
+            <dd>{block.consensusPct.toFixed(1)}%</dd>
+          </div>
+          <div>
+            <dt>漲／平／跌</dt>
+            <dd>
+              {counts.up}／{counts.flat}／{counts.down}
+            </dd>
+          </div>
+        </dl>
+      </div>
+      <div
+        className="ask-cons-bar"
+        role="img"
+        aria-label={`投票分佈：偏漲 ${counts.up} 票、持平 ${counts.flat} 票、偏跌 ${counts.down} 票${counts.none > 0 ? `、未鎖定 ${counts.none} 票` : ""}`}
+      >
+        {segments.map(([key, n]) => (
+          <span
+            key={key}
+            className={`ask-cons-seg ${key}`}
+            style={{ flexGrow: n }}
+          />
+        ))}
+      </div>
+
+      <h3 className="ask-cons-h">各法方向</h3>
+      <ul className="ask-cons-votes">
+        {block.votes.map((v) => (
+          <li key={v.label} className="ask-cons-vote">
+            <span className="ask-cons-vote-label">{v.label}</span>
+            <span
+              className={`ask-dir-pill ${v.direction ? DIR_CLASS[v.direction] : "flat"}`}
+            >
+              {v.direction ? DIR_TEXT[v.direction] : "未鎖定"}
+            </span>
+            <span className="ask-cons-vote-prob">
+              {v.probability != null
+                ? `上漲機率 ${v.probability.toFixed(1)}%`
+                : "—"}
+            </span>
+          </li>
+        ))}
+      </ul>
+
+      <div className="ask-cons-aside">
+        <h3 className="ask-cons-h">未納入日共識</h3>
+        <ul>
+          <li>
+            <b>方法2・口訣</b>
+            盤中情境文字，沒有單一盤前鎖定方向，不納入投票。
+          </li>
+          <li>
+            <b>方法6・週期望值</b>
+            週頻，另列不併入。
+            {block.weekly && (
+              <>
+                本週預測（目標週至 {block.weekly.targetWeekEnd}）：
+                {block.weekly.rows
+                  .map(
+                    (r) =>
+                      `近 ${r.windowDays} 日窗口${DIR_TEXT[r.direction] ?? r.direction}（期望週漲幅 ${fmtSignedPct(r.expectedPct)}）`,
+                  )
+                  .join("；")}
+                。
+              </>
+            )}
+          </li>
+        </ul>
+      </div>
+
+      {block.gradedNote && <p className="ask-cons-foot-note">{block.gradedNote}</p>}
+      {block.historyNote && (
+        <p className="ask-cons-foot-note">{block.historyNote}</p>
+      )}
+    </div>
+  );
+}
+
+// Generic answer body: conclusion first (lead), detail lines as a
+// list, the rest short paragraphs. Handles the AI format (conclusion
+// line + 「・」 items, with or without blank lines between) and the
+// deterministic draft (one fact per line). A trailing 資料日期/來源
+// paragraph is dropped — the footer shows it once.
+function AnswerBody({ answer }: { answer: string }) {
+  const paras = answer
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const last = paras[paras.length - 1];
+  if (
+    paras.length > 1 &&
+    last &&
+    last.startsWith("資料日期") &&
+    last.includes("來源")
+  ) {
+    paras.pop();
+  }
+  type Seg = { kind: "lead" | "para" | "list"; lines: string[] };
+  const segs: Seg[] = [];
+  const push = (kind: Seg["kind"], line: string) => {
+    const prev = segs[segs.length - 1];
+    if (prev && prev.kind === kind) prev.lines.push(line);
+    else segs.push({ kind, lines: [line] });
+  };
+  paras.forEach((para, pi) => {
+    const lines = para.split("\n").map((l) => l.trim()).filter(Boolean);
+    lines.forEach((line, li) => {
+      const bullet = /^[・\-•]/.test(line);
+      if (bullet) {
+        push("list", line.replace(/^[・\-•]\s*/, ""));
+      } else if (pi === 0 && li === 0) {
+        push("lead", line);
+      } else if (paras.length === 1 && lines.length > 2) {
+        // Deterministic draft: one fact per line after the lead.
+        push("list", line);
+      } else {
+        push("para", line);
+      }
+    });
+  });
+  return (
+    <div className="ask-body">
+      {segs.map((seg, i) =>
+        seg.kind === "list" ? (
+          <ul key={i} className="ask-list">
+            {seg.lines.map((line, j) => (
+              <li key={j}>{line}</li>
+            ))}
+          </ul>
+        ) : (
+          <p key={i} className={seg.kind === "lead" ? "ask-lead" : "ask-answer"}>
+            {seg.lines.map((line, k) => (
+              <span key={k}>
+                {k > 0 && <br />}
+                {line}
+              </span>
+            ))}
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
 
 const SUGGESTIONS = [
   "我的 0050 現在賺多少？",
@@ -147,30 +359,17 @@ export function AskCard() {
               <div className="ask-a">
                 <p className="ask-meta">
                   <span className="ask-cat">{turn.result.categoryLabel}</span>
-                  {turn.result.dataDate && (
-                    <span>資料日期 {turn.result.dataDate}</span>
-                  )}
-                  {turn.result.sources.length > 0 && (
-                    <span>
-                      來源：
-                      {turn.result.sources.map((s) => s.label).join("、")}
-                    </span>
-                  )}
                   {!turn.result.aiOk &&
+                    !turn.result.consensus &&
                     turn.result.category !== "unsupported" && (
                       <span>AI 整理暫時無法使用，以下為資料原文整理</span>
                     )}
                 </p>
-                {turn.result.answer.split(/\n{2,}/).map((para, j) => (
-                  <p key={j} className="ask-answer">
-                    {para.split("\n").map((line, k) => (
-                      <span key={k}>
-                        {k > 0 && <br />}
-                        {line}
-                      </span>
-                    ))}
-                  </p>
-                ))}
+                {turn.result.consensus ? (
+                  <ConsensusAnswer block={turn.result.consensus} />
+                ) : (
+                  <AnswerBody answer={turn.result.answer} />
+                )}
                 {turn.result.facts.length > 0 && (
                   <details className="ask-facts">
                     <summary>依據與來源（逐項對帳）</summary>
@@ -180,6 +379,19 @@ export function AskCard() {
                       ))}
                     </ul>
                   </details>
+                )}
+                {(turn.result.dataDate || turn.result.sources.length > 0) && (
+                  <p className="ask-foot">
+                    {turn.result.dataDate && (
+                      <span>資料日期 {turn.result.dataDate}</span>
+                    )}
+                    {turn.result.sources.length > 0 && (
+                      <span>
+                        來源：
+                        {turn.result.sources.map((src) => src.label).join("、")}
+                      </span>
+                    )}
+                  </p>
                 )}
               </div>
             </div>

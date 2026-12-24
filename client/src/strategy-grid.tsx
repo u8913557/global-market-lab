@@ -110,7 +110,7 @@ function Heatmap({
                     style={{
                       background:
                         v == null
-                          ? "#f2f5f8"
+                          ? "#efe5cd"
                           : `rgba(21, 101, 192, ${(0.07 + t * 0.78).toFixed(3)})`,
                       color: v != null && t > 0.55 ? "#fff" : undefined,
                     }}

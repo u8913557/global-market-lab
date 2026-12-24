@@ -422,13 +422,7 @@ function RestartAccountButton({
   const [confirming, setConfirming] = useState(false);
   const [msg, setMsg] = useState("");
   const mut = useMutation({
-    // Self-hosted server: restart requires the current generation
-    // (era === generation) plus explicit confirmation, and the
-    // mantra account restarts through its own action.
-    mutationFn: async () =>
-      accountKey === "mantra"
-        ? await api.restartMantraAccount({ generation: era, confirmed: true })
-        : await api.restartSimAccount({ accountKey, generation: era, confirmed: true }),
+    mutationFn: async () => await api.restartSimAccount({ accountKey }),
     onSuccess: (r) => {
       setMsg(r.message);
       setConfirming(false);

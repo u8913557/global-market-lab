@@ -1576,20 +1576,13 @@ export function MantraLedgerDetail({
                 <div className="val num">{mantraTrades.length}</div>
               </div>
             </div>
-            {(() => {
-              // Self-hosted getLedger portfolio carries no
-              // staleSymbols/quotedCount; derive them from the
-              // positions' latestPrice (null = no usable quote).
-              const stale = pf.positions.filter((p) => p.latestPrice == null);
-              if (stale.length === 0) return null;
-              return (
-                <p className="kv" style={{ margin: "4px 0" }}>
-                  部分報價過期：{stale.map((p) => p.symbol).join("、")}
-                  無最新報價（無報價者以平均成本、舊價者以最後報價計入市值與總值，未實現損益可能失真）；已取得最新報價{" "}
-                  {pf.positions.length - stale.length} 檔。
-                </p>
-              );
-            })()}
+            {pf.staleSymbols.length > 0 && (
+              <p className="kv" style={{ margin: "4px 0" }}>
+                部分報價過期：{pf.staleSymbols.join("、")}
+                無最新報價（無報價者以平均成本、舊價者以最後報價計入市值與總值，未實現損益可能失真）；已取得最新報價{" "}
+                {pf.quotedCount} 檔。
+              </p>
+            )}
             <p className="kv" style={{ margin: "4px 0" }}>
               開局（{pf.openDate}）：現金 NT$1,000,000、持股
               0。交易全由口訣觸發（費用 0、整張買賣）。

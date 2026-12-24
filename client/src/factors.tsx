@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { FIELDS } from "./fields.generated";
+import { actionFields } from "./action-fields";
 import { api, type ApiResponse } from "./api";
+import type { Actions } from "../../server/src/actions";
 import { chgCls, fmtInt, fmtPct, fmtPrice, fmtUsdValue } from "./shared";
 import { WATCHLIST } from "./data";
 
+const FIELDS = actionFields<typeof Actions>();
 
 type FactorData = ApiResponse<typeof api, "getFactorScreener">;
 type FactorRow = FactorData["rows"][number];

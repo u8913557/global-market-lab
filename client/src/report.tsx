@@ -749,7 +749,7 @@ function ReportBody({
       <section className="card report-anchor" id="report-market" aria-label="市場總覽">
         <h3>市場總覽</h3>
         <p className="sub">
-          台指期夜盤與台積電期貨為期交所最新一期每日行情；加權指數收盤、漲跌與成交值以今日頁為準
+          台指期夜盤為日報產生當下的即時夜盤（Yahoo 台灣站優先、期交所備援，來源與報價時間標於格內），台積電期貨為期交所最新一期每日行情；加權指數收盤、漲跌與成交值以今日頁為準
         </p>
         <div className="tiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
           <div className="tile">
@@ -764,9 +764,14 @@ function ReportBody({
                   <span className={`num ${chgCls(m.txNight.pct)}`}>
                     {fmtPct(m.txNight.pct)}
                   </span>
+                  {m.txNight.label ? `・${m.txNight.label}` : ""}
+                  {m.txNight.source ? `・${m.txNight.source}` : ""}
+                  {m.txNight.quoteTime
+                    ? `・報價時間 ${m.txNight.quoteTime}（台北）`
+                    : ""}
                 </>
               ) : (
-                "期交所資料未取得"
+                "夜盤資料未取得"
               )}
             </div>
           </div>

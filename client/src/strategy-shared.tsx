@@ -9,7 +9,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ApiRequest, type ApiResponse } from "./api";
 import { WATCHLIST } from "./data";
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from "./shared";
-import { FIELDS } from "./fields.generated";
+import { actionFields } from "./action-fields";
+import type { Actions } from "../../server/src/actions";
 
 /** NT$ 萬 amount for chart axis labels. Two legacy roundings exist
  *  and differ exactly at negative half-萬 (e.g. −125000): the
@@ -34,7 +35,7 @@ export function fmtWanSigned(v: number): string {
   return `${fmtSigned(Math.round(v / 10000))} 萬`;
 }
 
-export { FIELDS };
+export const FIELDS = actionFields<typeof Actions>();
 
 export type Backtest = ApiResponse<typeof api, "runStrategyBacktest">;
 export type RunArgs = ApiRequest<typeof api, "runStrategyBacktest">;

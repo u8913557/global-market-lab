@@ -7,7 +7,9 @@ import { arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
 // Top half is the tool: getDowTheory reads the TAIEX's swing structure
 // （主要／次級／小型趨勢）, the primary-trend stage estimate, volume
 // confirmation, key levels, the 123 法則 watch and the classic Dow
-// Jones Industrial vs Transportation confirmation. Bottom half is the
+// Jones Industrial vs Transportation confirmation, extended
+// 2026-12-22 with 費城半導體 (^SOX) and 那斯達克 (^IXIC) as a
+// tech-side cross-check. Bottom half is the
 // explanation text the user supplied. Method and sources are disclosed
 // in the page footer; the stage is a labelled heuristic （推估）, and
 // nothing here is trading advice.
@@ -356,7 +358,7 @@ function DowExplanation() {
         </li>
         <li>
           <b>指數相互驗證</b>
-          ：傳統上觀察道瓊工業平均指數與道瓊運輸平均指數，兩者同向創新高或跌破前低，趨勢訊號才更扎實。
+          ：傳統上觀察道瓊工業平均指數與道瓊運輸平均指數，兩者同向創新高或跌破前低，趨勢訊號才更扎實。本工具另加費城半導體與那斯達克，作為科技側的延伸驗證。
         </li>
         <li>
           <b>成交量驗證趨勢</b>
@@ -461,7 +463,7 @@ export function DowSection() {
       title: "4. 指數相互驗證",
       reading: confirmation
         ? confirmation.verdict
-        : "道瓊工業／運輸指數資料暫時無法取得，相互驗證待更新。",
+        : "道瓊工業／運輸／費城半導體／那斯達克資料暫時無法取得，相互驗證待更新。",
     },
     {
       title: "5. 成交量驗證趨勢",
@@ -786,32 +788,57 @@ export function DowSection() {
 
       {confirmation && (
         <section className="card" aria-label="指數相互驗證">
-          <h2>指數相互驗證・道瓊工業 vs 道瓊運輸</h2>
+          <h2>指數相互驗證・道瓊工業 vs 道瓊運輸＋費城半導體・那斯達克</h2>
           <p className="sub">
-            道氏理論的原版驗證對：兩個指數同向創新高或跌破前低，趨勢訊號才更扎實。台股主要趨勢以上方加權指數結構為準，這裡看美股大方向是否同向。
+            道氏理論的原版驗證對是道瓊工業與道瓊運輸：兩個指數同向創新高或跌破前低，趨勢訊號才更扎實。費城半導體與那斯達克是科技側的延伸驗證（半導體與科技股是否跟上），不併入原版相互驗證的判定。台股主要趨勢以上方加權指數結構為準，這裡看美股大方向是否同向。
           </p>
-          <div className="stat-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+          <div
+            className="stat-grid"
+            style={{
+              gridTemplateColumns:
+                "repeat(auto-fit, minmax(min(220px, 100%), 1fr))",
+            }}
+          >
             {[
               { name: "道瓊工業指數", v: confirmation.industrial },
               { name: "道瓊運輸指數", v: confirmation.transportation },
+              { name: "費城半導體指數", v: confirmation.semiconductor },
+              { name: "那斯達克綜合指數", v: confirmation.nasdaq },
             ].map(({ name, v }) => (
-              <div className="stat" key={name} style={{ textAlign: "left", padding: "10px 14px" }}>
+              <div
+                className="stat"
+                key={name}
+                style={{ textAlign: "left", padding: "10px 14px" }}
+              >
                 <div className="l">
-                  {name}（{v.date}）{" "}
-                  <span className={dirTagClass(v.direction)}>
-                    {dirArrow(v.direction)}
-                    {v.label}
-                  </span>
+                  {name}
+                  {v ? `（${v.date}）` : ""}{" "}
+                  {v && (
+                    <span className={dirTagClass(v.direction)}>
+                      {dirArrow(v.direction)}
+                      {v.label}
+                    </span>
+                  )}
                 </div>
-                <div className="v num" style={{ fontSize: 19 }}>
-                  {fmtPrice(v.close)}
-                </div>
-                <div className="l">
-                  52 週高 {fmtPrice(v.high52)}（{v.high52Date}），距高點{" "}
-                  <span className={chgCls(v.distFromHighPct)}>
-                    {fmtPct(v.distFromHighPct)}
-                  </span>
-                </div>
+                {v ? (
+                  <>
+                    <div className="v num" style={{ fontSize: 19 }}>
+                      {fmtPrice(v.close)}
+                    </div>
+                    <div className="l">結構：{v.structure}</div>
+                    <div className="l">
+                      52 週高 {fmtPrice(v.high52)}（{v.high52Date}
+                      ），距高點{" "}
+                      <span className={chgCls(v.distFromHighPct)}>
+                        {fmtPct(v.distFromHighPct)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="l" style={{ marginTop: 6 }}>
+                    資料暫時無法取得，未計入驗證。
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -826,10 +853,10 @@ export function DowSection() {
         <p style={{ fontSize: 13.5, lineHeight: 1.8, margin: 0 }}>
           加權指數收盤與上市成交金額取自證交所 FMTQIK（近兩年、共{" "}
           {data.sessions}{" "}
-          個交易日），盤中以即時報價補上當日暫值；道瓊工業與運輸指數取自
+          個交易日），盤中以即時報價補上當日暫值；道瓊工業、道瓊運輸、費城半導體與那斯達克綜合指數取自
           Yahoo Finance 日線。轉折點以收盤價
           zigzag 切分：主要趨勢 8%、次級趨勢
-          3.5%、道瓊兩指數 5%，價格反向移動達門檻才確認轉折，最近的極值標示為「進行中」。方向由最近兩個高低點結構判定（頭頭高底底高＝多頭、頭頭低底底低＝空頭，否則盤整）；小型趨勢看近
+          3.5%、相互驗證四指數 5%，價格反向移動達門檻才確認轉折，最近的極值標示為「進行中」。方向由最近兩個高低點結構判定（頭頭高底底高＝多頭、頭頭低底底低＝空頭，否則盤整）；小型趨勢看近
           5／10 日漲跌與 5／10
           日線位置。階段為評分推估（趨勢漲跌幅、歷時、兩年區間位置、200
           日線乖離、成交金額趨勢），僅供判讀輔助。道氏理論強調等確認才動作，訊號本來就比高低點晚一段；本組只判大盤方向，不挑個股、不估值，也不是買賣建議。

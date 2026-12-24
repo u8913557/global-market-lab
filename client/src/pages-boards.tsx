@@ -2104,7 +2104,7 @@ function QuotesContent({
                 style={{
                   height: 18,
                   borderRadius: 3,
-                  background: "#dde3ea",
+                  background: "#ddd0ae",
                   margin: "12px 0",
                   width: `${92 - i * 5}%`,
                 }}
@@ -2182,7 +2182,7 @@ function QuotesContent({
                     </tr>
                     {expanded === r.code && (
                       <tr>
-                        <td colSpan={6} style={{ background: "var(--surface-2, #f4f6f8)" }}>
+                        <td colSpan={6} style={{ background: "var(--surface-2, #efe5cd)" }}>
                           <table className="mini" style={{ margin: 0 }}>
                             <tbody>
                               <tr>

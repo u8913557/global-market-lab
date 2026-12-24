@@ -12,11 +12,13 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FIELDS } from "./fields.generated";
+import { actionFields } from "./action-fields";
 import { api } from "./api";
+import type { Actions } from "../../server/src/actions";
 import { fmtInt, fmtPrice, InfoTip } from "./shared";
-import { BROKER_ACCOUNTS, REAL_HOLDINGS_1, REAL_HOLDINGS_2 } from "./data";
+import { BROKER_ACCOUNTS, REAL_HOLDINGS, REAL_HOLDINGS_KGI } from "./data";
 
+const FIELDS = actionFields<typeof Actions>();
 
 function todayTaipei(): string {
   return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
@@ -77,8 +79,8 @@ function DividendDetail({
   onCancelDelete: () => void;
   onConfirmDelete: () => void;
 }) {
-  const heldMain = REAL_HOLDINGS_1[r.symbol];
-  const heldKgi = REAL_HOLDINGS_2[r.symbol];
+  const heldMain = REAL_HOLDINGS[r.symbol];
+  const heldKgi = REAL_HOLDINGS_KGI[r.symbol];
   const heldTotal = (heldMain?.shares ?? 0) + (heldKgi?.shares ?? 0);
   const unitsMismatch = heldTotal > 0 && heldTotal !== r.units;
   const deduction = r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
@@ -211,22 +213,6 @@ export function DividendRecordsCard() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [breakdown, setBreakdown] = useState<DraftBreakdown[]>([]);
   const [formError, setFormError] = useState("");
-  // Gross/net auto-compute when left blank: gross = units x
-  // per-unit; net = gross - tax - NHI - unclaimed - fee. A typed
-  // value always wins (notice-faithful entry).
-  const round2f = (value: number) => Math.round(value * 100) / 100;
-  const computedGross = round2f(Number(form.units) * Number(form.perUnit));
-  const gross =
-    form.grossAmount.trim() === "" ? computedGross : Number(form.grossAmount);
-  const computedNet = round2f(
-    gross -
-      Number(form.taxWithheld) -
-      Number(form.nhiPremium) -
-      Number(form.unclaimed) -
-      Number(form.fee),
-  );
-  const net =
-    form.netAmount.trim() === "" ? computedNet : Number(form.netAmount);
 
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: ["dividend-records"] });
@@ -234,11 +220,7 @@ export function DividendRecordsCard() {
   const addMut = useMutation({
     mutationFn: async (args: Parameters<typeof api.addDividendRecord>[0]) =>
       await api.addDividendRecord(args),
-    onSuccess: (result) => {
-      if (!result.ok) {
-        setFormError(result.message);
-        return;
-      }
+    onSuccess: () => {
       invalidate();
       setForm(EMPTY_FORM);
       setBreakdown([]);
@@ -274,18 +256,18 @@ export function DividendRecordsCard() {
     const numericFields: Array<[string, string]> = [
       ["持有單位", form.units],
       ["每單位分配金額", form.perUnit],
+      ["分配金額", form.grossAmount],
       ["扣補繳稅額", form.taxWithheld],
       ["補充保費", form.nhiPremium],
       ["未領息", form.unclaimed],
       ["郵／匯費", form.fee],
+      ["實付金額", form.netAmount],
     ];
     for (const [label, v] of numericFields) {
       if (v.trim() === "" || !Number.isFinite(num(v)) || num(v) < 0)
         return setFormError(`「${label}」請填 0 以上的數字。`);
     }
     if (num(form.units) <= 0) return setFormError("「持有單位」需大於 0。");
-    if (!Number.isFinite(gross) || gross < 0 || !Number.isFinite(net) || net < 0)
-      return setFormError("請檢查分配金額、扣項及實付金額，分配和實付都須為 0 以上。");
     const bd: Array<{ code: string; label: string; amount: number }> = [];
     for (const row of breakdown) {
       if (!row.code.trim() && !row.label.trim() && !row.amount.trim()) continue;
@@ -304,12 +286,12 @@ export function DividendRecordsCard() {
       payDate: form.payDate,
       units: num(form.units),
       perUnit: num(form.perUnit),
-      grossAmount: gross,
+      grossAmount: num(form.grossAmount),
       taxWithheld: num(form.taxWithheld),
       nhiPremium: num(form.nhiPremium),
       unclaimed: num(form.unclaimed),
       fee: num(form.fee),
-      netAmount: net,
+      netAmount: num(form.netAmount),
       paymentMethod: form.paymentMethod.trim(),
       bankAccount: form.bankAccount.trim(),
       breakdown: bd,
@@ -324,7 +306,7 @@ export function DividendRecordsCard() {
   // same addDividendRecord action as the full form below.
   const round2 = (v: number) => Math.round(v * 100) / 100;
   const [dSymbol, setDSymbol] = useState("");
-  const [dAccount, setDAccount] = useState<string>(BROKER_ACCOUNTS[0]);
+  const [dAccount, setDAccount] = useState("帳號一");
   const [dPerUnit, setDPerUnit] = useState("");
   const [dUnits, setDUnits] = useState("");
   const [dExDate, setDExDate] = useState("");
@@ -847,13 +829,13 @@ export function DividendRecordsCard() {
               />
             </label>
             <label className="strat-field">
-              <span>分配金額（留空自動計算）</span>
+              <span>分配金額（必填）</span>
               <input
                 inputMode="decimal"
                 {...FIELDS.addDividendRecord.grossAmount}
                 value={form.grossAmount}
                 onChange={set("grossAmount")}
-                placeholder={Number.isFinite(computedGross) ? String(computedGross) : ""} required={false}
+                placeholder="0"
               />
             </label>
             <label className="strat-field">
@@ -893,13 +875,13 @@ export function DividendRecordsCard() {
               />
             </label>
             <label className="strat-field">
-              <span>實付金額（留空自動計算）</span>
+              <span>實付金額（必填）</span>
               <input
                 inputMode="decimal"
                 {...FIELDS.addDividendRecord.netAmount}
                 value={form.netAmount}
                 onChange={set("netAmount")}
-                placeholder={Number.isFinite(computedNet) ? String(computedNet) : ""} required={false}
+                placeholder="0"
               />
             </label>
             <label className="strat-field">

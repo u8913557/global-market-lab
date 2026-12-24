@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { REAL_HOLDINGS_1 } from "./data";
+import { REAL_HOLDINGS } from "./data";
 import {
 PageLink,
 ProbBar,
@@ -27,8 +27,10 @@ import { EarningsCommentaryCard } from "./earnings-commentary";
 import { EarningsPreviewSection } from "./earnings-preview";
 import { PeerComparisonCard } from "./peer-comparison";
 import { ThesisCard } from "./thesis";
-import { FIELDS } from "./fields.generated";
+import { actionFields } from "./action-fields";
+import type { Actions } from "../../server/src/actions";
 
+const FIELDS = actionFields<typeof Actions>();
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type FocusDetail = ApiResponse<typeof api, "getFocusDetail">;
@@ -389,7 +391,7 @@ export function FocusDetail({
 
   const q = d?.quote ?? quotesBySymbol.get(symbol) ?? null;
   const price = q?.latest ?? null;
-  const real = REAL_HOLDINGS_1[symbol];
+  const real = REAL_HOLDINGS[symbol];
   const holdingMv = real && price != null ? real.shares * price : null;
   const holdingCost = real ? real.shares * real.avgCost : null;
   const holdingPnl =
@@ -516,7 +518,7 @@ export function FocusDetail({
               </span>
               <span style={{ color: "var(--dim)", fontSize: 13 }}>
                 {q
-                  ? `${q.tradeDate} ${q.tradeTime}・證交所即時行情`
+                  ? `${q.tradeDate} ${q.tradeTime}・${q.sourceLabel}`
                   : "行情待更新"}
               </span>
             </div>

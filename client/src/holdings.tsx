@@ -19,15 +19,15 @@ useMutation,
 useQuery,
 useQueryClient,
 } from "@tanstack/react-query";
-import { FIELDS } from "./fields.generated";
+import { actionFields } from "./action-fields";
 import { api, type ApiResponse } from "./api";
+import type { Actions } from "../../server/src/actions";
 import { DividendRecordsCard } from "./dividends";
 import { HoldingsHealthCard } from "./holdings-health";
 import {
-REAL_HOLDINGS_1,
-REAL_HOLDINGS_2,
-REAL_TOTAL_COST_1,
-REAL_TOTAL_COST_2,
+REAL_HOLDINGS,
+REAL_HOLDINGS_KGI,
+REAL_TOTAL_COST_KGI,
 SNAPSHOT_HOLDINGS,
 applyTrade,
 } from "./data";
@@ -47,28 +47,11 @@ useGroupScroll,
 } from "./shared";
 import { fmtWan, fmtWanSigned } from "./strategy-shared";
 
+const FIELDS = actionFields<typeof Actions>();
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Quote = Ledger["quotes"][number];
 type RealTrade = ApiResponse<typeof api, "getRealTrades">["trades"][number];
-
-/** Self-hosted synced checkpoint position (personal-sync): the
- *  server's getRealTrades response carries the current synced
- *  positions alongside the manual trades. When a synced row
- *  exists for an account/symbol it IS the current position
- *  (shares / averageCost / buy fees); the screenshot base +
- *  manual-trade timeline only fills symbols with no synced row. */
-type SyncedPosition = ApiResponse<
-  typeof api,
-  "getRealTrades"
->["positions"][number];
-
-async function readSyncedHoldings(): Promise<SyncedPosition[]> {
-  const response = await fetch("/sync/personal");
-  if (response.status === 403 || response.status === 404) return [];
-  if (!response.ok) throw new Error("無法讀取同步持股");
-  return (await response.json()).holdings;
-}
 
 /** Position timelines (shared by the holdings table, the
  *  總市值走勢 chart and the 損益貢獻分解 drawdown): the user's
@@ -100,8 +83,8 @@ const HOLDINGS_ACCOUNTS: Array<{
   account: string;
   base: Record<string, { shares: number; avgCost: number }>;
 }> = [
-  { account: "帳號一", base: REAL_HOLDINGS_1 },
-  { account: "帳號二", base: REAL_HOLDINGS_2 },
+  { account: "帳號一", base: REAL_HOLDINGS },
+  { account: "帳號二", base: REAL_HOLDINGS_KGI },
 ];
 
 function buildPositionTimelines(trades: RealTrade[]): AccountTimeline[] {
@@ -185,13 +168,13 @@ function latestPosition(
 // the live quote, so they move with the live prices.
 //
 // `base` is an ORDERED code list （帳號一： SNAPSHOT_HOLDINGS order;
-// 帳號二： Object.keys(REAL_HOLDINGS_2) — the orders the two
+// 帳號二： Object.keys(REAL_HOLDINGS_KGI) — the orders the two
 // blocks always iterated), not the base map: Object.keys(
-// REAL_HOLDINGS_1) would sort integer-like 1101/2884 first and
+// REAL_HOLDINGS) would sort integer-like 1101/2884 first and
 // change row + summation order. The caller computes
 // `extraSymbols` (manual-trade-only symbols) because the accounts
 // exclude their base sets differently （帳號一 vs SNAPSHOT_HOLDINGS,
-// 帳號二 vs REAL_HOLDINGS_2). Name/cat fallbacks are the old
+// 帳號二 vs REAL_HOLDINGS_KGI). Name/cat fallbacks are the old
 // blocks' own: base rows code/"" （帳號二 verbatim; 帳號一 base codes
 // always resolve in the snapshot list), extra rows the trade's
 // recorded name then code, cat 手動新增 （帳號二 verbatim; a 帳號一
@@ -200,7 +183,7 @@ function latestPosition(
 //
 // Total cost is the per-row sum (Σ shares × avgCost, trades-
 // adjusted) so the headline agrees with the rows — except
-// `fullCostWhenNoTrades` （帳號二's REAL_TOTAL_COST_2), used
+// `fullCostWhenNoTrades` （帳號二's REAL_TOTAL_COST_KGI), used
 // while that account has no manual trades, exactly as before.
 // Partial totals sum only the quoted stocks and say so
 // (mvNote/pnlNote/totalRowLabel); partial P/L is against those
@@ -253,35 +236,25 @@ function useAccountHoldings(
     /** True when the index quote is live （即時價 vs 最新價 wording). */
     live: boolean;
     /** Stated total cost used while the account has no manual
-     *  trades and no synced checkpoint positions. */
+     *  trades （帳號二 only; 帳號一 always uses the per-row sum). */
     fullCostWhenNoTrades?: number;
-    /** Synced checkpoint positions for this account (self-hosted). */
-    synced?: SyncedPosition[];
   },
 ): AccountHoldings {
-  const { timeline, quotesBySymbol, realTrades, live, fullCostWhenNoTrades, synced } =
+  const { timeline, quotesBySymbol, realTrades, live, fullCostWhenNoTrades } =
     opts;
   return useMemo(() => {
-    const syncedFor = (code: string) =>
-      synced?.find((row) => row.code === code);
     const rowFor = (code: string, extra: boolean): AccountHoldingRow => {
       const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === code);
       const q = quotesBySymbol.get(code);
-      const syncedRow = syncedFor(code);
-      const adj = syncedRow
-        ? { shares: syncedRow.shares, avgCost: syncedRow.averageCost }
-        : latestPosition(timeline, code);
-      const cost =
-        adj.shares * adj.avgCost +
-        (syncedRow ? syncedRow.buyFeeCents / 100 : 0);
+      const adj = latestPosition(timeline, code);
+      const cost = adj.shares * adj.avgCost;
       const mv = q?.latest != null ? adj.shares * q.latest : null;
       const pnl = mv != null ? mv - cost : null;
       return {
         code,
         name: extra
-          ? (syncedRow?.name ||
-            snap?.name ||
-            realTrades.find((t) => t.symbol === code && t.name)?.name ||
+          ? (snap?.name ??
+            realTrades.find((t) => t.symbol === code && t.name)?.name ??
             code)
           : (snap?.name ?? code),
         cat: extra ? (snap?.cat ?? "手動新增") : (snap?.cat ?? ""),
@@ -297,15 +270,11 @@ function useAccountHoldings(
         pnlPct: pnl != null && cost > 0 ? (pnl / cost) * 100 : null,
       };
     };
-    // A synced zero-share row is a closed position: hide it. Rows
-    // with no synced record keep showing (screenshot base rows).
     const rows = [
       ...base.map((code) => rowFor(code, false)),
       ...extraSymbols.map((code) => rowFor(code, true)),
-    ].filter((row) => row.shares > 0 || !syncedFor(row.code));
-    const hasTrades =
-      realTrades.some((t) => t.account === account) ||
-      (synced?.some((row) => row.checkpoint) ?? false);
+    ];
+    const hasTrades = realTrades.some((t) => t.account === account);
     const fullCost =
       fullCostWhenNoTrades != null && !hasTrades
         ? fullCostWhenNoTrades
@@ -364,16 +333,15 @@ function useAccountHoldings(
     realTrades,
     live,
     fullCostWhenNoTrades,
-    synced,
   ]);
 }
 
 /** Ordered base code lists for useAccountHoldings (module-level so
  *  the hook's memo deps stay stable): 帳號一 in SNAPSHOT_HOLDINGS
- *  order, 帳號二 in Object.keys(REAL_HOLDINGS_2) order — the
+ *  order, 帳號二 in Object.keys(REAL_HOLDINGS_KGI) order — the
  *  iteration orders the two account blocks always used. */
 const TW_BASE_CODES: readonly string[] = SNAPSHOT_HOLDINGS.map((h) => h.code);
-const KGI_BASE_CODES: readonly string[] = Object.keys(REAL_HOLDINGS_2);
+const KGI_BASE_CODES: readonly string[] = Object.keys(REAL_HOLDINGS_KGI);
 
 // ---------------------------------------------------------------------------
 // 總市值走勢 — daily total market value of the real holdings, drawn
@@ -402,7 +370,7 @@ const KGI_BASE_CODES: readonly string[] = Object.keys(REAL_HOLDINGS_2);
 // series too; nothing is filled in.
 // ---------------------------------------------------------------------------
 
-type ValuePoint = { date: string; total: number; cost: number | null };
+type ValuePoint = { date: string; total: number; cost: number };
 
 /** Shared daily holdings series for the 總市值走勢 chart and the
  *  損益貢獻分解 drawdown — one query (same key as before, so the
@@ -412,16 +380,15 @@ type ValuePoint = { date: string; total: number; cost: number | null };
  *  basis: the same complete days as `combined`, with total/cost
  *  accumulated account-by-account in the order the drawdown card
  *  originally summed them, so its figures are unchanged. */
-function useHoldingsDailySeries(trades: RealTrade[], positions: SyncedPosition[] = []) {
+function useHoldingsDailySeries(trades: RealTrade[]) {
   const symbols = useMemo(() => {
     const set = new Set<string>([
-      ...Object.keys(REAL_HOLDINGS_1),
-      ...Object.keys(REAL_HOLDINGS_2),
-      ...positions.map((pos) => pos.code),
+      ...Object.keys(REAL_HOLDINGS),
+      ...Object.keys(REAL_HOLDINGS_KGI),
     ]);
     for (const t of trades) set.add(t.symbol);
     return [...set];
-  }, [trades, positions]);
+  }, [trades]);
   const histQ = useQuery({
     queryKey: ["holdings-value-history", symbols.join(",")],
     queryFn: () => api.getHoldingsValueHistory({ symbols }),
@@ -447,53 +414,15 @@ function useHoldingsDailySeries(trades: RealTrade[], positions: SyncedPosition[]
     const positionsOn = (
       timeline: AccountTimeline | undefined,
       date: string,
-    ): Map<string, { shares: number; cost: number | null }> => {
-      const account = timeline?.account ?? "";
-      const syncedRows = positions.filter((pos) => pos.account === account);
-      const map = new Map<string, { shares: number; cost: number | null }>();
-      if (syncedRows.length === 0) {
-        for (const sym of timeline?.symbols ?? []) {
-          const adj = positionOn(timeline, sym, date);
-          if (adj.shares > 0)
-            map.set(sym, {
-              shares: adj.shares,
-              cost: adj.shares * adj.avgCost,
-            });
-        }
-        return map;
-      }
-      // Synced account: start from the current synced position and
-      // unwind manual trades recorded AFTER the date, newest
-      // first. Reversing a buy subtracts shares and price x shares
-      // from cost (exact); reversing a sell restores shares at the
-      // running average (sells never change the average). If the
-      // position is flat when a sell must be reversed, or the
-      // symbol has no synced row, that day's cost is unknowable
-      // and stays null (the day leaves the P/L series only).
-      const syms = new Set<string>([
-        ...syncedRows.map((pos) => pos.code),
-        ...trades.filter((tr) => tr.account === account).map((tr) => tr.symbol),
-      ]);
-      for (const sym of syms) {
-        const base = syncedRows.find((pos) => pos.code === sym);
-        let shares = base?.shares ?? 0;
-        let cost = shares * (base?.averageCost ?? 0);
-        let costKnown = base != null;
-        const later = trades
-          .filter((tr) => tr.account === account && tr.symbol === sym && tr.date > date)
-          .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-        for (const tr of later) {
-          if (tr.side === "buy") {
-            shares -= tr.shares;
-            if (costKnown) cost -= tr.shares * tr.price;
-          } else {
-            if (shares > 0 && costKnown) cost += tr.shares * (cost / shares);
-            else if (shares === 0) costKnown = false;
-            shares += tr.shares;
-          }
-        }
-        if (shares > 0)
-          map.set(sym, { shares, cost: costKnown ? cost : null });
+    ): Map<string, { shares: number; cost: number }> => {
+      const map = new Map<string, { shares: number; cost: number }>();
+      for (const sym of timeline?.symbols ?? []) {
+        const adj = positionOn(timeline, sym, date);
+        if (adj.shares > 0)
+          map.set(sym, {
+            shares: adj.shares,
+            cost: adj.shares * adj.avgCost,
+          });
       }
       return map;
     };
@@ -502,19 +431,18 @@ function useHoldingsDailySeries(trades: RealTrade[], positions: SyncedPosition[]
     // entirely (its cost is not carried into the P/L series
     // either; nothing is interpolated or carried forward).
     const dayPoint = (
-      positions: Map<string, { shares: number; cost: number | null }>,
+      positions: Map<string, { shares: number; cost: number }>,
       closes: Record<string, number>,
       date: string,
     ): ValuePoint | null => {
       if (positions.size === 0) return null;
       let total = 0;
-      let cost: number | null = 0;
+      let cost = 0;
       for (const [sym, pos] of positions) {
         const px = closes[sym];
         if (px == null) return null;
         total += pos.shares * px;
-        if (pos.cost == null) cost = null;
-        else if (cost != null) cost += pos.cost;
+        cost += pos.cost;
       }
       return { date, total, cost };
     };
@@ -533,47 +461,36 @@ function useHoldingsDailySeries(trades: RealTrade[], positions: SyncedPosition[]
         combined.push({
           date: d.date,
           total: twPoint.total + kgiPoint.total,
-          cost:
-            twPoint.cost != null && kgiPoint.cost != null
-              ? twPoint.cost + kgiPoint.cost
-              : null,
+          cost: twPoint.cost + kgiPoint.cost,
         });
         // Drawdown basis, summed in the original account-by-
         // account order (帳號一 rows, then 帳號二 rows). Both points
         // are complete here, so every held symbol has a price.
         let total = 0;
-        let cost: number | null = 0;
+        let cost = 0;
         for (const positions of [twPositions, kgiPositions]) {
           for (const [sym, pos] of positions) {
             const px = d.closes[sym];
             if (px == null) continue;
             total += pos.shares * px;
-            if (pos.cost == null) cost = null;
-            else if (cost != null) cost += pos.cost;
+            cost += pos.cost;
           }
         }
-        if (cost != null)
-          combinedPnl.push({ date: d.date, pnl: total - cost });
+        combinedPnl.push({ date: d.date, pnl: total - cost });
       }
     }
     return { tw, kgi, combined, combinedPnl };
-  }, [histQ.data, timelines, positions, trades]);
+  }, [histQ.data, timelines]);
 
   return { histQ, series };
 }
 
-function HoldingsValueChart({
-  trades,
-  positions,
-}: {
-  trades: RealTrade[];
-  positions: SyncedPosition[];
-}) {
+function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
   const [view, setView] = useState<"combined" | "tw" | "kgi">("combined");
   const [metric, setMetric] = useState<"value" | "pnl">("value");
-  const { histQ, series } = useHoldingsDailySeries(trades, positions);
+  const { histQ, series } = useHoldingsDailySeries(trades);
 
-  const rawPoints =
+  const points =
     view === "combined"
       ? series.combined
       : view === "tw"
@@ -586,14 +503,8 @@ function HoldingsValueChart({
         ? "帳號一"
         : "帳號二";
   const isPnl = metric === "pnl";
-  // A day whose cost cannot be rebuilt stays out of the P/L
-  // series (its market value is known, only its cost is not).
-  const points = isPnl
-    ? rawPoints.filter((pt) => pt.cost != null)
-    : rawPoints;
   const metricLabel = isPnl ? "未實現損益" : "總市值";
-  const valueOf = (p: ValuePoint) =>
-    isPnl ? p.total - (p.cost ?? 0) : p.total;
+  const valueOf = (p: ValuePoint) => (isPnl ? p.total - p.cost : p.total);
   const fmtVal = (v: number) => (isPnl ? fmtSigned(v) : fmtInt(v));
 
   let chart: ReactNode = null;
@@ -988,20 +899,18 @@ function PnlContributionCard({
   rows,
   missingCount,
   trades,
-  positions,
   onGoDetail,
 }: {
   rows: PnlContribRow[];
   missingCount: number;
   trades: RealTrade[];
-  positions: SyncedPosition[];
   onGoDetail: (code: string) => void;
 }) {
   // Drawdown basis from the shared daily series (same query key
   // as HoldingsValueChart, so React Query shares one fetch with
   // the trend card; the per-day positions come from the shared
   // position timelines, not a second inline rebuild).
-  const { series } = useHoldingsDailySeries(trades, positions);
+  const { series } = useHoldingsDailySeries(trades);
   const drawdown = useMemo(() => {
     const pts = series.combinedPnl;
     if (pts.length < 2) return null;
@@ -1205,17 +1114,12 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   const [tSide, setTSide] = useState<"buy" | "sell">("buy");
   const [tShares, setTShares] = useState("");
   const [tPrice, setTPrice] = useState("");
-  const [tFee, setTFee] = useState("");
   const [tDate, setTDate] = useState(today);
   const [tNote, setTNote] = useState("");
   const [tError, setTError] = useState("");
   const [tMsg, setTMsg] = useState("");
   const [confirmDelId, setConfirmDelId] = useState<number | null>(null);
   const [tradesListOpen, setTradesListOpen] = useState(true);
-  const fee = Number(tFee);
-  const displayedGross = Math.round(
-    Math.max(0, round2((Number(tShares) || 0) * (Number(tPrice) || 0))),
-  );
   const tradeMut = useMutation({
     mutationFn: async () =>
       await api.addRealTrade({
@@ -1226,14 +1130,9 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
         side: tSide,
         shares: Number(tShares),
         price: Number(tPrice),
-        feeCents: tFee === "" ? undefined : Math.round(fee * 100),
         note: tNote.trim() ? tNote.trim() : null,
       }),
     onSuccess: (r) => {
-      if (!r.ok) {
-        setTError(r.message);
-        return;
-      }
       queryClient.invalidateQueries({ queryKey: ["real-trades"] });
       setTMsg(r.message);
       setTError("");
@@ -1241,15 +1140,13 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
       setTName("");
       setTShares("");
       setTPrice("");
-      setTFee("");
       setTNote("");
     },
     onError: () => setTError("新增失敗，請檢查各欄位內容後再試一次。"),
   });
   const delMut = useMutation({
     mutationFn: async (id: number) => await api.deleteRealTrade({ id }),
-    onSuccess: (r) => {
-      if (!r.ok) setTError(r.message);
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["real-trades"] });
       setConfirmDelId(null);
     },
@@ -1289,7 +1186,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
       <h2>
         買進／賣出交易{" "}
         <span className="mode-badge real">持有・自行記錄</span>
-        <InfoTip text="你自己輸入的買進／賣出交易——寫入交易紀錄並即時調整上方持股總覽：買進增加股數並重算加權平均成本，賣出按當時平均成本扣股數；調整疊加在券商截圖部位之上、依帳戶分開套用。手續費可填（留白為 0），買進計入成本、賣出自淨收入扣除。股息入帳請用「股息」組股息入帳紀錄卡內的快速新增或完整表單。" />
+        <InfoTip text="你自己輸入的買進／賣出交易——寫入交易紀錄並即時調整上方持股總覽：買進增加股數並重算加權平均成本，賣出按當時平均成本扣股數；調整疊加在券商截圖部位之上、依帳戶分開套用。手續費未計入，金額＝股數 × 價格。股息入帳請用「股息」組股息入帳紀錄卡內的快速新增或完整表單。" />
       </h2>
       <div className="seg segwrap compact" role="group" aria-label="買賣別">
         <button
@@ -1356,17 +1253,6 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
           />
         </label>
         <label className="mf-field">
-          <span>手續費（元，留白為 0）</span>
-          <input
-            type="number"
-            min="0"
-            step="0.01"
-            placeholder="0"
-            value={tFee}
-            onChange={(e) => setTFee(e.target.value)}
-          />
-        </label>
-        <label className="mf-field">
           <span>備註（可空）</span>
           <input
             {...FIELDS.addRealTrade.note}
@@ -1376,9 +1262,9 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
         </label>
       </div>
       <p className="mf-computed">
-        成交 NT${fmtInt(displayedGross)}・手續費 NT${fmtPrice(fee)}・
-        {tSide === "buy" ? "應付" : "淨收入"} NT$
-        {fmtPrice(displayedGross + (tSide === "buy" ? fee : -fee))}
+        交易金額 NT$
+        {fmtInt(round2((Number(tShares) || 0) * (Number(tPrice) || 0)))}
+        （手續費未計）
       </p>
       {tError && (
         <p className="sub" style={{ color: "var(--down)" }}>
@@ -1390,7 +1276,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
         type="button"
         className="refresh-btn"
         onClick={submitTrade}
-        disabled={tradeMut.isPending || !Number.isFinite(fee) || fee < 0}
+        disabled={tradeMut.isPending}
       >
         {tradeMut.isPending ? "記錄中…" : "記錄這筆交易"}
       </button>
@@ -1441,10 +1327,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
               <th>買賣</th>
               <th>股數</th>
               <th>價格</th>
-              <th>成交金額</th>
-              <th>手續費</th>
-              <th>應付／淨收入</th>
-              <th>已實現損益</th>
+              <th>金額</th>
               <th></th>
             </tr>
           </thead>
@@ -1465,16 +1348,6 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
                 <td className="num">{fmtInt(t.shares)}</td>
                 <td className="num">{fmtPrice(t.price)}</td>
                 <td className="num">{fmtInt(t.amount)}</td>
-                <td className="num">{fmtPrice(t.feeCents / 100)}</td>
-                <td className="num">
-                  {fmtPrice(
-                    Math.round(t.amount) +
-                      ((t.side === "buy" ? 1 : -1) * t.feeCents) / 100,
-                  )}
-                </td>
-                <td className="num">
-                  {t.realizedPnl == null ? "—" : fmtPrice(t.realizedPnl)}
-                </td>
                 <td>
                   {confirmDelId === t.id ? (
                     <>
@@ -1581,15 +1454,11 @@ export function HoldingsPage({
     queryKey: ["real-trades"],
     queryFn: () => api.getRealTrades({}),
     staleTime: 60 * 1000,
-    refetchInterval: 30_000,
   });
   // On failure realTrades falls back to [] (or the last good fetch),
   // which would silently drop manual trades from holdings/P&L — the
   // holdings card shows a role="alert" banner when tradesQ.isError.
   const realTrades = tradesQ.data?.trades ?? [];
-  const syncedHoldings = tradesQ.data?.positions ?? [];
-  const syncedForAccount = (account: string) =>
-    syncedHoldings.filter((row) => row.account === account);
 
   // Per-stock weekly forecasts （方法6・週期望值 on each stock's own
   // closes) for the 下週預測 column in both account tables. Same
@@ -1653,16 +1522,13 @@ export function HoldingsPage({
   const extraTwSymbols = useMemo(
     () =>
       [
-        ...new Set([
-          ...realTrades
+        ...new Set(
+          realTrades
             .filter((t) => t.account === "帳號一")
             .map((t) => t.symbol),
-          ...syncedHoldings
-            .filter((row) => row.account === "帳號一" && row.checkpoint)
-            .map((row) => row.code),
-        ]),
+        ),
       ].filter((sym) => !SNAPSHOT_HOLDINGS.some((h) => h.code === sym)),
-    [realTrades, syncedHoldings],
+    [realTrades],
   );
   const {
     rows: holdings,
@@ -1677,8 +1543,6 @@ export function HoldingsPage({
     quotesBySymbol,
     realTrades,
     live,
-    fullCostWhenNoTrades: REAL_TOTAL_COST_1,
-    synced: syncedForAccount("帳號一"),
   });
 
   // 帳號二 account (second broker): the user's other four real
@@ -1688,21 +1552,18 @@ export function HoldingsPage({
   // enter the 帳號一 totals above, and the two accounts'
   // average costs for the same code (0056 / 00687B / 00878 /
   // 00919 are held in both) are never blended. While it has no
-  // manual trades its full cost is the stated REAL_TOTAL_COST_2
+  // manual trades its full cost is the stated REAL_TOTAL_COST_KGI
   // constant (fullCostWhenNoTrades), as before.
   const extraKgiSymbols = useMemo(
     () =>
       [
-        ...new Set([
-          ...realTrades
+        ...new Set(
+          realTrades
             .filter((t) => t.account === "帳號二")
             .map((t) => t.symbol),
-          ...syncedHoldings
-            .filter((row) => row.account === "帳號二" && row.checkpoint)
-            .map((row) => row.code),
-        ]),
-      ].filter((sym) => !(sym in REAL_HOLDINGS_2)),
-    [realTrades, syncedHoldings],
+        ),
+      ].filter((sym) => !(sym in REAL_HOLDINGS_KGI)),
+    [realTrades],
   );
   const {
     rows: kgiHoldings,
@@ -1717,8 +1578,7 @@ export function HoldingsPage({
     quotesBySymbol,
     realTrades,
     live,
-    fullCostWhenNoTrades: REAL_TOTAL_COST_2,
-    synced: syncedForAccount("帳號二"),
+    fullCostWhenNoTrades: REAL_TOTAL_COST_KGI,
   });
 
   // 損益貢獻分解 (added 2026-12-11): per-stock unrealised P/L
@@ -1766,57 +1626,6 @@ export function HoldingsPage({
   for (const h of holdings) addContrib(h);
   for (const h of kgiHoldings) addContrib(h);
   const contribRows = [...contribMap.values()];
-
-  // Publish configured opening positions into the synced store
-  // (self-hosted personal sync) for symbols not yet checkpointed.
-  async function publishOpeningPositions() {
-    const rows = [
-      ...holdings
-        .filter((row) => row.code in REAL_HOLDINGS_1)
-        .map((row) => ({ ...row, account: "帳號一" })),
-      ...kgiHoldings
-        .filter((row) => row.code in REAL_HOLDINGS_2)
-        .map((row) => ({ ...row, account: "帳號二" })),
-    ];
-    const existing = await readSyncedHoldings();
-    const changes = rows
-      .filter(
-        (row) =>
-          !existing.some(
-            (item) =>
-              item.account === row.account &&
-              item.code === row.code &&
-              item.checkpoint,
-          ),
-      )
-      .map((row) => ({
-        account: row.account,
-        code: row.code,
-        name: row.name,
-        shares: row.shares,
-        averageCost: row.avgCost,
-        revision:
-          existing.find(
-            (item) => item.account === row.account && item.code === row.code,
-          )?.revision ?? null,
-      }));
-    if (!changes.length) return;
-    const response = await fetch("/sync/personal", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        holdings: changes,
-        dividends: [],
-        deletedDividends: [],
-      }),
-    });
-    if (!response.ok)
-      throw new Error("同步失敗，請確認已設定 APP_PASSWORD，並重新整理後再試。");
-    await tradesQ.refetch();
-  }
-  const publishPositions = useMutation({
-    mutationFn: publishOpeningPositions,
-  });
 
   const heldChgs = holdings
     .map((h) => h.chg)
@@ -1879,7 +1688,7 @@ export function HoldingsPage({
             : { transition: "opacity .2s" }
         }
       >
-      <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} />
+      <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} health={ledger?.quoteHealth ?? null} />
       {/* Real portfolio — the user's own brokerage holdings,
           two accounts in one card on the 持股 page (moved off the
           Today page 2026-12-03), each with its own block and
@@ -1890,25 +1699,6 @@ export function HoldingsPage({
           the accounts are never summed together here. Separate
           from the simulation ledger. */}
       <section className="card" id="holdings" aria-label="我的持有總覽">
-        {(Object.keys(REAL_HOLDINGS_1).length > 0 ||
-          Object.keys(REAL_HOLDINGS_2).length > 0) && (
-          <div>
-            <button
-              type="button"
-              className="btn"
-              disabled={publishPositions.isPending || tradesQ.isPending}
-              onClick={() => publishPositions.mutate()}
-            >
-              將既有期初持股加入手機同步
-            </button>
-            {publishPositions.isError && (
-              <span role="alert">{publishPositions.error.message}</span>
-            )}
-            {publishPositions.isSuccess && (
-              <span role="status">已檢查並加入可同步的持股。</span>
-            )}
-          </div>
-        )}
         {tradesQ.isError && (
           <p className="disclaimer" role="alert">
             {tradesQ.data
@@ -1928,7 +1718,7 @@ export function HoldingsPage({
         <h2>
           我的持有總覽{" "}
           <span className="mode-badge real">持有・券商部位</span>
-          <InfoTip text="兩個券商帳戶分開列、各自計算：帳號一（主帳戶）16 檔，股數與平均成本來自 2026-11-18 券商截圖；帳號二 4 檔，股數與平均成本來自 2026-12-01 截圖，合計列在本卡下方、逐檔明細在下方「明細」組。兩帳戶的股數、平均成本與合計互不併入（同一代號在兩帳戶的平均成本不同，各自計算）；股息合計則依你的指示兩帳戶合併，見「股息」組的股息入帳紀錄卡。市值與未實現損益以即時行情逐檔計算、隨行情更新。帳號一個別成本＝股數 × 平均成本；總成本為各檔個別成本逐筆加總，總未實現損益以此逐筆加總成本計算，與逐檔損益加總一致；若有缺價，總計改以已取得檔數加總並標示未計入檔數，該檔損益以其個別成本計算。與模擬交易頁的口訣策略帳本（16 檔各 1 張）分開計算，不混在一起。「下週預測」欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線（週五收盤），過去 3 個月（60 個交易日）與 6 個月（120 個交易日）的平均週漲幅即下週期望值，以 ±0.3% 持平帶判偏漲／偏跌／持平；不鎖定也不計分，結果存入資料庫快照——最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；週漲幅樣本少於 4 個的窗口顯示「資料不足」。只看股價歷史，所以同一代號在帳號一與帳號二兩帳戶的預測相同。" />
+          <InfoTip text="兩個券商帳戶分開列、各自計算：帳號一與帳號二分開列示，合計列在本卡下方、逐檔明細在下方「明細」組。兩帳戶的股數、平均成本與合計互不併入（同一代號在兩帳戶的平均成本不同，各自計算）；股息合計則依你的指示兩帳戶合併，見「股息」組的股息入帳紀錄卡。市值與未實現損益以即時行情逐檔計算、隨行情更新。帳號一個別成本＝股數 × 平均成本；總成本為個別成本逐筆加總，總未實現損益以此逐筆加總成本計算，與逐檔損益加總一致；若有缺價，總計改以已取得檔數加總並標示未計入檔數，該檔損益以其個別成本計算。與模擬交易頁的口訣策略帳本（16 檔各 1 張）分開計算，不混在一起。「下週預測」欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線（週五收盤），過去 3 個月（60 個交易日）與 6 個月（120 個交易日）的平均週漲幅即下週期望值，以 ±0.3% 持平帶判偏漲／偏跌／持平；不鎖定也不計分，結果存入資料庫快照——最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；週漲幅樣本少於 4 個的窗口顯示「資料不足」。只看股價歷史，所以同一代號在帳號一與帳號二兩帳戶的預測相同。" />
         </h2>
         <h3 style={{ marginTop: 12 }}>
           帳號一（主帳戶）・{holdings.length} 檔
@@ -2073,6 +1863,25 @@ export function HoldingsPage({
           priceLabel={live ? "最新價" : "收盤價"}
           weeklyBySymbol={weeklyBySymbol}
           weeklyLoading={weeklyQ.isLoading}
+          phoneFooter={
+            <div className="hold-rows-foot">
+              <div className="hold-rows-foot-label">{totalRowLabel}</div>
+              <div className="hold-rows-foot-nums">
+                <div>
+                  <span className="hold-lab">市值</span>
+                  <span className="num">
+                    {totalMV != null ? fmtInt(totalMV) : "—"}
+                  </span>
+                </div>
+                <div>
+                  <span className="hold-lab">未實現損益</span>
+                  <span className={`num ${chgCls(totalPnl)}`}>
+                    {totalPnl != null ? fmtSigned(totalPnl) : "—"}
+                  </span>
+                </div>
+              </div>
+            </div>
+          }
           rows={visibleHoldings.map((h) => ({
             code: h.code,
             name: h.name,
@@ -2103,7 +1912,7 @@ export function HoldingsPage({
                 <td className="r"></td>
                 <td className="r hide-m"></td>
                 <td className="r"></td>
-                <td className="r hide-m"></td>
+                <td className="r"></td>
                 <td className="r num">
                   {totalMV != null ? fmtInt(totalMV) : "—"}
                 </td>
@@ -2145,6 +1954,27 @@ export function HoldingsPage({
             weeklyBySymbol={weeklyBySymbol}
             weeklyLoading={weeklyQ.isLoading}
             weeklyDupCodes={new Set(holdings.map((h) => h.code))}
+            phoneFooter={
+              <div className="hold-rows-foot">
+                <div className="hold-rows-foot-label">
+                  {kgiTotalRowLabel}
+                </div>
+                <div className="hold-rows-foot-nums">
+                  <div>
+                    <span className="hold-lab">市值</span>
+                    <span className="num">
+                      {kgiTotalMV != null ? fmtInt(kgiTotalMV) : "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="hold-lab">未實現損益</span>
+                    <span className={`num ${chgCls(kgiTotalPnl)}`}>
+                      {kgiTotalPnl != null ? fmtSigned(kgiTotalPnl) : "—"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            }
             rows={visibleKgiHoldings.map((h) => ({
               code: h.code,
               name: h.name,
@@ -2172,7 +2002,7 @@ export function HoldingsPage({
                   <td className="r"></td>
                   <td className="r hide-m"></td>
                   <td className="r"></td>
-                  <td className="r hide-m"></td>
+                  <td className="r"></td>
                   <td className="r num">
                     {kgiTotalMV != null ? fmtInt(kgiTotalMV) : "—"}
                   </td>
@@ -2195,7 +2025,7 @@ export function HoldingsPage({
           HoldingsValueChart above): combined by default, with
           per-account views. Days without a complete set of
           recorded quotes are omitted, never filled in. */}
-      <HoldingsValueChart trades={realTrades} positions={syncedHoldings} />
+      <HoldingsValueChart trades={realTrades} />
       </>
       )}
 
@@ -2220,7 +2050,6 @@ export function HoldingsPage({
         rows={contribRows}
         missingCount={contribMissing}
         trades={realTrades}
-        positions={syncedHoldings}
         onGoDetail={onGoDetail}
       />
       </>

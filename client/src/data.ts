@@ -203,3 +203,6 @@ export const PAGES = [
 ] as const;
 
 export type PageKey = (typeof PAGES)[number]["key"];
+export const REAL_HOLDINGS = REAL_HOLDINGS_1;
+export const REAL_HOLDINGS_KGI = REAL_HOLDINGS_2;
+export const REAL_TOTAL_COST_KGI = REAL_TOTAL_COST_2;

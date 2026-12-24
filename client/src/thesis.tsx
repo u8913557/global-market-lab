@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtMd, fmtPct } from "./shared";
-import { FIELDS } from "./fields.generated";
+import { actionFields } from "./action-fields";
+import type { Actions } from "../../server/src/actions";
 
+const FIELDS = actionFields<typeof Actions>();
 
 // 論點卡 (added 2026-12-13): 觀察名單深入區、同業比較卡之後。
 // 論點是使用者自己的判斷——空狀態只給引導，請使用者輸入一句話

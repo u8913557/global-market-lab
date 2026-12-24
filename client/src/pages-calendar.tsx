@@ -4,8 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { GroupBar, fmtMd, useScrollableGroupScroll } from "./shared";
 import {
-REAL_HOLDINGS_1,
-REAL_HOLDINGS_2,
+REAL_HOLDINGS,
+REAL_HOLDINGS_KGI,
 US_WATCHLIST,
 WATCHLIST,
 } from "./data";
@@ -24,8 +24,8 @@ const US_CODES = new Set(US_WATCHLIST.map((w) => w.code));
 // The user's real holdings across both broker accounts — the
 // 「只看持股」 filter keeps only events whose symbol is held.
 const HELD_CODES = new Set([
-  ...Object.keys(REAL_HOLDINGS_1),
-  ...Object.keys(REAL_HOLDINGS_2),
+  ...Object.keys(REAL_HOLDINGS),
+  ...Object.keys(REAL_HOLDINGS_KGI),
 ]);
 
 // Watchlist codes: only these have an 觀察名單深入區 (with the

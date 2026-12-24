@@ -6,11 +6,13 @@
 // （八法 M1–M8、道氏、轉折通道、三大法人、AI研判五因子新聞情境
 // ＋每日研判） onto a disclosed signed scale; 資料不足 is shown
 // as-is. The futures panel's day leg is the TAIFEX daily report's
-// 一般 row; the night leg prefers the live TAIFEX MIS 盤後 quote
-// with the daily-report 盤後 row as fallback, flagged stale when
-// a newer night session exists (2026-12-16 data fix — the panel
-// states the night session's actual interval, the report date
-// and the fetch time).
+// 一般 row; the night leg prefers the Yahoo Taiwan 台指期近一
+// (WTX&) live quote (user-approved 2026-12-22), then the TAIFEX
+// MIS 盤後 quote, with the daily-report 盤後 row as settled
+// fallback/comparison, flagged stale when a newer night session
+// exists (2026-12-16 data fix — the panel states the night
+// session's actual interval, quote timestamp, fallback reasons,
+// the report date and the fetch time).
 // Batch 2 gives concrete buy/sell direction, prices and contract
 // counts (user lifted the no-advice rule 2026-12-16), labelled
 // 買賣最終由使用者決定 and 新判斷先回放驗證、未過門檻不上線.
@@ -143,7 +145,7 @@ function PanelTab({
         <h2>台指期面板</h2>
         <p className="sub">來源：{panel.source}</p>
         <p style={{ fontSize: 14.5, lineHeight: 1.8 }}>
-          {panel.error ?? "期交所台指期資料暫時無法取得"}
+          {panel.error ?? "台指期資料暫時無法取得"}
           。面板不以其他數字冒充台指期價格；請稍後按「重新整理」再試。
         </p>
         {panel.fallbackIndex && (
@@ -207,7 +209,10 @@ function PanelTab({
       </div>
       <p className="sub" style={{ marginTop: 6 }}>
         來源：{panel.source}・抓取時間 {fmtFetchedAt(panel.fetchedAt)}
-        （台北時間）。日盤為期交所每日行情彙整；夜盤優先取盤後即時行情，抓不到才用每日行情盤後列。
+        （台北時間）。日盤為期交所每日行情彙整；夜盤即時優先
+        Yahoo 台灣站台指期近一（WTX&），抓不到改期交所 MIS
+        盤後行情，再抓不到才用 DailyMarketReportFut
+        已結算盤後列並明示缺因。
       </p>
       {panel.error && (
         <p style={{ fontSize: 13.5, lineHeight: 1.8, color: "var(--dim)" }}>
@@ -228,6 +233,9 @@ function PanelTab({
           {panel.nightSession.stale
             ? `⚠ 最新夜盤尚未公布／過期：${panel.nightSession.freshnessNote}`
             : panel.nightSession.freshnessNote}
+          {panel.nightSession.fallbackNote
+            ? `；${panel.nightSession.fallbackNote}`
+            : ""}
         </p>
       )}
 
@@ -263,7 +271,7 @@ function PanelTab({
         </>
       ) : (
         <p style={{ fontSize: 14.5, lineHeight: 1.8 }}>
-          {session === "day" ? "日盤" : "夜盤"}資料未取得（期交所回傳無此時段列），不以其他時段數字代替。
+          {session === "day" ? "日盤" : "夜盤"}資料未取得（{session === "day" ? "期交所回傳無此時段列" : "即時來源與期交所已結算盤後列皆無此時段資料"}），不以其他時段數字代替。
         </p>
       )}
 
@@ -277,6 +285,27 @@ function PanelTab({
         {session === "day" ? "夜盤" : "日盤"}成交量{" "}
         {other?.volume != null ? `${fmtInt(other.volume)} 口` : "—"}
       </p>
+      {panel.nightSettled &&
+        panel.nightSession &&
+        panel.nightSettled.label !== panel.nightSession.label && (
+          <p
+            style={{
+              fontSize: 13.5,
+              lineHeight: 1.9,
+              marginTop: 4,
+              color: "var(--dim)",
+            }}
+          >
+            已結算對照（{panel.nightSettled.source}）：
+            {panel.nightSettled.label}收{" "}
+            <span className="num">{fmtPrice(panel.nightSettled.last)}</span>
+            （較前一交易日日盤結算{" "}
+            <span className={`num ${chgCls(panel.nightSettled.changePct)}`}>
+              {fmtPct(panel.nightSettled.changePct)}
+            </span>
+            ）。與上方即時夜盤為不同節次，勿混讀。
+          </p>
+        )}
     </section>
   );
 }
@@ -1160,7 +1189,7 @@ function SummaryCards({
           leg.change != null
             ? `${leg.change > 0 ? "+" : leg.change < 0 ? "−" : ""}${fmtPrice(Math.abs(leg.change))} 點（${fmtPct(leg.changePct)}）`
             : "未取得"
-        }${nightStale ? "，最新夜盤尚未公布／過期" : ""}`
+        }${session === "night" && panel?.nightSession ? `，來源 ${panel.nightSession.source}${panel.nightSession.quoteTime ? `，報價時間 ${panel.nightSession.quoteTime} 台北` : ""}` : ""}${nightStale ? "，最新夜盤尚未公布／過期" : ""}`
       : panelPending
         ? `${quoteLabel}載入中`
         : panelError

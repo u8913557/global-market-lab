@@ -428,7 +428,7 @@ export function SingleBacktest({
           <div
             style={{
               marginTop: 10,
-              borderTop: "1px solid #e6ebf0",
+              borderTop: "1px solid #ddd0ae",
               paddingTop: 10,
             }}
           >
@@ -665,7 +665,7 @@ export function SingleBacktest({
                 </div>
               </div>
             </div>
-            {(result.archiveNote || result.ledgerWarning) && (
+            {result.archiveNote && (
               <div
                 className="note-box"
                 style={{
@@ -676,7 +676,7 @@ export function SingleBacktest({
                   justifyContent: "space-between",
                 }}
               >
-                <span>{result.archiveNote}{result.ledgerWarning && <> {result.ledgerWarning}</>}</span>
+                <span>{result.archiveNote}</span>
                 {onOpenArchive && (
                   <button
                     type="button"
