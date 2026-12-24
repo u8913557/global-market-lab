@@ -87,6 +87,10 @@ export function startScheduler(invoke: Invoke, sqlite: Database) {
   schedule("0 8 * * 1-5", [["generateAiJudgment", { phase: "pre", notify: true }]]);
   schedule("0 15 * * 1-5", [["generateAiJudgment", { phase: "post", notify: true }]]);
   schedule("30 15 * * 5", [["generateAiJudgment", { phase: "weekly", notify: true }]]);
+  // 三大法人資金雷達 (inst-radar): weekday ~16:46 Asia/Taipei,
+  // after TWSE T86 / TPEx institutional publications; the action
+  // only downloads sessions missing from inst_radar_days.
+  schedule("46 16 * * 1-5", [["updateInstRadar", {}]]);
 }
 
 const taipeiClock = new Intl.DateTimeFormat("en-CA", {

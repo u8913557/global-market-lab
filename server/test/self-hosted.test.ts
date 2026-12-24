@@ -206,10 +206,24 @@ test("non-finite indicator windows recover and flat RSI stays neutral", async ()
   const { smaSeries, emaSeries, rsiSeries, barsFromRows } = await import("../src/engine");
   const values = Float64Array.of(10, 11, NaN, 13, 14, 15);
   expect(smaSeries(values, 2)[4]).toBe(13.5);
-  expect(emaSeries(values, 2)[4]).toBe(13.5);
+  // Space engine semantics (source of truth): emaSeries forward-fills
+  // non-finite bars instead of restarting after the gap, so the NaN
+  // at index 2 is filled with 11 and the recursion runs
+  // 10.5 -> 10.833... -> 12.277... -> 13.425925... at index 4
+  // (the old restart semantics gave 13.5).
+  expect(emaSeries(values, 2)[4]).toBeCloseTo(13.425925925925926, 12);
   expect(rsiSeries(values, 2)[5]).toBe(100);
   expect(rsiSeries(Float64Array.of(10, 10, 10), 2)[2]).toBe(50);
-  expect(() => barsFromRows([{ date: "2025-01-01", open: 1, high: 1, low: 1, close: NaN }])).toThrow(RangeError);
+  // Same forward-fill semantics in barsFromRows (Space source): a
+  // non-finite OHLC print is a data hole filled from the previous
+  // finite value, not a RangeError; a leading hole stays NaN.
+  const holed = barsFromRows([
+    { date: "2025-01-01", open: 1, high: 1, low: 1, close: NaN },
+    { date: "2025-01-02", open: 2, high: 2, low: 2, close: 10 },
+    { date: "2025-01-03", open: 3, high: 3, low: 3, close: NaN },
+  ]);
+  expect(Number.isNaN(holed.close[0])).toBe(true);
+  expect(holed.close[2]).toBe(10);
 });
 
 test("thesis ranges deduplicate and a rejected replacement retains the old thesis and ranges", async () => {

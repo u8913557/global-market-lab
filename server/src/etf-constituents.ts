@@ -424,7 +424,6 @@ function sanitiseCtbcError(err: unknown, token: string): Error {
   return err instanceof Error ? err : new Error(message);
 }
 
-
 async function fetchCtbc(etfCode: string): Promise<EtfConstituentSnapshot> {
   const base = "https://www.ctbcinvestments.com.tw/API";
   // Token transmission (verified live 2026-12-15): AuthToken accepts
@@ -725,7 +724,6 @@ const UOB_FUND_NAME_FRAGMENTS: Record<string, string[]> = {
   "00918": ["優利高填息30", "優利高填息"],
 };
 
-
 /** Does this page demonstrably present `etfCode`'s own fund —
  *  as opposed to merely mentioning the code somewhere in the
  *  body? A default-fund page, a fund-list page, or another
@@ -810,7 +808,6 @@ function uobPageMatchesEtf(html: string, etfCode: string): boolean {
   }
   return false;
 }
-
 
 async function fetchUob(etfCode: string): Promise<EtfConstituentSnapshot> {
   const candidates = [

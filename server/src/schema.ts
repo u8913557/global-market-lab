@@ -20,37 +20,43 @@
 // (Yahoo Finance daily bars), written by computeUsMarket, read by
 // getDataStatus for the intl freshness timestamp.
 //
-// The paper portfolio uses 21 sample symbols. Era 1 (2026-11-26
-// opening, opening value removed in this snapshot): 1 lot of each
-// of the 16 holdings granted as starting holdings (at the opening
-// prices, NOT deducted from cash) plus NT$1,000,000 cash. Era 2
-// (2026-12-10 restart): cash NT$1,000,000, zero holdings, joining
-// the simulation-account comparison on the same starting line. Era
-// 1 is archived (final holdings, all trades and the curve preserved
-// in mantra_archives); rows carry an era column so each generation's
-// trades are read in isolation. Each of the 16 must always keep at
-// least 1 lot once a position is established; a pick sell
-// liquidates the pick's whole holding; at most 10 pick stocks at once (5 in era 1).
-// Whole lots only, zero fees, long-only, no day trading (shares
-// bought on a day cannot be sold that day, enforced server-side).
+// Cash paper portfolio: 21 tradable symbols — the user's 16
+// holdings plus 5 free picks (2330 / 2454 / 2317 / 2382 / 3231)
+// starting at 0 shares. The current account is era 1, opened
+// 2026-12-09 with NT$1,000,000 cash and ZERO shares — the same
+// starting line as the seven strategy-comparison accounts, whose
+// ranking it joins. (The original era 1, opened 2026-11-26 with
+// 1 lot of each of the 16 holdings granted as starting holdings,
+// was cleared entirely on 2026-12-10 by user decision, and the
+// surviving account — briefly numbered era 2 — was renumbered to
+// era 1 by migration 0028; rows from the cleared era that remain
+// in shared tables are marked era 0.) Trading rules: whole lots
+// only, zero fees, long-only, no day trading (shares bought on a
+// day cannot be sold that day, enforced server-side); a pick sell
+// liquidates the pick's whole holding; at most 10 pick stocks at
+// once. The 1-lot minimum for the 16 core holdings applies once a
+// position exists: a core position is established by buying, and
+// from then on sells only sell the shares above 1 lot.
 
 import {
-  index,
-  integer,
-  real,
-  sqliteTable,
-  text,
-  uniqueIndex,
+index,
+integer,
+real,
+sqliteTable,
+text,
+uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 
 export const days = sqliteTable("days", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Trading day, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull().unique(),
-  // Generation (era) this record belongs to: 1 = the 2026-11-26
-  // opening, 2 = the 2026-12-09 restart. Method 2 scores read only
-  // the current era (see loadMantraStats); older eras stay readable
-  // as history, never deleted or recomputed.
+  // Mantra account generation this day record belongs to (see
+  // portfolio_state.era). Era 1 runs from 2026-12-09. Rows dated
+  // before 2026-12-09 belonged to the original era 1, cleared on
+  // 2026-12-10, and are marked era 0 (migration 0028) so a later
+  // re-record of an old date cannot leak into era 1's stats. Added
+  // by migration 0026; existing rows were backfilled by date.
   era: integer("era").notNull().default(1),
   prevClose: real("prev_close"),
   open: real("open"),
@@ -76,8 +82,9 @@ export const mantraStats = sqliteTable("mantra_stats", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Trading day, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull(),
-  // Generation (era) this outcome belongs to — same meaning as
-  // days.era; method 2 scores read only the current era.
+  // Mantra account generation this stat belongs to (see
+  // portfolio_state.era). Era 1 runs from 2026-12-09. Added by
+  // migration 0026; existing rows were backfilled by date.
   era: integer("era").notNull().default(1),
   // Mantra number, e.g. "01", "07".
   mantra: text("mantra").notNull(),
@@ -85,19 +92,30 @@ export const mantraStats = sqliteTable("mantra_stats", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("mantra_stats_era_date_mantra_unique").on(
+    table.era,
+    table.date,
+    table.mantra,
+  ),
+]);
 
 export const portfolioState = sqliteTable("portfolio_state", {
   id: integer("id").primaryKey(),
   cash: real("cash").notNull().default(1000000),
   startingCash: real("starting_cash").notNull().default(1000000),
-  // Which generation of the paper portfolio this row belongs to:
-  // 1 = the 2026-11-26 opening (16 lots granted + cash), 2 = the
-  // 2026-12-10 restart (cash only, zero holdings, ranked in the
-  // simulation-account comparison). Archived generations live in
-  // mantra_archives; only the current generation stays live here.
+  // Account generation: era 1 = the current account, opened
+  // 2026-12-09 (NT$1,000,000 cash, zero shares, ranked with the
+  // strategy-comparison accounts). The original era 1 (2026-11-26
+  // opening, 16 core x 1 lot granted) was cleared on 2026-12-10 and
+  // this account renumbered from era 2 to era 1 (migration 0028).
+  // Later eras open only through the manual restart on the
+  // 模擬交易 page, which archives the closed era into
+  // mantra_archives first.
   era: integer("era").notNull().default(1),
-  restartDate: text("restart_date"),
+  // First day of the current era (YYYY-MM-DD): era 1 = 2026-12-09.
+  // Every manual restart writes the actual restart date here.
+  eraStartDate: text("era_start_date"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -131,15 +149,22 @@ export const portfolioTrades = sqliteTable("portfolio_trades", {
   note: text("note"),
   // Cash balance right after this trade.
   cashAfter: real("cash_after").notNull(),
+  // Account generation this trade belongs to (see portfolio_state).
+  era: integer("era").notNull().default(1),
   // Sells only: (price - avg cost) x shares at the time of the sale.
   realizedPnl: real("realized_pnl"),
-  // Which generation of the paper portfolio this trade belongs to
-  // (1 = 2026-11-26 opening, 2 = 2026-12-10 restart).
-  era: integer("era").notNull().default(1),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("portfolio_trades_date_symbol_side_mantra_era_unique").on(
+    table.date,
+    table.symbol,
+    table.side,
+    table.mantra,
+    table.era,
+  ),
+]);
 
 // improved_mantras: after a few weeks of simulation data, the
 // assistant induces improved mantras from each mantra's hit rate and
@@ -170,13 +195,20 @@ export const quoteSnapshots = sqliteTable(
     low: real("low"),
     latest: real("latest"),
     prevClose: real("prev_close"),
+    // Which source served this row (migration 0061, 2026-12-23
+    // freshness gate): "twse_mis" (primary) or "yahoo" (fallback
+    // when MIS fails or serves a stale quote). Rows written before
+    // the fallback existed were all MIS, hence the default.
+    source: text("source", { enum: ["twse_mis", "yahoo"] })
+      .notNull()
+      .default("twse_mis"),
     fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  // Indexes (migration 0057): the table had none, so every
-  // latest-quote read scanned it. (symbol, id) serves
-  // latestQuoteBySymbol's per-symbol MAX(id) subqueries and
+  // Indexes (migration 0054, refactor 2026-12-15): the table had
+  // none, so every latest-quote read scanned it. (symbol, id)
+  // serves latestQuoteBySymbol's per-symbol MAX(id) subqueries and
   // latestIndexQuoteRow; (symbol, trade_date, id) serves the
   // prune's per-(symbol, day) MAX(id) keep-set and
   // loadHoldingsValueHistory's per-symbol history read.
@@ -187,8 +219,50 @@ export const quoteSnapshots = sqliteTable(
       table.tradeDate,
       table.id,
     ),
+    // Migration 0064 (2026-12-23 入庫去重）: one row per quote
+    // identity — the same symbol/session timestamp from the same
+    // source is the same quote; re-refreshing upserts it instead
+    // of appending a duplicate. MIS vs Yahoo at the same timestamp
+    // stay separate rows (source is part of the identity).
+    uniqueIndex("quote_snapshots_identity_unique").on(
+      table.symbol,
+      table.tradeDate,
+      table.tradeTime,
+      table.source,
+    ),
   ],
 );
+
+// quote_refresh_state (migration 0061, 2026-12-23 freshness gate):
+// the single-row (id = 1) memory of the quote refresh pipeline —
+// which source last succeeded and when, how many refreshes have
+// failed in a row and why, and whether the stored quotes were
+// judged stale at the last attempt (with the reason). The stale
+// verdict is re-judged against the clock on every read; this row
+// is the durable record that survives restarts and keeps repeated
+// failures from re-firing judgments. A fresh quote clears the
+// failure count and the stale flag.
+export const quoteRefreshState = sqliteTable("quote_refresh_state", {
+  id: integer("id").primaryKey(),
+  // "twse_mis" | "yahoo" — source of the last adopted quote batch.
+  lastSource: text("last_source"),
+  lastSuccessAt: integer("last_success_at", { mode: "timestamp_ms" }),
+  lastSuccessSource: text("last_success_source"),
+  lastAttemptAt: integer("last_attempt_at", { mode: "timestamp_ms" }),
+  // Last attempt where a source actually responded (even with a
+  // previous-session close) — post-close, that distinguishes an
+  // exchange holiday from an outage.
+  lastRespondedAt: integer("last_responded_at", { mode: "timestamp_ms" }),
+  consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+  lastFailureReason: text("last_failure_reason"),
+  stale: integer("stale").notNull().default(0),
+  staleReason: text("stale_reason"),
+  quoteTradeDate: text("quote_trade_date"),
+  quoteTradeTime: text("quote_trade_time"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
 
 // market_predictions: the INDEPENDENT index-prediction track (separate
 // from the mantra simulation). One row per day the prediction model
@@ -224,7 +298,9 @@ export const marketPredictions = sqliteTable("market_predictions", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("market_predictions_date_kind_unique").on(table.date, table.kind),
+]);
 
 // calendar_events: the 行事曆 page's rows. Two origins:
 //   - "known": verified events recorded once (user-confirmed dividend
@@ -284,7 +360,9 @@ export const methodPredictions = sqliteTable("method_predictions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Target session being predicted, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull(),
-  method: text("method", { enum: ["tech", "arima", "lstm", "hht", "bbands"] }).notNull(),
+  method: text("method", {
+    enum: ["tech", "arima", "lstm", "hht", "bbands"],
+  }).notNull(),
   kind: text("kind", { enum: ["preliminary", "final"] })
     .notNull()
     .default("final"),
@@ -315,9 +393,15 @@ export const methodPredictions = sqliteTable("method_predictions", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("method_predictions_date_method_kind_unique").on(
+    table.date,
+    table.method,
+    table.kind,
+  ),
+]);
 
-// weekly_predictions: 方法六・週期望值預測 (added 2026-12-08) — the
+// weekly_predictions: 方法6・週期望值預測 (added 2026-12-08) — the
 // WEEKLY track, separate from every daily track above. One row per
 // (target week, window): the mean weekly change of the TAIEX over
 // the trailing ~60 sessions (3 months) or ~120 sessions (6 months)
@@ -326,7 +410,7 @@ export const methodPredictions = sqliteTable("method_predictions", {
 // for the following week and graded against that week's actual
 // change (last session close vs the prior week's last session
 // close) at the next weekly lock. The two windows are scored
-// separately and never combined with the five daily methods.
+// separately and never combined with the seven daily methods.
 export const weeklyPredictions = sqliteTable("weekly_predictions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Friday of the target week, YYYY-MM-DD (Asia/Taipei) — the week
@@ -355,7 +439,12 @@ export const weeklyPredictions = sqliteTable("weekly_predictions", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("weekly_predictions_target_week_end_window_days_unique").on(
+    table.targetWeekEnd,
+    table.windowDays,
+  ),
+]);
 
 export const marketSnapshots = sqliteTable("market_snapshots", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -386,7 +475,7 @@ export const intlSnapshots = sqliteTable("intl_snapshots", {
     .$defaultFn(() => new Date()),
 });
 
-// mantra_backtest_snapshots: the 方法二 historical backtest of the 8
+// mantra_backtest_snapshots: the 方法2 historical backtest of the 8
 // mantras. refreshMantraBacktest fetches the TAIEX daily OHLC history
 // (TWSE 發行量加權股價指數歷史資料, monthly tables back to 1999-01-05,
 // the exchange's stated floor), replays each mantra's disclosed
@@ -411,9 +500,10 @@ export const mantraBacktestSnapshots = sqliteTable(
   },
 );
 
-// focus_state: the 專注 (focus mode) page's currently selected stock —
+// focus_state: the merged 觀察名單 page's last-selected 深入區 stock —
 // a single row (id = 1). The stock must be one of the 32 watchlist
-// symbols; validated in the action.
+// symbols (16 real holdings + 5 picks + 11 watch-only added
+// 2026-12-03); validated in the action.
 export const focusState = sqliteTable("focus_state", {
   id: integer("id").primaryKey(),
   symbol: text("symbol").notNull().default("0050"),
@@ -422,7 +512,7 @@ export const focusState = sqliteTable("focus_state", {
     .$defaultFn(() => new Date()),
 });
 
-// focus_targets: per-symbol profit target price set on the 專注 page.
+// focus_targets: per-symbol profit target price set in the 深入區.
 // One row per symbol; deleting the row clears the target. Prices are
 // user-entered goals only — never seeded or fabricated.
 export const focusTargets = sqliteTable("focus_targets", {
@@ -438,7 +528,7 @@ export const focusTargets = sqliteTable("focus_targets", {
 // morning it is generated, after the 07:30 final prediction locks).
 // payload is the full report as one JSON document: market overview
 // (TAIEX last close, TX night session, TSMC futures CDF day/night),
-// the eight methods' latest calls for the target date, the previous
+// the five methods' latest calls for the target date, the previous
 // session's graded verification, sector-rotation highlights,
 // holdings-news sentiment (AI-scored per item at generation time),
 // the latest mantra daily record, and the AI-written headline +
@@ -450,14 +540,19 @@ export const focusTargets = sqliteTable("focus_targets", {
 export const dailyReports = sqliteTable("daily_reports", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Report date (target session), YYYY-MM-DD (Asia/Taipei).
-  date: text("date").notNull().unique(),
+  date: text("date").notNull(),
   headline: text("headline").notNull().default(""),
   summary: text("summary").notNull().default(""),
   payload: text("payload").notNull(),
   generatedAt: integer("generated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  // migration 0007 的顯式唯一索引；原 schema 以欄位
+  // .unique() 表示，與 migration 的 CREATE UNIQUE INDEX
+  // 不符（drizzle 視為 unique constraint），改第三參數宣告。
+  uniqueIndex("daily_reports_date_unique").on(table.date),
+]);
 
 // index_history: durable cache of the TAIEX daily OHLC series (TWSE
 // MI_5MINS_HIST monthly tables, 1999-01-05 -> now) for the strategy
@@ -509,7 +604,14 @@ export const corporateActions = sqliteTable("corporate_actions", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  index("corporate_actions_symbol_date_idx").on(table.symbol, table.actionDate),
+  uniqueIndex("corporate_actions_symbol_action_date_kind_unique").on(
+    table.symbol,
+    table.actionDate,
+    table.kind,
+  ),
+]);
 
 // strategy_orders / strategy_positions / strategy_latest_runs:
 // layer 4 (order & position management, zipline-style). Every run of
@@ -592,7 +694,12 @@ export const strategyPositions = sqliteTable("strategy_positions", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("strategy_positions_strategy_symbol_unique").on(
+    table.strategy,
+    table.symbol,
+  ),
+]);
 
 export const strategyLatestRuns = sqliteTable("strategy_latest_runs", {
   // One row per strategy template: its latest recorded run.
@@ -611,15 +718,19 @@ export const strategyLatestRuns = sqliteTable("strategy_latest_runs", {
     .$defaultFn(() => new Date()),
 });
 
-// strategy_backtest_archives: archived 策略回測 runs (added
-// 2026-12-13, migration 0050) — one row per completed backtest
-// execution the user chose to keep: the strategy and its label, the
-// symbol (a watchlist code, the "t00" index, or "basket" for
-// portfolios), the requested vs actually-run date ranges, the
-// run's result summary (returns, drawdown, Sharpe/Sortino/Calmar,
-// win rate, trade count, profit factor, best/worst trade) and a
-// reward score. Facts only: an archived run never changes a live
-// account or a threshold.
+// strategy_backtest_archives: one row per finished template
+// backtest the user explicitly ran （單一回測 one template at a time,
+// or each 策略比較 row), archived automatically so runs can be
+// compared side by side later （回測比較） — e.g. the same template
+// over 近 10 年 vs 近 20 年, or different templates over the same
+// period. Stores the requested range AND the actual run window
+// (they differ when the symbol's history is shorter than the
+// request — only the TAIEX index reaches back decades), the
+// parameter / configuration notes that make two rows comparable,
+// and the headline metrics (annualized return uses the engine's
+// 252-trading-day convention). Append-only from the run actions;
+// rows are removed only by the user's delete action. Paper
+// research records only, separate from real holdings.
 export const strategyBacktestArchives = sqliteTable(
   "strategy_backtest_archives",
   {
@@ -664,6 +775,13 @@ export const strategyBacktestArchives = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
+  (table) => [
+    index("strategy_backtest_archives_strategy_range_idx").on(
+      table.strategy,
+      table.rangeKey,
+      table.id,
+    ),
+  ],
 );
 
 // dividend_records: the user's REAL dividend receipts — one row per
@@ -671,7 +789,9 @@ export const strategyBacktestArchives = sqliteTable(
 // 分配通知書 (distribution notice). This is the user's own money
 // record, fully separate from the calendar's ex-dividend forecasts
 // (calendar_events) and from the mantra paper ledger. Rows are added
-// from the dividend entry form or configured seed records. Amounts are stored exactly as printed on
+// only from a notice the user supplies (seedDividendRecords imports
+// the 00878 notice handed over on 2026-12-01; addDividendRecord is
+// the page's entry form). Amounts are stored exactly as printed on
 // the notice — never estimated from holdings or calendar forecasts.
 export const dividendRecords = sqliteTable("dividend_records", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -679,7 +799,8 @@ export const dividendRecords = sqliteTable("dividend_records", {
   symbol: text("symbol").notNull(),
   // Broker account the holding sits in: "帳號一" (main) or
   // "帳號二" (second account). "" when the notice does not say —
-  // Records are listed per
+  // the 00878 notice names only the receiving bank, so its record
+  // stays unattributed rather than guessed. Records are listed per
   // account; the card's headline total always combines ALL accounts.
   account: text("account").notNull().default(""),
   // Display name as printed on the notice, e.g. "永續高股息".
@@ -705,12 +826,12 @@ export const dividendRecords = sqliteTable("dividend_records", {
   // 給付方式, e.g. "匯款".
   paymentMethod: text("payment_method").notNull().default(""),
   // 入帳銀行－入帳帳號 as printed on the notice (account masked
-  // there); "" when not stated.
+  // there, e.g. "銀行名稱（選填）"); "" when not stated.
   bankAccount: text("bank_account").notNull().default(""),
   // JSON: [{ code, label, amount }] — the notice's 所得類別明細
   // (e.g. 54C 境內股利所得 / 71 海外股利所得 / 76W 財產交易所得).
   breakdown: text("breakdown").notNull().default("[]"),
-  // Source of the dividend record.
+  // Provenance, e.g. "00878 收益分配通知書（使用者 2026-12-01 提供）".
   source: text("source").notNull().default(""),
   note: text("note"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -719,7 +840,14 @@ export const dividendRecords = sqliteTable("dividend_records", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("dividend_records_symbol_ex_date_pay_date_account_unique").on(
+    table.symbol,
+    table.exDate,
+    table.payDate,
+    table.account,
+  ),
+]);
 
 // sim_accounts / sim_positions / sim_trades / sim_snapshots: the
 // 模擬交易 page's strategy-comparison paper ledgers (added
@@ -739,7 +867,7 @@ export const dividendRecords = sqliteTable("dividend_records", {
 // gp_model all-in/all-out on 0050, buy-and-hold fully into 0050 at
 // the open and never trades again). Integer shares, no day trading.
 // Two method accounts joined on 2026-12-08 under the same rules
-// (weekly = 方法六・週期望值， hht = 方法七・HHT): each opened with
+// (weekly = 方法6・週期望值， hht = 方法7・HHT): each opened with
 // NT$1,000,000 cash on the day it was first seeded (never
 // backdated), shares the same checkpoints and cost rules, and
 // trades only 0050 — both methods predict the TAIEX itself. The
@@ -749,26 +877,23 @@ export const dividendRecords = sqliteTable("dividend_records", {
 // checkpoints; the hht account follows each day's locked HHT call
 // (final lock preferred, preliminary fallback,
 // data-quality-flagged locks ignored). A strategy-library template
-// account (bbands = 布林通道策略（方法8・布林帶均值回歸）， 20-session 2σ on 0050 closes)
+// account (bbands = 布林帶均值回歸， 20-session 2σ on 0050 closes)
 // joined the same day under the same opening / checkpoint / cost
 // rules, also trading only 0050. No schema change was needed:
 // sim_accounts.key is free text.
 // The mantra ledger stays in positions / portfolio_trades /
-// portfolio_state (opened 2026-11-26, 16 core x 1 lot + cash,
-// zero-fee, history untouched) and is shown separately as the
-// 實盤對照 (口訣策略） — a different question, never ranked with
-// the four. sim_snapshots carries one row per day for every account
-// including "mantra" (written by runSimCheckpoint from
-// loadPortfolio); the mantra 2026-12-01 baseline row is
-// reconstructed by seedSimAccounts from portfolio_trades priced at
-// 2026-12-01 closes. Backtest results (strategy_orders etc.) never
+// portfolio_state (zero-fee); its current era 1 opened 2026-12-09
+// with NT$1,000,000 cash and zero shares — the same starting line
+// as the comparison accounts — and it is ranked with them on the
+// 模擬交易 page. sim_snapshots carries one row per day for every
+// account including "mantra" (written by runSimCheckpoint from
+// loadPortfolio). Backtest results (strategy_orders etc.) never
 // write here, and these ledgers never write to the backtest tables.
 export const simAccounts = sqliteTable("sim_accounts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   // Strategy template key: "gp_model" | "ma_cross" | "dca" |
   // "buyhold" | "weekly" | "hht".
-  key: text("key").notNull().unique(),
-  generation: integer("generation").notNull().default(1),
+  key: text("key").notNull(),
   // Display label, e.g. "DMAC 雙均線策略".
   label: text("label").notNull().default(""),
   // Trading day the account opened, YYYY-MM-DD (Asia/Taipei).
@@ -779,6 +904,13 @@ export const simAccounts = sqliteTable("sim_accounts", {
   // startingCash + openingValue — the return baseline.
   openingTotal: real("opening_total").notNull().default(0),
   cash: real("cash").notNull().default(1000000),
+  // Account generation (added 2026-12-09 for per-account restart):
+  // era 1 = the original opening; every manual restart from the
+  // 模擬交易 page archives the closed era into sim_account_archives,
+  // bumps era, and reopens with startingCash and zero shares on the
+  // restart date (startDate is rewritten to that date). Trades carry
+  // their era; snapshots are split by startDate.
+  era: integer("era").notNull().default(1),
   // The account's decision rule, stated on the 模擬交易 page.
   ruleNote: text("rule_note").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -787,15 +919,19 @@ export const simAccounts = sqliteTable("sim_accounts", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  // migration 0017 的顯式唯一索引；原 schema 以欄位
+  // .unique() 表示，與 migration 的 CREATE UNIQUE INDEX
+  // 不符（drizzle 視為 unique constraint），改第三參數宣告。
+  uniqueIndex("sim_accounts_key_unique").on(table.key),
+]);
 
 export const simPositions = sqliteTable("sim_positions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   accountKey: text("account_key").notNull(),
-  // Account generation this position belongs to (sim_accounts.
-  // generation; mantra rows do not live here). Added by migration
-  // 0029; existing rows were backfilled from the account (live key)
-  // or its archive row (archive:<id> key).
+  // Account generation this position belongs to (see
+  // sim_accounts.era). Added by migration 0026; existing rows were
+  // backfilled from the account.
   era: integer("era").notNull().default(1),
   symbol: text("symbol").notNull(),
   name: text("name").notNull().default(""),
@@ -804,26 +940,17 @@ export const simPositions = sqliteTable("sim_positions", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
-
-export const simAccountArchives = sqliteTable("sim_account_archives", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  accountKey: text("account_key").notNull(),
-  generation: integer("generation").notNull(),
-  startDate: text("start_date").notNull(),
-  endDate: text("end_date").notNull(),
-  openingTotal: real("opening_total").notNull(),
-  finalTotal: real("final_total").notNull(),
-});
+}, (table) => [
+  uniqueIndex("sim_positions_account_key_era_symbol_unique").on(
+    table.accountKey,
+    table.era,
+    table.symbol,
+  ),
+]);
 
 export const simTrades = sqliteTable("sim_trades", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   accountKey: text("account_key").notNull(),
-  // Account generation this trade belongs to (sim_accounts.
-  // generation). Added by migration 0029; existing rows were
-  // backfilled from the account (live key) or its archive row
-  // (archive:<id> key).
-  era: integer("era").notNull().default(1),
   // Trading day, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull(),
   // "09:05" | "12:10" | "13:20" | "開局".
@@ -850,39 +977,58 @@ export const simTrades = sqliteTable("sim_trades", {
   slippageAmount: real("slippage_amount").notNull().default(0),
   cashAfter: real("cash_after").notNull(),
   realizedPnl: real("realized_pnl"),
+  // Account generation this trade belongs to (see sim_accounts.era).
+  era: integer("era").notNull().default(1),
   // The decision rule's stated basis for this trade.
   signal: text("signal").notNull().default(""),
   note: text("note"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("sim_trades_account_key_era_date_checkpoint_symbol_side_unique").on(
+    table.accountKey,
+    table.era,
+    table.date,
+    table.checkpoint,
+    table.symbol,
+    table.side,
+  ),
+]);
 
-// sim_snapshots: one row per (account, era, trading day) with the
+// sim_snapshots: one row per (account, trading day) with the
 // account's end-of-checkpoint totals — the equity curve and max
 // drawdown source for every 模擬交易 account, mantra included
 // (account_key "mantra"). Written by runSimCheckpoint (upserted per
 // day, so the 13:20 run leaves the day's final values) and by
-// seedSimAccounts for the opening / baseline rows. `era` is the
-// account generation (sim_accounts.generation; mantra rows use
-// portfolio_state.era); added by migration 0029. `stale` is 1 when
-// the checkpoint valued at least one held symbol with a quote older
-// than the snapshot date (or no quote at all); staleSymbols lists
-// those symbols as a JSON array.
+// seedSimAccounts for the opening / baseline rows.
 export const simSnapshots = sqliteTable("sim_snapshots", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   accountKey: text("account_key").notNull(),
+  // Account generation this snapshot belongs to (see
+  // sim_accounts.era / portfolio_state.era). For "mantra" rows,
+  // era 1 runs from 2026-12-09. Added by migration 0026; existing
+  // rows were backfilled from the account's archive ranges.
   era: integer("era").notNull().default(1),
   date: text("date").notNull(),
+  // 1 when the checkpoint valued at least one held symbol with a
+  // quote older than the snapshot date (or no quote at all);
+  // staleSymbols lists those symbols as a JSON array.
+  stale: integer("stale").notNull().default(0),
+  staleSymbols: text("stale_symbols").notNull().default("[]"),
   cash: real("cash").notNull(),
   positionsValue: real("positions_value").notNull(),
   totalAssets: real("total_assets").notNull(),
-  stale: integer("stale").notNull().default(0),
-  staleSymbols: text("stale_symbols").notNull().default("[]"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("sim_snapshots_account_era_date_unique").on(
+    table.accountKey,
+    table.era,
+    table.date,
+  ),
+]);
 
 // sim_account_params / sim_account_param_log: the 模擬交易 page's
 // per-account tunable parameters (added 2026-12-09, user request).
@@ -923,39 +1069,191 @@ export const simAccountParamLog = sqliteTable("sim_account_param_log", {
     .$defaultFn(() => new Date()),
 });
 
-// mantra_archives: a frozen record of a finished generation of the
-// paper portfolio (era 1, 2026-11-26 opening, archived when the
-// 2026-12-10 restart took effect). Final cash / holdings value /
-// total and the final positions are kept here; the generation's
-// trades stay in portfolio_trades (era column) and its curve in
-// sim_snapshots, so the old ledger stays readable after the live
-// tables are reset for the next generation.
-export const mantraArchives = sqliteTable("mantra_archives", {
+// sim_account_archives: one row per closed generation of a
+// strategy-comparison paper account (added 2026-12-09, user
+// request: every sim account gets its own restart button). A manual
+// restart freezes the closed era's opening, its final cash /
+// positions value / total (live-valued at the restart moment) and
+// its final positions here — the same shape as mantra_archives. The
+// era's trades stay in sim_trades (era column) and its equity curve
+// stays in sim_snapshots (dates before the new startDate) — nothing
+// is deleted or recomputed.
+export const simAccountArchives = sqliteTable("sim_account_archives", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  // Generation number: 1 for the 2026-11-26 opening.
+  accountKey: text("account_key").notNull(),
+  // The closed generation (1 = the account's original opening).
   era: integer("era").notNull(),
   startDate: text("start_date").notNull(),
-  // Last day of the closed era (its final snapshot date).
+  // Last day of the closed era (its final snapshot date, or the
+  // era's start date when no snapshot exists yet).
   endDate: text("end_date").notNull(),
   startingCash: real("starting_cash").notNull(),
-  // startingCash + granted opening positions' value; read from the
-  // generation's opening snapshot, never hard-coded.
+  // startingCash + granted opening positions' value (0 for the
+  // comparison accounts, which open with cash only).
   openingTotal: real("opening_total").notNull(),
   finalCash: real("final_cash").notNull(),
   finalPositionsValue: real("final_positions_value").notNull(),
   finalTotalAssets: real("final_total_assets").notNull(),
   // Final positions as JSON [{symbol, name, shares, avgCost}].
   positionsJson: text("positions_json").notNull().default("[]"),
-  curveJson: text("curve_json"),
   note: text("note").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("sim_account_archives_account_key_era_unique").on(
+    table.accountKey,
+    table.era,
+  ),
+]);
+
+// sim_channel_state: the 轉折通道 paper account's (added
+// 2026-12-13, the ninth sim account) daily-close signal state, one
+// row per (account, era). The signal itself is a pure function of
+// the TAIEX daily OHLC history (index_history) and is recomputed
+// from it; this row is the execution ledger for the closing batch:
+// last_processed_date is the newest session whose close the batch
+// has already acted on (so a rerun or a missed day never trades
+// twice or skips a session), applied_target is the multiple the
+// holdings were last adjusted toward, and the remaining columns
+// cache the latest computed channel (k=3 reference lower / S /
+// upper, ATR, five-k vote state,
+// tracking candidate, mode, switch history) for display. Paper
+// simulation only.
+export const simChannelState = sqliteTable("sim_channel_state", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  accountKey: text("account_key").notNull(),
+  era: integer("era").notNull().default(1),
+  // Newest session close already processed by the closing batch.
+  lastProcessedDate: text("last_processed_date"),
+  // Multiple (0.5 / 1.5) the holdings were last adjusted toward.
+  appliedTarget: real("applied_target"),
+  // Latest signal computation (as of signalDate's close).
+  signalDate: text("signal_date"),
+  signalTarget: real("signal_target"),
+  channelLower: real("channel_lower"),
+  channelMid: real("channel_mid"),
+  channelUpper: real("channel_upper"),
+  indexClose: real("index_close"),
+  // 14-day mean log true range at signalDate.
+  atr: real("atr"),
+  // "up" = tracking a candidate high, "down" = candidate low.
+  tracking: text("tracking"),
+  candidate: real("candidate"),
+  candidateDate: text("candidate_date"),
+  // "in" | "upbreak" | "downbreak" (the k=3 reference channel).
+  mode: text("mode"),
+  // Signal rule in force at signalDate: "k3" before the five-k
+  // vote switch (2026-12-21), "vote5" from then on. Null on rows
+  // written before the vote columns existed (= k3 era).
+  signalRule: text("signal_rule"),
+  // Bullish votes among k = 1.5 / 2 / 2.5 / 3 / 4 at signalDate.
+  bullishVotes: integer("bullish_votes"),
+  // JSON [{k, target, lower, mid, upper, mode, tracking,
+  // candidate, candidateDate}] per-voter state at signalDate.
+  votesJson: text("votes_json").notNull().default("[]"),
+  lastSwitchDate: text("last_switch_date"),
+  // JSON [{date, to, close}] signal switches, oldest first.
+  switchesJson: text("switches_json").notNull().default("[]"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  uniqueIndex("sim_channel_state_account_era_idx").on(
+    table.accountKey,
+    table.era,
+  ),
+]);
+
+// sim_channel_signal_locks: the 轉折通道 account's daily signal
+// locks (added 2026-12-13, per 陳柊豪's REPORT.md §8 signal-lock
+// update). One row per session, written after that session's
+// close (closing batch, or a post-close page read the same day):
+// direction （偏多 / 偏空）, target multiple, channel lower / S /
+// upper, index close, ATR, mode and the trigger prices, frozen
+// as computed that day and never rewritten (unique on
+// account+date, insert-if-missing). Locks accumulate from this
+// feature's go-live only — no historical backfill is imported;
+// a missed day stays missing rather than being reconstructed
+// later. Reviewed after half a year of accumulation. Paper
+// simulation only.
+export const simChannelSignalLocks = sqliteTable(
+  "sim_channel_signal_locks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    accountKey: text("account_key").notNull(),
+    // Account generation live when the lock was written.
+    era: integer("era").notNull().default(1),
+    // Signal session, YYYY-MM-DD (Asia/Taipei).
+    date: text("date").notNull(),
+    // "偏多" (target 1.5x) | "偏空" (target 0.5x, still long half).
+    direction: text("direction").notNull(),
+    targetMultiple: real("target_multiple").notNull(),
+    channelLower: real("channel_lower").notNull(),
+    channelMid: real("channel_mid").notNull(),
+    channelUpper: real("channel_upper").notNull(),
+    indexClose: real("index_close").notNull(),
+    atr: real("atr").notNull(),
+    // "in" | "upbreak" | "downbreak" (the k=3 reference channel).
+    mode: text("mode").notNull().default("in"),
+    // Signal rule the lock was written under: "k3" / "vote5".
+    // Null on locks written before the vote switch (= k3 era);
+    // those rows are never rewritten.
+    signalRule: text("signal_rule"),
+    // Bullish votes (of five k) when the lock is a vote5 lock.
+    bullishVotes: integer("bullish_votes"),
+    // JSON per-voter state for vote5 locks; "[]" for k3 locks.
+    votesJson: text("votes_json").notNull().default("[]"),
+    // JSON [{condition, price, result}] trigger prices.
+    triggersJson: text("triggers_json").notNull().default("[]"),
+    lockedAt: integer("locked_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("sim_channel_signal_locks_account_date_idx").on(
+      table.accountKey,
+      table.date,
+    ),
+  ],
+);
+
+// mantra_archives: one row per closed generation of the 口訣策略
+// paper account (added 2026-12-09). When the account is manually
+// restarted, the closed era's opening, its final cash / positions
+// value / total (valued live at the restart moment) and its final
+// positions are frozen here. The era's trades stay in
+// portfolio_trades (era column) and its equity curve stays in
+// sim_snapshots — nothing is deleted or recomputed; readers split
+// eras by the era column. Currently empty: the original era 1 was
+// cleared outright on 2026-12-10 (never archived), and the current
+// era 1 is still live.
+export const mantraArchives = sqliteTable("mantra_archives", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // The closed generation's era number.
+  era: integer("era").notNull(),
+  startDate: text("start_date").notNull(),
+  // Last day of the closed era (its final snapshot date).
+  endDate: text("end_date").notNull(),
+  startingCash: real("starting_cash").notNull(),
+  // startingCash + granted opening positions' value.
+  openingTotal: real("opening_total").notNull(),
+  finalCash: real("final_cash").notNull(),
+  finalPositionsValue: real("final_positions_value").notNull(),
+  finalTotalAssets: real("final_total_assets").notNull(),
+  // Final positions as JSON [{symbol, name, shares, avgCost}].
+  positionsJson: text("positions_json").notNull().default("[]"),
+  note: text("note").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  uniqueIndex("mantra_archives_era_unique").on(table.era),
+]);
 
 // real_trades: the user's own REAL buy/sell trades, entered by hand
 // on the 持股 page (added 2026-12-08). The holdings overview starts
-// from the opening portfolio positions (client constants) and applies
+// from the broker-screenshot positions (client constants) and applies
 // these trades on top — buys add shares and re-weight the average
 // cost, sells remove shares at the running average — per broker
 // account, never blended across accounts. Entirely separate from
@@ -971,10 +1269,9 @@ export const realTrades = sqliteTable("real_trades", {
   side: text("side", { enum: ["buy", "sell"] }).notNull(),
   shares: integer("shares").notNull(),
   price: real("price").notNull(),
-  // Gross transaction amount before fees.
+  // shares x price, as entered (fees are the user's own concern and
+  // are not modelled here).
   amount: real("amount").notNull(),
-  feeCents: integer("fee_cents").notNull().default(0),
-  realizedPnl: real("realized_pnl"),
   note: text("note"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -991,7 +1288,7 @@ export const realTrades = sqliteTable("real_trades", {
 // method_param_log is the append-only change history: every manual
 // edit, small auto-applied optimization, pending proposal, approval
 // and rejection lands here with before/after JSON and the evidence
-// note. The eight methods' scoring tables are never touched by this
+// note. The six methods' scoring tables are never touched by this
 // layer — parameters only steer future trials, locks and backtest
 // replays.
 export const methodParams = sqliteTable("method_params", {
@@ -1027,7 +1324,7 @@ export const methodParamLog = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  // 防重（migration 0056）：patchMethodParamsWithLog 的 log insert
+  // 防重（migration 0053）：patchMethodParamsWithLog 的 log insert
   // 失敗會重試一次，若第一筆其實已落地，重試的第二筆會命中此
   // 唯一鍵衝突而被 onConflictDoNothing 跳過，不再多一列重複紀錄。
   // 鍵不含 created_at（重試時由 $defaultFn 重新產生、必然不同）。
@@ -1050,22 +1347,22 @@ export const methodParamLog = sqliteTable(
 // the summary basis text surviving. One row per lock event, keyed
 // by (method, targetDate, kind, windowDays) and upserted on
 // re-lock, mirroring the lock rows' own idempotency:
-//   - gp     （方法一）: every signal's raw value + adjustment and
+//   - gp     （方法1）: every signal's raw value + adjustment and
 //     the index close series the technical sub-model read.
-//   - mantra （方法二）: the day record's index OHLC context, the
+//   - mantra （方法2）: the day record's index OHLC context, the
 //     matched scenario text and the structured per-mantra outcomes,
 //     captured when recordDay writes the day.
-//   - tech   （方法三）: all eight votes' raw values, the raw
+//   - tech   （方法3）: all eight votes' raw values, the raw
 //     indicator set (K/D/RSI/MACD/MA/%B) and the close series.
-//   - arima  （方法四）: the fitted order, exogenous inputs and
+//   - arima  （方法4）: the fitted order, exogenous inputs and
 //     coefficients, and the close series the fit read.
-//   - lstm   （方法五）: the full 30-session indicator series sent
+//   - lstm   （方法5）: the full 30-session indicator series sent
 //     to the AI (close/change/K/D/RSI/MACD hist/MA5/MA20 per day),
 //     institutional net buy/sell, margin change, TX night-session
 //     move and the US / Nikkei / KOSPI latest closes.
-//   - weekly （方法六）: per window, the week-end closes and weekly
+//   - weekly （方法6）: per window, the week-end closes and weekly
 //     change series the expectation was averaged over.
-//   - hht    （方法七）: the input close window, the EMD component
+//   - hht    （方法7）: the input close window, the EMD component
 //     series (each IMF + the residue/trend) and their summaries.
 // payload is one JSON document per method (shape documented in
 // actions.ts at savePredictionSnapshot). Locks made BEFORE this
@@ -1075,7 +1372,7 @@ export const methodParamLog = sqliteTable(
 // change. Snapshot rows are never graded and never feed scoring.
 export const predictionSnapshots = sqliteTable("prediction_snapshots", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  // "gp" | "mantra" | "tech" | "arima" | "lstm" | "hht" | "weekly" | "bbands".
+  // "gp" | "mantra" | "tech" | "arima" | "lstm" | "hht" | "weekly".
   method: text("method").notNull(),
   // Target session being predicted, YYYY-MM-DD (Asia/Taipei);
   // weekly: the target week's Friday; mantra: the record's own date.
@@ -1088,7 +1385,7 @@ export const predictionSnapshots = sqliteTable("prediction_snapshots", {
   // window_days is part of the (method, target_date, kind,
   // window_days) unique index, and SQLite treats NULLs as distinct
   // in a unique index, so a stored NULL would let duplicate
-  // no-window rows coexist. Migration 0030 therefore rewrote the
+  // no-window rows coexist. Migration 0027 therefore rewrote the
   // historical NULLs (UPDATE ... SET window_days = -1 WHERE
   // window_days IS NULL) before creating that unique index.
   // savePredictionSnapshot writes snap.windowDays ?? -1, and the
@@ -1096,9 +1393,14 @@ export const predictionSnapshots = sqliteTable("prediction_snapshots", {
   // map windowDays === -1 back to null, so the client only ever
   // sees null — the -1 never leaks past the API. The column is
   // declared .notNull().default(-1) to match the DB: migration
-  // 0059 rebuilt the table with `window_days` integer DEFAULT -1
-  // NOT NULL, closing the drift left by 0030.
+  // 0056 rebuilt the table with `window_days` integer DEFAULT -1
+  // NOT NULL (hand-written, since drizzle-kit generate does not
+  // run in this environment), closing the drift left by 0027.
   windowDays: integer("window_days").notNull().default(-1),
+  // Mantra only: the account generation the snapshot belongs to
+  // (see portfolio_state.era; era 1 runs from 2026-12-09). Null for
+  // every other method. Added by migration 0026.
+  era: integer("era"),
   // Latest completed session the inputs were computed from.
   asOf: text("as_of").notNull().default(""),
   // The locked result, denormalized for the list view: up-probability
@@ -1108,17 +1410,20 @@ export const predictionSnapshots = sqliteTable("prediction_snapshots", {
   direction: text("direction").notNull().default(""),
   // JSON: the complete lock-time inputs + result (per-method shape).
   payload: text("payload").notNull(),
-  // Mantra only: the account generation the snapshot belongs to
-  // (see portfolio_state.era; era 2 runs from 2026-12-09). Null for
-  // every other method. Added by migration 0029.
-  era: integer("era"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("prediction_snapshots_method_target_date_kind_window_days_unique").on(
+    table.method,
+    table.targetDate,
+    table.kind,
+    table.windowDays,
+  ),
+]);
 
 // daily_report_ai_failures: append-only log of every ctx.inference
 // failure (or empty AI response) inside buildDailyReport — one row
@@ -1153,8 +1458,7 @@ export const dailyReportAiFailures = sqliteTable(
 // the US session date (America/New_York). Rows are written by
 // updateSignalLights (the daily ~05:45 Taipei cron after the US
 // close) and by getSignalLights when it computes a session that has
-// no stored row yet — and by backfillUsSignalLights (manual one-off
-// backfill, c89); the (date, market, symbol) unique index keeps
+// no stored row yet; the (date, market, symbol) unique index keeps
 // one row per stock per day — a light, once computed for a closed
 // session, does not change that day.
 export const signalLights = sqliteTable("signal_lights", {
@@ -1181,7 +1485,13 @@ export const signalLights = sqliteTable("signal_lights", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("signal_lights_date_market_symbol_unique").on(
+    table.date,
+    table.market,
+    table.symbol,
+  ),
+]);
 
 // signal_replay_runs: persisted 燈號回放 results (added 2026-12-13,
 // completing the signal-light feature) — one row per fresh replay
@@ -1231,7 +1541,17 @@ export const signalReplayRuns = sqliteTable("signal_replay_runs", {
   executedAt: integer("executed_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  index("signal_replay_runs_market_executed_idx").on(
+    table.market,
+    table.executedAt,
+  ),
+  index("signal_replay_runs_market_window_executed_idx").on(
+    table.market,
+    table.windowYears,
+    table.executedAt,
+  ),
+]);
 
 // signal_rule_state: the per-market v2 adoption decision (added
 // 2026-12-13) — one row per market ("US"/"TW") once
@@ -1297,7 +1617,14 @@ export const patternSignals = sqliteTable("pattern_signals", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("pattern_signals_basis_symbol_kind_date_unique").on(
+    table.basisDate,
+    table.symbol,
+    table.kind,
+    table.signalDate,
+  ),
+]);
 
 // sr_vol_signals: the 支撐壓力與波動提醒 history (added 2026-12-11) —
 // one row per detected fact from scanSrVol in engine.ts over the
@@ -1318,27 +1645,6 @@ export const patternSignals = sqliteTable("pattern_signals", {
 // stored result is never rewritten. Facts only: no direction call
 // or advice is stored here. Close-only series (the OTC bond ETFs)
 // skip only the ATR fact, which needs a true range.
-export const srVolSignals = sqliteTable("sr_vol_signals", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  // Scan basis session date, YYYY-MM-DD (Asia/Taipei).
-  basisDate: text("basis_date").notNull(),
-  symbol: text("symbol").notNull(),
-  category: text("category", {
-    enum: ["sr", "volatility"],
-  }).notNull(),
-  // SrVolKind from engine.ts (e.g. "break_support", "atr_surge").
-  kind: text("kind").notNull(),
-  // Session the detected fact is dated to, YYYY-MM-DD.
-  signalDate: text("signal_date").notNull(),
-  // One-line factual description with value + threshold.
-  note: text("note").notNull().default(""),
-  // JSON: the numbers behind the note.
-  detail: text("detail").notNull().default("{}"),
-  createdAt: integer("created_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
-
 // history_sessions: the durable per-session store for the
 // 66-session full-market daily history (added 2026-12-11, user
 // request: downloaded data must live in the database, pages show
@@ -1421,6 +1727,34 @@ export const weeklyExpectationSnapshots = sqliteTable(
   },
 );
 
+export const srVolSignals = sqliteTable("sr_vol_signals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Scan basis session date, YYYY-MM-DD (Asia/Taipei).
+  basisDate: text("basis_date").notNull(),
+  symbol: text("symbol").notNull(),
+  category: text("category", {
+    enum: ["sr", "volatility"],
+  }).notNull(),
+  // SrVolKind from engine.ts (e.g. "break_support", "atr_surge").
+  kind: text("kind").notNull(),
+  // Session the detected fact is dated to, YYYY-MM-DD.
+  signalDate: text("signal_date").notNull(),
+  // One-line factual description with value + threshold.
+  note: text("note").notNull().default(""),
+  // JSON: the numbers behind the note.
+  detail: text("detail").notNull().default("{}"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  uniqueIndex("sr_vol_signals_basis_symbol_kind_date_unique").on(
+    table.basisDate,
+    table.symbol,
+    table.kind,
+    table.signalDate,
+  ),
+]);
+
 // order_book_snapshots: daily closing five-level order-book
 // snapshots for the watchlist Taiwan stocks (added 2026-12-12,
 // user request: 上下五檔委買委賣即時＋歷史）. TWSE MIS serves only
@@ -1445,7 +1779,12 @@ export const orderBookSnapshots = sqliteTable("order_book_snapshots", {
   capturedAt: integer("captured_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("order_book_snapshots_symbol_date_idx").on(
+    table.symbol,
+    table.date,
+  ),
+]);
 
 // ---------------------------------------------------------------------------
 // TWSE official history store (added 2026-12-12, user request:
@@ -1481,7 +1820,10 @@ export const twseValuationDaily = sqliteTable("twse_valuation_daily", {
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("twse_valuation_daily_date_code_idx").on(table.date, table.code),
+  index("twse_valuation_daily_code_date_idx").on(table.code, table.date),
+]);
 
 export const twseMarginDaily = sqliteTable("twse_margin_daily", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -1505,7 +1847,10 @@ export const twseMarginDaily = sqliteTable("twse_margin_daily", {
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("twse_margin_daily_date_code_idx").on(table.date, table.code),
+  index("twse_margin_daily_code_date_idx").on(table.code, table.date),
+]);
 
 export const twseRevenueMonthly = sqliteTable("twse_revenue_monthly", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -1529,7 +1874,13 @@ export const twseRevenueMonthly = sqliteTable("twse_revenue_monthly", {
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("twse_revenue_monthly_ym_code_idx").on(
+    table.yearMonth,
+    table.code,
+  ),
+  index("twse_revenue_monthly_code_ym_idx").on(table.code, table.yearMonth),
+]);
 
 export const twseDailyBars = sqliteTable("twse_daily_bars", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -1554,7 +1905,10 @@ export const twseDailyBars = sqliteTable("twse_daily_bars", {
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("twse_daily_bars_date_code_idx").on(table.date, table.code),
+  index("twse_daily_bars_code_date_idx").on(table.code, table.date),
+]);
 
 export const twseBackfillState = sqliteTable("twse_backfill_state", {
   // Dataset key: "valuation" | "margin" | "revenue" | "bars_watchlist" | "bars_market".
@@ -1646,7 +2000,18 @@ export const fundIncomeQuarterly = sqliteTable("fund_income_quarterly", {
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("fund_income_quarterly_yq_code_idx").on(
+    table.year,
+    table.quarter,
+    table.code,
+  ),
+  index("fund_income_quarterly_code_yq_idx").on(
+    table.code,
+    table.year,
+    table.quarter,
+  ),
+]);
 
 // ---------------------------------------------------------------------------
 // ETF 成分股 store (added 2026-12-12, 持股健檢 card on the 持股
@@ -1691,7 +2056,13 @@ export const etfConstituents = sqliteTable("etf_constituents", {
   fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("etf_constituents_unique").on(
+    table.etfCode,
+    table.dataDate,
+    table.constituentCode,
+  ),
+]);
 
 // ---------------------------------------------------------------------------
 // 論點追蹤 store (added 2026-12-13, 論點 card in the 觀察名單
@@ -1756,7 +2127,9 @@ export const theses = sqliteTable("theses", {
   // Null = live. saveThesis clears it on upsert so re-saving the
   // same symbol revives the row instead of leaving it marked.
   deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
-});
+}, (table) => [
+  uniqueIndex("theses_symbol_unique").on(table.symbol),
+]);
 
 export const thesisPillars = sqliteTable(
   "thesis_pillars",
@@ -1788,7 +2161,7 @@ export const thesisPillars = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  // 防重（migration 0054）：支柱 id 為 null 時盲目重送同一
+  // 防重（migration 0051）：支柱 id 為 null 時盲目重送同一
   // payload，saveThesis 以 onConflictDoUpdate 上
   // (thesis_id, client_key) 寫入，同一根支柱只存一列、不會
   // 重複新增；標題是使用者可改文字，不作身份。
@@ -1797,6 +2170,7 @@ export const thesisPillars = sqliteTable(
       table.thesisId,
       table.clientKey,
     ),
+    index("thesis_pillars_thesis_idx").on(table.thesisId, table.sortOrder),
   ],
 );
 
@@ -1816,7 +2190,9 @@ export const thesisUpdates = sqliteTable("thesis_updates", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  index("thesis_updates_thesis_idx").on(table.thesisId, table.date),
+]);
 
 export const thesisMetricRanges = sqliteTable("thesis_metric_ranges", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -1830,7 +2206,12 @@ export const thesisMetricRanges = sqliteTable("thesis_metric_ranges", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (table) => [
+  uniqueIndex("thesis_metric_ranges_unique").on(
+    table.thesisId,
+    table.metricKey,
+  ),
+]);
 
 // 模擬交易建議 history (added 2026-12-13, bottom of the 論點 /
 // 策略論點 card). One row per distinct recommendation the
@@ -1872,7 +2253,7 @@ export const thesisSimRecommendations = sqliteTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  // 防重（migration 0052）：同一論點同一天同一建議同一依據只存一列，
+  // 防重（migration 0049）：同一論點同一天同一建議同一依據只存一列，
   // recordSimRecommendation 以 onConflictDoNothing 寫入，併發呼叫
   // （讀取路徑與存檔路徑同時觸發）不會重複 insert。
   (table) => [
@@ -1881,6 +2262,11 @@ export const thesisSimRecommendations = sqliteTable(
       table.date,
       table.recommendation,
       table.basis,
+    ),
+    index("thesis_sim_recommendations_thesis_idx").on(
+      table.thesisId,
+      table.date,
+      table.id,
     ),
   ],
 );
@@ -1933,110 +2319,12 @@ export const earningsCommentaries = sqliteTable("earnings_commentaries", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
-
-// sim_channel_state: the 轉折通道 paper account's (added
-// 2026-12-13, the ninth sim account) daily-close signal state, one
-// row per (account, era). The signal itself is a pure function of
-// the TAIEX daily OHLC history (index_history) and is recomputed
-// from it; this row is the execution ledger for the closing batch:
-// last_processed_date is the newest session whose close the batch
-// has already acted on (so a rerun or a missed day never trades
-// twice or skips a session), applied_target is the multiple the
-// holdings were last adjusted toward, and the remaining columns
-// cache the latest computed channel (k=3 reference lower / S /
-// upper, ATR, five-k vote state,
-// tracking candidate, mode, switch history) for display. Paper
-// simulation only. (Self-hosted: the era column carries the
-// account's generation, like sim_positions / sim_trades /
-// sim_snapshots do.)
-export const simChannelState = sqliteTable("sim_channel_state", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  accountKey: text("account_key").notNull(),
-  era: integer("era").notNull().default(1),
-  // Newest session close already processed by the closing batch.
-  lastProcessedDate: text("last_processed_date"),
-  // Multiple (0.5 / 1.5) the holdings were last adjusted toward.
-  appliedTarget: real("applied_target"),
-  // Latest signal computation (as of signalDate's close).
-  signalDate: text("signal_date"),
-  signalTarget: real("signal_target"),
-  channelLower: real("channel_lower"),
-  channelMid: real("channel_mid"),
-  channelUpper: real("channel_upper"),
-  indexClose: real("index_close"),
-  // 14-day mean log true range at signalDate.
-  atr: real("atr"),
-  // "up" = tracking a candidate high, "down" = candidate low.
-  tracking: text("tracking"),
-  candidate: real("candidate"),
-  candidateDate: text("candidate_date"),
-  // "in" | "upbreak" | "downbreak" (the k=3 reference channel).
-  mode: text("mode"),
-  // Signal rule in force at signalDate: "k3" before the five-k
-  // vote switch (2026-12-21), "vote5" from then on. Null on rows
-  // written before the vote columns existed (= k3 era).
-  signalRule: text("signal_rule"),
-  // Bullish votes among k = 1.5 / 2 / 2.5 / 3 / 4 at signalDate.
-  bullishVotes: integer("bullish_votes"),
-  // JSON [{k, target, lower, mid, upper, mode, tracking,
-  // candidate, candidateDate}] per-voter state at signalDate.
-  votesJson: text("votes_json").notNull().default("[]"),
-  lastSwitchDate: text("last_switch_date"),
-  // JSON [{date, to, close}] signal switches, oldest first.
-  switchesJson: text("switches_json").notNull().default("[]"),
-  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
-
-// sim_channel_signal_locks: the 轉折通道 account's locked signal
-// sessions (added 2026-12-13, migration 0046) — one row per
-// (account, date) when the closing batch locks in a signal: the
-// channel (lower / mid / upper), ATR and index close the signal was
-// computed from, the direction and target multiple, the mode
-// ("in" | "upbreak" | "downbreak") and the trigger prices as JSON.
-// The unique (account_key, date) index keeps one lock per session;
-// later closes read the lock instead of recomputing the signal, so
-// a rerun cannot change an already-executed day's decision.
-export const simChannelSignalLocks = sqliteTable(
-  "sim_channel_signal_locks",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    accountKey: text("account_key").notNull(),
-    // Account generation live when the lock was written.
-    era: integer("era").notNull().default(1),
-    // Signal session, YYYY-MM-DD (Asia/Taipei).
-    date: text("date").notNull(),
-    // "偏多" (target 1.5x) | "偏空" (target 0.5x, still long half).
-    direction: text("direction").notNull(),
-    targetMultiple: real("target_multiple").notNull(),
-    channelLower: real("channel_lower").notNull(),
-    channelMid: real("channel_mid").notNull(),
-    channelUpper: real("channel_upper").notNull(),
-    indexClose: real("index_close").notNull(),
-    atr: real("atr").notNull(),
-    // "in" | "upbreak" | "downbreak" (the k=3 reference channel).
-    mode: text("mode").notNull().default("in"),
-    // Signal rule the lock was written under: "k3" / "vote5".
-    // Null on locks written before the vote switch (= k3 era);
-    // those rows are never rewritten.
-    signalRule: text("signal_rule"),
-    // Bullish votes (of five k) when the lock is a vote5 lock.
-    bullishVotes: integer("bullish_votes"),
-    // JSON per-voter state for vote5 locks; "[]" for k3 locks.
-    votesJson: text("votes_json").notNull().default("[]"),
-    // JSON [{condition, price, result}] trigger prices.
-    triggersJson: text("triggers_json").notNull().default("[]"),
-    lockedAt: integer("locked_at", { mode: "timestamp_ms" })
-      .notNull()
-      .$defaultFn(() => new Date()),
-  },
-);
+}, (table) => [
+  index("earnings_commentaries_symbol_idx").on(table.symbol, table.createdAt),
+]);
 
 // ---------------------------------------------------------------------------
-// 篩選加入的觀察股 (added 2026-12-13, 排行頁事實榜選股篩選流程；
-// 自架版項目 9, migration 0045).
+// 篩選加入的觀察股 (added 2026-12-13, 排行頁事實榜選股篩選流程）.
 // The core watchlist stays the code-defined WATCHLIST_STOCKS (quotes,
 // mantra pool, factor screener, signal lights all derive from it and
 // must not shift when a screen candidate is added). A candidate the
@@ -2063,11 +2351,13 @@ export const watchlistAdditions = sqliteTable("watchlist_additions", {
 });
 
 // ---------------------------------------------------------------------------
-// 到價提醒 + AI 五因子跡象 + 每日研判 + 預測帳本 (added 2026-12-15).
+// 到價提醒 + AI 五因子跡象 + 每日研判 + 預測帳本 (added 2026-12-15,
+// user request 補齊提示詞功能 2–7; cost basis unchanged — the broker
+// 持有成本 already includes fees, per the user's standing design).
 //
 // price_alerts: one row per alert level on a watchlist symbol.
 // kind "cost_pct" = default four levels vs the CURRENT adjusted
-// average cost (all accounts combined, weighted) — pct is
+// average cost (both broker accounts combined, weighted) — pct is
 // -10 / -20 / 0 / +15 and the target price is derived at read/check
 // time so a later trade moves the level with the cost. kind
 // "reference_pct" = the same four levels vs a fixed reference price
@@ -2292,6 +2582,358 @@ export const aiAdjustmentProposals = sqliteTable(
     index("ai_adjustment_proposals_status_idx").on(
       table.status,
       table.createdAt,
+    ),
+  ],
+);
+
+// 美國 PCE／GDP 公布對照（今日頁事件組，2026-12-21 新增）：只存使用者
+// 在公布後填入的實際值；前值（核心 PCE 年增 3.3%、GDP 年化 4.3%）是
+// 使用者提供的固定數字，寫在前端卡片，不進資料庫。actual_value 為
+// NULL＝尚未公布／已清空。
+export const macroReleaseActuals = sqliteTable("macro_release_actuals", {
+  key: text("key", { enum: ["core-pce-yoy", "gdp-annualized"] }).primaryKey(),
+  actualValue: real("actual_value"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// opening_replay_runs: persisted 開盤法 5分K判定回放驗證 results
+// (added 2026-12-22, user request 「做回放驗證後完整這功能」) — one
+// row per fresh replay execution over the Yahoo Finance 5-minute
+// history window (TWSE MIS chart is today-only, so no official
+// historical intraday source exists; the window Yahoo serves is
+// ~60 sessions). result_json holds the full OpeningReplayOut
+// (per-判定 sample/win-rate/median vs the same-clock baseline and
+// the pre-declared gate verdict); passed_states denormalises the
+// comma-joined states that cleared the gate and may be presented
+// as 訊號. A run is appended only when the replay is freshly
+// computed with enough symbols; a failed/insufficient replay
+// stores nothing — the latest stored run stays the last real
+// conclusion.
+export const openingReplayRuns = sqliteTable("opening_replay_runs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // Basis session date of the replay (freshest completed session
+  // in the window; today is never included).
+  asOf: text("as_of"),
+  dateFrom: text("date_from"),
+  dateTo: text("date_to"),
+  sessions: integer("sessions").notNull().default(0),
+  stockDays: integer("stock_days").notNull().default(0),
+  stocksOk: integer("stocks_ok").notNull().default(0),
+  stocksTotal: integer("stocks_total").notNull().default(0),
+  // Comma-joined OpeningState keys that passed the gate
+  // ("" = none; those判定 stay 描述層）.
+  passedStates: text("passed_states").notNull().default(""),
+  // JSON: the full OpeningReplayOut response (incl. executedAt).
+  resultJson: text("result_json").notNull().default("{}"),
+  executedAt: integer("executed_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+}, (table) => [
+  index("opening_replay_runs_executed_idx").on(table.executedAt),
+]);
+
+// inst_radar_days: durable per-session store for the 三大法人資金雷達
+// (added 2026-12-23, user request). One row per completed trading
+// session: payload is JSON { stocks: { [code]: [foreignShares,
+// trustShares, dealerShares, close|null, name, market] } } for the
+// ~264 constituent stocks of the 30 self-built thematic sectors
+// (RADAR_CATEGORIES in actions.ts), from TWSE T86 (listed) + TPEx
+// 3insti (OTC) net shares and that session's close from the
+// history_sessions store. A stored session is final exchange data
+// and is never refetched; only missing sessions are downloaded
+// (backfill covers the last 56 sessions, then the weekday 16:10
+// cron + the boards batch + the read path's self-heal keep it
+// current). Amounts (NT$ 億) are computed at read time as net
+// shares x close, so sector-definition changes in code never
+// invalidate stored rows for stocks already covered.
+export const instRadarDays = sqliteTable("inst_radar_days", {
+  // Session date, YYYY-MM-DD (Asia/Taipei). Primary key.
+  date: text("date").primaryKey(),
+  payload: text("payload").notNull(),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// ---------------------------------------------------------------------------
+// Durable download stores (migration 0064, 2026-12-23 user request
+// 「下載資料存本地資料庫、不重複下載、只下載缺少或新的」). Finalized
+// exchange data was already stored (history_sessions, twse_daily_bars,
+// inst_radar_days, ...); these tables close the remaining bypasses:
+// MOPS announcements, intraday points, 開盤法 5-minute bars, Yahoo
+// daily bars (US + fallback), TAIFEX day/night sessions, live
+// five-level books, and a generic download_cache for payloads whose
+// source only offers a latest snapshot (freshness markers, coverage
+// metadata, holiday/empty markers). Rule everywhere: stored final
+// data is never refetched; live data is served from the DB inside
+// its freshness window and only the missing/new tail is downloaded.
+// ---------------------------------------------------------------------------
+
+// download_cache: one row per dataset key. payload is JSON (parsed
+// payload or coverage/freshness metadata). expires_at NULL = final,
+// never refetch; otherwise the payload may be rechecked after that
+// instant (the recheck downloads only the newest snapshot/tail and
+// upserts — it never re-downloads history already stored elsewhere).
+export const downloadCache = sqliteTable("download_cache", {
+  key: text("key").primaryKey(),
+  dataset: text("dataset").notNull().default(""),
+  payload: text("payload").notNull().default("{}"),
+  source: text("source").notNull().default(""),
+  dataDate: text("data_date"),
+  fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+});
+
+// mops_announcements: accumulated MOPS 重大訊息 (t187ap04_L feed only
+// carries the latest day, so each sync inserts only announcements
+// whose dedup key is missing and the local store grows the history
+// the 45-day sentiment window and 法說會 calendar actually need).
+export const mopsAnnouncements = sqliteTable(
+  "mops_announcements",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    dedupKey: text("dedup_key").notNull().unique(),
+    code: text("code").notNull(),
+    name: text("name").notNull().default(""),
+    announceDate: text("announce_date").notNull(),
+    announceTime: text("announce_time").notNull().default(""),
+    subject: text("subject").notNull().default(""),
+    body: text("body").notNull().default(""),
+    clause: text("clause").notNull().default(""),
+    factDate: text("fact_date").notNull().default(""),
+    source: text("source").notNull().default("MOPS"),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("mops_announcements_code_date_idx").on(
+      table.code,
+      table.announceDate,
+    ),
+    index("mops_announcements_date_idx").on(table.announceDate),
+  ],
+);
+
+// intraday_sessions / intraday_points: 1-minute intraday series
+// (focus stock Yahoo minutes, MIS TAIEX 分時， Yahoo ^TWII channel /
+// war-room bars). Points are keyed by minute-of-day in the session
+// timezone; a final session is never refetched, a live session is
+// served from the DB inside its freshness window and only the new
+// tail minutes are downloaded (with a 1-minute overlap for revision).
+export const intradaySessions = sqliteTable(
+  "intraday_sessions",
+  {
+    symbol: text("symbol").notNull(),
+    source: text("source").notNull(),
+    date: text("date").notNull(),
+    prevClose: real("prev_close"),
+    tz: text("tz").notNull().default("Asia/Taipei"),
+    final: integer("final").notNull().default(0),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("intraday_sessions_pk").on(
+      table.symbol,
+      table.source,
+      table.date,
+    ),
+  ],
+);
+
+export const intradayPoints = sqliteTable(
+  "intraday_points",
+  {
+    symbol: text("symbol").notNull(),
+    source: text("source").notNull(),
+    date: text("date").notNull(),
+    minute: integer("minute").notNull(),
+    price: real("price"),
+    volume: real("volume"),
+    value: real("value"),
+    open: real("open"),
+    high: real("high"),
+    low: real("low"),
+    close: real("close"),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("intraday_points_pk").on(
+      table.symbol,
+      table.source,
+      table.date,
+      table.minute,
+    ),
+  ],
+);
+
+// opening_bars: 開盤法 5-minute K bars (Yahoo historical + MIS today),
+// keyed by bar-start minute-of-day (Asia/Taipei). Coverage metadata
+// lives in download_cache (opening-coverage:<symbol>); replay and
+// the live list read stored bars and download only missing sessions
+// or the new tail.
+export const openingBars = sqliteTable(
+  "opening_bars",
+  {
+    symbol: text("symbol").notNull(),
+    source: text("source").notNull(),
+    date: text("date").notNull(),
+    startMin: integer("start_min").notNull(),
+    open: real("open"),
+    high: real("high"),
+    low: real("low"),
+    close: real("close").notNull(),
+    volume: real("volume"),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("opening_bars_pk").on(
+      table.symbol,
+      table.source,
+      table.date,
+      table.startMin,
+    ),
+  ],
+);
+
+// yahoo_daily_bars / yahoo_dividend_events: Yahoo daily bars for US
+// tickers, indices, TWD=X and Taiwan fallback tickers. Coverage
+// metadata in download_cache (yahoo-daily-coverage:<ticker>): only
+// the missing head segment or the new tail (overlapping the last
+// stored bar so a provisional bar can finalize) is downloaded.
+// adj_close is stored as served; a newly seen dividend/split event
+// invalidates stored adj_close history for one refetch, because
+// Yahoo restates it retroactively.
+export const yahooDailyBars = sqliteTable(
+  "yahoo_daily_bars",
+  {
+    ticker: text("ticker").notNull(),
+    date: text("date").notNull(),
+    open: real("open"),
+    high: real("high"),
+    low: real("low"),
+    close: real("close").notNull(),
+    adjClose: real("adj_close"),
+    volume: real("volume"),
+    final: integer("final").notNull().default(0),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("yahoo_daily_bars_pk").on(table.ticker, table.date),
+  ],
+);
+
+export const yahooDividendEvents = sqliteTable(
+  "yahoo_dividend_events",
+  {
+    ticker: text("ticker").notNull(),
+    exDate: text("ex_date").notNull(),
+    amount: real("amount").notNull(),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("yahoo_dividend_events_pk").on(table.ticker, table.exDate),
+  ],
+);
+
+// taifex_futures_daily: TAIFEX DailyMarketReportFut rows for the
+// contracts the app reads (TX, CDF), one row per report date /
+// contract month / session （一般 day, 盤後 night). A stored report
+// date is final and never refetched; consumers share the newest
+// stored report instead of each downloading the whole file.
+export const taifexFuturesDaily = sqliteTable(
+  "taifex_futures_daily",
+  {
+    reportDate: text("report_date").notNull(),
+    contract: text("contract").notNull(),
+    contractMonth: text("contract_month").notNull(),
+    session: text("session").notNull(),
+    open: real("open"),
+    high: real("high"),
+    low: real("low"),
+    last: real("last"),
+    change: real("change"),
+    changePct: real("change_pct"),
+    volume: real("volume"),
+    settle: real("settle"),
+    openInterest: real("open_interest"),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("taifex_futures_daily_pk").on(
+      table.reportDate,
+      table.contract,
+      table.contractMonth,
+      table.session,
+    ),
+  ],
+);
+
+// tx_night_snapshots: live TX night-session quotes as fetched
+// (Yahoo Taiwan WTX& primary, TAIFEX MIS backup), deduped by
+// session start date + source + quote time. Served from the DB
+// inside the 30-second freshness window; a finished night session
+// is never refetched as live data.
+export const txNightSnapshots = sqliteTable(
+  "tx_night_snapshots",
+  {
+    sessionStartDate: text("session_start_date").notNull(),
+    source: text("source").notNull(),
+    quoteTime: text("quote_time").notNull(),
+    last: real("last").notNull(),
+    change: real("change"),
+    changePct: real("change_pct"),
+    contractMonth: text("contract_month").notNull().default(""),
+    prevSettle: real("prev_settle"),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("tx_night_snapshots_pk").on(
+      table.sessionStartDate,
+      table.source,
+      table.quoteTime,
+    ),
+  ],
+);
+
+// live_order_books: intraday five-level books as fetched from MIS,
+// deduped by symbol + session date + data time. Served from the DB
+// inside the 10-second freshness window; old intraday rows are
+// pruned (closing books live permanently in order_book_snapshots).
+export const liveOrderBooks = sqliteTable(
+  "live_order_books",
+  {
+    symbol: text("symbol").notNull(),
+    date: text("date").notNull(),
+    dataTime: text("data_time").notNull(),
+    payload: text("payload").notNull(),
+    fetchedAt: integer("fetched_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    uniqueIndex("live_order_books_pk").on(
+      table.symbol,
+      table.date,
+      table.dataTime,
     ),
   ],
 );
