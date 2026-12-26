@@ -33,7 +33,7 @@ import {
 import { beginnerListsData, instBoardsData, yearBoardsData } from "./market-board-queries";
 import { doRefreshCalendar } from "./market-calendar-refresh";
 import { etfCardsData } from "./market-etf-cards";
-import { fetchHoldingsNewsItems } from "./market-common";
+import { fetchHoldingsNewsItems } from "./market-report-inputs";
 import { sectorRotationData } from "./market-sector-rotation";
 import { updateInstRadar } from "./market-institutional-data";
 import {

@@ -34,7 +34,7 @@ import {
   type CompanyProfile,
   type MisEtfNavRow,
 } from "./shared-fundamentals";
-import { askAnswerNumbersOk } from "./market-common";
+import { askAnswerNumbersOk } from "./market-ai-analysis";
 import { fetchYahooDailySeries } from "./market-yahoo-series";
 import { fetchYearBars } from "./market-daily-bars";
 import {

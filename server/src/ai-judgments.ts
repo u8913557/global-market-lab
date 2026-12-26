@@ -37,8 +37,9 @@ import {
   round2,
   taipeiNowParts,
 } from "./shared-market-runtime";
-import { askAnswerNumbersOk, computeAiSignals, fetchTaifexFutures } from "./market-common";
+import { askAnswerNumbersOk, computeAiSignals } from "./market-ai-analysis";
 import { doRefreshQuote } from "./market-quote-refresh";
+import { fetchTaifexFutures } from "./market-report-inputs";
 import { loadMopsAnnouncements } from "./market-announcements";
 import { loadSharedMarketSnapshot } from "./market-market-snapshot";
 import {

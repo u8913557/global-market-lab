@@ -11,7 +11,7 @@ import {
   warProbScore,
   warSessionOut,
 } from "./shared-ai-judgments";
-import { computeAiSignals } from "./market-common";
+import { computeAiSignals } from "./market-ai-analysis";
 import { computeMethodTrials } from "./market-method-trials";
 import { computePredictionPreview } from "./market-prediction-preview";
 import { ensureTwiiIntraday, loadChannelIntraday } from "./market-intraday-index";
