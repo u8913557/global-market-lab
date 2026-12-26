@@ -1,3 +1,4 @@
+import { maintainCalendar, isSession } from "./trading-calendar";
 import type { Database } from "bun:sqlite";
 import { Cron } from "croner";
 import type { Actions } from "./actions";
@@ -6,6 +7,7 @@ type Job = [name: keyof typeof Actions, args: object];
 type Invoke = (name: Job[0], args: Job[1]) => Promise<{ok?: boolean; date?: string; targetDate?: string}>;
 
 export function startScheduler(invoke: Invoke, sqlite: Database) {
+  maintainCalendar(sqlite);
   const morning = createMorningScheduler(invoke, sqlite);
   const tickMorning = () => morning().catch((err: unknown) =>
     console.error("Morning scheduler failed:", err instanceof Error ? err.name : "UnknownError"));
@@ -15,6 +17,7 @@ export function startScheduler(invoke: Invoke, sqlite: Database) {
     new Cron(expression, { timezone: "Asia/Taipei", protect: true }, async () => {
       for (const [name, args] of jobs) {
         try {
+          if (["lockPrediction","lockMethodPredictions","generateAiJudgment","runSimCheckpoint","checkPriceAlerts"].includes(name) && !isSession(new Date(Date.now()+28800000).toISOString().slice(0,10))) continue;
           const body = await invoke(name, args);
           if (body.ok === false) console.warn("Scheduled action returned no result:", name);
         } catch (error) {
@@ -125,7 +128,7 @@ export function createMorningScheduler(invoke: Invoke, sqlite: Database, clock =
   }
   return async () => {
     const now = getTime();
-    if (running || !["Mon","Tue","Wed","Thu","Fri"].includes(now.weekday ?? "") ||
+    if (running || !isSession(now.date) || !["Mon","Tue","Wed","Thu","Fri"].includes(now.weekday ?? "") ||
       now.minute < 450 || now.minute >= 540) return;
     running = true;
     try {

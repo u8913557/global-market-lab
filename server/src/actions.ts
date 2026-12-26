@@ -1,3 +1,4 @@
+import { nextSessionDate, isSession } from "./trading-calendar";
 // Actions for 我的台股 Live — one page, two independent tracks:
 //
 //   A. Dashboard data: refreshQuote caches TWSE MIS quotes for the
@@ -14436,7 +14437,7 @@ async function computeMethodTrials(
   // ARIMAX exogenous inputs). An empty fetch degrades gracefully:
   // the intl votes turn flat and the fit falls back to plain ARIMA.
   const intl = market.intl;
-  const targetDate = nextWeekdayIso(asOf);
+  const targetDate = nextSessionDate(asOf);
   const exogByIndex = buildExogByIndex(intl, history);
   // The target (next) session's exogenous pair: the latest foreign
   // sessions preceding it — the same values the live intl votes use.
@@ -14959,17 +14960,6 @@ ${chipsText}`;
   };
 }
 
-function nextWeekdayIso(iso: string): string {
-  const [y = 1970, m = 1, d = 1] = iso.split("-").map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
-  do {
-    date.setUTCDate(date.getUTCDate() + 1);
-  } while (date.getUTCDay() === 0 || date.getUTCDay() === 6);
-  const yy = date.getUTCFullYear();
-  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(date.getUTCDate()).padStart(2, "0");
-  return `${yy}-${mm}-${dd}`;
-}
 
 const methodLockOut = z.object({
   id: z.number(),
@@ -25628,7 +25618,7 @@ async function buildDailyReport(
   // after a close, so anything further out is a stray/test row and
   // must not drag the report date into the future (which would make
   // every method lookup miss and show 待更新）.
-  const nextSession = nextWeekdayIso(last.date);
+  const nextSession = nextSessionDate(last.date);
   const lockDates = [...gpRows, ...methodRows]
     .map((r) => r.date)
     .filter((d) => d <= nextSession);
@@ -56275,7 +56265,7 @@ const RawActions = {
           locked: false,
         };
       }
-      const targetDate = nextWeekdayIso(preview.asOf);
+      const targetDate = nextSessionDate(preview.asOf);
       if (targetDate < todayTaipei) {
         return {
           ok: false,
@@ -56503,7 +56493,7 @@ const RawActions = {
       }
 
       // 2) Lock fresh forecasts for the next weekday session.
-      const targetDate = nextWeekdayIso(last.date);
+      const targetDate = nextSessionDate(last.date);
       if (targetDate < todayTaipei) {
         return {
           ok: false,
@@ -62454,13 +62444,12 @@ const RawActions = {
         const actual = calendar.find((d) => d.startsWith(ym));
         if (actual) return { date: actual, estimated: false };
         const [y = 2026, m = 1] = ym.split("-").map(Number);
-        for (let day = 1; day <= 7; day++) {
+        for (let day = 1; day <= 28; day++) {
           // Jan 1 is a fixed exchange holiday every year — never
           // project it as a trading day.
           if (m === 1 && day === 1) continue;
           const d = new Date(Date.UTC(y, m - 1, day));
-          const dow = d.getUTCDay();
-          if (dow >= 1 && dow <= 5) {
+          if (isSession(d.toISOString().slice(0,10))) {
             return {
               date: `${ym}-${String(day).padStart(2, "0")}`,
               estimated: true,
@@ -63646,6 +63635,7 @@ const RawActions = {
       ctx,
       args,
     ): Promise<z.infer<typeof simWriteResponse>> {
+      if (!isSession(taipeiNowParts().today)) return {ok:false,message:"非交易日",actions:[]};
       if (simCheckpointInFlight) {
         return {
           ok: false,

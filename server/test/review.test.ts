@@ -67,3 +67,11 @@ test("scheduler saves successful action results without an HTTP envelope",async(
   expect(sqlite.query("select job from scheduled_morning_runs").all()).toEqual([{job:"lockPrediction"}]);
   sqlite.close();
 });
+
+import { isSession,nextSessionDate,closures } from "../src/trading-calendar";
+test("TWSE skips settlement-only days, holidays and weekends",()=>{
+  expect(nextSessionDate("2026-02-11")).toBe("2026-02-23");
+  expect(nextSessionDate("2026-12-24")).toBe("2026-12-28");
+  expect(isSession("2027-01-04")).toBe(true);
+  expect(closures([["2027-01-04","年初開始交易日"],["2027-02-02","市場無交易"]],2027)).toEqual(["2027-02-02"]);
+});
