@@ -303,6 +303,26 @@ export function EtfDetailCards({ symbol }: { symbol: string }) {
   const perf = d.performance;
   const scale = d.scale;
 
+  // 圓餅圖資料：成分股（前 N 大＋其他）與產業分布各一張。
+  const topWeight = c.top.reduce((s, r) => s + r.weight, 0);
+  const restWeight = 100 - topWeight;
+  const stockSlices: PieSlice[] = [
+    ...c.top.map((r) => ({ label: r.name, sub: r.code, weight: r.weight })),
+    ...(restWeight > 0.05
+      ? [{
+          label: c.count > c.top.length ? `其他 ${c.count - c.top.length} 檔` : "其他（含現金等）",
+          weight: restWeight,
+          other: true,
+        }]
+      : []),
+  ];
+  const industrySlices = groupedSlices(
+    c.industries.map((r) => ({ label: r.name, weight: r.weight })),
+    10,
+    "其他產業",
+  );
+  const industryTotal = industrySlices.reduce((s, r) => s + r.weight, 0);
+
   return (
     <>
       {/* ======= 1. 成分股明細 ======= */}
@@ -323,6 +343,21 @@ export function EtfDetailCards({ symbol }: { symbol: string }) {
               {c.top10Weight != null ? `${c.top10Weight.toFixed(2)}%` : "—"}
               {c.dataDate ? `・資料日期 ${c.dataDate}` : ""}
               {c.source ? `・${c.source}` : ""}
+            </p>
+            <h4 className="sim-h" style={{ marginTop: 8 }}>
+              前 {c.top.length} 大成分股權重
+            </h4>
+            <WeightPie
+              slices={stockSlices}
+              centerLabel={`前 ${c.top.length} 大合計`}
+              centerValue={`${topWeight.toFixed(1)}%`}
+              ariaLabel="ETF 成分股權重圓餅圖"
+            />
+            <p className="sub" style={{ margin: "2px 0 10px" }}>
+              點扇形或圖例看單一比例，再點一次取消。
+              {restWeight > 0.05 && c.count > c.top.length
+                ? `「其他」為前 ${c.top.length} 大以外成分與現金等合計（100% 減前 ${c.top.length} 大權重）。`
+                : ""}
             </p>
             <table className="mini">
               <thead>
@@ -347,6 +382,18 @@ export function EtfDetailCards({ symbol }: { symbol: string }) {
             {c.industries.length > 0 && (
               <>
                 <h4 className="sim-h">產業分布（全部成分）</h4>
+                <WeightPie
+                  slices={industrySlices}
+                  centerLabel="產業合計"
+                  centerValue={`${industryTotal.toFixed(1)}%`}
+                  ariaLabel="ETF 產業分布圓餅圖"
+                />
+                <p className="sub" style={{ margin: "2px 0 10px" }}>
+                  點扇形或圖例看單一產業比例，再點一次取消。
+                  {c.industries.length > industrySlices.length
+                    ? `圓餅只列前 ${industrySlices.length - 1} 大產業，其餘併入「其他產業」；下表為全部 ${c.industries.length} 個產業。`
+                    : ""}
+                </p>
                 <table className="mini">
                   <tbody>
                     {c.industries.map((r) => (
