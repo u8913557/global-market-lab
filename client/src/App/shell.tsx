@@ -637,9 +637,18 @@ export function App() {
   const topRefreshing =
     refreshing || (isCalendarPage && refreshCalendarMut.isPending);
 
+  const sections:{key:PageKey;label:string;items:PageKey[]}[]=[
+    {key:"today",label:"今日",items:["today","calendar","report"]},
+    {key:"holdings",label:"資產",items:["holdings","watchlist"]},
+    {key:"market",label:"市場",items:["market"]},
+    {key:"scores",label:"研究",items:["scores","ai","warroom"]},
+    {key:"sim",label:"策略",items:["sim","backtest"]},
+  ];
+  const section=sections.find(s=>s.items.includes(page));
+  const active=publicDemo?page:section?.key;
   const navigation = publicDemo
     ? PAGES.filter(({ key }) => key === "today" || key === "holdings" || key === "market" || key === "sim")
-    : PAGES;
+    : sections;
 
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
@@ -653,8 +662,8 @@ export function App() {
               <button
                 key={p.key}
                 type="button"
-                className={page === p.key ? "on" : ""}
-                aria-current={page === p.key ? "page" : undefined}
+                className={active === p.key ? "on" : ""}
+                aria-current={active === p.key ? "page" : undefined}
                 onClick={() => goPage(p.key)}
               >
                 {p.label}
@@ -703,7 +712,9 @@ export function App() {
       )}
 
       <main>
-        {!publicDemo && <Operations/>}
+        {!publicDemo && section && <div className="wrap"><nav className="seg segwrap" aria-label={section.label+"子頁"}>
+          {PAGES.filter(p=>section.items.includes(p.key)).map(p=><button key={p.key} className={page===p.key?"on":""} aria-current={page===p.key?"page":undefined} onClick={()=>goPage(p.key)}>{p.label}</button>)}
+        </nav><Operations/></div>}
         <Suspense
           fallback={
             <div className="wrap">
@@ -867,8 +878,8 @@ export function App() {
             <button
               key={p.key}
               type="button"
-              className={page === p.key ? "on" : ""}
-              aria-current={page === p.key ? "page" : undefined}
+              className={active === p.key ? "on" : ""}
+              aria-current={active === p.key ? "page" : undefined}
               onClick={() => goPage(p.key)}
             >
               <span className="ic" aria-hidden="true">
