@@ -45,7 +45,7 @@ import { doRefreshQuote } from "./market-quote-refresh";
 import { etfCardsData } from "./market-etf-cards";
 import { fetchStockDayMonth } from "./market-listed-bars";
 import { loadSharedMarketSnapshot } from "./market-market-snapshot";
-import { runChannelClose } from "./market-common";
+import { runChannelClose } from "./market-channel-trading";
 import { sectorRotationData } from "./market-sector-rotation";
 import { stockWeeklyData, taiexWeeklyData, usWeeklyData } from "./market-weekly-outlook";
 import {

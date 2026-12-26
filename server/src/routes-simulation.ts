@@ -28,7 +28,8 @@ import {
   valueSimPositions,
 } from "./simulation-engine";
 import { doRefreshQuote } from "./market-quote-refresh";
-import { ensureSimSeed, loadChannelSignal } from "./market-common";
+import { ensureSimSeed } from "./market-simulation-seed";
+import { loadChannelSignal } from "./market-channel-inputs";
 import { loadPortfolio } from "./market-portfolio-archive";
 import { loadSharedMarketSnapshot } from "./market-market-snapshot";
 import * as schema from "./schema";

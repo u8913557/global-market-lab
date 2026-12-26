@@ -11,17 +11,14 @@ import {
   warProbScore,
   warSessionOut,
 } from "./shared-ai-judgments";
-import {
-  computeAiSignals,
-  ensureTwiiIntraday,
-  loadChannelIntraday,
-  loadChannelSignal,
-} from "./market-common";
+import { computeAiSignals } from "./market-common";
 import { computeMethodTrials } from "./market-method-trials";
 import { computePredictionPreview } from "./market-prediction-preview";
+import { ensureTwiiIntraday, loadChannelIntraday } from "./market-intraday-index";
 import { ensureYahooDailyBars } from "./market-daily-bars";
 import { fetchIndexHistory } from "./market-index-history";
 import { fetchIndexOhlcHistory } from "./market-weekly-outlook";
+import { loadChannelSignal } from "./market-channel-inputs";
 import { loadDowTheory } from "./market-dow-analysis";
 import { loadSharedMarketSnapshot, sharedMarketStateKey } from "./market-market-snapshot";
 import {

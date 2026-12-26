@@ -15,7 +15,8 @@ import {
   z,
 } from "./runtime";
 import * as schema from "./schema";
-import { ensureSimSeed, fetchStockDayCloses, loadChannelSignal } from "./market-common";
+import { ensureSimSeed } from "./market-simulation-seed";
+import { fetchStockDayCloses, loadChannelSignal } from "./market-channel-inputs";
 import { fetchTwYearBars } from "./market-taiwan-bars";
 import { loadPortfolio } from "./market-portfolio-archive";
 import { loadStrategyBars } from "./market-strategy-bars";
