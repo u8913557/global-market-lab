@@ -1,3 +1,4 @@
+import {Income} from "./income";
 import { valuationDay,sameSession } from "../../server/src/shared/valuation";
 // 持股 page — split out of pages-personal.tsx (refactor item 19,
 // 2026-12-15), logic verbatim: the real-holdings overview (both
@@ -311,7 +312,7 @@ type ValuePoint = { date: string; total: number; cost: number };
  *  originally summed them, so its figures are unchanged. */
 function useHoldingsDailySeries(trades: RealTrade[]) {
   const bases = usePortfolio().data?.bases;
-  const symbols = useMemo(() => [...new Set([...(bases ?? []).map(b => b.code), ...trades.map(t => t.symbol)])], [bases, trades]);
+  const symbols = useMemo(() => [...new Set(["0050",...(bases ?? []).map(b => b.code), ...trades.map(t => t.symbol)])], [bases, trades]);
   const histQ = useQuery({
     enabled: symbols.length > 0,
     queryKey: qk.holdingsValueHistory(symbols.join(",")),
@@ -389,11 +390,11 @@ function useHoldingsDailySeries(trades: RealTrade[]) {
       const account2Positions = positionsOn(timelines[1], d.date);
       const account2Point = dayPoint(account2Positions, d.closes, d.date);
       if (account2Point != null) account2.push(account2Point);
-      if (twPoint != null && account2Point != null) {
+      if((twPoint||!twPositions.size)&&(account2Point||!account2Positions.size)&&(twPoint||account2Point)) {
         combined.push({
           date: d.date,
-          total: twPoint.total + account2Point.total,
-          cost: twPoint.cost + account2Point.cost,
+          total: (twPoint?.total??0) + (account2Point?.total??0),
+          cost: (twPoint?.cost??0) + (account2Point?.cost??0),
         });
         // Drawdown basis, summed in the original account-by-
         // account order (帳號一 rows, then 帳號二 rows). Both points
@@ -1355,6 +1356,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
 const HOLDINGS_GROUPS = [
   { key: "detail", label: "明細" },
   { key: "trend", label: "走勢" },
+  { key: "income", label: "績效" },
   { key: "analysis", label: "分析" },
   { key: "trades", label: "交易" },
   { key: "dividends", label: "股息" },
@@ -1939,6 +1941,7 @@ export function HoldingsPage({
       </>
       )}
 
+      {group==="income"&&<IncomeHistory trades={realTrades} cost={twFullCost+account2FullCost} value={contribMissing?null:(totalMV??0)+(account2TotalMV??0)}/>}
       {group === "analysis" && (
       <>
       {/* 持股健檢 — concentration, category mix and ETF overlap
@@ -1988,4 +1991,11 @@ export function HoldingsPage({
       </div>
     </div>
   );
+}
+
+function IncomeHistory({trades,cost,value}:{trades:RealTrade[];cost:number;value:number|null}){
+  const {histQ,series}=useHoldingsDailySeries(trades);
+  const benchmark=new Map<string,number>();
+  for(const d of histQ.data?.days??[])if(d.closes["0050"])benchmark.set(d.date,d.closes["0050"]);
+  return <Income points={series.combined} cost={cost} value={value} benchmark={benchmark}/>;
 }
