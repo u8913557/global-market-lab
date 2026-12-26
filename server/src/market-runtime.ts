@@ -1,3 +1,4 @@
+import { quoteCodes } from "./services/universe";
 import {
   ALL_STOCKS,
   HOLDING_SYMBOLS,
@@ -170,8 +171,8 @@ export async function loadLedger(ctx: Ctx): Promise<Ledger> {
     .orderBy(desc(schema.days.date));
 
   const quotesBySymbol = await latestQuoteBySymbol(ctx);
-  const quotes = WATCHLIST_STOCKS.map((s) =>
-    quotesBySymbol.get(s.symbol),
+  const quotes = quoteCodes(ctx).map((symbol) =>
+    quotesBySymbol.get(symbol),
   ).filter((q): q is z.infer<typeof quoteOut> => q != null);
   const portfolio = await loadPortfolio(ctx, quotesBySymbol);
   const tradesByDate = new Map<string, z.infer<typeof portfolioTradeOut>[]>();

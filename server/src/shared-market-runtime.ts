@@ -1,3 +1,4 @@
+import { quoteCodes } from "./services/universe";
 import {
   type Ctx,
   z,
@@ -1312,7 +1313,7 @@ export async function latestQuoteBySymbol(
   ctx: Ctx,
 ): Promise<Map<string, z.infer<typeof quoteOut>>> {
   const db = ctx.db<typeof schema>();
-  const symbols = [...WATCHLIST_SYMBOLS, "t00", "o00"];
+  const symbols = [...quoteCodes(ctx), "t00", "o00"];
   // One query for every symbol (refactor 2026-12-15: this used to
   // run two sequential queries per symbol — 70 round trips for the
   // 33 watchlist names + t00/o00). The two MAX(id) subqueries pick,
@@ -2170,7 +2171,7 @@ export async function fetchMisItemsBatched(ordered: string[]): Promise<{
  *  the batched raw items. t00 sits in the first batch and 0050
  *  heads the second, so the two freshness anchors never share a
  *  batch; o00 rides last. */
-export async function fetchTwseQuotes(): Promise<{
+export async function fetchTwseQuotes(symbols: string[] = WATCHLIST_SYMBOLS): Promise<{
   rows: FetchedQuote[];
   failures: string[];
   responded: boolean;
@@ -2178,7 +2179,7 @@ export async function fetchTwseQuotes(): Promise<{
 }> {
   const ordered = [
     "t00",
-    ...WATCHLIST_STOCKS.map((s) => s.symbol).filter((s) => s !== "0050"),
+    ...symbols.filter((s) => s !== "0050"),
     "o00",
   ];
   ordered.splice(6, 0, "0050");
@@ -2189,7 +2190,7 @@ export async function fetchTwseQuotes(): Promise<{
     for (const item of items) {
       const symbol = item.c ?? "";
       const isIndex = symbol === "t00" || symbol === "o00";
-      if (!isIndex && !NAME_BY_SYMBOL.has(symbol)) continue;
+      if (!isIndex && !symbols.includes(symbol)) continue;
       const rawDate = item.d ?? "";
       const tradeDate =
         rawDate.length === 8

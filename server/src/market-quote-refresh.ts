@@ -1,7 +1,7 @@
+import { quoteCodes } from "./services/universe";
 import { type Ctx, z } from "./runtime";
 import {
   QUOTE_SOURCE_LABEL,
-  WATCHLIST_STOCKS,
   describeFetchError,
   fetchTwseQuotes,
   fetchYahooQuotes,
@@ -174,6 +174,7 @@ export async function doRefreshQuote(
     }
   }
 
+  const codes = quoteCodes(ctx);
   const twse = opts.simulateTwseFailure
     ? {
         rows: [] as FetchedQuote[],
@@ -181,7 +182,7 @@ export async function doRefreshQuote(
         responded: false,
         skippedNoPrice: 0,
       }
-    : await fetchTwseQuotes();
+    : await fetchTwseQuotes(codes);
   const twseAnchor = fetchedAnchor(twse.rows);
   const twseFreshness = judgeQuoteFreshness(twseAnchor, now, {
     respondedAfterCloseToday:
@@ -194,7 +195,7 @@ export async function doRefreshQuote(
   const expectedSymbols = [
     "t00",
     "o00",
-    ...WATCHLIST_STOCKS.map((s) => s.symbol),
+    ...codes,
   ];
   const twseSymbols = new Set(twse.rows.map((r) => r.symbol));
   const missingFromTwse = expectedSymbols.filter(
@@ -212,7 +213,7 @@ export async function doRefreshQuote(
           responded: false,
         }
       : await fetchYahooQuotes(
-          anchorNeedsYahoo ? undefined : missingFromTwse,
+          anchorNeedsYahoo ? expectedSymbols : missingFromTwse,
         );
   const yahooAnchor = fetchedAnchor(yahoo.rows);
   const yahooFreshness = judgeQuoteFreshness(yahooAnchor, now, {

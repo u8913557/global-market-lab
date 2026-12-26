@@ -204,3 +204,7 @@ export { OTC_SYMBOLS };
 export function heldCodes(ctx: Pick<import("../runtime").Ctx,"personal">) {
   return new Set(ctx.personal.positionSnapshot().filter(p=>p.shares>0).map(p=>p.code));
 }
+
+export function quoteCodes(ctx: Pick<import("../runtime").Ctx,"personal">) {
+  return [...new Set([...WATCHLIST_SYMBOLS,...heldCodes(ctx)])];
+}

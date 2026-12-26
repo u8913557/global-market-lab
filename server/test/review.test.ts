@@ -217,12 +217,13 @@ test("unchanged Android echo keeps local trades editable",async()=>{
 
 test("invalid calendar and future trades rejected",()=>{for(const date of ["2025-02-29","2999-01-01"]) expect(Actions.addRealTrade.request.safeParse({account:holding.account,symbol:"1234",side:"buy",date,price:10,shares:100,name:"Fixture",note:null}).success).toBe(false)});
 
-import {heldCodes} from "../src/services/universe";
+import {quoteCodes,heldCodes} from "../src/services/universe";
 test("news and badges use active positions only",async()=>{
  const {ctx,personal,sqlite}=fixture();
  expect([...heldCodes(ctx)]).toEqual([]);
  expect((await Actions.getHoldingsNews.handler(ctx,{})).items).toEqual([]);
  personal.write.immediate(personal.updates.parse(batch));
  expect([...heldCodes(ctx)]).toEqual(["1234"]);
+ expect(quoteCodes(ctx)).toContain("1234");
  sqlite.close();
 });
