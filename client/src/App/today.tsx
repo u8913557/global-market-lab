@@ -953,14 +953,18 @@ export function TodayPage({
             {/* 今日台股開盤前預估 — standalone 5-vote pre-open card
                 （夜盤×2＋納斯達克/道瓊/VIX), independent of 方法1–8. */}
             {!publicDemo && <PreOpenEstimateCard />}
-            {/* 最新日報 — the daily summary lives only on the 日報 page;
-                here just the newest report's date + headline + link. */}
-            <LatestReportLink onGoReport={onGoReport} />
           </div>
           <div>
             {/* 國際指數 — US majors overnight + KOSPI/Nikkei early
                 reference; also feeds the prediction model. */}
             <IntlIndicesCard onGoScores={onGoScores} preview={preview} />
+            {/* 最新日報 — the daily summary lives only on the 日報 page;
+                here just the newest report's date + headline + link.
+                Right column under 國際指數 so the forecast group's two
+                columns balance on desktop (left: 大盤預測 + 開盤指標）;
+                on phones .cols collapses to one column and this stacks
+                after 國際指數 in normal flow. */}
+            <LatestReportLink onGoReport={onGoReport} />
           </div>
 </Dashboard>
       )}
