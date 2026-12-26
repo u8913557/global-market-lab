@@ -151,10 +151,34 @@ const dailyReportOut = z.object({
       )
       .nullable()
       .optional(),
-    intlSummary: z.object({
-      us: z.string(),
-      asia: z.string(),
-    }).optional(),
+    // Text summary of the international markets (US / Asia
+    // sections) saved in some older report snapshots that carry
+    // no per-index `intl` rows. Optional and read-only: nothing
+    // writes it any more, but the output schema must not strip
+    // it, or those old reports lose the section entirely. The
+    // stored shape is a list of titled sections; the object and
+    // plain-string forms are accepted too so a legacy snapshot
+    // can never fail validation over this field alone.
+    intlSummary: z
+      .union([
+        z.array(
+          z.object({
+            title: z.string().optional(),
+            label: z.string().optional(),
+            group: z.string().optional(),
+            summary: z.string().optional(),
+            text: z.string().optional(),
+            body: z.string().optional(),
+          }),
+        ),
+        z.object({
+          us: z.string().optional(),
+          asia: z.string().optional(),
+        }),
+        z.string(),
+      ])
+      .nullable()
+      .optional(),
   }),
   predictions: z.array(reportPredictionOut),
   yesterday: z.array(reportVerifyOut),

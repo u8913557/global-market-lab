@@ -238,6 +238,44 @@ function intlGroupDir(rows: IntlRow[]): string {
         : `漲跌互見（漲 ${up} 檔、跌 ${down} 檔）`;
 }
 
+/** Titled text sections from a stored report's `intlSummary`
+ *  (older snapshots that saved a US / Asia text summary instead of
+ *  per-index rows). Normalizes the stored shapes into title + text
+ *  pairs; empty text drops out, so a missing or blank summary
+ *  renders nothing. */
+function intlSummaryBlocks(
+  summary: Report["market"]["intlSummary"],
+): { title: string; text: string }[] {
+  if (!summary) return [];
+  if (typeof summary === "string") {
+    const text = summary.trim();
+    return text ? [{ title: "國際市場", text }] : [];
+  }
+  if (Array.isArray(summary)) {
+    return summary
+      .map((s) => ({
+        title:
+          s.title?.trim() ||
+          s.label?.trim() ||
+          (s.group === "us"
+            ? "美股"
+            : s.group === "asia"
+              ? "日韓指數"
+              : "國際市場"),
+        text: (s.summary ?? s.text ?? s.body ?? "").trim(),
+      }))
+      .filter((s) => s.text.length > 0);
+  }
+  return (
+    [
+      ["美股", summary.us],
+      ["日韓指數", summary.asia],
+    ] as const
+  )
+    .map(([title, text]) => ({ title, text: (text ?? "").trim() }))
+    .filter((s) => s.text.length > 0);
+}
+
 /** Functional groups of the 日報 page (same button-switch pattern
  *  as 今日／持股／觀察名單／板塊／行事曆／成績）: one group's
  *  blocks show at a time, default 總結. The dateline, 重新產生
@@ -626,8 +664,6 @@ function ReportBody({
 }) {
   const m = report.market;
   const ai = report.aiStatus;
-  const scoredNewsCount = (report.news.positive + report.news.neutral + report.news.negative) ||
-    report.news.items.filter((item) => item.sentiment != null).length;
   const [summaryOpen, setSummaryOpen] = useState(false);
   const blocks = report.summary ? summaryBlocks(report.summary) : [];
   // The summary restates every section below, so by default only its
@@ -644,6 +680,19 @@ function ReportBody({
   const sectors = report.sectors;
   const hasAllSectorLists =
     sectors != null && sectors.turningUp != null && sectors.weak != null;
+  // Older snapshots may carry only the intl text summary (no
+  // per-index rows); it stands in for the rows below.
+  const intlSummary = intlSummaryBlocks(m.intlSummary);
+  // Scored-announcement count: the positive/neutral/negative tally,
+  // falling back to per-item sentiment when an older payload's
+  // tally is all zero. Never items.length — that includes the
+  // unscored announcements and inflates the count.
+  const scoredByCounts =
+    report.news.positive + report.news.neutral + report.news.negative;
+  const scoredNewsCount =
+    scoredByCounts > 0
+      ? scoredByCounts
+      : report.news.items.filter((i) => i.sentiment != null).length;
 
   return (
     <>
@@ -831,10 +880,22 @@ function ReportBody({
       {/* ======= International indices — direction + per-index
           numbers with their data dates from the stored snapshot.
           Group titles name the data date instead of assuming
-          隔夜／早盤， which mislabelled older sessions. ======= */}
-      {(m.intl?.length || m.intlSummary) ? (
+          隔夜／早盤， which mislabelled older sessions. Older
+          snapshots with only the intlSummary text (no per-index
+          rows) show those titled sections instead of dropping
+          the whole block. ======= */}
+      {((m.intl && m.intl.length > 0) || intlSummary.length > 0) && (
         <section className="card report-anchor" id="report-intl" aria-label="國際指數摘要">
           <h3>國際指數</h3>
+          {(!m.intl || m.intl.length === 0) &&
+            intlSummary.map((s, i) => (
+              <div key={`${s.title}-${i}`} style={{ margin: "2px 0 10px" }}>
+                <p className="kv" style={{ margin: "2px 0" }}>
+                  <b>{s.title}</b>
+                </p>
+                <p style={{ fontSize: 14, margin: "2px 0" }}>{s.text}</p>
+              </div>
+            ))}
           {(
             [
               ["us", "美股"],
@@ -842,12 +903,7 @@ function ReportBody({
             ] as const
           ).map(([key, title]) => {
             const rows = (m.intl ?? []).filter((r) => r.group === key);
-            if (rows.length === 0) {
-              const summary = m.intlSummary?.[key];
-              return summary ? <p key={key} className="kv" style={{ margin: "2px 0" }}>
-                <b>{title}</b>{" "}{summary}
-              </p> : null;
-            }
+            if (rows.length === 0) return null;
             const dates = [...new Set(rows.map((r) => r.date))];
             return (
               <div key={key} style={{ margin: "2px 0 10px" }}>
@@ -878,7 +934,8 @@ function ReportBody({
             </p>
           )}
         </section>
-      ) : null}
+      )}
+
       </>
       )}
 
@@ -997,7 +1054,9 @@ function ReportBody({
             </div>
           </div>
         </div>
-        {scoredNewsCount === 0 && report.news.unscored === 0 && report.news.items.length === 0 ? (
+        {scoredNewsCount === 0 &&
+        report.news.unscored === 0 &&
+        report.news.items.length === 0 ? (
           <p style={{ fontSize: 14 }}>
             最近一期重大訊息清單中，尚無持股相關公告。
           </p>
