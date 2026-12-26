@@ -1,3 +1,4 @@
+import { ACCOUNT_1_LABEL } from "./account-labels";
 import {
 Fragment,
 useCallback,
@@ -1155,7 +1156,7 @@ export function HoldingsTable({
                       whiteSpace: "nowrap",
                     }}
                   >
-                    同帳號一・見上表
+                    同{ACCOUNT_1_LABEL}・見上表
                   </span>
                 ) : (
                   <WeeklyForecastCell
@@ -1249,7 +1250,7 @@ export function HoldingsTable({
               <span className="hold-lab">下週預測</span>
               {weeklyDupCodes?.has(h.code) ? (
                 <span className="hold-weekly-dup">
-                  同帳號一・見上方
+                  同{ACCOUNT_1_LABEL}・見上方
                 </span>
               ) : (
                 <WeeklyForecastCell

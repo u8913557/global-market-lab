@@ -1,5 +1,5 @@
 // 股息現金流 (2026-12-25, user request 第一批＋第二批一起做；
-// 同日後續改定兩帳戶分開計：帳號一／帳號二／合計切換，預設合計；另加進階資料（第三方）
+// 同日後續改定兩帳戶分開計：自有／帳號二／合計切換，預設合計；另加進階資料（第三方）
 // 區塊).
 // Lives in the 持股 page's 股息 group as four sub-tabs (one group
 // at a time, same rule as the rest of the page): 入帳月曆 /
@@ -12,7 +12,7 @@
 // are always shown and totalled separately in every view.
 
 import { useMemo, useState } from "react";
-import { ACCOUNT_1_LABEL, ACCOUNT_2_LABEL } from "./account-labels";
+import { ACCOUNT_1_MAIN_LABEL, ACCOUNT_2_SECOND_LABEL, CARE_ACCOUNT_LABEL, CARE_FUND_LABEL, OWN_ACCOUNT_LABEL, CARE_SHARES_LABEL } from "./account-labels";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { DividendRecordsCard } from "./dividends";
@@ -27,14 +27,14 @@ type AccountKey = CashView["account"];
 
 const ACCOUNTS: Array<{ key: AccountKey; label: string; sub: string }> = [
   { key: "combined", label: "合計", sub: "兩帳戶・預設" },
-  { key: "account1", label: ACCOUNT_1_LABEL, sub: "主帳戶" },
-  { key: "account2", label: ACCOUNT_2_LABEL, sub: "第二帳戶" },
+  { key: "account1", label: "自有", sub: ACCOUNT_1_MAIN_LABEL },
+  { key: "account2", label: CARE_FUND_LABEL, sub: ACCOUNT_2_SECOND_LABEL },
 ];
 
 const SHARES_LABEL: Record<AccountKey, string> = {
   combined: "合計股數",
-  account1: `${ACCOUNT_1_LABEL}股數`,
-  account2: `${ACCOUNT_2_LABEL}股數`,
+  account1: "自有股數",
+  account2: CARE_SHARES_LABEL,
 };
 
 const TABS = [
@@ -335,7 +335,7 @@ function HoldingCard({ h, account }: { h: Holding; account: AccountKey }) {
           <span className="num">{fmtInt(h.shares)}</span>
           {h.sharesAccount1 > 0 && h.sharesAccount2 > 0 && (
             <span className="divcash-year-note">
-              帳號一 {fmtInt(h.sharesAccount1)} 股・帳號二{" "}
+              自有 {fmtInt(h.sharesAccount1)} 股・{CARE_FUND_LABEL}{" "}
               {fmtInt(h.sharesAccount2)} 股
             </span>
           )}
@@ -569,7 +569,7 @@ function AdvancedTab({
 
 export function DividendGroupSection() {
   const [tab, setTab] = useState<TabKey>("calendar");
-  // Default 合計 (the previous direct-combined view); 帳號一／帳號二
+  // Default 合計 (the previous direct-combined view); 自有／帳號二
   // split the same figures by account.
   const [account, setAccount] = useState<AccountKey>("combined");
   const q = useQuery({
@@ -601,7 +601,7 @@ export function DividendGroupSection() {
                 : "合計（兩帳戶）"}
               ・稅前毛額
             </span>
-            <InfoTip text="帳戶切換：合計（兩帳戶，預設）／帳號一／帳號二；月曆大字金額、明細、長條圖、倒數清單、占比圓餅、近 12 個月與近 3 年配息皆依所選帳戶股數計算。未來 12 個月依入帳（發放）月份歸月：已公告（發放日已定）、已公告金額但發放日待公告（月份依歷史間隔推估）、依歷史推估三者分開顯示與加總，未公告不併入已公告的確定數字。金額為每單位配息乘目前所選帳戶股數的稅前毛額，未扣稅、補充保費與匯費；通知書有註明帳戶者以通知書金額計入該帳戶，未註明者合計以通知書金額、拆分檢視依每單位乘該帳戶目前股數換算並在明細標明。官方來源優先：證交所 e添富配息清單、除權除息預告表、TWT49U 配息歷史、櫃買預告表、公開資訊觀測站投信公告與本站通知書紀錄；Yahoo 只作明示的備援（上櫃債券 ETF 與玉山金現金配息歷史）。入帳紀錄分頁維持原樣，不受帳戶切換影響。" />
+            <InfoTip text={`帳戶切換：合計（兩帳戶，預設）／${OWN_ACCOUNT_LABEL}／${CARE_ACCOUNT_LABEL}；月曆大字金額、明細、長條圖、倒數清單、占比圓餅、近 12 個月與近 3 年配息皆依所選帳戶股數計算。未來 12 個月依入帳（發放）月份歸月：已公告（發放日已定）、已公告金額但發放日待公告（月份依歷史間隔推估）、依歷史推估三者分開顯示與加總，未公告不併入已公告的確定數字。金額為每單位配息乘目前所選帳戶股數的稅前毛額，未扣稅、補充保費與匯費；通知書有註明帳戶者以通知書金額計入該帳戶，未註明者合計以通知書金額、拆分檢視依每單位乘該帳戶目前股數換算並在明細標明。官方來源優先：證交所 e添富配息清單、除權除息預告表、TWT49U 配息歷史、櫃買預告表、公開資訊觀測站投信公告與本站通知書紀錄；Yahoo 只作明示的備援（上櫃債券 ETF 與玉山金現金配息歷史）。入帳紀錄分頁維持原樣，不受帳戶切換影響。`} />
           </h3>
           <div
             className="divcash-toggle divcash-account-toggle"

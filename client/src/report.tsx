@@ -1,3 +1,4 @@
+import { ACCOUNT_1_SHORT, ACCOUNT_2_SHORT } from "./account-labels";
 import { useRef, useState, type ReactNode } from "react";
 import {
 keepPreviousData,
@@ -438,8 +439,8 @@ function MorningNotes({
           groupLabel="板塊新聞"
           source={
             holdings
-              ? `來源：持股總覽口徑（帳號一＋帳號二合計與兩帳戶小計，不列個別持股）・報價日 ${holdings.quoteDate ?? "查不到"}`
-              : "來源：持股總覽口徑（帳號一＋帳號二合計與兩帳戶小計，不列個別持股）"
+              ? `來源：持股總覽口徑（${ACCOUNT_1_SHORT}＋${ACCOUNT_2_SHORT}合計與兩帳戶小計，不列個別持股）・報價日 ${holdings.quoteDate ?? "查不到"}`
+              : `來源：持股總覽口徑（${ACCOUNT_1_SHORT}＋${ACCOUNT_2_SHORT}合計與兩帳戶小計，不列個別持股）`
           }
           onGo={() => onGoGroup("sectors")}
         >

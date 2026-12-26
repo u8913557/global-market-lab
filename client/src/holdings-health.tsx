@@ -1,3 +1,4 @@
+import { ACCOUNT_1_LABEL, ACCOUNT_1_SHORT, ACCOUNT_2_LABEL, ACCOUNT_2_SHORT } from "./account-labels";
 // 持股健檢 card (added 2026-12-12, user request 「先做持股健檢」).
 // Three fact blocks over the two broker accounts combined, on
 // exactly the holdings overview's basis: the caller passes the
@@ -270,12 +271,12 @@ export function HoldingsHealthCard({
     <section className="card" aria-label="持股健檢">
       <h2>
         持股健檢
-        <InfoTip text="兩帳戶（帳號一＋帳號二）合併計算，市值與持股總覽同一口徑（最新報價×股數，同代號兩帳戶相加）。集中度與類別分布即時計算；ETF 成分股讀庫存的持股明細（各投信官網公布為主；00878、00687B、00918 官網無法取得時以 CMoney 持股明細補齊，逐檔標示來源），每月排程更新一次，也可按「更新成分股」手動更新（存檔未滿 25 天的 ETF 不重複下載；「全部重抓」才逐檔重抓）。重疊度＝兩檔 ETF 共同成分股權重取小者加總；有效曝險＝各 ETF 佔比×該 ETF 內成分股權重的加總，個股以直接持有計入。本卡只呈現事實與提醒。" />
+        <InfoTip text={`兩帳戶（${ACCOUNT_1_LABEL}＋${ACCOUNT_2_LABEL}）合併計算，市值與持股總覽同一口徑（最新報價×股數，同代號兩帳戶相加）。集中度與類別分布即時計算；ETF 成分股讀庫存的持股明細（各投信官網公布為主；00878、00687B、00918 官網無法取得時以 CMoney 持股明細補齊，逐檔標示來源），每月排程更新一次，也可按「更新成分股」手動更新（存檔未滿 25 天的 ETF 不重複下載；「全部重抓」才逐檔重抓）。重疊度＝兩檔 ETF 共同成分股權重取小者加總；有效曝險＝各 ETF 佔比×該 ETF 內成分股權重的加總，個股以直接持有計入。本卡只呈現事實與提醒。`} />
       </h2>
       <p className="sub">
         兩帳戶合併・總市值 NT$ {fmtInt(total)}
         {twTotalMV != null && account2TotalMV != null
-          ? `（帳號一 ${fmtInt(twTotalMV)}＋帳號二 ${fmtInt(account2TotalMV)}）`
+          ? `（${ACCOUNT_1_SHORT} ${fmtInt(twTotalMV)}＋${ACCOUNT_2_SHORT} ${fmtInt(account2TotalMV)}）`
           : ""}
         ・價格日期 {dateLabel(priceDate)}
         {priceDates.length > 1

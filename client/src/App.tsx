@@ -1,4 +1,5 @@
 import { labels as methodNames } from "../../server/src/strategy-registry";
+import { ACCOUNT_1_LABEL, ACCOUNT_1_SHORT, ACCOUNT_2_LABEL, ACCOUNT_2_SHORT } from "./account-labels";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
 keepPreviousData,
@@ -1547,14 +1548,14 @@ function TodayPage({
             <div className="src-group">
               <p className="src-glabel">使用者提供</p>
               <div className="src-row">
-                <span className="src-name">帳號一券商截圖</span>
-                <span className="src-data">持有（帳號一）股數與平均成本</span>
+                <span className="src-name">{ACCOUNT_1_LABEL}券商截圖</span>
+                <span className="src-data">持有（{ACCOUNT_1_SHORT}帳戶）股數與平均成本</span>
                 <span className="src-time">2026-11-18 提供</span>
               </div>
               <div className="src-row">
-                <span className="src-name">帳號二券商截圖</span>
+                <span className="src-name">{ACCOUNT_2_LABEL}券商截圖</span>
                 <span className="src-data">
-                  持有（帳號二 4 檔）股數與平均成本，兩帳戶分開列示
+                  持有（{ACCOUNT_2_SHORT}帳戶 4 檔）股數與平均成本，兩帳戶分開列示
                 </span>
                 <span className="src-time">2026-12-01 提供</span>
               </div>

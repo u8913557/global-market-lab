@@ -1,3 +1,4 @@
+import { ACCOUNT_1_SHORT, ACCOUNT_2_SHORT } from "./account-labels";
 // AI研判 page (added 2026-12-15): 到價提醒 / AI 五因子跡象 /
 // 每日 AI 綜合研判 / 自我檢討預測帳本， one functional group at a
 // time (user's standing UI preference). All figures come from the
@@ -159,7 +160,7 @@ function SignalCard({ row }: { row: SignalRow }) {
           <span className={chgCls(row.changePct)}> {fmtPct(row.changePct)}</span>
         )}
         （{row.priceDate ?? "日期未取得"}）
-        {row.avgCost != null && <>・平均成本 {fmtPrice(row.avgCost)}（含手續費）</>}
+        {row.avgCost != null && <>・平均成本 {fmtPrice(row.avgCost)}（{ACCOUNT_1_SHORT}已含買進手續費、{ACCOUNT_2_SHORT}為截圖均價，不再另外加計）</>}
         ・支撐 {fmtOrDash(row.support)}・壓力 {fmtOrDash(row.resistance)}
         ・停損參考 {fmtOrDash(row.stopRef)}
       </p>
@@ -417,7 +418,7 @@ function AlertsTab() {
       <h2>到價提醒</h2>
       <p className="sub">
         持股預設四段：成本 -10% 警戒、-20% 風險、漲回成本、+15%
-        獲利檢視（成本含手續費，維持現行設計；成本變動時提醒價跟著調整）。
+        獲利檢視（{ACCOUNT_1_SHORT}平均成本已含買進手續費、{ACCOUNT_2_SHORT}為截圖均價，皆不再另外加計；成本變動時提醒價跟著調整）。
         盤中每 15 分鐘自動檢查證交所 MIS
         報價，觸發才主動通知，同一觸發不重複通知；價格回到區間內 0.5%
         後自動重新啟用。建立時已達價的提醒先標記已觸發，不補發通知。
@@ -585,7 +586,7 @@ function AlertsTab() {
                 <span style={{ fontWeight: 400, color: "var(--dim)", fontSize: 12.5 }}>
                   {" "}
                   持有 {fmtInt(first.shares)} 股・平均成本{" "}
-                  {first.avgCost != null ? fmtPrice(first.avgCost) : "—"}（含手續費）
+                  {first.avgCost != null ? fmtPrice(first.avgCost) : "—"}（{ACCOUNT_1_SHORT}已含買進手續費、{ACCOUNT_2_SHORT}截圖均價）
                 </span>
               )}
               <span style={{ fontWeight: 400, color: "var(--dim)", fontSize: 12.5 }}>
@@ -1153,7 +1154,7 @@ function BrokerApiPlaceholder() {
       <p className="sub" style={{ marginBottom: 0 }}>
         此區塊先預留位置，尚未串接任何券商，也不會收集帳號、密碼或憑證。
         未來若串接，第一階段僅唯讀（持股／成交回報查詢），不自動下單；
-        任何下單都必須逐筆經你確認才送出。目前持股與成本維持現行設計（券商持有成本已含手續費），
+        任何下單都必須逐筆經你確認才送出。目前持股與成本維持現行設計（{ACCOUNT_1_SHORT}平均成本已含買進手續費、{ACCOUNT_2_SHORT}為截圖均價，皆不再另外加計），
         行情與基本面資料來自證交所／櫃買中心官方 OpenAPI 與即時資訊。
       </p>
       <p style={{ fontSize: 13, color: "var(--dim)", margin: "8px 0 0" }}>
