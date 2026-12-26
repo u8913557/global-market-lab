@@ -227,3 +227,5 @@ test("news and badges use active positions only",async()=>{
  expect(quoteCodes(ctx)).toContain("1234");
  sqlite.close();
 });
+
+test("history accepts trade symbols up to ten chars",()=>{expect(Actions.getHoldingsValueHistory.request.safeParse({symbols:["123456789A"]}).success).toBe(true)});

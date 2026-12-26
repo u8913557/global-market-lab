@@ -227,7 +227,7 @@ export const routesPortfolio = {
     description:
       "Returns the daily closing-price history behind the 持股 page's 總市值走勢 chart: for each trade date present in the stored TWSE MIS quote snapshots, the LAST snapshot price of that date for every requested symbol (the day's final recorded quote — the closest stored record to that day's close; for the current date it is the latest quote so far). Dates BEFORE a symbol's first snapshot date are filled with that symbol's historical daily closes (fetchTwYearBars: TWSE STOCK_DAY official closes for listed names, Yahoo Finance for TPEx names), so the series reaches back as far as the historical closes go; snapshot-window dates are never filled — a symbol with no snapshot on an in-window date stays absent from that date's closes, and nothing is interpolated or carried forward, so the client totals a day's market value only when every held symbol has a real recorded price that day.",
     request: z.object({
-      symbols: z.array(z.string().regex(/^[0-9A-Z]{4,6}$/)).min(1).max(40),
+      symbols: z.array(z.string().regex(/^[0-9][0-9A-Z]{3,9}$/)).min(1).max(40),
     }),
     response: z.object({
       ok: z.boolean(),

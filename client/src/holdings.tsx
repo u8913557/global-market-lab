@@ -313,7 +313,15 @@ function useHoldingsDailySeries(trades: RealTrade[]) {
   const histQ = useQuery({
     enabled: symbols.length > 0,
     queryKey: qk.holdingsValueHistory(symbols.join(",")),
-    queryFn: () => api.getHoldingsValueHistory({ symbols }),
+    queryFn: async () => {
+      const days = new Map<string, Record<string, number>>();
+      for(let i=0;i<symbols.length;i+=40){
+        const result=await api.getHoldingsValueHistory({symbols:symbols.slice(i,i+40)});
+        if(!result.ok) throw Error("歷史報價讀取失敗");
+        for(const day of result.days) days.set(day.date,{...days.get(day.date),...day.closes});
+      }
+      return {ok:true,days:[...days].sort(([a],[b])=>a.localeCompare(b)).map(([date,closes])=>({date,closes}))};
+    },
     staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
