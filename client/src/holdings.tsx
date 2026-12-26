@@ -370,28 +370,28 @@ function useHoldingsDailySeries(trades: RealTrade[]) {
       return { date, total, cost };
     };
     const tw: ValuePoint[] = [];
-    const kgi: ValuePoint[] = [];
+    const account2: ValuePoint[] = [];
     const combined: ValuePoint[] = [];
     const combinedPnl: Array<{ date: string; pnl: number }> = [];
     for (const d of histQ.data?.days ?? []) {
       const twPositions = positionsOn(timelines[0], d.date);
       const twPoint = dayPoint(twPositions, d.closes, d.date);
       if (twPoint != null) tw.push(twPoint);
-      const kgiPositions = positionsOn(timelines[1], d.date);
-      const kgiPoint = dayPoint(kgiPositions, d.closes, d.date);
-      if (kgiPoint != null) kgi.push(kgiPoint);
-      if (twPoint != null && kgiPoint != null) {
+      const account2Positions = positionsOn(timelines[1], d.date);
+      const account2Point = dayPoint(account2Positions, d.closes, d.date);
+      if (account2Point != null) account2.push(account2Point);
+      if (twPoint != null && account2Point != null) {
         combined.push({
           date: d.date,
-          total: twPoint.total + kgiPoint.total,
-          cost: twPoint.cost + kgiPoint.cost,
+          total: twPoint.total + account2Point.total,
+          cost: twPoint.cost + account2Point.cost,
         });
         // Drawdown basis, summed in the original account-by-
         // account order (帳號一 rows, then 帳號二 rows). Both points
         // are complete here, so every held symbol has a price.
         let total = 0;
         let cost = 0;
-        for (const positions of [twPositions, kgiPositions]) {
+        for (const positions of [twPositions, account2Positions]) {
           for (const [sym, pos] of positions) {
             const px = d.closes[sym];
             if (px == null) continue;
@@ -402,14 +402,14 @@ function useHoldingsDailySeries(trades: RealTrade[]) {
         combinedPnl.push({ date: d.date, pnl: total - cost });
       }
     }
-    return { tw, kgi, combined, combinedPnl };
+    return { tw, account2, combined, combinedPnl };
   }, [histQ.data, timelines]);
 
   return { histQ, series };
 }
 
 function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
-  const [view, setView] = useState<"combined" | "tw" | "kgi">("combined");
+  const [view, setView] = useState<"combined" | "tw" | "account2">("combined");
   const [metric, setMetric] = useState<"value" | "pnl">("value");
   const { histQ, series } = useHoldingsDailySeries(trades);
 
@@ -418,7 +418,7 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
       ? series.combined
       : view === "tw"
         ? series.tw
-        : series.kgi;
+        : series.account2;
   const viewLabel =
     view === "combined"
       ? "合併合計"
@@ -777,9 +777,9 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
         </button>
         <button
           type="button"
-          className={view === "kgi" ? "on" : ""}
-          aria-pressed={view === "kgi"}
-          onClick={() => setView("kgi")}
+          className={view === "account2" ? "on" : ""}
+          aria-pressed={view === "account2"}
+          onClick={() => setView("account2")}
         >
           帳號二
         </button>
@@ -1444,13 +1444,13 @@ export function HoldingsPage({
   });
 
   const {
-    rows: kgiHoldings,
-    fullCost: kgiFullCost,
-    totalMV: kgiTotalMV,
-    totalPnl: kgiTotalPnl,
-    mvNote: kgiMvNote,
-    pnlNote: kgiPnlNote,
-    totalRowLabel: kgiTotalRowLabel,
+    rows: account2Holdings,
+    fullCost: account2FullCost,
+    totalMV: account2TotalMV,
+    totalPnl: account2TotalPnl,
+    mvNote: account2MvNote,
+    pnlNote: account2PnlNote,
+    totalRowLabel: account2TotalRowLabel,
   } = useAccountHoldings(positions, "帳號二", {
     quotesBySymbol,
     live,
@@ -1499,7 +1499,7 @@ export function HoldingsPage({
     }
   };
   for (const h of holdings) addContrib(h);
-  for (const h of kgiHoldings) addContrib(h);
+  for (const h of account2Holdings) addContrib(h);
   const contribRows = [...contribMap.values()];
 
   const heldChgs = holdings
@@ -1542,10 +1542,10 @@ export function HoldingsPage({
               : (a.chg ?? Infinity) - (b.chg ?? Infinity),
           );
   // The 帳號二 block follows the same sort choice as the main table.
-  const visibleKgiHoldings =
+  const visibleAccount2Holdings =
     holdSort === "default"
-      ? kgiHoldings
-      : kgiHoldings
+      ? account2Holdings
+      : account2Holdings
           .slice()
           .sort((a, b) =>
             holdSort === "desc"
@@ -1647,29 +1647,29 @@ export function HoldingsPage({
           }}
         >
           <h3>
-            帳號二・{kgiHoldings.length} 檔{" "}
+            帳號二・{account2Holdings.length} 檔{" "}
             <span className="mode-badge real">持有・第二帳戶</span>
           </h3>
           <div className="sim-grid" style={{ margin: "10px 0 14px" }}>
             <div className="pf-box">
               <div className="lab">帳號二總市值（元）</div>
               <div className="val num">
-                {kgiTotalMV != null ? fmtInt(kgiTotalMV) : "—"}
+                {account2TotalMV != null ? fmtInt(account2TotalMV) : "—"}
               </div>
-              <div className="note">{kgiMvNote}</div>
+              <div className="note">{account2MvNote}</div>
             </div>
             <div className="pf-box">
               <div className="lab">帳號二未實現損益（元）</div>
-              <div className={`val num ${chgCls(kgiTotalPnl)}`}>
-                {kgiTotalPnl != null ? fmtSigned(kgiTotalPnl) : "—"}
+              <div className={`val num ${chgCls(account2TotalPnl)}`}>
+                {account2TotalPnl != null ? fmtSigned(account2TotalPnl) : "—"}
               </div>
-              <div className="note">{kgiPnlNote}</div>
+              <div className="note">{account2PnlNote}</div>
             </div>
             <div className="pf-box">
               <div className="lab">帳號二總成本（元）</div>
-              <div className="val num">{fmtInt(kgiFullCost)}</div>
+              <div className="val num">{fmtInt(account2FullCost)}</div>
               <div className="note">
-                {kgiHoldings.length} 檔・成本已含手續費
+                {account2Holdings.length} 檔・成本已含手續費
               </div>
             </div>
           </div>
@@ -1814,12 +1814,12 @@ export function HoldingsPage({
           }}
         >
           <h3>
-            帳號二・{kgiHoldings.length} 檔{" "}
+            帳號二・{account2Holdings.length} 檔{" "}
             <span className="mode-badge real">持有・第二帳戶</span>
           </h3>
           <p className="sub">
             帳號二獨立計算，以下合計只計這{" "}
-            {kgiHoldings.length} 檔，為本帳戶小計。
+            {account2Holdings.length} 檔，為本帳戶小計。
           </p>
           <HoldingsTable
             mode="real"
@@ -1831,25 +1831,25 @@ export function HoldingsPage({
             phoneFooter={
               <div className="hold-rows-foot">
                 <div className="hold-rows-foot-label">
-                  {kgiTotalRowLabel}
+                  {account2TotalRowLabel}
                 </div>
                 <div className="hold-rows-foot-nums">
                   <div>
                     <span className="hold-lab">市值</span>
                     <span className="num">
-                      {kgiTotalMV != null ? fmtInt(kgiTotalMV) : "—"}
+                      {account2TotalMV != null ? fmtInt(account2TotalMV) : "—"}
                     </span>
                   </div>
                   <div>
                     <span className="hold-lab">未實現損益</span>
-                    <span className={`num ${chgCls(kgiTotalPnl)}`}>
-                      {kgiTotalPnl != null ? fmtSigned(kgiTotalPnl) : "—"}
+                    <span className={`num ${chgCls(account2TotalPnl)}`}>
+                      {account2TotalPnl != null ? fmtSigned(account2TotalPnl) : "—"}
                     </span>
                   </div>
                 </div>
               </div>
             }
-            rows={visibleKgiHoldings.map((h) => ({
+            rows={visibleAccount2Holdings.map((h) => ({
               code: h.code,
               name: h.name,
               cat: h.cat,
@@ -1871,17 +1871,17 @@ export function HoldingsPage({
             footer={
               <tfoot>
                 <tr>
-                  <td>{kgiTotalRowLabel}</td>
+                  <td>{account2TotalRowLabel}</td>
                   <td className="hide-m"></td>
                   <td className="r"></td>
                   <td className="r hide-m"></td>
                   <td className="r"></td>
                   <td className="r"></td>
                   <td className="r num">
-                    {kgiTotalMV != null ? fmtInt(kgiTotalMV) : "—"}
+                    {account2TotalMV != null ? fmtInt(account2TotalMV) : "—"}
                   </td>
-                  <td className={`r num ${chgCls(kgiTotalPnl)}`}>
-                    {kgiTotalPnl != null ? fmtSigned(kgiTotalPnl) : "—"}
+                  <td className={`r num ${chgCls(account2TotalPnl)}`}>
+                    {account2TotalPnl != null ? fmtSigned(account2TotalPnl) : "—"}
                   </td>
                   <td className="r"></td>
                 </tr>
@@ -1912,7 +1912,7 @@ export function HoldingsPage({
         rows={contribRows}
         missingCount={contribMissing}
         twTotalMV={totalMV}
-        kgiTotalMV={kgiTotalMV}
+        account2TotalMV={account2TotalMV}
         onGoDetail={onGoDetail}
       />
 

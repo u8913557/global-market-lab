@@ -82,8 +82,8 @@ function DividendDetail({
 }) {
   const positions = usePortfolio().data?.positions.filter(p => p.code === r.symbol && p.shares > 0);
   const heldMain = positions?.find(p => p.account === "帳號一");
-  const heldKgi = positions?.find(p => p.account === "帳號二");
-  const heldTotal = (heldMain?.shares ?? 0) + (heldKgi?.shares ?? 0);
+  const heldAccount2 = positions?.find(p => p.account === "帳號二");
+  const heldTotal = (heldMain?.shares ?? 0) + (heldAccount2?.shares ?? 0);
   const unitsMismatch = heldTotal > 0 && heldTotal !== r.units;
   const deduction = r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
   return (
@@ -143,8 +143,8 @@ function DividendDetail({
           注意：通知書上的持有單位為 {fmtInt(r.units)} 單位，與兩帳戶持股合計{" "}
           {fmtInt(heldTotal)} 股（
           {heldMain ? `帳號一 ${fmtInt(heldMain.shares)} 股` : ""}
-          {heldMain && heldKgi ? "＋" : ""}
-          {heldKgi ? `帳號二 ${fmtInt(heldKgi.shares)} 股` : ""}
+          {heldMain && heldAccount2 ? "＋" : ""}
+          {heldAccount2 ? `帳號二 ${fmtInt(heldAccount2.shares)} 股` : ""}
           ）不同；本紀錄以通知書數字為準，持股紀錄未更動。
         </p>
       )}

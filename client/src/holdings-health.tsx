@@ -54,13 +54,13 @@ export function HoldingsHealthCard({
   rows,
   missingCount,
   twTotalMV,
-  kgiTotalMV,
+  account2TotalMV,
   onGoDetail,
 }: {
   rows: HealthRow[];
   missingCount: number;
   twTotalMV: number | null;
-  kgiTotalMV: number | null;
+  account2TotalMV: number | null;
   onGoDetail: (code: string) => void;
 }) {
   const queryClient = useQueryClient();
@@ -274,8 +274,8 @@ export function HoldingsHealthCard({
       </h2>
       <p className="sub">
         兩帳戶合併・總市值 NT$ {fmtInt(total)}
-        {twTotalMV != null && kgiTotalMV != null
-          ? `（帳號一 ${fmtInt(twTotalMV)}＋帳號二 ${fmtInt(kgiTotalMV)}）`
+        {twTotalMV != null && account2TotalMV != null
+          ? `（帳號一 ${fmtInt(twTotalMV)}＋帳號二 ${fmtInt(account2TotalMV)}）`
           : ""}
         ・價格日期 {dateLabel(priceDate)}
         {priceDates.length > 1
