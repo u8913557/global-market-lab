@@ -28,7 +28,7 @@ import {
 import { completedTwBars, twSignalLightsCache } from "./market-signal-analysis";
 import { fetchTwYearBars, fetchTwYearBarsRouted } from "./market-taiwan-bars";
 import { fetchUsLongBars, fetchUsYearBars } from "./market-daily-bars";
-import { srLevelOut } from "./market-common";
+import { srLevelOut } from "./market-support-levels";
 import * as schema from "./schema";
 import {
   and,

@@ -30,16 +30,12 @@ import {
 import {
   stockBoardsData,
 } from "./shared-simulation-engine";
-import {
-  beginnerListsData,
-  etfCardsData,
-  fetchHoldingsNewsItems,
-  instBoardsData,
-  sectorRotationData,
-  updateInstRadar,
-  yearBoardsData,
-} from "./market-common";
+import { beginnerListsData, instBoardsData, yearBoardsData } from "./market-board-queries";
 import { doRefreshCalendar } from "./market-calendar-refresh";
+import { etfCardsData } from "./market-etf-cards";
+import { fetchHoldingsNewsItems } from "./market-common";
+import { sectorRotationData } from "./market-sector-rotation";
+import { updateInstRadar } from "./market-institutional-data";
 import {
   sectorRotationResponse,
   type SectorRotation,

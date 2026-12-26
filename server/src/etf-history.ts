@@ -49,7 +49,7 @@ import {
   monthIsComplete,
 } from "./shared-focus-market";
 import { fetchStockDayMonth } from "./market-listed-bars";
-import { sectorRotationData } from "./market-common";
+import { sectorRotationData } from "./market-sector-rotation";
 import {
   tzDateIso,
 } from "./shared-international";

@@ -36,7 +36,7 @@ import {
   paramsFingerprint,
   tzNowParts,
 } from "./shared-model-params";
-import { ensureRadarData } from "./market-common";
+import { ensureRadarData } from "./market-institutional-data";
 import { fetchUsBarsBundle } from "./market-weekly-outlook";
 import { fetchUsYearBars } from "./market-daily-bars";
 import {

@@ -5,12 +5,8 @@ import {
 import * as schema from "./schema";
 import { computeMethodTrials } from "./market-method-trials";
 import { computePredictionPreview } from "./market-prediction-preview";
-import {
-  computeSectorRotation,
-  dirText,
-  fetchHoldingsNewsItems,
-  fetchTaifexFutures,
-} from "./market-common";
+import { computeSectorRotation } from "./market-sector-rotation";
+import { dirText, fetchHoldingsNewsItems, fetchTaifexFutures } from "./market-common";
 import { loadSharedMarketSnapshot } from "./market-market-snapshot";
 import {
   round2,

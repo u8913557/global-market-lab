@@ -7,9 +7,10 @@ import {
   z,
 } from "./runtime";
 import * as schema from "./schema";
-import { askAnswerNumbersOk, dirText, loadFocusDetail } from "./market-common";
+import { askAnswerNumbersOk, dirText } from "./market-common";
 import { buildTwSignalLights } from "./market-signal-analysis";
 import { fetchTwYearBars } from "./market-taiwan-bars";
+import { loadFocusDetail } from "./market-focus-detail";
 import { loadIndexChart } from "./market-index-chart";
 import { loadSharedMarketSnapshot } from "./market-market-snapshot";
 import {
