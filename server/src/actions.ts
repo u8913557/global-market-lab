@@ -56425,6 +56425,7 @@ const RawActions = {
     request: z.object({
       kind: z.enum(["preliminary", "final"]).default("final"),
       scheduledTargetDate: z.iso.date().optional(),
+      methods: z.array(z.enum(["tech","arima","hht","bbands","lstm"])).optional(),
     }),
     response: lockMethodsResponse,
     async handler(
@@ -56535,6 +56536,7 @@ const RawActions = {
         // was computed from); stored right after the lock row.
         snapshotPayload?: Record<string, unknown>;
       }) => {
+        if (args.methods && !args.methods.includes(values.method)) return;
         const { snapshotPayload, ...rowValues } = values;
         const existing = await db
           .select()
@@ -56737,7 +56739,7 @@ const RawActions = {
         });
       }
       try {
-        const lstm = await computeLstmForecast(
+        const lstm = args.methods && !args.methods.includes("lstm") ? null : await computeLstmForecast(
           ctx,
           history,
           allParams.lstm.windowDays ?? 30,

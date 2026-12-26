@@ -79,7 +79,7 @@ test("morning catch-up waits for both lock groups, then persists the report and 
     }
     if (name === "lockMethodPredictions") {
       if (!methodsReady) return { ok: false };
-      db.insert(schema.methodPredictions).values({ date, method: "tech", probability: 55 }).run();
+      for (const method of ["tech","arima","hht","bbands","lstm"]) db.insert(schema.methodPredictions).values({ date, method, probability: 55 }).run();
     }
     if (name === "generateDailyReport") {
       db.insert(schema.dailyReports).values({ date, payload: "{}" }).run();

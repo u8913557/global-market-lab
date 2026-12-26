@@ -108,18 +108,25 @@ export function createMorningScheduler(invoke: Invoke, sqlite: Database, clock =
   const gp = sqlite.query<{ done: number }, [string]>(
     "SELECT 1 AS done FROM market_predictions WHERE date = ? AND kind = 'final' AND probability IS NOT NULL",
   );
-  const methods = sqlite.query<{ done: number }, [string]>(
-    "SELECT 1 AS done FROM method_predictions WHERE date = ? AND kind = 'final' AND probability IS NOT NULL AND data_quality IS NULL",
+  const methods = sqlite.query<{ method: string }, [string]>(
+    "SELECT method FROM method_predictions WHERE date = ? AND kind = 'final' AND probability IS NOT NULL AND data_quality IS NULL",
   );
+  const ai = (process.env.AI_PROVIDER?.trim() || (process.env.AI_MODEL?.trim() ? "local" : "off")) !== "off";
+  const expected = ["tech","arima","hht","bbands",...(ai ? ["lstm"] : [])];
+  function missing(date: string) {
+    const ready = new Set(methods.all(date).map(r => r.method));
+    return expected.filter(id => !ready.has(id));
+  }
   const getTime = () => {
     const p = Object.fromEntries(taipeiClock.formatToParts(clock()).map(part => [part.type, part.value]));
     return { date: [p.year, p.month, p.day].join("-"), weekday: p.weekday, minute: Number(p.hour) * 60 + Number(p.minute) };
   };
   let running = false;
   async function attempt(job: Job[0], args: Job[1], date: string) {
-    if (completed.get(date, job)) return;
+    if (job !== "lockMethodPredictions" && completed.get(date, job)) return;
     try {
       const body = await invoke(job, args);
+      if (job === "lockMethodPredictions" && missing(date).length) return;
       if (body.ok === true && (body.targetDate ?? body.date) === date) save.run(date, job);
       else console.warn("Morning action not completed:", job);
     } catch (err) {
@@ -139,11 +146,12 @@ export function createMorningScheduler(invoke: Invoke, sqlite: Database, clock =
         return current.date === now.date && current.minute < 510;
       };
       if (!gp.get(now.date) && beforeCutoff()) await attempt("lockPrediction", { kind: "final", scheduledTargetDate: now.date }, now.date);
-      if (!methods.get(now.date) && beforeCutoff()) await attempt("lockMethodPredictions", { kind: "final", scheduledTargetDate: now.date }, now.date);
+      const pending = missing(now.date);
+      if (pending.length && beforeCutoff()) await attempt("lockMethodPredictions", { kind:"final",scheduledTargetDate:now.date,methods:pending },now.date);
       const current = getTime();
       if (current.date === now.date && current.minute >= 465 && current.minute < 540 &&
-        !report.get(now.date) && gp.get(now.date) && methods.get(now.date)) {
-        await attempt("generateDailyReport", {}, now.date);
+        !report.get(now.date) && gp.get(now.date) && (!missing(now.date).length || (current.minute >= 510 && methods.get(now.date)))) {
+        await attempt("generateDailyReport", {scheduledTargetDate:now.date}, now.date);
       }
     } finally {
       running = false;

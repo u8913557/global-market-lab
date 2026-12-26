@@ -1,4 +1,5 @@
 
+import * as schema from "../src/schema";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
@@ -94,5 +95,21 @@ test("recordPrediction cannot replace a finalized probability",async()=>{
   const a=Actions.recordPrediction;
   for(const probability of [60,10]) await a.handler(ctx,a.request.parse({date:"2026-02-02",kind:"final",probability}));
   expect(sqlite.query("SELECT probability FROM market_predictions").get()).toEqual({probability:60});
+  sqlite.close();
+});
+
+test("partial locks retry only missing methods before report generation",async()=>{
+  const {sqlite}=fixture(),date="2026-02-02";
+  const requests:any[]=[];
+  drizzle(sqlite).insert(schema.marketPredictions).values({date,probability:50}).run();
+  drizzle(sqlite).insert(schema.methodPredictions).values({date,method:"tech",probability:50}).run();
+  const tick=createMorningScheduler(async (name,args)=>{
+    requests.push({name,args});
+    return {ok:true,targetDate:date};
+  },sqlite,()=>new Date(date+"T08:00:00+08:00"));
+  await tick();await tick();
+  expect(requests).toHaveLength(2);
+  expect(requests[0].args.methods).not.toContain("tech");
+  expect(requests[0].args.methods).toContain("bbands");
   sqlite.close();
 });
