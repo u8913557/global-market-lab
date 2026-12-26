@@ -12,6 +12,7 @@
 // are always shown and totalled separately in every view.
 
 import { useMemo, useState } from "react";
+import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2 } from "./account-labels";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { DividendRecordsCard } from "./dividends";
@@ -26,14 +27,14 @@ type AccountKey = CashView["account"];
 
 const ACCOUNTS: Array<{ key: AccountKey; label: string; sub: string }> = [
   { key: "combined", label: "合計", sub: "兩帳戶・預設" },
-  { key: "account1", label: "帳號一", sub: "主帳戶" },
-  { key: "account2", label: "帳號二", sub: "第二帳戶" },
+  { key: "account1", label: ACCOUNT_LABEL_1, sub: "主帳戶" },
+  { key: "account2", label: ACCOUNT_LABEL_2, sub: "第二帳戶" },
 ];
 
 const SHARES_LABEL: Record<AccountKey, string> = {
   combined: "合計股數",
-  account1: "帳號一股數",
-  account2: "帳號二股數",
+  account1: `${ACCOUNT_LABEL_1}股數`,
+  account2: `${ACCOUNT_LABEL_2}股數`,
 };
 
 const TABS = [

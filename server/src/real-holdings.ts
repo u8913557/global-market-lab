@@ -11,7 +11,7 @@ export const REAL_HOLDINGS_2: Record<
   { shares: number; avgCost: number }
 > = {};
 
-export const BROKER_ACCOUNTS = ["帳號一", "帳號二"] as const;
+export { BROKER_ACCOUNTS } from "./account-labels";
 
 export const REAL_TOTAL_COST_2 = 0;
 

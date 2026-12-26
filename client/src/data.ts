@@ -54,7 +54,7 @@ export const REAL_HOLDINGS_2: Record<
   { shares: number; avgCost: number }
 > = {};
 
-export const BROKER_ACCOUNTS = ["帳號一", "帳號二"] as const;
+export { BROKER_ACCOUNTS } from "./account-labels";
 
 /** One manual-trade step on a position state: buys add shares and
  *  re-weight the average cost; sells remove shares at the running

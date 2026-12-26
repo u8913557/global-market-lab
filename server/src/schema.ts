@@ -46,6 +46,7 @@ sqliteTable,
 text,
 uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import { ACCOUNT_LABEL_1 } from "./account-labels";
 
 export const days = sqliteTable("days", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -1262,7 +1263,7 @@ export const realTrades = sqliteTable("real_trades", {
   // Trade date, YYYY-MM-DD (Asia/Taipei).
   date: text("date").notNull(),
   // Broker account: "帳號一" (main) or "帳號二" (second account).
-  account: text("account").notNull().default("帳號一"),
+  account: text("account").notNull().default(ACCOUNT_LABEL_1),
   symbol: text("symbol").notNull(),
   name: text("name").notNull().default(""),
   side: text("side", { enum: ["buy", "sell"] }).notNull(),

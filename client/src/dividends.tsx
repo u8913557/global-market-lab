@@ -1,4 +1,5 @@
 import { usePortfolio } from "./use-portfolio";
+import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2 } from "./account-labels";
 // 股息入帳紀錄 — the user's REAL dividend receipts, one row per
 // distribution notice (收益分配通知書) they hand over: holding,
 // ex-dividend date, payment date and the net amount actually
@@ -81,8 +82,8 @@ function DividendDetail({
   onConfirmDelete: () => void;
 }) {
   const positions = usePortfolio().data?.positions.filter(p => p.code === r.symbol && p.shares > 0);
-  const heldMain = positions?.find(p => p.account === "帳號一");
-  const heldAccount2 = positions?.find(p => p.account === "帳號二");
+  const heldMain = positions?.find(p => p.account === ACCOUNT_LABEL_1);
+  const heldAccount2 = positions?.find(p => p.account === ACCOUNT_LABEL_2);
   const heldTotal = (heldMain?.shares ?? 0) + (heldAccount2?.shares ?? 0);
   const unitsMismatch = heldTotal > 0 && heldTotal !== r.units;
   const deduction = r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
@@ -308,7 +309,7 @@ export function DividendRecordsCard() {
   // same addDividendRecord action as the full form below.
   const round2 = (v: number) => Math.round(v * 100) / 100;
   const [dSymbol, setDSymbol] = useState("");
-  const [dAccount, setDAccount] = useState("帳號一");
+  const [dAccount, setDAccount] = useState<string>(ACCOUNT_LABEL_1);
   const [dPerUnit, setDPerUnit] = useState("");
   const [dUnits, setDUnits] = useState("");
   const [dExDate, setDExDate] = useState("");

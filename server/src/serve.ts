@@ -10,6 +10,7 @@ import * as schema from "./schema";
 import { startScheduler } from "./scheduler";
 import { z, type Ctx } from "./runtime";
 import { DividendSyncConflict, personalSync } from "./personal-sync";
+import { BROKER_ACCOUNTS } from "./account-labels";
 
 const dbPath = process.env.DATABASE_PATH || "data/app.db";
 mkdirSync(dirname(dbPath), { recursive: true });
@@ -112,6 +113,17 @@ const server = Bun.serve({
     }
     const file = Bun.file(dist + (pathname === "/" ? "index.html" : pathname.slice(1)));
     if (!await file.exists()) return error("Not found", 404);
+    if (pathname === "/" || pathname === "/index.html") {
+      // Inject the deployment's account labels (env-customized,
+      // generalized defaults otherwise) ahead of the client bundle.
+      const html = (await file.text()).replace(
+        '<script src="/main.js"',
+        `<script>window.__ACCOUNT_LABELS__=${JSON.stringify(BROKER_ACCOUNTS).replace(/</g, "\\u003c")};</script><script src="/main.js"`,
+      );
+      return new Response(req.method === "HEAD" ? null : html, {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" },
+      });
+    }
     return new Response(req.method === "HEAD" ? null : file, {
       headers: { "Content-Type": file.type, "Cache-Control": "no-cache" },
     });

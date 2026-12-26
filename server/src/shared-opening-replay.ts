@@ -1,6 +1,7 @@
 import {
   z,
 } from "./runtime";
+import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2 } from "./account-labels";
 import {
   cachedDownload,
   dlGet,
@@ -218,13 +219,13 @@ export const DIV_ACCOUNTS: Array<{
   { key: "combined", label: "合計（兩帳戶）", sharesLabel: "目前合計股數" },
   {
     key: "account1",
-    label: "帳號一",
-    sharesLabel: "目前帳號一股數",
+    label: ACCOUNT_LABEL_1,
+    sharesLabel: `目前${ACCOUNT_LABEL_1}股數`,
   },
   {
     key: "account2",
-    label: "帳號二",
-    sharesLabel: "目前帳號二股數",
+    label: ACCOUNT_LABEL_2,
+    sharesLabel: `目前${ACCOUNT_LABEL_2}股數`,
   },
 ];
 

@@ -3,6 +3,7 @@ import {
   type ActionsModule,
   z,
 } from "./runtime";
+import { BROKER_ACCOUNTS } from "./account-labels";
 import {
   dividendCashflowResponse,
   type DivCashflowOut,
@@ -249,7 +250,7 @@ export const routesPortfolio = {
       "Records one real buy/sell trade the user enters on the 持股 page (account, symbol, side, shares, price, date). The holdings overview applies it on top of the synced-checkpoint position for that account: buys add shares and re-weight the average cost, sells remove shares at the running average. A sell larger than the current personal position, or a trade dated before an existing later trade for the same account/symbol, is refused. This is the user's real money record — separate from the mantra paper ledger and the sim accounts.",
     request: z.object({
       date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      account: z.string().trim().refine((value) => ["帳號一", "帳號二", "主要帳戶", "第二帳戶"].includes(value)),
+      account: z.string().trim().refine((value) => [...BROKER_ACCOUNTS, "主要帳戶", "第二帳戶"].includes(value)),
       symbol: z.string().trim().toUpperCase().regex(/^[0-9][0-9A-Z]{3,9}$/),
       name: z.string().trim().max(40),
       side: z.enum(["buy", "sell"]),

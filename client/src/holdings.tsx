@@ -13,6 +13,7 @@ useRef,
 useState,
 type ReactNode,
 } from "react";
+import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2 } from "./account-labels";
 import {
 keepPreviousData,
 useMutation,
@@ -423,8 +424,8 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
     view === "combined"
       ? "合併合計"
       : view === "tw"
-        ? "帳號一"
-        : "帳號二";
+        ? ACCOUNT_LABEL_1
+        : ACCOUNT_LABEL_2;
   const isPnl = metric === "pnl";
   const metricLabel = isPnl ? "未實現損益" : "總市值";
   const valueOf = (p: ValuePoint) => (isPnl ? p.total - p.cost : p.total);
@@ -1031,7 +1032,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   }).format(new Date());
   const round2 = (v: number) => Math.round(v * 100) / 100;
 
-  const [tAccount, setTAccount] = useState("帳號一");
+  const [tAccount, setTAccount] = useState<string>(ACCOUNT_LABEL_1);
   const [tSymbol, setTSymbol] = useState("");
   const [tName, setTName] = useState("");
   const [tSide, setTSide] = useState<"buy" | "sell">("buy");
@@ -1103,8 +1104,8 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
         onChange={(e) => onChange(e.target.value)}
         aria-label={label}
       >
-        <option value="帳號一">帳號一</option>
-        <option value="帳號二">帳號二</option>
+        <option value={ACCOUNT_LABEL_1}>{ACCOUNT_LABEL_1}</option>
+        <option value={ACCOUNT_LABEL_2}>{ACCOUNT_LABEL_2}</option>
       </select>
     </label>
   );
@@ -1438,7 +1439,7 @@ export function HoldingsPage({
     mvNote,
     pnlNote,
     totalRowLabel,
-  } = useAccountHoldings(positions, "帳號一", {
+  } = useAccountHoldings(positions, ACCOUNT_LABEL_1, {
     quotesBySymbol,
     live,
   });
@@ -1451,7 +1452,7 @@ export function HoldingsPage({
     mvNote: account2MvNote,
     pnlNote: account2PnlNote,
     totalRowLabel: account2TotalRowLabel,
-  } = useAccountHoldings(positions, "帳號二", {
+  } = useAccountHoldings(positions, ACCOUNT_LABEL_2, {
     quotesBySymbol,
     live,
   });
