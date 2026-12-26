@@ -42,6 +42,16 @@ test("authenticated Android writes are immediately reflected in the web ledger a
     expect((await fetch(url+"/sync/personal",{headers,method:"PUT",body})).status).toBe(409);
     expect((await snapshot()).holdings[0].shares).toBe(110);
     const id=(await snapshot()).dividends[0].id;
+    const edit={id,account,name,symbol,currency:"台幣",exDate:"2025-01-02",payDate:"2025-01-15",
+      units:100,perUnit:1.2,grossAmount:120,taxWithheld:0,nhiPremium:0,unclaimed:0,fee:0,
+      netAmount:120,paymentMethod:"匯款",bankAccount:"",breakdown:[],source:"",note:null,confirmed:true};
+    expect((await action("updateDividendRecord",edit)).ok).toBe(true);
+    const edited=(await action("getDividendRecords",{})).records[0];
+    expect(edited.netAmount).toBe(120);
+    expect(edited.confirmed).toBe(true);
+    // Duplicate of another record is refused, input preserved server-side (no write).
+    expect((await action("addDividendRecord",{...edit,id:undefined,confirmed:undefined})).ok).toBe(false);
+    expect((await action("updateDividendRecord",{...edit,id:id+999})).ok).toBe(false);
     expect((await action("deleteDividendRecord",{id})).ok).toBe(true);
     expect((await snapshot()).dividends).toEqual([]);
   } finally {

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-26",
-  "description": "Space（私人版）與自架版（公開 global-market-lab self-hosted）逐檔對照。shared=共用碼可同步（仍須逐檔 diff）；selfhost-only=自架專屬不回同步；private-space-only=私人資料/種子絕不進公開樹；divergent=兩邊同名/同號但內容刻意分歧、不可互相覆蓋。migration 0001–0065 已同號（0021/0065 divergent），自架 0066/0067 專屬尾號。多對多對應以多筆 entries 表示（同一路徑可重複出現）。同步前跑 scripts/sync-check.py。",
+  "description": "Space（私人版）與自架版（公開 global-market-lab self-hosted）逐檔對照。shared=共用碼可同步（仍須逐檔 diff）；selfhost-only=自架專屬不回同步；private-space-only=私人資料/種子絕不進公開樹；divergent=兩邊同名/同號但內容刻意分歧、不可互相覆蓋。migration 0001–0065 已同號（0021/0065 divergent），自架 0066/0067 專屬尾號、Space 0068。多對多對應以多筆 entries 表示（同一路徑可重複出現）。同步前跑 scripts/sync-check.py。",
   "freezePoint": {
     "space": {
       "slug": "wo-de-tai-gu-jin-ri-live",
@@ -9,7 +9,7 @@
       "branch": "main",
       "headBeforeP1": "7ed6472e",
       "headAfterP1": "70bff496",
-      "note": "2026-12-26 晚重構 P1-P3 私人備份 main 至 217726d4（起始 e69de1e2）；本 sync-map 凍結點更新 commit 在其後。舊 server/src/engine.test.ts 刪檔 snapshot 不支援、交 Codex",
+      "note": "2026-12-26 晚重構 P1-P3 私人備份 main 至 217726d4（起始 e69de1e2）；其後 AI 日報右移備份 d7e59629；股息編輯同步後私人備份更新 commit 在本 sync-map 更新之後。舊 server/src/engine.test.ts 刪檔 snapshot 不支援、交 Codex",
       "headAfterMigrationRealign": "be2d1fd0",
       "headBeforeRefactorP1": "e69de1e2",
       "headAfterRefactorP1": "bb587085",
@@ -20,7 +20,7 @@
       "repo": "u8913557/global-market-lab",
       "branch": "self-hosted",
       "headAtAlignment": "ad47917d",
-      "note": "2026-12-26 晚重構 P1-P3 自架 self-hosted 至 533d1643（起始 62b28d6f）；本 sync-map 凍結點更新 commit 在其後；CI 無法本機驗證請看 GitHub Actions",
+      "note": "2026-12-26 晚重構 P1-P3 自架 self-hosted 至 533d1643（起始 62b28d6f）；其後 AI 日報右移 3044ef2e、文件 883a63c3；股息編輯（updateDividendRecord＋漸進式表單）同步 commit 在本 sync-map 更新之後；CI 無法本機驗證請看 GitHub Actions",
       "headAfterP1": "8aaaf4ce",
       "headAfterAlignmentFixes": "a43f1e2e",
       "headAfterMigrationRealign": "814ef2f2",
@@ -32,18 +32,24 @@
     "branches": "global-market-lab 只剩 self-hosted / android / gh-pages；main 已消失、不再作為同步目標",
     "ciTypecheck": "已完成（self-hosted-checks workflow 含 bun run typecheck；workflow 檔勿由 snapshot push 覆蓋）",
     "migrations": {
-      "space": "至 0065",
+      "space": "至 0068",
       "selfHosted": "至 0067（0001–0065 與 Space 同號，0066/0067 自架專屬尾號）",
-      "note": "2026-12-26 重編對齊已完成：0001–0065 同號同名，0021/0065 內容分歧標 divergent 絕不互覆，journal 各自獨立（65 vs 67 條）；自架 rename commit 814ef2f2 已推上、舊 DB 已重建還原驗證通過。下次新增 migration 前雙方先協調編號，避免與自架 0066/0067 衝突"
+      "note": "2026-12-26 重編對齊：0001–0065 同號同名，0021/0065 內容分歧標 divergent 絕不互覆，journal 各自獨立；Space 0068（receipt_status/reinvestments/portfolio_prefs）避開自架 0066/0067，自架等效表由 personal-sync 建立。下次新增 migration 前雙方先協調編號"
     },
     "jointTodos": [
-      "sync-map 凍結點已更新至自架 533d1643 / Space 私人備份 217726d4（重構 P1-P3，本更新 commit 在其後）",
-      "私人備份舊 server/src/engine.test.ts 交 Codex 刪除（snapshot push 不支援刪檔）",
-      "0021、0065、journal 保持 divergent 各自獨立，禁止整檔互相覆蓋",
-      "新增 migration 前雙方先協調編號，避免與自架 0066/0067 衝突",
+      "sync-map 已合併為同一份（唯一分叉：actions.shared 差五支 Space 先行 action，見 actions.note）；股息編輯同步 commit 與私人備份 commit 在本更新之後",
+      "0021、0065、journal、operations 保持 divergent 各自獨立，禁止整檔互相覆蓋",
+      "confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus 待自架對齊同名 action 後併入 shared",
+      "新增 migration 前雙方先協調編號，避免與自架 0066/0067、Space 0068 衝突",
       "持續隔離私人資料與平台專屬功能，私人資料絕不進公開樹",
-      "client OTC_CODES 缺 7805 待使用者決定"
-    ]
+      "client OTC_CODES 缺 7805 待使用者決定",
+      "私人備份舊 server/src/engine.test.ts 交 Codex 刪除（snapshot push 不支援刪檔）"
+    ],
+    "p0p6Sync": {
+      "selfHostedHead": "005bb21682e40b462a0c8869e0001e0aa1438de2",
+      "commonBase": "81357577",
+      "note": "2026-12-26 Space 同步自架 P0–P6；私人資料與 DB 保留，migration 0068 避開自架 0066/0067"
+    }
   },
   "actions": {
     "shared": [
@@ -166,6 +172,7 @@
       "getDividendCashflow",
       "getDividendRecords",
       "addDividendRecord",
+      "updateDividendRecord",
       "deleteDividendRecord",
       "getRealTrades",
       "getHoldingsValueHistory",
@@ -215,7 +222,7 @@
       "seedInitialLedger",
       "seedDividendRecords"
     ],
-    "note": "selfHostedOnly 五支集中在 server/src/routes-selfhost.ts、actions.ts 插入回原位置保序；spaceOnly 為私人種子匯入、公開樹禁止出現"
+    "note": "selfHostedOnly 五支集中在 server/src/routes-selfhost.ts、actions.ts 插入回原位置保序；spaceOnly 為私人種子匯入、公開樹禁止出現；updateDividendRecord 已同步自架並列 shared（股息編輯共用漸進式表單）；confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus 仍 Space 先行、待自架對齊——此五支為兩邊 sync-map 唯一分叉（Space 版 actions.shared 含此五支、自架版未含），其餘逐字相同"
   },
   "entries": [
     {
@@ -295,7 +302,8 @@
     {
       "space": "client/src/dividends.tsx",
       "selfHosted": "client/src/dividends.tsx",
-      "category": "shared"
+      "category": "shared",
+      "note": "股息新增/編輯共用單一漸進式表單（editingId、失敗保留輸入、人工確認），兩邊同介面；自架保留 publicDemo/usePortfolio 差異"
     },
     {
       "space": "client/src/dow.tsx",
@@ -810,7 +818,7 @@
       "space": "server/src/routes/holdings-dividends.ts",
       "selfHosted": "server/src/routes-portfolio.ts",
       "category": "shared",
-      "note": "自架對應 routes-portfolio"
+      "note": "自架對應 routes-portfolio；含 updateDividendRecord（同名同介面）"
     },
     {
       "space": "server/src/routes/holdings-seed.ts",
@@ -2460,13 +2468,13 @@
       "space": "server/src/shared/valuation.ts",
       "selfHosted": "server/src/shared/valuation.ts",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P0–P6 同步：估值基準日/完整性共用模組"
     },
     {
       "space": "server/src/shared/quote-session.ts",
       "selfHosted": "server/src/shared/quote-session.ts",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P0–P6 同步：行情時段/新鮮度共用模組（Space 注入交易日曆）"
     },
     {
       "space": null,
@@ -2484,17 +2492,11 @@
       "space": "server/src/shared/receipts.ts",
       "selfHosted": "server/src/shared/receipts.ts",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P0–P6 同步：股息入帳/配息資格共用模組"
     },
     {
       "space": null,
       "selfHosted": "server/src/operations.ts",
-      "category": "selfhost-only",
-      "note": "自架平台功能，不回同步"
-    },
-    {
-      "space": null,
-      "selfHosted": "client/src/operations.tsx",
       "category": "selfhost-only",
       "note": "自架平台功能，不回同步"
     },
@@ -2508,37 +2510,37 @@
       "space": "client/src/App/dashboard.tsx",
       "selfHosted": "client/src/App/dashboard.tsx",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P4：今日卡片顯示/隱藏/排序偏好"
     },
     {
       "space": "server/src/shared/performance.ts",
       "selfHosted": "server/src/shared/performance.ts",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P0–P6 同步：XIRR/TWR/最大回撤共用模組"
     },
     {
       "space": "client/src/income.tsx",
       "selfHosted": "client/src/income.tsx",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P5：股息再投入與含息績效頁"
     },
     {
       "space": "server/src/shared/rebalance.ts",
       "selfHosted": "server/src/shared/rebalance.ts",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P0–P6 同步：新增資金再平衡試算共用模組"
     },
     {
       "space": "client/src/rebalance.tsx",
       "selfHosted": "client/src/rebalance.tsx",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P6：目標配置再平衡試算"
     },
     {
       "space": "client/src/platform.ts",
       "selfHosted": "client/src/platform.ts",
       "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "note": "P0–P6 同步：平台能力介面（Space 接原生 action）"
     },
     {
       "space": null,
@@ -2553,10 +2555,10 @@
       "note": "自架平台功能，不回同步"
     },
     {
-      "space": "client/src/App/navigation.ts",
+      "space": null,
       "selfHosted": "client/src/App/navigation.ts",
-      "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "category": "selfhost-only",
+      "note": "自架導覽拆分模組，Space 端無此檔"
     },
     {
       "space": null,
@@ -2575,6 +2577,24 @@
       "selfHosted": "client/src/public-demo.test.ts",
       "category": "selfhost-only",
       "note": "自架平台功能，不回同步"
+    },
+    {
+      "space": "server/test/income.test.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "P0–P6 共用模組測試（Space 先行，自架待補此檔）"
+    },
+    {
+      "space": "client/src/operations.tsx",
+      "selfHosted": "client/src/operations.tsx",
+      "category": "divergent",
+      "note": "P3 等效：Space 沿用原生排程/備份，只呈現狀態與匯出；自架版含 Docker 維護，勿互覆"
+    },
+    {
+      "space": "drizzle/0068_add_receipt_status_reinvestments_portfolio_prefs.sql",
+      "selfHosted": null,
+      "category": "private-space-only",
+      "note": "P0–P6：receipt_status/reinvestments/portfolio_prefs 等效儲存；編號避開自架 0066/0067，待 Codex 協調共用編號"
     }
   ]
 }

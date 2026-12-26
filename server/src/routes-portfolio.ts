@@ -31,11 +31,65 @@ import {
   desc,
   eq,
   gt,
+  sql,
 } from "drizzle-orm";
 import {
   loadHoldingsValueHistory,
   type HoldingsValueHistoryOut,
 } from "./portfolio-insights";
+
+// 股息紀錄共用欄位（新增／編輯同一表單、同一驗證；與 Space 版
+// updateDividendRecord 同名同介面）。日期用 z.iso.date() 擋無效
+// 日曆日，發放日不早於除息日由各 action 的 refine 擋下。
+const dividendRecordFields = {
+  symbol: z.string().trim().min(1).max(10),
+  account: z.string().trim().max(20),
+  name: z.string().trim().max(40),
+  currency: z.string().trim().min(1).max(10),
+  exDate: z.iso.date(),
+  payDate: z.iso.date(),
+  units: z.number().positive().max(1000000000000),
+  perUnit: z.number().nonnegative().max(1000000),
+  grossAmount: z.number().nonnegative().max(1000000000000),
+  taxWithheld: z.number().nonnegative().max(1000000000000),
+  nhiPremium: z.number().nonnegative().max(1000000000000),
+  unclaimed: z.number().nonnegative().max(1000000000000),
+  fee: z.number().nonnegative().max(1000000000000),
+  netAmount: z.number().nonnegative().max(1000000000000),
+  paymentMethod: z.string().trim().max(20),
+  bankAccount: z.string().trim().max(60),
+  breakdown: z
+    .array(
+      z.object({
+        code: z.string().trim().max(10),
+        label: z.string().trim().max(40),
+        amount: z.number().max(1000000000000),
+      }),
+    )
+    .max(20),
+  source: z.string().trim().max(120),
+  note: z.string().trim().max(300).nullable(),
+  // 人工確認狀態：true 已確認實收／false 待確認／null 未記錄
+  // （依發放日入帳）；編輯時 undefined 表示不變更。
+  confirmed: z.boolean().nullable().optional(),
+};
+
+// receipt_status 是 personal-sync 建立的原始表（不在 drizzle
+// schema 內）；確認狀態的寫入集中在這裡，新增／編輯／刪除共用。
+function writeReceiptStatus(
+  db: { run: (query: ReturnType<typeof sql>) => unknown },
+  id: number,
+  confirmed: boolean | null | undefined,
+) {
+  if (confirmed === undefined) return;
+  if (confirmed === null) {
+    db.run(sql`DELETE FROM receipt_status WHERE id = ${id}`);
+  } else {
+    db.run(
+      sql`INSERT OR REPLACE INTO receipt_status (id, confirmed) VALUES (${id}, ${confirmed ? 1 : 0})`,
+    );
+  }
+}
 
 export const routesPortfolio = {
 
@@ -63,35 +117,8 @@ export const routesPortfolio = {
   addDividendRecord: defineAction({
     description:
       "Adds one real dividend receipt record from a distribution notice the user transcribes on the Today page: symbol, ex-dividend and payment dates, units held, per-unit amount, gross amount, the notice's deduction lines (withholding tax, NHI supplementary premium, unclaimed add-back, remittance fee), the net amount actually paid, payment method, receiving bank account (as printed, masked), and the income-category breakdown. Amounts are stored exactly as entered — the server does not recompute them from holdings.",
-    request: z.object({
-      symbol: z.string().trim().min(1).max(10),
-      account: z.string().trim().max(20),
-      name: z.string().trim().max(40),
-      currency: z.string().trim().min(1).max(10),
-      exDate: z.iso.date(),
-      payDate: z.iso.date(),
-      units: z.number().positive().max(1000000000000),
-      perUnit: z.number().nonnegative().max(1000000),
-      grossAmount: z.number().nonnegative().max(1000000000000),
-      taxWithheld: z.number().nonnegative().max(1000000000000),
-      nhiPremium: z.number().nonnegative().max(1000000000000),
-      unclaimed: z.number().nonnegative().max(1000000000000),
-      fee: z.number().nonnegative().max(1000000000000),
-      netAmount: z.number().nonnegative().max(1000000000000),
-      paymentMethod: z.string().trim().max(20),
-      bankAccount: z.string().trim().max(60),
-      breakdown: z
-        .array(
-          z.object({
-            code: z.string().trim().max(10),
-            label: z.string().trim().max(40),
-            amount: z.number().max(1000000000000),
-          }),
-        )
-        .max(20),
-      source: z.string().trim().max(120),
-      note: z.string().trim().max(300).nullable(),
-    }).refine(r=>r.payDate>=r.exDate,"發放日不能早於除息日"),
+    request: z.object(dividendRecordFields)
+      .refine((r) => r.payDate >= r.exDate, "發放日不能早於除息日"),
     response: dividendWriteResponse,
     async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
       const db = ctx.db<typeof schema>();
@@ -133,10 +160,101 @@ export const routesPortfolio = {
           message: `相同股息入帳紀錄已存在（${args.symbol}，除息日 ${args.exDate}、發放日 ${args.payDate}${args.account ? `、帳戶 ${args.account}` : ""}），未重複新增。`,
         };
       }
+      const newId = inserted[0]?.id;
+      if (newId != null) writeReceiptStatus(db, newId, args.confirmed ?? undefined);
       ctx.invalidateQueries();
       return {
         ok: true,
         message: `股息入帳紀錄已新增：${args.symbol} 實收 NT$${args.netAmount}`,
+      };
+    },
+  }),
+
+  updateDividendRecord: defineAction({
+    description:
+      "Edits one existing dividend receipt record by id through the same progressive form as adding (symbol, account, ex/payment dates, units, per-unit, gross, deductions, net actually received, payment method, bank account, income breakdown, source, note, and manual confirmed/pending receipt status). Rejects invalid dates, payment before ex-date, duplicates of another record, and edits that would make the reinvestable dividend balance negative; amounts are stored exactly as entered (notice net amount takes precedence, never recomputed).",
+    request: z.object({
+      id: z.number().int().positive(),
+      ...dividendRecordFields,
+    }).refine((r) => r.payDate >= r.exDate, "發放日不能早於除息日"),
+    response: dividendWriteResponse,
+    async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select()
+        .from(schema.dividendRecords)
+        .where(eq(schema.dividendRecords.id, args.id))
+        .limit(1);
+      if (existing.length === 0) {
+        return { ok: false, message: "找不到這筆股息入帳紀錄，未儲存。" };
+      }
+      const all = await db.select().from(schema.dividendRecords);
+      const duplicate = all.some(
+        (r) =>
+          r.id !== args.id &&
+          r.symbol === args.symbol &&
+          r.exDate === args.exDate &&
+          r.payDate === args.payDate &&
+          r.account === args.account,
+      );
+      if (duplicate) {
+        return {
+          ok: false,
+          message: `相同股息入帳紀錄已存在（${args.symbol}，除息日 ${args.exDate}、發放日 ${args.payDate}${args.account ? `、帳戶 ${args.account}` : ""}），未儲存。`,
+        };
+      }
+      const now = new Date();
+      // Update + confirmation status + reinvestment guard in one
+      // transaction: available() reads the same sqlite connection,
+      // so it sees the edited row; a negative reinvestable balance
+      // rolls the whole edit back instead of half-applying it.
+      const reinvestmentConflict = Symbol("reinvestment-conflict");
+      try {
+        db.transaction((tx) => {
+          tx.update(schema.dividendRecords)
+            .set({
+              symbol: args.symbol,
+              account: args.account,
+              name: args.name || (NAME_BY_SYMBOL.get(args.symbol) ?? ""),
+              currency: args.currency,
+              exDate: args.exDate,
+              payDate: args.payDate,
+              units: args.units,
+              perUnit: args.perUnit,
+              grossAmount: args.grossAmount,
+              taxWithheld: args.taxWithheld,
+              nhiPremium: args.nhiPremium,
+              unclaimed: args.unclaimed,
+              fee: args.fee,
+              netAmount: args.netAmount,
+              paymentMethod: args.paymentMethod,
+              bankAccount: args.bankAccount,
+              breakdown: JSON.stringify(args.breakdown),
+              source: args.source,
+              note: args.note && args.note.length > 0 ? args.note : null,
+              updatedAt: now,
+            })
+            .where(eq(schema.dividendRecords.id, args.id))
+            .run();
+          writeReceiptStatus(tx, args.id, args.confirmed);
+          if ((ctx.personal.available?.("", taipeiTodayIso()) ?? 0) < 0) {
+            throw reinvestmentConflict;
+          }
+        }, { behavior: "immediate" });
+      } catch (error) {
+        if (error === reinvestmentConflict) {
+          return {
+            ok: false,
+            message:
+              "這筆股息已被再投入使用，此修改（金額／發放日／確認狀態）會使股息餘額為負，未儲存。先刪除或調整使用它的買進交易。",
+          };
+        }
+        throw error;
+      }
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        message: `股息入帳紀錄已更新：${args.symbol} 實收 NT$${args.netAmount}`,
       };
     },
   }),
@@ -157,6 +275,7 @@ export const routesPortfolio = {
       if (existing.length === 0) {
         return { ok: false, message: "找不到這筆股息入帳紀錄，未刪除。" };
       }
+      writeReceiptStatus(db, args.id, null);
       await db
         .delete(schema.dividendRecords)
         .where(eq(schema.dividendRecords.id, args.id));
