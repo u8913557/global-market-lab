@@ -21,11 +21,25 @@ test("published source contains no account samples or personal seed actions", as
     /(?:APP_PASSWORD|CODEX_BRIDGE_TOKEN|AI_API_KEY)\s*=\s*["'][^"']+["']/,
   ];
   const bad: string[] = [];
-  for (const root of ["server/src", "client/src", "drizzle"]) {
-    for await (const file of new Glob("**/*.{ts,tsx,sql}").scan(root)) {
-      const content = await Bun.file(root + "/" + file).text();
-      if (forbidden.some(pattern => pattern.test(content))) bad.push(root + "/" + file);
+  const check = async (path: string) => {
+    const content = await Bun.file(path).text();
+    if (forbidden.some(pattern => pattern.test(content))) bad.push(path);
+  };
+  // Source trees plus the published docs / scripts / CI text files:
+  // personal labels must not leak through prose or automation either.
+  const scans: [string, string][] = [
+    ["server/src", "**/*.{ts,tsx,sql}"],
+    ["client/src", "**/*.{ts,tsx,sql}"],
+    ["drizzle", "**/*.{ts,tsx,sql}"],
+    ["docs", "**/*.{md,yml,yaml,py,txt,json,sh,ts,tsx,sql}"],
+    ["scripts", "**/*.{md,yml,yaml,py,txt,json,sh,ts,tsx,sql}"],
+    [".github", "**/*.{md,yml,yaml,py,txt,json,sh,ts,tsx,sql}"],
+  ];
+  for (const [root, glob] of scans) {
+    for await (const file of new Glob(glob).scan(root)) {
+      await check(root + "/" + file);
     }
   }
+  await check("README.md");
   expect(bad).toEqual([]);
 });
