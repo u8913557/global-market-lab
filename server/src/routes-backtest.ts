@@ -143,6 +143,78 @@ import {
   isSession,
 } from "./trading-calendar";
 
+// PR#4 除息覆蓋揭露（純揭露，不改任何計算）：一般單檔回測（還原價、
+// 非指數）與組合回測（ETF 輪動／再平衡）也回報行事曆除息紀錄的
+// 覆蓋範圍，讓還原價報酬的資料邊界看得見。股息再投入策略維持原有
+// 專屬揭露，不走這裡。
+type DividendCoverageEntry = {
+  symbol: string;
+  coverage: Awaited<ReturnType<typeof loadDividendRecords>>;
+};
+
+function dividendCoverageDisclosure(
+  entries: DividendCoverageEntry[],
+  winFrom: string,
+  winTo: string,
+): StrategyBacktestOut["dividendCoverage"] {
+  const all = entries.flatMap((e) => e.coverage.records);
+  const inWindow = all.filter((r) => r.date >= winFrom && r.date <= winTo);
+  const afterWindow = all.filter((r) => r.date > winTo);
+  const missing = entries.filter((e) => e.coverage.records.length === 0);
+  const froms = entries
+    .map((e) => e.coverage.from)
+    .filter((d): d is string => d != null)
+    .sort();
+  const tos = entries
+    .map((e) => e.coverage.to)
+    .filter((d): d is string => d != null)
+    .sort();
+  const isPortfolio = entries.length > 1;
+  let note: string;
+  if (all.length === 0) {
+    note = isPortfolio
+      ? `行事曆中查無組合成分標的的除息紀錄（附金額者，共 ${missing.length} 檔查無：${missing.map((e) => e.symbol).join("、")}），本次回測價格未經除息還原。`
+      : "行事曆中查無此標的的除息紀錄（附金額者），本次回測價格未經除息還原。";
+  } else {
+    note =
+      `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），合計涵蓋 ${froms[0]} 至 ${tos[tos.length - 1]} 共 ${all.length} 筆；本次區間內 ${inWindow.length} 筆。` +
+      (isPortfolio && missing.length > 0
+        ? `其中 ${missing.length} 檔成分標的查無除息紀錄（附金額者：${missing.map((e) => e.symbol).join("、")}），該等標的價格未經除息還原。`
+        : "") +
+      "本次回測不發放現金股利，報酬以還原價計算（除息日前價格依配息金額還原）；涵蓋期間以外的歷史配息不在資料內、未納入還原，數字不是完整的歷史總報酬。" +
+      (afterWindow.length > 0
+        ? `另有 ${afterWindow.length} 筆除息預告在區間結束（${winTo}）之後，未計入本次區間。`
+        : "");
+  }
+  return {
+    recordsTotal: all.length,
+    recordsInWindow: inWindow.length,
+    coverageFrom: froms[0] ?? null,
+    coverageTo: tos[tos.length - 1] ?? null,
+    // 純揭露：本次回測不發放現金股利，實發總額恆為 0。
+    totalDividends: 0,
+    note,
+  };
+}
+
+// 揭露載入失敗不擋回測結果：查不到就回 null（與未揭露相同呈現）。
+async function loadDividendCoverageDisclosure(
+  ctx: Parameters<typeof loadDividendRecords>[0],
+  symbols: string[],
+  winFrom: string,
+  winTo: string,
+): Promise<StrategyBacktestOut["dividendCoverage"]> {
+  try {
+    const entries: DividendCoverageEntry[] = [];
+    for (const symbol of symbols) {
+      entries.push({ symbol, coverage: await loadDividendRecords(ctx, symbol) });
+    }
+    return dividendCoverageDisclosure(entries, winFrom, winTo);
+  } catch {
+    return null;
+  }
+}
+
 export const routesBacktest = {
 
   runStrategyBacktest: defineAction({
@@ -284,6 +356,14 @@ export const routesBacktest = {
             ),
             dataFrom: basket.dataFrom,
             dataTo: basket.dataTo,
+            dividendCoverage: config.useAdjusted
+              ? await loadDividendCoverageDisclosure(
+                  ctx,
+                  basketSymbols,
+                  args.from,
+                  args.to,
+                )
+              : null,
           };
         }
         const opts = {
@@ -372,8 +452,10 @@ export const routesBacktest = {
         // Reward layer: score this basket run from its own legs /
         // order log plus each member's calendar dividend records.
         const basketRecords = new Map<string, DividendRecord[]>();
+        const basketCoverages: DividendCoverageEntry[] = [];
         for (const s of basketSymbols) {
           const cov = await loadDividendRecords(ctx, s);
+          basketCoverages.push({ symbol: s, coverage: cov });
           if (cov.records.length > 0) basketRecords.set(s, cov.records);
         }
         const basketReward = rewardForRun({
@@ -482,7 +564,13 @@ export const routesBacktest = {
             reason: l.reason,
           })),
           dividendEvents: [],
-          dividendCoverage: null,
+          dividendCoverage: config.useAdjusted
+            ? dividendCoverageDisclosure(
+                basketCoverages,
+                axis[0] ?? "",
+                axis[axis.length - 1] ?? "",
+              )
+            : null,
           totalInvested: null,
           investedReturnPct: null,
           corporateActions: [],
@@ -549,6 +637,15 @@ export const routesBacktest = {
           historyNote: loaded.historyNote,
           dataFrom,
           dataTo,
+          dividendCoverage:
+            config.useAdjusted && !loaded.isIndex && strategy !== "dividend"
+              ? await loadDividendCoverageDisclosure(
+                  ctx,
+                  [args.symbol],
+                  args.from,
+                  args.to,
+                )
+              : null,
         };
       }
       const sessions = runEnd - runStart + 1;
@@ -560,6 +657,15 @@ export const routesBacktest = {
           historyNote: loaded.historyNote,
           dataFrom,
           dataTo,
+          dividendCoverage:
+            config.useAdjusted && !loaded.isIndex && strategy !== "dividend"
+              ? await loadDividendCoverageDisclosure(
+                  ctx,
+                  [args.symbol],
+                  args.from,
+                  args.to,
+                )
+              : null,
         };
       }
 
@@ -620,6 +726,15 @@ export const routesBacktest = {
               ? `行事曆共有 ${coverage.records.length} 筆此標的的除息紀錄（${coverage.from} 至 ${coverage.to}），但都不在本次回測區間內，本次結果與買進持有相同。行事曆涵蓋期間以外的歷史配息不在資料內，未納入計算。`
               : `配息資料來源：行事曆除息事件（使用者確認紀錄＋證交所／櫃買中心除權除息預告表），涵蓋 ${coverage.from} 至 ${coverage.to} 共 ${coverage.records.length} 筆；本次區間內 ${inWindow.length} 筆。涵蓋期間以外的歷史配息不在資料內，未納入計算，數字不是完整的歷史總報酬。`,
         };
+      } else if (config.useAdjusted && !loaded.isIndex) {
+        // PR#4：一般策略（還原價、非指數）同樣揭露配息覆蓋，純揭露
+        // 不發放現金股利、不改計算。
+        dividendCoverage = await loadDividendCoverageDisclosure(
+          ctx,
+          [args.symbol],
+          winBars.dates[0] ?? "",
+          winBars.dates[winBars.dates.length - 1] ?? "",
+        );
       }
 
       let dcaSim: ReturnType<typeof simulateDca> | null = null;
