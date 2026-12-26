@@ -1,0 +1,2326 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-26",
+  "description": "Space（私人版）與自架版（公開 global-market-lab self-hosted）逐檔對照。shared=共用碼可同步（仍須逐檔 diff）；selfhost-only=自架專屬不回同步；private-space-only=私人資料/種子絕不進公開樹。同步前跑 scripts/sync-check.py。",
+  "freezePoint": {
+    "space": {
+      "slug": "wo-de-tai-gu-jin-ri-live",
+      "privateRepo": "u8913557/wo-de-tai-gu",
+      "branch": "main",
+      "headBeforeP1": "7ed6472e"
+    },
+    "selfHosted": {
+      "repo": "u8913557/global-market-lab",
+      "branch": "self-hosted",
+      "headAtAlignment": "ad47917d",
+      "note": "ad47917d 為 CI typecheck 完成點（Codex 推送）；P1 自架重構在此之後逐筆 snapshot push"
+    },
+    "branches": "global-market-lab 只剩 self-hosted / android / gh-pages；main 已消失、不再作為同步目標",
+    "ciTypecheck": "已完成（self-hosted-checks workflow 含 bun run typecheck；workflow 檔勿由 snapshot push 覆蓋）",
+    "migrations": {
+      "space": "至 0065",
+      "selfHosted": "至 0068",
+      "note": "編號不同、drizzle 不可直接覆蓋"
+    }
+  },
+  "actions": {
+    "shared": [
+      "getLedger",
+      "getConsensusAnalysis",
+      "askQuestion",
+      "refreshQuote",
+      "diagnoseQuoteRefresh",
+      "refreshMarketData",
+      "warmMarketData",
+      "refreshDataBatch",
+      "getDataStatus",
+      "getSharedMarketSnapshot",
+      "getPredictionPreview",
+      "getUsMarket",
+      "getPreOpenEstimate",
+      "getUsWatchlist",
+      "getUsWeeklyExpectations",
+      "getUsBoards",
+      "getUsSectors",
+      "getUsFactorScreener",
+      "getSignalLights",
+      "updateSignalLights",
+      "runSignalLightReplay",
+      "getTwSignalLights",
+      "updateTwSignalLights",
+      "getPatternScan",
+      "updatePatternScan",
+      "getSrVolScan",
+      "updateSrVolScan",
+      "runTwSignalLightReplay",
+      "getSignalLightHistory",
+      "backfillSignalLightDate",
+      "getLatestSignalReplayRuns",
+      "evaluateSignalLightV2Adoption",
+      "completeSignalLights",
+      "completeSignalReplayDiagnostic3y",
+      "getMarketTable",
+      "getStockBoards",
+      "getInstBoards",
+      "getSectorRotation",
+      "getInstRadar",
+      "updateInstRadar",
+      "getSeasonality",
+      "getFactorScreener",
+      "getYearBoards",
+      "getBeginnerLists",
+      "getEtfData",
+      "getEtfCards",
+      "getEtfCompareOverlap",
+      "getHoldingsNews",
+      "getCalendar",
+      "refreshCalendar",
+      "recordPortfolioTrade",
+      "recordOpeningHoldings",
+      "recordImprovedMantra",
+      "resetPortfolio",
+      "recordDay",
+      "deleteDay",
+      "recordPrediction",
+      "lockPrediction",
+      "getMethodForecasts",
+      "lockMethodPredictions",
+      "getWeeklyExpectation",
+      "getStockWeeklyExpectations",
+      "lockWeeklyPrediction",
+      "getPredictionSnapshots",
+      "getPredictionSnapshot",
+      "getMethodParams",
+      "updateMethodParams",
+      "resolveMethodParamPending",
+      "runParamOptimization",
+      "flagStaleMethodLocks",
+      "getMantraBacktest",
+      "refreshMantraBacktest",
+      "getFocus",
+      "setFocusSymbol",
+      "setFocusTarget",
+      "getFocusDetail",
+      "getFocusIntraday",
+      "getFocusOrderBook",
+      "snapshotOrderBooks",
+      "getTwseBoards",
+      "getStockScreens",
+      "addToWatchlistFromScreen",
+      "removeWatchlistAddition",
+      "getWatchlistAdditions",
+      "getFocusTwseExtras",
+      "getFocusFundamentals",
+      "getFocusEtfDetail",
+      "getFocusPeerComparison",
+      "getEarningsCommentary",
+      "generateEarningsCommentary",
+      "getEarningsPreview",
+      "getFocusThesis",
+      "saveThesis",
+      "deleteThesis",
+      "addThesisUpdate",
+      "deleteThesisUpdate",
+      "draftThesisPillars",
+      "backfillTwseHistory",
+      "backfillFundamentalsHistory",
+      "backfillRebalanceHistory",
+      "listStockDayShortMonths",
+      "clearStockDayShortMonth",
+      "getIndexChart",
+      "getDowTheory",
+      "getDailyReports",
+      "getHoldingsTotals",
+      "generateDailyReport",
+      "getTradingRules",
+      "runStrategyBacktest",
+      "runGridSearch",
+      "runWalkForward",
+      "runRobustnessCheck",
+      "runStrategyComparison",
+      "getBacktestArchive",
+      "deleteBacktestArchive",
+      "getStrategyOrders",
+      "getStrategyPositions",
+      "getStrategySchedule",
+      "getDividendCashflow",
+      "getDividendRecords",
+      "addDividendRecord",
+      "deleteDividendRecord",
+      "getRealTrades",
+      "getHoldingsValueHistory",
+      "addRealTrade",
+      "deleteRealTrade",
+      "seedSimAccounts",
+      "getSimAccounts",
+      "updateSimAccountParams",
+      "restartSimAccount",
+      "runSimCheckpoint",
+      "recordSimTrade",
+      "getEtfConstituents",
+      "refreshEtfConstituents",
+      "getAiSignals",
+      "getPriceAlerts",
+      "addPriceAlert",
+      "addReferenceAlerts",
+      "updatePriceAlert",
+      "deletePriceAlert",
+      "rearmPriceAlert",
+      "checkPriceAlerts",
+      "getAiJudgments",
+      "generateAiJudgment",
+      "getAiLedger",
+      "gradeAiPredictions",
+      "decideAiProposal",
+      "setAiJudgmentNotify",
+      "getWarRoomPanel",
+      "getWarRoom",
+      "getChannelTracking",
+      "getChannelIntraday",
+      "getTaiexIntraday",
+      "getTaiexWmReplay",
+      "getOpeningList",
+      "getOpeningReplay",
+      "getMacroReleaseActuals",
+      "setMacroReleaseActual"
+    ],
+    "selfHostedOnly": [
+      "backfillUsSignalLights",
+      "getHoldingQuotes",
+      "getSimAccountArchives",
+      "getTodayMarket",
+      "restartMantraAccount"
+    ],
+    "spaceOnly": [
+      "seedInitialLedger",
+      "seedDividendRecords"
+    ],
+    "note": "selfHostedOnly 五支集中在 server/src/routes-selfhost.ts、actions.ts 插入回原位置保序；spaceOnly 為私人種子匯入、公開樹禁止出現"
+  },
+  "entries": [
+    {
+      "space": "AGENTS.md",
+      "selfHosted": "AGENTS.md",
+      "category": "private-space-only",
+      "note": "Space builder 指示"
+    },
+    {
+      "space": "DATA-PLAN.md",
+      "selfHosted": null,
+      "category": "private-space-only",
+      "note": "Space 私人資料計畫"
+    },
+    {
+      "space": "bun.lock",
+      "selfHosted": "bun.lock",
+      "category": "shared"
+    },
+    {
+      "space": "bunfig.toml",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架無同路徑檔案，同步前逐檔確認對應"
+    },
+    {
+      "space": "client/build.mjs",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架無同路徑檔案，同步前逐檔確認對應"
+    },
+    {
+      "space": "client/index.html",
+      "selfHosted": "client/index.html",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/App.tsx",
+      "selfHosted": "client/src/App.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/ai-page.tsx",
+      "selfHosted": "client/src/ai-page.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/api.ts",
+      "selfHosted": "client/src/api.ts",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/ask.tsx",
+      "selfHosted": "client/src/ask.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/channel-tracking.tsx",
+      "selfHosted": "client/src/channel-tracking.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/consensus.tsx",
+      "selfHosted": "client/src/consensus.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/data.ts",
+      "selfHosted": "client/src/data.ts",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/dividend-cashflow.tsx",
+      "selfHosted": "client/src/dividend-cashflow.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/dividends.tsx",
+      "selfHosted": "client/src/dividends.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/dow.tsx",
+      "selfHosted": "client/src/dow.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/earnings-commentary.tsx",
+      "selfHosted": "client/src/earnings-commentary.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/earnings-preview.tsx",
+      "selfHosted": "client/src/earnings-preview.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/etf-cards.tsx",
+      "selfHosted": "client/src/etf-cards.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/etf-detail.tsx",
+      "selfHosted": "client/src/etf-detail.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/factors.tsx",
+      "selfHosted": "client/src/factors.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/focus.tsx",
+      "selfHosted": "client/src/focus.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/fundamentals.tsx",
+      "selfHosted": "client/src/fundamentals.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/globals.d.ts",
+      "selfHosted": "client/src/globals.d.ts",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/holdings-health.tsx",
+      "selfHosted": "client/src/holdings-health.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/holdings.tsx",
+      "selfHosted": "client/src/holdings.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/impact-framework.tsx",
+      "selfHosted": "client/src/impact-framework.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/inst-radar.tsx",
+      "selfHosted": "client/src/inst-radar.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/intraday.tsx",
+      "selfHosted": "client/src/intraday.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/macro-release.tsx",
+      "selfHosted": "client/src/macro-release.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/main.tsx",
+      "selfHosted": "client/src/main.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/market.tsx",
+      "selfHosted": "client/src/market.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/opening-list.tsx",
+      "selfHosted": "client/src/opening-list.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/pages-boards.tsx",
+      "selfHosted": "client/src/pages-boards.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/pages-calendar.tsx",
+      "selfHosted": "client/src/pages-calendar.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/pages-personal.tsx",
+      "selfHosted": "client/src/pages-personal.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/pages-scores.tsx",
+      "selfHosted": "client/src/pages-scores.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/pages.tsx",
+      "selfHosted": "client/src/pages.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/pattern-scan.tsx",
+      "selfHosted": "client/src/pattern-scan.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/peer-comparison.tsx",
+      "selfHosted": "client/src/peer-comparison.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/report.tsx",
+      "selfHosted": "client/src/report.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/scan-kinds.ts",
+      "selfHosted": "client/src/scan-kinds.ts",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/sectors.tsx",
+      "selfHosted": "client/src/sectors.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/shared.tsx",
+      "selfHosted": "client/src/shared.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/signal-replay.tsx",
+      "selfHosted": "client/src/signal-replay.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/sim-trading.tsx",
+      "selfHosted": "client/src/sim-trading.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/snapshots.tsx",
+      "selfHosted": "client/src/snapshots.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/sr-vol-scan.tsx",
+      "selfHosted": "client/src/sr-vol-scan.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/stock-screens.tsx",
+      "selfHosted": "client/src/stock-screens.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy-archive.tsx",
+      "selfHosted": "client/src/strategy-archive.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy-compare.tsx",
+      "selfHosted": "client/src/strategy-compare.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy-grid.tsx",
+      "selfHosted": "client/src/strategy-grid.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy-orders.tsx",
+      "selfHosted": "client/src/strategy-orders.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy-seasonality.tsx",
+      "selfHosted": "client/src/strategy-seasonality.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy-shared.tsx",
+      "selfHosted": "client/src/strategy-shared.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy-single.tsx",
+      "selfHosted": "client/src/strategy-single.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy-walkforward.tsx",
+      "selfHosted": "client/src/strategy-walkforward.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/strategy.tsx",
+      "selfHosted": "client/src/strategy.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/taiex-market.tsx",
+      "selfHosted": "client/src/taiex-market.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/tech-chart.tsx",
+      "selfHosted": "client/src/tech-chart.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/theme.css",
+      "selfHosted": "client/src/theme.css",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/thesis.tsx",
+      "selfHosted": "client/src/thesis.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/war-room.tsx",
+      "selfHosted": "client/src/war-room.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/src/watchlist.tsx",
+      "selfHosted": "client/src/watchlist.tsx",
+      "category": "shared"
+    },
+    {
+      "space": "client/tsconfig.json",
+      "selfHosted": "client/tsconfig.json",
+      "category": "shared"
+    },
+    {
+      "space": "drizzle/0001_initial.sql",
+      "selfHosted": "drizzle/0001_initial.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0002_ledger_and_market_tables.sql",
+      "selfHosted": "drizzle/0002_ledger_and_market_tables.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0003_add_calendar_events.sql",
+      "selfHosted": "drizzle/0003_add_calendar_events.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0004_add_method_predictions.sql",
+      "selfHosted": "drizzle/0004_add_method_predictions.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0005_add_mantra_backtest_snapshots.sql",
+      "selfHosted": "drizzle/0005_add_mantra_backtest_snapshots.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0006_add_focus_state_and_targets.sql",
+      "selfHosted": "drizzle/0006_add_focus_state_and_targets.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0007_add_daily_reports.sql",
+      "selfHosted": "drizzle/0007_add_daily_reports.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0008_add_daily_report_ai_failures.sql",
+      "selfHosted": "drizzle/0008_add_daily_report_ai_failures.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0009_add_index_history_cache.sql",
+      "selfHosted": "drizzle/0009_add_index_history_cache.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0010_add_corporate_actions.sql",
+      "selfHosted": "drizzle/0010_add_corporate_actions.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0011_add_strategy_orders_and_positions.sql",
+      "selfHosted": "drizzle/0011_add_strategy_orders_and_positions.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0012_seed_00662_split_in_corporate_actions.sql",
+      "selfHosted": "drizzle/0012_seed_00662_split_in_corporate_actions.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0013_add_method_predictions_data_quality.sql",
+      "selfHosted": "drizzle/0013_add_method_predictions_data_quality.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0014_add_intl_snapshots.sql",
+      "selfHosted": "drizzle/0014_add_intl_snapshots.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0015_add_dividend_records.sql",
+      "selfHosted": "drizzle/0015_add_dividend_records.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0016_add_account_to_dividend_records.sql",
+      "selfHosted": "drizzle/0016_add_account_to_dividend_records.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0017_add_sim_strategy_accounts.sql",
+      "selfHosted": "drizzle/0017_add_sim_strategy_accounts.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0018_add_sim_trade_costs.sql",
+      "selfHosted": "drizzle/0018_add_sim_trade_costs.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0019_add_weekly_predictions.sql",
+      "selfHosted": "drizzle/0019_add_weekly_predictions.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0020_add_method_params_and_optimizer_log.sql",
+      "selfHosted": "drizzle/0020_add_method_params_and_optimizer_log.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0021_add_real_trades.sql",
+      "selfHosted": "drizzle/0021_add_real_trades.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0022_add_prediction_snapshots.sql",
+      "selfHosted": "drizzle/0022_add_prediction_snapshots.sql",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0023_add_sim_account_params_and_mantra_restart.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0024_add_sim_account_restart_eras.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0025_add_signal_lights.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0026_add_mantra_era_to_days_stats_and_snapshots.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0027_add_unique_indexes.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0028_renumber_mantra_era_2_to_era_1.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0029_add_pattern_signals.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0030_add_sr_vol_signals.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0031_add_history_sessions_and_board_snapshots.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0032_add_weekly_expectation_snapshots.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0033_add_order_book_snapshots.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0034_add_twse_history_tables.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0035_add_fundamentals_income_quarterly_and_revenue_market.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0036_add_etf_constituents.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0037_add_source_to_etf_constituents.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0038_prune_expired_calendar_events.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0039_add_thesis_tracker_tables.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0040_add_earnings_commentaries.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0041_add_thesis_sim_recommendations.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0042_add_sim_channel_state.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0043_add_watchlist_additions.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0044_add_channel_slippage_and_signal_locks.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0045_add_signal_replay_runs.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0046_add_window_years_to_signal_replay_runs.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0047_add_signal_rule_version_and_v2_adoption_state.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0048_add_strategy_backtest_archives.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0049_add_unique_index_to_thesis_sim_recommendations.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0050_add_flat_band_snapshot_to_weekly_predictions.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0051_add_client_key_to_thesis_pillars.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0052_add_deleted_at_to_theses.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0053_add_unique_index_to_method_param_log.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0054_add_quote_snapshots_indexes.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0055_add_twse_stock_day_short_months.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0056_prediction_snapshots_window_days_not_null.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0057_add_price_alerts_ai_signals_judgments_prediction_ledger.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0058_add_channel_vote_version_columns.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0059_add_macro_release_actuals.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0060_add_opening_replay_runs.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0061_add_quote_source_and_refresh_state.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0062_add_last_success_source_to_quote_refresh_state.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0063_add_inst_radar_days.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0064_download_cache_and_durable_market_stores.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/0065_add_real_trade_fees.sql",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "drizzle/meta/_journal.json",
+      "selfHosted": "drizzle/meta/_journal.json",
+      "category": "shared",
+      "note": "migration 編號兩邊不同，不可直接覆蓋"
+    },
+    {
+      "space": "package.json",
+      "selfHosted": "package.json",
+      "category": "shared"
+    },
+    {
+      "space": "server/src/account-labels.custom.ts",
+      "selfHosted": null,
+      "category": "private-space-only",
+      "note": "私有標籤客製值（私人資料層）；公開樹只留空客製/一般化預設"
+    },
+    {
+      "space": "server/src/account-labels.ts",
+      "selfHosted": "server/src/account-labels.ts",
+      "category": "shared",
+      "note": "一般化標籤機制；常數名兩邊一致（ACCOUNT_1_LABEL/ACCOUNT_2_LABEL/BROKER_ACCOUNTS）。Space 讀私有客製檔、自架讀部署環境變數並注入 client；私有值不進公開樹"
+    },
+    {
+      "space": "server/src/actions.ts",
+      "selfHosted": "server/src/actions.ts",
+      "category": "shared"
+    },
+    {
+      "space": "server/src/engine.test.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架無同路徑檔案，同步前逐檔確認對應"
+    },
+    {
+      "space": "server/src/engine.ts",
+      "selfHosted": "server/src/engine.ts",
+      "category": "shared"
+    },
+    {
+      "space": "server/src/etf-categories.ts",
+      "selfHosted": "server/src/etf-categories.ts",
+      "category": "shared"
+    },
+    {
+      "space": "server/src/etf-constituents.ts",
+      "selfHosted": "server/src/etf-constituents.ts",
+      "category": "shared"
+    },
+    {
+      "space": "server/src/real-holdings.ts",
+      "selfHosted": "server/src/real-holdings.ts",
+      "category": "private-space-only",
+      "note": "私人持股資料；自架同路徑為空版，內容絕不互覆"
+    },
+    {
+      "space": "server/src/routes/ai-alerts.ts",
+      "selfHosted": "server/src/routes-alerts.ts",
+      "category": "shared",
+      "note": "自架對應 routes-alerts"
+    },
+    {
+      "space": "server/src/routes/boards-market.ts",
+      "selfHosted": "server/src/routes-boards.ts",
+      "category": "shared",
+      "note": "自架對應 routes-boards"
+    },
+    {
+      "space": "server/src/routes/calendar-portfolio.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架對應 routes-mantra + routes-boards"
+    },
+    {
+      "space": "server/src/routes/etf-constituents.ts",
+      "selfHosted": "server/src/routes-alerts.ts",
+      "category": "shared",
+      "note": "自架對應 routes-alerts"
+    },
+    {
+      "space": "server/src/routes/focus.ts",
+      "selfHosted": "server/src/routes-focus.ts",
+      "category": "shared",
+      "note": "自架對應 routes-focus"
+    },
+    {
+      "space": "server/src/routes/history-index-report.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架對應 routes-history + routes-reports"
+    },
+    {
+      "space": "server/src/routes/holdings-dividends.ts",
+      "selfHosted": "server/src/routes-portfolio.ts",
+      "category": "shared",
+      "note": "自架對應 routes-portfolio"
+    },
+    {
+      "space": "server/src/routes/holdings-seed.ts",
+      "selfHosted": null,
+      "category": "private-space-only",
+      "note": "Space 獨有 seed actions（seedInitialLedger/seedDividendRecords）；自架 privacy 護欄禁止"
+    },
+    {
+      "space": "server/src/routes/ledger-ask.ts",
+      "selfHosted": "server/src/routes-market.ts",
+      "category": "shared",
+      "note": "自架對應 routes-market"
+    },
+    {
+      "space": "server/src/routes/market-data.ts",
+      "selfHosted": "server/src/routes-market.ts",
+      "category": "shared",
+      "note": "自架對應 routes-market"
+    },
+    {
+      "space": "server/src/routes/method-params-mantra.ts",
+      "selfHosted": "server/src/routes-forecast.ts",
+      "category": "shared",
+      "note": "自架對應 routes-forecast"
+    },
+    {
+      "space": "server/src/routes/prediction-locks.ts",
+      "selfHosted": "server/src/routes-forecast.ts",
+      "category": "shared",
+      "note": "自架對應 routes-forecast"
+    },
+    {
+      "space": "server/src/routes/prediction-us.ts",
+      "selfHosted": "server/src/routes-market.ts",
+      "category": "shared",
+      "note": "自架對應 routes-market"
+    },
+    {
+      "space": "server/src/routes/signals.ts",
+      "selfHosted": "server/src/routes-signals.ts",
+      "category": "shared",
+      "note": "自架對應 routes-signals"
+    },
+    {
+      "space": "server/src/routes/sim-accounts.ts",
+      "selfHosted": "server/src/routes-simulation.ts",
+      "category": "shared",
+      "note": "自架對應 routes-simulation"
+    },
+    {
+      "space": "server/src/routes/sim-checkpoint-trades.ts",
+      "selfHosted": "server/src/routes-simulation.ts",
+      "category": "shared",
+      "note": "自架對應 routes-simulation"
+    },
+    {
+      "space": "server/src/routes/strategy-archive-orders.ts",
+      "selfHosted": "server/src/routes-backtest-archive-orders.ts",
+      "category": "shared",
+      "note": "自架對應 routes-backtest-archive-orders"
+    },
+    {
+      "space": "server/src/routes/strategy-backtest.ts",
+      "selfHosted": "server/src/routes-backtest-strategy.ts",
+      "category": "shared",
+      "note": "自架對應 routes-backtest-strategy"
+    },
+    {
+      "space": "server/src/routes/strategy-comparison.ts",
+      "selfHosted": "server/src/routes-backtest-comparison.ts",
+      "category": "shared",
+      "note": "自架對應 routes-backtest-comparison"
+    },
+    {
+      "space": "server/src/routes/strategy-grid.ts",
+      "selfHosted": "server/src/routes-backtest-grid.ts",
+      "category": "shared",
+      "note": "自架對應 routes-backtest-grid"
+    },
+    {
+      "space": "server/src/routes/strategy-walkforward.ts",
+      "selfHosted": "server/src/routes-backtest-walkforward.ts",
+      "category": "shared",
+      "note": "自架對應 routes-backtest-walkforward"
+    },
+    {
+      "space": "server/src/routes/war-channel-market.ts",
+      "selfHosted": "server/src/routes-analysis.ts",
+      "category": "shared",
+      "note": "自架對應 routes-analysis"
+    },
+    {
+      "space": "server/src/schema.ts",
+      "selfHosted": "server/src/schema.ts",
+      "category": "shared"
+    },
+    {
+      "space": "server/src/services/README.md",
+      "selfHosted": "README.md",
+      "category": "shared",
+      "note": "自架扁平對應 README.md"
+    },
+    {
+      "space": "server/src/services/ai-alerts.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/ai-judgments.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 server/src/ai-judgments.ts, server/src/shared-ai-judgments.ts"
+    },
+    {
+      "space": "server/src/services/ai-ledger.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/ask-holdings.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/backtest-archive.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/bar-store.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/batch-refresh.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/boards-lists.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/calendar.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/channel.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/consensus.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/core.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/daily-report.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/dividend-cashflow.ts",
+      "selfHosted": "server/src/dividend-cashflow.ts",
+      "category": "shared",
+      "note": "自架扁平對應 server/src/dividend-cashflow.ts"
+    },
+    {
+      "space": "server/src/services/earnings.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/etf-cards.ts",
+      "selfHosted": "server/src/market-etf-cards.ts",
+      "category": "shared",
+      "note": "自架扁平對應 server/src/market-etf-cards.ts"
+    },
+    {
+      "space": "server/src/services/factors.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/focus-detail.ts",
+      "selfHosted": "server/src/market-focus-detail.ts",
+      "category": "shared",
+      "note": "自架扁平對應 server/src/market-focus-detail.ts"
+    },
+    {
+      "space": "server/src/services/fundamentals-focus.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/hht-lstm.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/history-store.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/inst-boards-radar.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/intl-us.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/ledger-loaders.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/mantra-backtest.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/market-refresh-trades.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/method-params.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/methods.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/opening-list.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/opening-replay.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 server/src/opening-replay.ts, server/src/shared-opening-replay.ts"
+    },
+    {
+      "space": "server/src/services/prediction-model.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/quotes.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/real-holdings-logic.ts",
+      "selfHosted": "server/src/real-holdings-logic.ts",
+      "category": "shared",
+      "note": "手動交易調整邏輯（applyTrade/adjustPosition）；與持股資料分離，邏輯同步不碰資料"
+    },
+    {
+      "space": "server/src/services/scans.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/screens.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/sectors.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/shared-snapshot.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/signal-lights.ts",
+      "selfHosted": "server/src/signal-lights.ts",
+      "category": "shared",
+      "note": "自架扁平對應 server/src/signal-lights.ts"
+    },
+    {
+      "space": "server/src/services/signal-replay.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/sim-trading.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/strategy-backtest.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/strategy-research.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/strategy-reward-grid.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/taiex-dow.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/taiex-market.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/taifex-night.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/thesis.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/tw-signal-lights.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/twse-history.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/us-sectors-factors.ts",
+      "selfHosted": null,
+      "category": "shared",
+      "note": "自架候選 無同名，概念對應待逐檔確認"
+    },
+    {
+      "space": "server/src/services/war-room.ts",
+      "selfHosted": "server/src/war-room.ts",
+      "category": "shared",
+      "note": "自架扁平對應 server/src/war-room.ts"
+    },
+    {
+      "space": "server/src/snapshot-cache.ts",
+      "selfHosted": "server/src/snapshot-cache.ts",
+      "category": "shared"
+    },
+    {
+      "space": "server/src/strategy-registry.ts",
+      "selfHosted": "server/src/strategy-registry.ts",
+      "category": "shared"
+    },
+    {
+      "space": "server/src/trading-calendar.ts",
+      "selfHosted": "server/src/trading-calendar.ts",
+      "category": "shared"
+    },
+    {
+      "space": "server/tsconfig.json",
+      "selfHosted": "server/tsconfig.json",
+      "category": "shared"
+    },
+    {
+      "space": "space.json",
+      "selfHosted": null,
+      "category": "private-space-only",
+      "note": "Space runtime 設定"
+    },
+    {
+      "space": "tsconfig.base.json",
+      "selfHosted": "tsconfig.base.json",
+      "category": "shared"
+    },
+    {
+      "space": null,
+      "selfHosted": ".dockerignore",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": ".env.example",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": ".github/workflows/public-market-pages.yml",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": ".github/workflows/self-hosted-checks.yml",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": ".gitignore",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "Dockerfile",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/build.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/account-labels.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/action-fields.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/public-mode.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/public-pages.tsx",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/scenario.tsx",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/use-portfolio.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "compose.yaml",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "docs/dashboard-preview.png",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0023_add_real_trade_fees.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0024_add_sim_account_params.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0025_add_mantra_restart.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0026_add_manual_mantra_restart.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0027_add_signal_lights.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0028_add_mantra_era_to_days_and_stats.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0029_add_sim_era_and_stale.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0030_add_unique_indexes.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0031_add_pattern_signals.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0032_add_sr_vol_signals.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0033_add_history_sessions_and_board_snapshots.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0034_add_weekly_expectation_snapshots.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0035_add_order_book_snapshots.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0036_add_twse_history_tables.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0037_add_fundamentals_income_quarterly_and_revenue_market.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0038_add_etf_constituents.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0039_add_source_to_etf_constituents.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0040_prune_expired_calendar_events.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0041_add_thesis_tracker_tables.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0042_add_earnings_commentaries.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0043_add_thesis_sim_recommendations.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0044_add_sim_channel_state.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0045_add_watchlist_additions.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0046_add_channel_slippage_and_signal_locks.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0047_add_signal_replay_runs.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0048_add_window_years_to_signal_replay_runs.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0049_add_signal_rule_version_and_v2_adoption_state.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0050_add_strategy_backtest_archives.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0051_add_scheduled_morning_runs.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0052_add_unique_index_to_thesis_sim_recommendations.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0053_add_flat_band_snapshot_to_weekly_predictions.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0054_add_client_key_to_thesis_pillars.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0055_add_deleted_at_to_theses.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0056_add_unique_index_to_method_param_log.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0057_add_quote_snapshots_indexes.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0058_add_twse_stock_day_short_months.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0059_prediction_snapshots_window_days_not_null.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0060_add_price_alerts_ai_signals_judgments_prediction_ledger.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0061_add_channel_vote_version_columns.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0062_add_macro_release_actuals.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0063_add_opening_replay_runs.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0064_add_quote_source_and_refresh_state.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0065_add_last_success_source_to_quote_refresh_state.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0066_add_inst_radar_days.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0067_download_cache_and_durable_market_stores.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0068_align_sim_era_columns.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "scripts/update_pages_snapshot.py",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/codex-bridge.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/action-context.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/ai-check.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/backtest-model.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/daily-reports.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/etf-history.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/focus-market.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/fundamentals.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/inference.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/international.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-ai-analysis.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-announcements.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-board-queries.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-board-rankings.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-boards.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-calendar-refresh.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-channel-inputs.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-channel-trading.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-daily-bars.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-dow-analysis.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-exchange-rate.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-factor-analysis.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-index-chart.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-index-history.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-institutional-data.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-international-quotes.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-intraday-index.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-listed-bars.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-market-snapshot.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-method-trials.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-night-futures.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-portfolio-archive.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-prediction-preview.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-quote-refresh.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-report-inputs.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-runtime.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-sector-rotation.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-signal-analysis.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-signal-sessions.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-simulation-seed.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-strategy-bars.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-support-levels.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-taiwan-bars.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-us-market.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-weekly-outlook.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/market-yahoo-series.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/model-params.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/personal-sync.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/portfolio-insights.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/prediction-engine.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/routes-backtest.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/routes-history.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/routes-mantra.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/routes-reports.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/runtime.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/scheduler.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/serve.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-backtest-model.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-etf-history.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-focus-market.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-fundamentals.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-international.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-market-boards.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-market-runtime.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-model-params.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-prediction-engine.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-simulation-engine.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/simulation-engine.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/strategy-persistence.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/test/account-labels.test.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/test/http-integration.test.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/test/privacy.test.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/test/review.test.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/test/self-hosted.test.ts",
+      "category": "selfhost-only",
+      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/real-holdings-logic.ts",
+      "category": "shared",
+      "note": "client 版 applyTrade 邏輯；Space client 對應邏輯在 services/real-holdings-logic 概念下，同步時逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/routes-selfhost.ts",
+      "category": "selfhost-only",
+      "note": "自架獨有 5 支 action 集中於此（見 actions.selfHostedOnly）；不回同步 Space"
+    },
+    {
+      "space": null,
+      "selfHosted": "sync-map.json",
+      "category": "shared",
+      "note": "本對照表；兩邊各一份、內容應一致"
+    },
+    {
+      "space": null,
+      "selfHosted": "scripts/sync-check.py",
+      "category": "shared",
+      "note": "同步前檢查 script（action/檔清單 diff、白名單、preflight）；Space 側可同名共用"
+    },
+    {
+      "space": "docs/alignment-2026-12-26.md",
+      "selfHosted": "docs/space-selfhost-sync.md",
+      "category": "shared",
+      "note": "架構對齊對照文件；公開版已去私人字串"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/ai-judgments.ts",
+      "category": "selfhost-only",
+      "note": "自架扁平拆分/隔離層檔；Space 對應 services/ 下同概念檔，同步前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/opening-replay.ts",
+      "category": "selfhost-only",
+      "note": "自架扁平拆分/隔離層檔；Space 對應 services/ 下同概念檔，同步前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-ai-judgments.ts",
+      "category": "selfhost-only",
+      "note": "自架扁平拆分/隔離層檔；Space 對應 services/ 下同概念檔，同步前逐檔確認"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/shared-opening-replay.ts",
+      "category": "selfhost-only",
+      "note": "自架扁平拆分/隔離層檔；Space 對應 services/ 下同概念檔，同步前逐檔確認"
+    }
+  ]
+}
