@@ -1,3 +1,4 @@
+import {applyTrade} from "./real-holdings-logic";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { z } from "./runtime";
@@ -125,18 +126,12 @@ export function personalSync(db: Database) {
         shares: 0, averageCost: 0, through: 0, buyFeeCents: 0,
       };
       if (trade.id <= position.through) continue;
-      if (trade.side === "buy") {
-        const shares = position.shares + trade.shares;
-        // Buy fee folds into the average cost once (Space basis).
-        position.averageCost = (position.shares * position.averageCost + trade.shares * trade.price + trade.feeCents / 100) / shares;
-        position.shares = shares;
-        position.buyFeeCents = 0;
-      } else {
-        const remaining = Math.max(0, position.shares - trade.shares);
-        position.buyFeeCents = 0;
-        position.shares = remaining;
-        if (!position.shares) position.averageCost = 0;
-      }
+      const next = applyTrade({shares:position.shares,cost:position.averageCost*position.shares},
+        {...trade,side:trade.side==="buy"?"buy":"sell"});
+      position.shares=next.shares;
+      if(!next.shares) position.averageCost=0;
+      else if(trade.side==="buy") position.averageCost=next.cost/next.shares;
+      position.buyFeeCents=0;
       positions.set(positionKey, position);
     }
     return {
