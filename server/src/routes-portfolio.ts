@@ -256,7 +256,8 @@ export const routesPortfolio = {
       side: z.enum(["buy", "sell"]),
       shares: z.number().int().positive().max(100000000),
       price: z.number().positive().max(1000000),
-      feeCents: z.number().int().nonnegative().max(1e12).optional(),
+      // Trade fee in cents; omitted = 0 (older callers).
+      feeCents: z.number().int().min(0).max(100000000).optional(),
       note: z.string().trim().max(300).nullable(),
     }),
     response: dividendWriteResponse,
@@ -265,6 +266,7 @@ export const routesPortfolio = {
       const account = brokerAccountLabel(args.account);
       const amount = round2(args.shares * args.price);
       const feeCents = args.feeCents ?? 0;
+      let realizedPnl: number | null = null;
       const error = db.transaction((tx) => {
         const later = tx.select().from(schema.realTrades)
           .where(and(eq(schema.realTrades.symbol, args.symbol), gt(schema.realTrades.date, args.date)))
@@ -276,7 +278,7 @@ export const routesPortfolio = {
         if (args.side === "sell" && feeCents > Math.round(amount * 100)) return "賣出手續費超過成交金額。";
         // averageCost already includes buy fees (Space basis); only
         // the sell fee is deducted from proceeds, nothing released.
-        const realizedPnl = args.side === "sell" && holding
+        realizedPnl = args.side === "sell" && holding
           ? round2(amount - feeCents / 100 - args.shares * holding.averageCost) : null;
         tx.insert(schema.realTrades).values({
           date: args.date,
@@ -297,7 +299,7 @@ export const routesPortfolio = {
       ctx.invalidateQueries();
       return {
         ok: true,
-        message: `交易已記錄：${account} ${args.side === "buy" ? "買進" : "賣出"} ${args.symbol} ${args.shares} 股 @ ${args.price}`,
+        message: `交易已記錄：${account} ${args.side === "buy" ? "買進" : "賣出"} ${args.symbol} ${args.shares} 股 @ ${args.price}${feeCents > 0 ? `，手續費 NT$${feeCents / 100}` : ""}${realizedPnl != null ? `，已實現損益 NT$${realizedPnl}` : ""}`,
       };
     },
   }),
