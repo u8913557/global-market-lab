@@ -25474,6 +25474,10 @@ const dailyReportOut = z.object({
       )
       .nullable()
       .optional(),
+    intlSummary: z.object({
+      us: z.string(),
+      asia: z.string(),
+    }).optional(),
   }),
   predictions: z.array(reportPredictionOut),
   yesterday: z.array(reportVerifyOut),

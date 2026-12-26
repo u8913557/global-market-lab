@@ -625,6 +625,8 @@ function ReportBody({
 }) {
   const m = report.market;
   const ai = report.aiStatus;
+  const scoredNewsCount = (report.news.positive + report.news.neutral + report.news.negative) ||
+    report.news.items.filter((item) => item.sentiment != null).length;
   const [summaryOpen, setSummaryOpen] = useState(false);
   const blocks = report.summary ? summaryBlocks(report.summary) : [];
   // The summary restates every section below, so by default only its
@@ -829,7 +831,7 @@ function ReportBody({
           numbers with their data dates from the stored snapshot.
           Group titles name the data date instead of assuming
           隔夜／早盤， which mislabelled older sessions. ======= */}
-      {m.intl && m.intl.length > 0 && (
+      {(m.intl?.length || m.intlSummary) ? (
         <section className="card report-anchor" id="report-intl" aria-label="國際指數摘要">
           <h3>國際指數</h3>
           {(
@@ -839,7 +841,12 @@ function ReportBody({
             ] as const
           ).map(([key, title]) => {
             const rows = (m.intl ?? []).filter((r) => r.group === key);
-            if (rows.length === 0) return null;
+            if (rows.length === 0) {
+              const summary = m.intlSummary?.[key];
+              return summary ? <p key={key} className="kv" style={{ margin: "2px 0" }}>
+                <b>{title}</b>{" "}{summary}
+              </p> : null;
+            }
             const dates = [...new Set(rows.map((r) => r.date))];
             return (
               <div key={key} style={{ margin: "2px 0 10px" }}>
@@ -870,8 +877,7 @@ function ReportBody({
             </p>
           )}
         </section>
-      )}
-
+      ) : null}
       </>
       )}
 
@@ -990,19 +996,19 @@ function ReportBody({
             </div>
           </div>
         </div>
-        {report.news.items.length === 0 ? (
+        {scoredNewsCount === 0 && report.news.unscored === 0 && report.news.items.length === 0 ? (
           <p style={{ fontSize: 14 }}>
             最近一期重大訊息清單中，尚無持股相關公告。
           </p>
         ) : (
           <p style={{ fontSize: 14, margin: "4px 0 0" }}>
-            本期共 {report.news.items.length}{" "}
+            本期共 {scoredNewsCount}{" "}
             條持股公告已評分；逐條公告不在日報重複列出，完整清單以今日頁為準。
           </p>
         )}
         {report.news.unscored > 0 && (
           <p className="sub" style={{ marginTop: 6 }}>
-            其中 {report.news.unscored} 條未評分（產生時 AI 未回應），不計入平均分數。
+            另有 {report.news.unscored} 條未評分（產生時 AI 未回應），不計入平均分數。
           </p>
         )}
         {onGoToday && (
