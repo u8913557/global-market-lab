@@ -282,6 +282,7 @@ test("reinvestment respects pay date, balance, fees and cancellation",async()=>{
  expect((await buy("2025-01-08",2001)).ok).toBe(false);
  expect(personal.available("2025-01-06","2025-01-08")).toBe(2000);
  expect(personal.positionSnapshot()[0]?.averageCost).toBe(10.1);
+ expect(()=>personal.write.immediate(personal.updates.parse({holdings:[],deletedDividends:[1],dividends:[]}))).toThrow();
  expect(personal.confirmReceipt(1,false,"2025-01-08")).toBe(0);
  sqlite.close();
 });

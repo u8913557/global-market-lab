@@ -1,3 +1,4 @@
+import {taipeiTodayIso} from "./shared/taipei-date";
 import {applyTrade} from "./real-holdings-logic";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
@@ -242,6 +243,7 @@ export function personalSync(db: Database) {
       saveDividend.run(row.symbol, row.account, row.name, row.exDate, row.payDate, row.units,
         row.perUnit, row.grossAmount, row.netAmount, now, now);
     }
+    if(body.deletedDividends.length && available("",taipeiTodayIso())<0)throw new DividendSyncConflict("已再投入股息","餘額不足");
     if (incoming.length || body.dividends.length || body.deletedDividends.length) {
       db.query("INSERT INTO personal_sync_log VALUES (?,?,?,?)").run(Date.now(), incoming.length, body.dividends.length, body.deletedDividends.length);
       db.exec("DELETE FROM personal_sync_log WHERE rowid <= (SELECT MAX(rowid) - 500 FROM personal_sync_log)");
