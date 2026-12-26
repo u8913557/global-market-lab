@@ -1,3 +1,4 @@
+import {api} from "./api";
 import {useQuery} from "@tanstack/react-query";
 import {useState} from "react";
 
@@ -27,6 +28,7 @@ export function Operations(){
       <details><summary>執行紀錄（台北時間）</summary><div style={{overflowX:"auto"}}>
       <table><thead><tr><th>工作</th><th>最近成功</th><th>最近失敗</th><th>下次排程</th></tr></thead>
       <tbody>{s.jobs.map(j=><tr key={j.name}><td>{j.name}</td><td>{date(j.success)}</td><td>{date(j.failure)} {j.detail}</td><td>{date(j.next)}</td></tr>)}</tbody></table></div></details>
+      <Exports/>
       <BackupPanel/>
     </>}
   </details>
@@ -61,4 +63,27 @@ function BackupPanel(){
       <button className="refresh-btn" disabled={busy} onClick={()=>run("download",n)}>下載</button>
       <button className="refresh-btn" disabled={busy} onClick={()=>run("preview",n)}>預覽還原</button></p>)}
   </details>
+}
+
+function Exports(){
+  async function save(excel:boolean){
+    try{
+      const [p,d]=await Promise.all([api.getRealTrades({}),api.getDividendRecords({})]);
+      const groups=[
+        ["持股",p.positions.map(r=>[r.account,r.code,r.name,r.shares,r.averageCost]),["帳戶","代號","名稱","股數","均價"]],
+        ["交易",p.trades.map(r=>[r.account,r.symbol,r.date,r.side,r.shares,r.price,r.feeCents/100]),["帳戶","代號","日期","買賣","股數","價格","手續費"]],
+        ["股息",d.records.map(r=>[r.account,r.symbol,r.exDate,r.payDate,r.units,r.grossAmount,r.netAmount,r.confirmed==null?"依日期":r.confirmed?"確認":"待確認"]),["帳戶","代號","除息日","發放日","單位","總額","實收","狀態"]]
+      ] as const;
+      const xml=(v:unknown)=>String(v).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
+      const output=excel?'<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'+groups.map(([name,rows,head])=>'<Worksheet ss:Name="'+name+'"><Table>'+[head,...rows].map(row=>'<Row>'+row.map(v=>'<Cell><Data ss:Type="'+(typeof v==="number"?"Number":"String")+'">'+xml(v)+'</Data></Cell>').join("")+'</Row>').join("")+'</Table></Worksheet>').join("")+'</Workbook>':
+      groups.map(([name,rows,head])=>[head,...rows].map(row=>[name,...row].map(v=>'"'+(typeof v==="string"&&/^\s*[=+@-]/.test(v)?"'":"")+String(v).replaceAll('"','""')+'"').join(",")).join("\r\n")).join("\r\n");
+      const a=document.createElement("a");
+      a.download=excel?"portfolio.xml":"portfolio.csv";
+      a.href=URL.createObjectURL(new Blob(["\ufeff",output],{type:excel?"application/xml":"text/csv"}));
+      a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+    }catch{alert("匯出失敗")}
+  }
+  return <p>匯出持股、交易與股息　
+    <button className="refresh-btn" onClick={()=>save(false)}>CSV</button>
+    <button className="refresh-btn" onClick={()=>save(true)}>Excel XML</button></p>
 }
