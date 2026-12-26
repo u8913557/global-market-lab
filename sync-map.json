@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-26",
-  "description": "Space（私人版）與自架版（公開 global-market-lab self-hosted）逐檔對照。shared=共用碼可同步（仍須逐檔 diff）；selfhost-only=自架專屬不回同步；private-space-only=私人資料/種子絕不進公開樹。同步前跑 scripts/sync-check.py。",
+  "description": "Space（私人版）與自架版（公開 global-market-lab self-hosted）逐檔對照。shared=共用碼可同步（仍須逐檔 diff）；selfhost-only=自架專屬不回同步；private-space-only=私人資料/種子絕不進公開樹；divergent=兩邊同名/同號但內容刻意分歧、不可互相覆蓋。多對多對應以多筆 entries 表示（同一路徑可重複出現）。同步前跑 scripts/sync-check.py。",
   "freezePoint": {
     "space": {
       "slug": "wo-de-tai-gu-jin-ri-live",
@@ -15,15 +15,16 @@
       "repo": "u8913557/global-market-lab",
       "branch": "self-hosted",
       "headAtAlignment": "ad47917d",
-      "note": "P1 最終 HEAD 8aaaf4ce（self-hosted）；headAtAlignment ad47917d 為 CI typecheck 完成點，P1 自架重構在此之後逐筆 snapshot push 至 8aaaf4ce",
-      "headAfterP1": "8aaaf4ce"
+      "note": "P1 最終 HEAD 8aaaf4ce（self-hosted）；headAtAlignment ad47917d 為 CI typecheck 完成點。2026-12-26 一致性修正 c135–c141 逐筆 snapshot push 至 a43f1e2e（headAfterAlignmentFixes）；本 sync-map 更新 commit 在其後，freeze 記錄至該修正最終 code HEAD 為止",
+      "headAfterP1": "8aaaf4ce",
+      "headAfterAlignmentFixes": "a43f1e2e"
     },
     "branches": "global-market-lab 只剩 self-hosted / android / gh-pages；main 已消失、不再作為同步目標",
     "ciTypecheck": "已完成（self-hosted-checks workflow 含 bun run typecheck；workflow 檔勿由 snapshot push 覆蓋）",
     "migrations": {
       "space": "至 0065",
       "selfHosted": "至 0068",
-      "note": "編號不同、drizzle 不可直接覆蓋"
+      "note": "編號不同、drizzle 不可直接覆蓋；0021 與 0065 兩邊同號但內容分歧（見 entries divergent），絕不互覆"
     }
   },
   "actions": {
@@ -653,8 +654,8 @@
     {
       "space": "drizzle/0021_add_real_trades.sql",
       "selfHosted": "drizzle/0021_add_real_trades.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
+      "category": "divergent",
+      "note": "兩邊同名同號但內容分歧：Space 版含私人帳戶預設值（私人資料層）、自架版為一般化預設；不可互相覆蓋，同步時逐檔跳過"
     },
     {
       "space": "drizzle/0022_add_prediction_snapshots.sql",
@@ -917,8 +918,8 @@
     {
       "space": "drizzle/0065_add_real_trade_fees.sql",
       "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
+      "category": "divergent",
+      "note": "Space 0065（real trade fees）與自架 0065（quote refresh state）同號不同內容；不可覆蓋、不可改號同步"
     },
     {
       "space": "drizzle/meta/_journal.json",
@@ -941,7 +942,7 @@
       "space": "server/src/account-labels.ts",
       "selfHosted": "server/src/account-labels.ts",
       "category": "shared",
-      "note": "一般化標籤機制；核心常數名兩邊一致（ACCOUNT_1_LABEL/ACCOUNT_2_LABEL/BROKER_ACCOUNTS，舊 note 的 ACCOUNT_LABEL_1 對照已更正、無此常數）。常數集不對稱：Space 另有 ACCOUNT_1_SHORT/ACCOUNT_2_SHORT/ACCOUNT_1_MAIN_LABEL/ACCOUNT_2_SECOND_LABEL/CARE_FUND_LABEL/CARE_SHARES_LABEL/OWN_ACCOUNT_LABEL/CARE_ACCOUNT_LABEL/ACCOUNT_LABELS/DEFAULT_ACCOUNT_LABELS（client 直接 import server 模組、無 client/src/account-labels.ts）；自架另有 DEFAULT_ACCOUNT_1_LABEL/DEFAULT_ACCOUNT_2_LABEL/BrokerAccountLabel（server 與 client/src/account-labels.ts 各一份）。Space 讀私有客製檔、自架讀部署環境變數並注入 client；私有值不進公開樹"
+      "note": "10 欄位 AccountLabels 介面與一般化預設兩邊一致（account1Short/account2Short/account1Label/account2Label/account1MainLabel/account2SecondLabel/careFundLabel/careSharesLabel/ownAccountLabel/careAccountLabel + ACCOUNT_LABELS/DEFAULT_ACCOUNT_LABELS 與 10 個常數）；來源層刻意不同：Space 讀私有客製檔、自架讀部署環境變數（ACCOUNT_1_LABEL 等，衍生 phrasing 可逐欄覆寫）並由 serve 注入 client（client/src/account-labels.ts 同介面）。自架另保留 DEFAULT_ACCOUNT_1_LABEL/DEFAULT_ACCOUNT_2_LABEL/BrokerAccountLabel 相容名。私有值不進公開樹"
     },
     {
       "space": "server/src/actions.ts",
@@ -1317,10 +1318,28 @@
       "note": "手動交易調整邏輯（applyTrade/adjustPosition）；與持股資料分離，邏輯同步不碰資料"
     },
     {
-      "space": "server/src/services/scans.ts",
-      "selfHosted": null,
+      "space": "server/src/services/signal-lights.ts",
+      "selfHosted": "server/src/shared-international.ts",
       "category": "shared",
-      "note": "自架候選 無同名，概念對應待逐檔確認"
+      "note": "多對多：Space 美股燈號（signal-lights.ts）↔ 自架 shared-international.ts（美股燈號引擎/快取/規則狀態在隔離層）；同步逐函式對照、不可整檔覆蓋"
+    },
+    {
+      "space": "server/src/services/tw-signal-lights.ts",
+      "selfHosted": "server/src/signal-lights.ts",
+      "category": "shared",
+      "note": "多對多：Space 台股燈號（tw-signal-lights.ts）↔ 自架 signal-lights.ts 台股段；自架同檔另含美股 action 入口，同步逐段對照"
+    },
+    {
+      "space": "server/src/services/scans.ts",
+      "selfHosted": "server/src/signal-lights.ts",
+      "category": "shared",
+      "note": "多對多：Space scans.ts（型態/背離/波動掃描）↔ 自架 signal-lights.ts 對應段（另見 market-signal-analysis.ts）；同步逐函式對照、不可整檔覆蓋"
+    },
+    {
+      "space": "server/src/services/signal-replay.ts",
+      "selfHosted": "server/src/signal-lights.ts",
+      "category": "shared",
+      "note": "多對多：Space signal-replay.ts（燈號回放）↔ 自架 signal-lights.ts 對應段；同步逐函式對照、不可整檔覆蓋"
     },
     {
       "space": "server/src/services/screens.ts",
@@ -1336,18 +1355,6 @@
     },
     {
       "space": "server/src/services/shared-snapshot.ts",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "自架候選 無同名，概念對應待逐檔確認"
-    },
-    {
-      "space": "server/src/services/signal-lights.ts",
-      "selfHosted": "server/src/signal-lights.ts",
-      "category": "shared",
-      "note": "自架扁平對應 server/src/signal-lights.ts"
-    },
-    {
-      "space": "server/src/services/signal-replay.ts",
       "selfHosted": null,
       "category": "shared",
       "note": "自架候選 無同名，概念對應待逐檔確認"
@@ -1396,12 +1403,6 @@
     },
     {
       "space": "server/src/services/thesis.ts",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "自架候選 無同名，概念對應待逐檔確認"
-    },
-    {
-      "space": "server/src/services/tw-signal-lights.ts",
       "selfHosted": null,
       "category": "shared",
       "note": "自架候選 無同名，概念對應待逐檔確認"
@@ -1501,7 +1502,7 @@
       "space": null,
       "selfHosted": "client/src/account-labels.ts",
       "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+      "note": "自架 client 標籤模組：與 server/Space 同 10 欄位介面，值由 serve 注入（env 客製生效）；Space client 直接 import server 模組、無此檔，屬平台差異不回同步"
     },
     {
       "space": null,
@@ -1800,8 +1801,8 @@
     {
       "space": null,
       "selfHosted": "drizzle/0065_add_last_success_source_to_quote_refresh_state.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+      "category": "divergent",
+      "note": "自架 0065（quote refresh state）與 Space 0065（real trade fees）同號不同內容；不可覆蓋、不可改號同步"
     },
     {
       "space": null,
@@ -2195,12 +2196,6 @@
     },
     {
       "space": null,
-      "selfHosted": "server/src/shared-international.ts",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
       "selfHosted": "server/src/shared-market-boards.ts",
       "category": "selfhost-only",
       "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
@@ -2245,7 +2240,7 @@
       "space": null,
       "selfHosted": "server/test/account-labels.test.ts",
       "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
+      "note": "自架 env 標籤解析測試（10 欄位介面、衍生 phrasing、重複/空值 fallback）"
     },
     {
       "space": null,
