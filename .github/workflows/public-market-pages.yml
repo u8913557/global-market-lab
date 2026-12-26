@@ -6,6 +6,15 @@ on:
     - cron: "37 7 * * 1-5"
     - cron: "23 11 * * 1-5"
   workflow_dispatch:
+  push:
+    branches: [self-hosted]
+    paths:
+      - 'client/**'
+      - 'server/src/**'
+      - 'scripts/update_pages_snapshot.py'
+      - '.github/workflows/public-market-pages.yml'
+      - 'bun.lock'
+      - 'package.json'
 
 concurrency:
   group: public-market-pages
@@ -36,13 +45,13 @@ jobs:
       - name: Fetch and validate official closing reports
         id: snapshot
         run: python3 scripts/update_pages_snapshot.py public
-        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
-      - name: Stage published snapshot for a manual interface deployment
-        if: github.event_name == 'workflow_dispatch' && steps.snapshot.outputs.publish != 'true'
+        continue-on-error: ${{ github.event_name != 'schedule' }}
+      - name: Stage published snapshot for an interface deployment
+        if: github.event_name != 'schedule' && steps.snapshot.outputs.publish != 'true'
         run: python3 scripts/update_pages_snapshot.py public --use-published
       - name: Select site to publish
         id: site
-        if: steps.snapshot.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+        if: steps.snapshot.outputs.publish == 'true' || github.event_name != 'schedule'
         run: echo "publish=true" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@v2
         if: steps.site.outputs.publish == 'true'
@@ -52,7 +61,12 @@ jobs:
         if: steps.site.outputs.publish == 'true'
         run: |
           bun install --frozen-lockfile
+          bun test client/src/public-demo.test.ts
           bun client/build.ts --public-demo
+          if grep -Eq "/actions|/sync/personal|/ops/|localhost|127[.]0[.]0[.]1|192[.]168[.]|APP_PASSWORD|AI_API_KEY" client/pages-dist/*.js; then
+            echo "Unexpected server reference in Pages build" >&2
+            exit 1
+          fi
           cp client/pages-dist/{index.html,theme.css,main.js,chunk-*.js} public/
           test -s public/market-snapshot.json
       - uses: actions/upload-pages-artifact@v3
