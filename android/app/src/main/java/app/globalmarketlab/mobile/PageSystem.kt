@@ -219,6 +219,16 @@ fun SyncPage(activity: MainActivity) {
 fun BackupPage(activity: MainActivity) {
     PageColumn(activity) {
         SectionTitle("備份")
+        AppCard("資產匯出") {
+            EmptyHint("含私人持股、交易與股息，請存放在安全的本機位置。報表不能用於還原。")
+            for (xml in listOf(false,true)) OutlineButton(if (xml) "Excel XML" else "CSV", onClick = {
+                if (!activity.busy) {
+                    val picker = localDocumentIntent(Intent.ACTION_CREATE_DOCUMENT, if (xml) "application/xml" else "text/csv")
+                        .putExtra(Intent.EXTRA_TITLE, "portfolio-" + taipeiToday() + if (xml) ".xml" else ".csv")
+                    activity.startActivityForResult(picker, if (xml) MainActivity.XML_REQUEST else MainActivity.CSV_REQUEST)
+                }
+            })
+        }
         AppCard("手機本機備份") {
             Text(
                 "保存持股、股息、行情、回測與模擬帳本。同步帳密和 CA 憑證不會寫入備份。",
@@ -271,7 +281,19 @@ fun SettingsPage(activity: MainActivity) {
     var showAiDialog by remember { mutableStateOf(false) }
 
     PageColumn(activity) {
-        SectionTitle("設定")
+        SectionTitle("系統設定與維護")
+        AppCard("本機資料與同步") {
+            val store = activity.store
+            KvRow("同步設定", if (store.syncServer().isNullOrBlank()) "尚未同步" else "已設定")
+            KvRow("持股部位", store.holdings().size.toString())
+            KvRow("股息紀錄", store.dividends().size.toString())
+            EmptyHint("只同步持股與股息。手動入帳狀態、再投入分配和績效目標保留在本機。")
+            OutlineButton("同步設定", onClick = { activity.open(Page.SYNC) })
+            OutlineButton("備份與匯出", onClick = { activity.open(Page.BACKUP) })
+            OutlineButton("重試行情更新", onClick = { if (!activity.busy) activity.runTask("正在更新收盤行情…") {
+                MarketSync.refreshClosingQuotes(activity.applicationContext).joinToString(" ").ifBlank { "收盤行情已檢查" }
+            } })
+        }
         AppCard("背景更新") {
             Text(
                 "手機約每兩小時檢查一次。實際時間依 Android 電量與網路狀態安排。",

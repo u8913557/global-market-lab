@@ -387,6 +387,14 @@ class MainActivity : ComponentActivity() {
             showStatus("請選擇手機、記憶卡或 USB 儲存裝置上的檔案。")
             return
         }
+        if (requestCode == CSV_REQUEST || requestCode == XML_REQUEST) {
+            runTask("正在匯出報表…") {
+                contentResolver.openOutputStream(uri, "wt")?.use { store.exportPortfolio(requestCode == XML_REQUEST, it) }
+                    ?: error("無法寫入選擇的本機位置。")
+                "報表已儲存。"
+            }
+            return
+        }
         val backup = LocalBackup(store)
         if (requestCode == BACKUP_WRITE_REQUEST) {
             runTask("正在備份…") {
@@ -416,7 +424,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == BACKUP_WRITE_REQUEST || requestCode == BACKUP_READ_REQUEST) {
+        if (requestCode in setOf(BACKUP_WRITE_REQUEST, BACKUP_READ_REQUEST, CSV_REQUEST, XML_REQUEST)) {
             if (resultCode == RESULT_OK) data?.data?.let { handleBackupDocument(requestCode, it) }
             return
         }
@@ -446,6 +454,8 @@ class MainActivity : ComponentActivity() {
         const val CERTIFICATE_REQUEST = 19
         const val BACKUP_WRITE_REQUEST = 20
         const val BACKUP_READ_REQUEST = 21
+        const val CSV_REQUEST = 22
+        const val XML_REQUEST = 23
     }
 
     internal fun refresh() {
