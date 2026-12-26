@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { nextSessionDate } from "../../server/src/trading-calendar";
 import {
 GroupBar,
 HoldingsTable,
@@ -134,19 +135,9 @@ function rateText(hits: number, total: number): string {
   return total > 0 ? `${((hits / total) * 100).toFixed(1)}%` : "—";
 }
 
-// Next weekday (Mon–Fri) after an ISO date — the lock target a forecast
-// computed from that day's close points at.
-function nextWeekdayIso(iso: string): string {
-  const [y = 1970, m = 1, d = 1] = iso.split("-").map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
-  do {
-    date.setUTCDate(date.getUTCDate() + 1);
-  } while (date.getUTCDay() === 0 || date.getUTCDay() === 6);
-  const yy = date.getUTCFullYear();
-  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(date.getUTCDate()).padStart(2, "0");
-  return `${yy}-${mm}-${dd}`;
-}
+// Lock target dates come from the shared TWSE session calendar
+// (nextSessionDate, imported above) so holiday targets match the
+// server locks exactly.
 
 function kindLabel(kind: "final" | "preliminary"): string {
   return kind === "final" ? "定案・07:30 鎖定" : "初估・21:30 鎖定";
@@ -732,7 +723,7 @@ function ModelScores({
         <div className="note-box" style={{ marginTop: 0, marginBottom: 14 }}>
           <b>最新一筆預測</b>：
           {preview?.asOf
-            ? `目標日 ${nextWeekdayIso(preview.asOf)} 的初估尚未鎖定（預定前一交易日 21:30 鎖定、目標日 07:30 定案）。目前沒有任何已鎖定的預測，下方只有歷史回測。`
+            ? `目標日 ${nextSessionDate(preview.asOf)} 的初估尚未鎖定（預定前一交易日 21:30 鎖定、目標日 07:30 定案）。目前沒有任何已鎖定的預測，下方只有歷史回測。`
             : "目前尚無任何鎖定紀錄，下一個交易日的初估尚未鎖定；下方只有歷史回測。"}
         </div>
       )}
@@ -2213,7 +2204,7 @@ function TechScores({
       <h3>
         最新一筆預測・試算
         {methods?.asOf
-          ? `（目標日 ${nextWeekdayIso(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
+          ? `（目標日 ${nextSessionDate(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
           : ""}
       </h3>
       {t ? (
@@ -2294,7 +2285,7 @@ function ArimaScores({
       <h3>
         最新一筆預測・試算
         {methods?.asOf
-          ? `（目標日 ${nextWeekdayIso(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
+          ? `（目標日 ${nextSessionDate(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
           : ""}
       </h3>
       {a ? (
@@ -2645,7 +2636,7 @@ function HhtScores({
       <h3>
         最新一筆預測・試算
         {methods?.asOf
-          ? `（目標日 ${nextWeekdayIso(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
+          ? `（目標日 ${nextSessionDate(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
           : ""}
       </h3>
       {h ? (
@@ -2785,7 +2776,7 @@ function BbandsScores({
       <h3>
         最新一筆預測・試算
         {methods?.asOf
-          ? `（目標日 ${nextWeekdayIso(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
+          ? `（目標日 ${nextSessionDate(methods.asOf)}・以 ${methods.asOf} 收盤即時計算，尚未鎖定）`
           : ""}
       </h3>
       {b ? (

@@ -1,11 +1,42 @@
 import { scheduledMethods } from "./strategy-registry";
-import { maintainCalendar, isSession } from "./trading-calendar";
+import { addClosures, closures, isSession } from "./trading-calendar";
 import type { Database } from "bun:sqlite";
 import { Cron } from "croner";
 import type { Actions } from "./actions";
 
 type Job = [name: keyof typeof Actions, args: object];
 type Invoke = (name: Job[0], args: Job[1]) => Promise<{ok?: boolean; date?: string; targetDate?: string}>;
+
+// Self-hosted calendar maintenance (moved out of the shared pure
+// trading-calendar module): restore stored closures, then refresh
+// this year + next from TWSE every 6 hours, merging via addClosures.
+function maintainCalendar(db: Database) {
+  db.exec("CREATE TABLE IF NOT EXISTS exchange_closures (day TEXT PRIMARY KEY)");
+  addClosures(
+    db.query<{ day: string }, []>("SELECT day FROM exchange_closures").all().map((row) => row.day),
+  );
+  const refresh = async () => {
+    const y = new Date(Date.now() + 28800000).getUTCFullYear();
+    for (const year of [y, y + 1]) {
+      try {
+        const r = await fetch(
+          "https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?response=json&date=" + year + "0101",
+          { signal: AbortSignal.timeout(8000) },
+        );
+        if (!r.ok) continue;
+        const dates = closures(((await r.json()) as { data: unknown }).data, year);
+        if (dates.length < 5) continue;
+        const save = db.query("INSERT OR IGNORE INTO exchange_closures VALUES (?)");
+        for (const date of dates) save.run(date);
+        addClosures(dates);
+      } catch {
+        console.warn("Using saved exchange calendar", year);
+      }
+    }
+  };
+  void refresh();
+  setInterval(refresh, 6 * 3600000).unref();
+}
 
 export function startScheduler(invoke: Invoke, sqlite: Database) {
   maintainCalendar(sqlite);
