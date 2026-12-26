@@ -2,7 +2,7 @@ import {
   daily,
   labels as methodNames,
 } from "./strategy-registry";
-import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2 } from "./account-labels";
+import { ACCOUNT_1_LABEL, ACCOUNT_2_LABEL } from "./account-labels";
 import {
   type Ctx,
   z,
@@ -964,10 +964,10 @@ function classifyAskQuestion(
   const unknownCode = symbol ? null : askUnknownCodeIn(q);
   const methodMatch = q.match(/方法\s*([1-8])/);
   const methodNo = methodMatch?.[1] ? Number(methodMatch[1]) : null;
-  const account = q.includes(ACCOUNT_LABEL_2)
-    ? ACCOUNT_LABEL_2
-    : q.includes(ACCOUNT_LABEL_1)
-      ? ACCOUNT_LABEL_1
+  const account = q.includes(ACCOUNT_2_LABEL)
+    ? ACCOUNT_2_LABEL
+    : q.includes(ACCOUNT_1_LABEL)
+      ? ACCOUNT_1_LABEL
       : null;
   const base = { symbol, unknownCode, methodNo, account };
 

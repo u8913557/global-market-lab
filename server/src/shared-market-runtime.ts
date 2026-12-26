@@ -6,7 +6,7 @@ import {
   REAL_HOLDINGS,
   REAL_HOLDINGS_2,
 } from "./real-holdings";
-import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2 } from "./account-labels";
+import { ACCOUNT_1_LABEL, ACCOUNT_2_LABEL } from "./account-labels";
 import {
   storeCtx,
 } from "./action-context";
@@ -40,9 +40,9 @@ export async function dispatchAgentNotification(
 export function brokerAccountLabel(account: string): string {
   switch (account) {
     case "主要帳戶":
-      return ACCOUNT_LABEL_1;
+      return ACCOUNT_1_LABEL;
     case "第二帳戶":
-      return ACCOUNT_LABEL_2;
+      return ACCOUNT_2_LABEL;
     default:
       return account;
   }
@@ -65,8 +65,8 @@ export function personalAccountBases(ctx: Ctx): Array<{
     account: string;
     base: Record<string, { shares: number; avgCost: number }>;
   }> = [
-    { account: ACCOUNT_LABEL_1, base: REAL_HOLDINGS },
-    { account: ACCOUNT_LABEL_2, base: REAL_HOLDINGS_2 },
+    { account: ACCOUNT_1_LABEL, base: REAL_HOLDINGS },
+    { account: ACCOUNT_2_LABEL, base: REAL_HOLDINGS_2 },
   ];
   return fallbacks.map(({ account, base }) => {
     const rows = checkpointRows.filter((r) => r.account === account);

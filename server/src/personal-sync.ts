@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { z } from "./runtime";
-import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2, BROKER_ACCOUNTS } from "./account-labels";
+import { ACCOUNT_1_LABEL, ACCOUNT_2_LABEL, BROKER_ACCOUNTS } from "./account-labels";
 
 const id = z.number().int().positive();
 const day = z.iso.date();
@@ -76,7 +76,7 @@ export function personalSync(db: Database) {
   const version = db.query<{v:number},[number]>("SELECT updated_at AS v FROM dividend_records WHERE id=?");
   const deleteDividend = db.query("DELETE FROM dividend_records WHERE id = ?");
   const normalize = (value: string) =>
-    value === "主要帳戶" ? ACCOUNT_LABEL_1 : value === "第二帳戶" ? ACCOUNT_LABEL_2 : value;
+    value === "主要帳戶" ? ACCOUNT_1_LABEL : value === "第二帳戶" ? ACCOUNT_2_LABEL : value;
   const key = (account: string, code: string) => account + "/" + code;
   const revision = (value: Holding & { buyFeeCents?: number }) => createHash("sha256").update(JSON.stringify([
     value.account, value.code, value.name, value.shares, value.averageCost,
@@ -150,8 +150,8 @@ export function personalSync(db: Database) {
   db.transaction(() => {
     const current = holdings();
     for (const [name, value] of [
-      [ACCOUNT_LABEL_1, Bun.env.HOLDINGS_ACCOUNT_1_BUY_FEES],
-      [ACCOUNT_LABEL_2, Bun.env.HOLDINGS_ACCOUNT_2_BUY_FEES],
+      [ACCOUNT_1_LABEL, Bun.env.HOLDINGS_ACCOUNT_1_BUY_FEES],
+      [ACCOUNT_2_LABEL, Bun.env.HOLDINGS_ACCOUNT_2_BUY_FEES],
     ] as const) {
       const cents = Math.round(Number(value) * 100);
       if (!Number.isSafeInteger(cents) || cents <= 0) continue;
@@ -231,8 +231,8 @@ export function personalSync(db: Database) {
     }
     for (const row of body.dividends) {
       if (!registerDividend.run(row.key).changes) continue;
-      const legacyAccount = row.account === ACCOUNT_LABEL_1 ? "主要帳戶" :
-        row.account === ACCOUNT_LABEL_2 ? "第二帳戶" : "";
+      const legacyAccount = row.account === ACCOUNT_1_LABEL ? "主要帳戶" :
+        row.account === ACCOUNT_2_LABEL ? "第二帳戶" : "";
       const existing = findDividends.all(row.symbol, row.exDate, row.payDate, row.account, legacyAccount);
       if (existing.length > 0) {
         if (existing.every(receipt => receipt.units === row.units && receipt.perUnit === row.perUnit &&

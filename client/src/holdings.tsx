@@ -13,7 +13,7 @@ useRef,
 useState,
 type ReactNode,
 } from "react";
-import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2 } from "./account-labels";
+import { ACCOUNT_1_LABEL, ACCOUNT_2_LABEL } from "./account-labels";
 import {
 keepPreviousData,
 useMutation,
@@ -424,8 +424,8 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
     view === "combined"
       ? "合併合計"
       : view === "tw"
-        ? ACCOUNT_LABEL_1
-        : ACCOUNT_LABEL_2;
+        ? ACCOUNT_1_LABEL
+        : ACCOUNT_2_LABEL;
   const isPnl = metric === "pnl";
   const metricLabel = isPnl ? "未實現損益" : "總市值";
   const valueOf = (p: ValuePoint) => (isPnl ? p.total - p.cost : p.total);
@@ -1032,7 +1032,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   }).format(new Date());
   const round2 = (v: number) => Math.round(v * 100) / 100;
 
-  const [tAccount, setTAccount] = useState<string>(ACCOUNT_LABEL_1);
+  const [tAccount, setTAccount] = useState<string>(ACCOUNT_1_LABEL);
   const [tSymbol, setTSymbol] = useState("");
   const [tName, setTName] = useState("");
   const [tSide, setTSide] = useState<"buy" | "sell">("buy");
@@ -1104,8 +1104,8 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
         onChange={(e) => onChange(e.target.value)}
         aria-label={label}
       >
-        <option value={ACCOUNT_LABEL_1}>{ACCOUNT_LABEL_1}</option>
-        <option value={ACCOUNT_LABEL_2}>{ACCOUNT_LABEL_2}</option>
+        <option value={ACCOUNT_1_LABEL}>{ACCOUNT_1_LABEL}</option>
+        <option value={ACCOUNT_2_LABEL}>{ACCOUNT_2_LABEL}</option>
       </select>
     </label>
   );
@@ -1439,7 +1439,7 @@ export function HoldingsPage({
     mvNote,
     pnlNote,
     totalRowLabel,
-  } = useAccountHoldings(positions, ACCOUNT_LABEL_1, {
+  } = useAccountHoldings(positions, ACCOUNT_1_LABEL, {
     quotesBySymbol,
     live,
   });
@@ -1452,7 +1452,7 @@ export function HoldingsPage({
     mvNote: account2MvNote,
     pnlNote: account2PnlNote,
     totalRowLabel: account2TotalRowLabel,
-  } = useAccountHoldings(positions, ACCOUNT_LABEL_2, {
+  } = useAccountHoldings(positions, ACCOUNT_2_LABEL, {
     quotesBySymbol,
     live,
   });

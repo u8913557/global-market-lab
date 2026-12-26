@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ACCOUNT_LABEL_1 } from "./account-labels";
+import { ACCOUNT_1_LABEL } from "./account-labels";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { usePortfolio } from "./use-portfolio";
@@ -392,7 +392,7 @@ export function FocusDetail({
 
   const q = d?.quote ?? quotesBySymbol.get(symbol) ?? null;
   const price = q?.latest ?? null;
-  const position = usePortfolio().data?.positions.find(p => p.account === ACCOUNT_LABEL_1 && p.code === symbol && p.shares > 0);
+  const position = usePortfolio().data?.positions.find(p => p.account === ACCOUNT_1_LABEL && p.code === symbol && p.shares > 0);
   const real = position && { ...position, avgCost: position.averageCost };
   const holdingMv = real && price != null ? real.shares * price : null;
   const holdingCost = real ? real.shares * real.avgCost : null; // avgCost already includes buy fees

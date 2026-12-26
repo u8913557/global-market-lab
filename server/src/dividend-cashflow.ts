@@ -15,7 +15,7 @@ import {
   type DivCashflowView,
   type DivHistoryEvent,
 } from "./shared-opening-replay";
-import { ACCOUNT_LABEL_1, ACCOUNT_LABEL_2 } from "./account-labels";
+import { ACCOUNT_1_LABEL, ACCOUNT_2_LABEL } from "./account-labels";
 import {
   NAME_BY_SYMBOL,
   OTC_SYMBOLS,
@@ -329,18 +329,18 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
       baseAccount1[symbol] ?? { shares: 0, avgCost: 0 },
       tradeRows.filter(
         (t) =>
-          brokerAccountLabel(t.account) === ACCOUNT_LABEL_1 &&
+          brokerAccountLabel(t.account) === ACCOUNT_1_LABEL &&
           t.symbol === symbol &&
-          t.id > ctx.personal.checkpointThrough(ACCOUNT_LABEL_1, symbol),
+          t.id > ctx.personal.checkpointThrough(ACCOUNT_1_LABEL, symbol),
       ),
     );
     const posAccount2 = adjustPosition(
       baseAccount2[symbol] ?? { shares: 0, avgCost: 0 },
       tradeRows.filter(
         (t) =>
-          brokerAccountLabel(t.account) === ACCOUNT_LABEL_2 &&
+          brokerAccountLabel(t.account) === ACCOUNT_2_LABEL &&
           t.symbol === symbol &&
-          t.id > ctx.personal.checkpointThrough(ACCOUNT_LABEL_2, symbol),
+          t.id > ctx.personal.checkpointThrough(ACCOUNT_2_LABEL, symbol),
       ),
     );
     const shares = posAccount1.shares + posAccount2.shares;
@@ -665,9 +665,9 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
     d.payDate = r.payDate;
     d.perUnit = r.perUnit;
     const noticeAccount =
-      brokerAccountLabel(r.account) === ACCOUNT_LABEL_1
+      brokerAccountLabel(r.account) === ACCOUNT_1_LABEL
         ? "account1"
-        : brokerAccountLabel(r.account) === ACCOUNT_LABEL_2
+        : brokerAccountLabel(r.account) === ACCOUNT_2_LABEL
           ? "account2"
           : "blank";
     d.notices[noticeAccount] = { gross: r.grossAmount, units: r.units };
