@@ -6,8 +6,6 @@ import {
 import {
   ledgerResponse,
   loadLedger,
-  loadMarketPredictions,
-  predictionOut,
   type Ledger,
 } from "./market-runtime";
 import {
@@ -24,12 +22,9 @@ import {
   dlParse,
   doRefreshMarket,
   judgeQuoteFreshness,
-  latestQuoteBySymbol,
   loadMarket,
   loadQuoteHealth,
   makeQuoteHealth,
-  marketOut,
-  quoteOut,
   round2,
   taipeiClockOf,
   taipeiNowParts,
@@ -118,7 +113,6 @@ export const routesMarket = {
     },
   }),
 
-
   askQuestion: defineAction({
     description:
       "Answers one natural-language question from the Today page's 問一問 card in Traditional Chinese: the backend classifies it （持股／個股／大盤／股息／共識／行事曆， or unsupported), gathers facts only through the same loaders behind the existing actions （持股總覽口徑 with the synced-checkpoint positions （帳號一／帳號二） plus manual trades and loadHoldingsValueHistory, loadDividendReceipts, loadFocusDetail/loadFocusTwseExtras/loadFocusFundamentals, buildTwSignalLights, loadConsensus, loadIndexChart, loadCalendar), then rewrites those facts in plain language with ctx.inference — the same model call the AI 日報 uses. Every number in the answer must already appear in the gathered facts (checked server-side; on mismatch or AI failure the deterministic fact draft is returned), each answer carries its data date and sources (shown once, in the answer footer) plus the fact lines for reconciliation; the general 八法共識 answer additionally returns a structured consensus block (conclusion, vote count/share, per-method directions with probabilities, 方法6 weekly rows, history/graded notes) rendered conclusion-first instead of as prose, missing data is answered as 查不到， and it never gives personalised buy/sell advice, buy points, or individual-stock price predictions — only the eight methods' already-locked directions. Optional history (the session's earlier Q&A) lets follow-ups like 那帳號二呢 resolve. Read-only.",
@@ -137,39 +131,6 @@ export const routesMarket = {
     response: askQuestionResponse,
     async handler(ctx, args): Promise<AskOut> {
       return answerAskQuestion(ctx, args.question, args.history);
-    },
-  }),
-
-  getHoldingQuotes: defineAction({
-    description: "Reads cached stock and index quotes for the holdings page.",
-    request: z.object({}),
-    response: z.object({ quotes: z.array(quoteOut), indexQuote: quoteOut.nullable() }),
-    async handler(ctx) {
-      const quotes = await latestQuoteBySymbol(ctx);
-      const indexQuote = quotes.get("t00") ?? null;
-      quotes.delete("t00");
-      quotes.delete("o00");
-      return { quotes: [...quotes.values()], indexQuote };
-    },
-  }),
-
-  getTodayMarket: defineAction({
-    description: "Reads the cached Taiwan indices and market snapshot for the Today page.",
-    request: z.object({}),
-    response: z.object({
-      indexQuote: quoteOut.nullable(),
-      otcIndexQuote: quoteOut.nullable(),
-      market: marketOut.nullable(),
-      predictions: z.array(predictionOut),
-    }),
-    async handler(ctx) {
-      const quotes = await latestQuoteBySymbol(ctx);
-      return {
-        indexQuote: quotes.get("t00") ?? null,
-        otcIndexQuote: quotes.get("o00") ?? null,
-        market: await loadMarket(ctx),
-        predictions: await loadMarketPredictions(ctx),
-      };
     },
   }),
 

@@ -8,7 +8,6 @@ import {
   TW_SIGNAL_MARKET,
   TW_SIGNAL_STOCKS,
   US_WATCH_STOCKS,
-  completedUsBars,
   loadSignalRuleState,
   roundSignal,
   signalLightsCache,
@@ -18,7 +17,6 @@ import {
   signalRuleStateOutOf,
   storeSignalLightIfMissing,
   type SignalLightsOut,
-  type UsYearBar,
 } from "./shared-international";
 import {
   buildSignalLights,
@@ -34,11 +32,8 @@ import {
   computeTwSignalLights,
   twSignalLightsCache,
 } from "./market-signal-analysis";
-import { fetchUsYearBars } from "./market-daily-bars";
 import {
   SIGNAL_LIGHT_THRESHOLDS,
-  barsFromRows,
-  computeSignalLight,
 } from "./engine";
 import {
   SR_VOL_THRESHOLDS_OUT,
@@ -165,122 +160,6 @@ export const routesSignals = {
         written,
         storedRows,
         ruleState: signalRuleStateOutOf(ruleState),
-      };
-    },
-  }),
-
-  backfillUsSignalLights: defineAction({
-    description:
-      "Backfills stored 燈號 history rows for one US watchlist symbol (default QQQ, added to the watchlist 2026-12-14 with no prior history): recomputes the v1 signal light for each completed session in the requested date range (default: every session the Yahoo Finance 1-year daily bars cover) from that session's own prefix of bars — no look-ahead, same engine and thresholds as the live lights — and inserts one signal_lights row per session (market US) only when that (date, market, symbol) row does not exist yet; existing rows are never rewritten. Sessions with fewer than 60 preceding bars stay empty and are reported as skipped, never fabricated. No schema change; after this runs, the daily ~05:45 updateSignalLights keeps writing each new session. Manual one-off call after deploy.",
-    request: z.object({
-      // US watchlist symbol to backfill; defaults to QQQ.
-      symbol: z.string().optional(),
-      // Inclusive YYYY-MM-DD bounds; default is the full range the
-      // fetched bars cover.
-      fromDate: z.string().optional(),
-      toDate: z.string().optional(),
-    }),
-    response: z.object({
-      ok: z.boolean(),
-      message: z.string(),
-      symbol: z.string(),
-      name: z.string(),
-      from: z.string().nullable(),
-      to: z.string().nullable(),
-      // Completed sessions inside the requested range.
-      sessions: z.number(),
-      // Rows newly inserted by this call.
-      written: z.number(),
-      // Sessions whose row already existed (skipped, not rewritten).
-      alreadyStored: z.number(),
-      // Sessions left empty for lack of 60 warm-up bars.
-      skippedWarmup: z.number(),
-    }),
-    async handler(ctx, args) {
-      const symbol = (args.symbol ?? "QQQ").toUpperCase();
-      const def = US_WATCH_STOCKS.find((s) => s.symbol === symbol);
-      const empty = {
-        ok: false,
-        message: "",
-        symbol,
-        name: def?.name ?? "",
-        from: null as string | null,
-        to: null as string | null,
-        sessions: 0,
-        written: 0,
-        alreadyStored: 0,
-        skippedWarmup: 0,
-      };
-      if (!def) {
-        return {
-          ...empty,
-          message: `${symbol} 不在美股觀察名單（目前 ${US_WATCH_STOCKS.length} 檔），未回填。`,
-        };
-      }
-      let bars: UsYearBar[] = [];
-      try {
-        bars = await fetchUsYearBars(symbol);
-      } catch {
-        bars = [];
-      }
-      // Only completed sessions count: today's bar is dropped
-      // before the 16:00 ET close, exactly as the live lights do.
-      const { bars: usable, stale } = completedUsBars(bars);
-      if (stale || usable.length === 0) {
-        return {
-          ...empty,
-          message: `${symbol}（${def.name}）日線來源暫時無回應或過期，未回填。`,
-        };
-      }
-      const minBars = SIGNAL_LIGHT_THRESHOLDS.minBars;
-      const from = args.fromDate ?? usable[0]?.date ?? null;
-      const to = args.toDate ?? usable[usable.length - 1]?.date ?? null;
-      let sessions = 0;
-      let written = 0;
-      let alreadyStored = 0;
-      let skippedWarmup = 0;
-      for (let i = 0; i < usable.length; i++) {
-        const bar = usable[i];
-        if (!bar || !from || !to) continue;
-        if (bar.date < from || bar.date > to) continue;
-        sessions += 1;
-        if (i + 1 < minBars) {
-          skippedWarmup += 1;
-          continue;
-        }
-        const result = roundSignal(
-          computeSignalLight(barsFromRows(usable.slice(0, i + 1))),
-        );
-        if (result.light === "insufficient" || result.date !== bar.date) {
-          skippedWarmup += 1;
-          continue;
-        }
-        if (
-          await storeSignalLightIfMissing(ctx, SIGNAL_MARKET, symbol, result)
-        ) {
-          written += 1;
-        } else {
-          alreadyStored += 1;
-        }
-      }
-      if (written > 0) {
-        signalLightsCache.clear();
-        ctx.invalidateQueries();
-      }
-      return {
-        ok: sessions > 0,
-        message:
-          sessions > 0
-            ? `${symbol}（${def.name}）燈號回填完成：${from}～${to} 共 ${sessions} 個交易日，本次新寫入 ${written} 列、已存 ${alreadyStored} 列跳過、暖機不足留空 ${skippedWarmup} 列（未補造）。`
-            : `${symbol}（${def.name}）在 ${from ?? "—"}～${to ?? "—"} 沒有交易日，未寫入。`,
-        symbol,
-        name: def.name,
-        from,
-        to,
-        sessions,
-        written,
-        alreadyStored,
-        skippedWarmup,
       };
     },
   }),

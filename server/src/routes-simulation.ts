@@ -20,7 +20,6 @@ import {
   simAccountsResponse,
   simParamBase,
   simPositionOut,
-  simTradeOut,
   simWriteResponse,
   smaOf,
   twDailyCloses,
@@ -50,7 +49,6 @@ import {
 import {
   ALL_STOCKS,
   STARTING_CASH,
-  ensurePortfolioState,
   latestQuoteBySymbol,
   loadQuoteHealth,
   quoteTimestampMs,
@@ -64,7 +62,6 @@ import {
   eq,
   isNull,
   lte,
-  or,
 } from "drizzle-orm";
 import {
   labels as methodNames,
@@ -84,7 +81,6 @@ import {
 import {
   SIM_TRADABLE_SYMBOLS,
   quoteTradeGateError,
-  simArchiveKey,
 } from "./market-runtime";
 import {
   isSession,
@@ -104,7 +100,6 @@ import {
 let simCheckpointInFlight = false;
 
 export const routesSimulation = {
-
 
   seedSimAccounts: defineAction({
     description:
@@ -530,93 +525,6 @@ export const routesSimulation = {
             ? `${def.label}參數已儲存，下次重新開局時生效（目前這一代不受影響，過去紀錄不重算）。`
             : `${def.label}參數已儲存，自下一個交易檢查點起生效（過去已執行的交易與歷史紀錄不重算）。`,
       };
-    },
-  }),
-
-  restartMantraAccount: defineAction({
-    description: "Archives the original mantra simulation account and starts the comparison account after explicit confirmation. The generation must match the current era; the archive/restart itself is the shared restartMantraAccount implementation (same path as restartSimAccount with accountKey mantra).",
-    request: z.object({ generation: z.number().int().positive(), confirmed: z.literal(true) }),
-    response: z.object({ ok: z.boolean(), message: z.string() }),
-    async handler(ctx, args) {
-      const state = await ensurePortfolioState(ctx);
-      if (state.era !== args.generation) {
-        return {
-          ok: false,
-          message: "重新開局未完成：帳戶世代不符，請重新整理後確認帳戶狀態。",
-        };
-      }
-      const restarted = await restartMantraAccount(ctx, taipeiNowParts().today);
-      if (restarted.ok) ctx.invalidateQueries();
-      return restarted;
-    },
-  }),
-
-  getSimAccountArchives: defineAction({
-    description: "Lists the archived generations and preserved trades of a simulation account.",
-    request: z.object({ accountKey: z.enum(["mantra", "gp_model", "ma_cross", "dca", "buyhold", "weekly", "hht", "bbands", "channel"]) }),
-    response: z.array(z.object({
-      id: z.number(), generation: z.number(), startDate: z.string(), endDate: z.string(),
-      openingTotal: z.number(), finalTotal: z.number(), trades: z.array(simTradeOut),
-    })),
-    handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      if (args.accountKey === "mantra") {
-        return db.select().from(schema.mantraArchives).orderBy(desc(schema.mantraArchives.era)).all()
-          .map((archive) => ({
-            id: archive.id,
-            generation: archive.era,
-            startDate: archive.startDate,
-            endDate: archive.endDate,
-            openingTotal: archive.openingTotal,
-            finalTotal: archive.finalTotalAssets,
-            trades: db.select().from(schema.portfolioTrades)
-              .where(eq(schema.portfolioTrades.era, archive.era))
-              .orderBy(desc(schema.portfolioTrades.id)).all()
-              .map((trade) => ({
-                id: trade.id, date: trade.date, checkpoint: "",
-                symbol: trade.symbol, name: trade.name, side: trade.side,
-                shares: trade.shares, price: trade.price, amount: trade.amount,
-                commission: 0, tax: 0, referencePrice: null, slippageBps: 0,
-                slippageAmount: 0, cashAfter: trade.cashAfter,
-                realizedPnl: trade.realizedPnl, signal: trade.mantra,
-                note: trade.note,
-              })),
-          }));
-      }
-      const archives = db.select().from(schema.simAccountArchives)
-        .where(eq(schema.simAccountArchives.accountKey, args.accountKey))
-        .orderBy(desc(schema.simAccountArchives.era)).all();
-      return archives.map((archive) => ({
-        id: archive.id,
-        generation: archive.era,
-        startDate: archive.startDate,
-        endDate: archive.endDate,
-        openingTotal: archive.openingTotal,
-        finalTotal: archive.finalTotalAssets,
-        // Current storage keeps trades under the account key split
-        // by era; legacy self-hosted rows moved them under
-        // archive:<id>. Accept both.
-        trades: db.select().from(schema.simTrades)
-          .where(or(
-            and(
-              eq(schema.simTrades.accountKey, args.accountKey),
-              eq(schema.simTrades.era, archive.era),
-            ),
-            eq(schema.simTrades.accountKey, simArchiveKey(archive.id)),
-          ))
-          .orderBy(desc(schema.simTrades.id)).all()
-          .map((trade) => ({
-            id: trade.id, date: trade.date, checkpoint: trade.checkpoint,
-            symbol: trade.symbol, name: trade.name, side: trade.side,
-            shares: trade.shares, price: trade.price, amount: trade.amount,
-            commission: trade.commission, tax: trade.tax,
-            referencePrice: trade.referencePrice,
-            slippageBps: trade.slippageBps,
-            slippageAmount: trade.slippageAmount,
-            cashAfter: trade.cashAfter, realizedPnl: trade.realizedPnl,
-            signal: trade.signal, note: trade.note,
-          })),
-      }));
     },
   }),
 

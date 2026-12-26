@@ -47,10 +47,34 @@ import {
 import {
   routesAnalysis,
 } from "./routes-analysis";
+import {
+  routesSelfhost,
+} from "./routes-selfhost";
+
+// Insert self-hosted-only actions (routes-selfhost.ts) back at
+// their historical positions so the aggregated action name order
+// is exactly what it was before they were concentrated there.
+function withInsertedAfter<T extends Record<string, unknown>>(
+  base: T,
+  afterKey: string,
+  entries: Record<string, unknown>,
+): T {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(base)) {
+    out[key] = value;
+    if (key === afterKey) Object.assign(out, entries);
+  }
+  return out as T;
+}
 
 const RawActions = {
-  ...routesMarket,
-  ...routesSignals,
+  ...withInsertedAfter(routesMarket, "askQuestion", {
+    getHoldingQuotes: routesSelfhost.getHoldingQuotes,
+    getTodayMarket: routesSelfhost.getTodayMarket,
+  }),
+  ...withInsertedAfter(routesSignals, "updateSignalLights", {
+    backfillUsSignalLights: routesSelfhost.backfillUsSignalLights,
+  }),
   ...routesBoards,
   ...routesMantra,
   ...routesForecast,
@@ -59,7 +83,10 @@ const RawActions = {
   ...routesReports,
   ...routesBacktest,
   ...routesPortfolio,
-  ...routesSimulation,
+  ...withInsertedAfter(routesSimulation, "updateSimAccountParams", {
+    restartMantraAccount: routesSelfhost.restartMantraAccount,
+    getSimAccountArchives: routesSelfhost.getSimAccountArchives,
+  }),
   ...routesAlerts,
   ...routesAnalysis,
 };
