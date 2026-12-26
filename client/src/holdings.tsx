@@ -1050,9 +1050,12 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   const [tMsg, setTMsg] = useState("");
   const [confirmDelId, setConfirmDelId] = useState<number | null>(null);
   const [tradesListOpen, setTradesListOpen] = useState(true);
+  const [source,setSource]=useState("自有資金");
+  const [portion,setPortion]=useState("");
   const tradeMut = useMutation({
     mutationFn: async () =>
       await api.addRealTrade({
+        dividendCents:tSide!=="buy"||source==="自有資金"?0:source==="股息"?Math.round(round2(Number(tShares)*Number(tPrice))*100)+Math.round(Number(fee)*100):Math.round(Number(portion)*100),
         date: tDate,
         account: tAccount,
         symbol: tSymbol.trim(),
@@ -1066,6 +1069,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: qk.realTrades() });
       if (!r.ok) return setTError(r.message);
+      setSource("自有資金");setPortion("");
       setFee("");
       setTMsg(r.message);
       setTError("");
@@ -1088,6 +1092,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
     onError: () => setTError("刪除失敗，請檢查連線後重試。"),
   });
   function submitTrade() {
+    if(tSide==="buy"&&source==="混合"&&!(Number(portion)>0))return setTError("請填股息金額");
     if(tDate>taipeiTodayIso()) return setTError("交易日不能晚於今天");
     if (!/^[0-9][0-9A-Z]{3,9}$/.test(tSymbol.trim().toUpperCase())) return setTError("請填代號（例如 0050）。");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(tDate)) return setTError("請選擇交易日期。");
@@ -1194,7 +1199,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
           />
         </label>
         <label className="mf-field">
-          <span>備註（可空）</span>
+          <span>交易備註（可空）</span>
           <input
             {...FIELDS.addRealTrade.note}
             value={tNote}
@@ -1202,6 +1207,8 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
           />
         </label>
       </div>
+      {tSide==="buy"&&<p><label>資金來源　<select value={source} onChange={e=>setSource(e.target.value)}>{["自有資金","股息","混合"].map(v=><option key={v}>{v}</option>)}</select></label>
+        {source==="混合"&&<label>　其中股息（元）<input type="number" min="0" step="0.01" value={portion} onChange={e=>setPortion(e.target.value)}/></label>}</p>}
       <p className="mf-computed">
         交易金額 NT$
         {fmtInt(round2((Number(tShares) || 0) * (Number(tPrice) || 0)))}

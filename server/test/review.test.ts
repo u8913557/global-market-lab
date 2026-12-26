@@ -271,3 +271,17 @@ test("isolated snapshot validates, restores, rolls back and rejects schema drift
   expect(()=>service.restore(saved)).toThrow();
  }finally{sqlite.close();rmSync(dir,{recursive:true,force:true})}
 });
+
+test("reinvestment respects pay date, balance, fees and cancellation",async()=>{
+ const {ctx,personal,sqlite}=fixture();
+ personal.write.immediate(personal.updates.parse({holdings:[],deletedDividends:[],dividends:[{key:crypto.randomUUID(),account:"",symbol:"1234",name:"Test",exDate:"2025-01-01",payDate:"2025-01-05",units:100,perUnit:1,grossAmount:100,netAmount:100}]}));
+ const a=Actions.addRealTrade;
+ const buy=(date:string,cents:number)=>a.handler(ctx,a.request.parse({date,symbol:"1234",account:holding.account,name:"",price:10,shares:10,feeCents:100,side:"buy",note:null,dividendCents:cents}));
+ expect((await buy("2025-01-03",5000)).ok).toBe(false);
+ expect((await buy("2025-01-07",8000)).ok).toBe(true);
+ expect((await buy("2025-01-08",2001)).ok).toBe(false);
+ expect(personal.available("2025-01-06","2025-01-08")).toBe(2000);
+ expect(personal.positionSnapshot()[0]?.averageCost).toBe(10.1);
+ expect(personal.confirmReceipt(1,false,"2025-01-08")).toBe(0);
+ sqlite.close();
+});

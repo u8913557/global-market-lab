@@ -153,6 +153,7 @@ export const routesPortfolio = {
         .from(schema.dividendRecords)
         .where(eq(schema.dividendRecords.id, args.id))
         .limit(1);
+      if((ctx.personal.available?.("",taipeiTodayIso(),args.id)??0)<0)return {ok:false,message:"股息已用於再投入，請先處理關聯買進。"};
       if (existing.length === 0) {
         return { ok: false, message: "找不到這筆股息入帳紀錄，未刪除。" };
       }
@@ -187,6 +188,7 @@ export const routesPortfolio = {
           price: z.number(),
           amount: z.number(),
           feeCents: z.number(),
+          dividendCents:z.number(),
           realizedPnl: z.number().nullable(),
           note: z.string().nullable(),
         }),
@@ -211,12 +213,13 @@ export const routesPortfolio = {
         })
         .from(schema.realTrades)
         .orderBy(desc(schema.realTrades.date), desc(schema.realTrades.id));
+      const funding=ctx.personal.funding?.();
       return {
         ok: true,
         bases: ctx.personal.checkpointRows(),
         positions: ctx.personal.positionSnapshot(),
         trades: rows.map((r) => ({
-          ...r,
+          ...r,dividendCents:funding?.get(r.id)??0,
           account: brokerAccountLabel(r.account),
         })),
       };
@@ -257,6 +260,7 @@ export const routesPortfolio = {
       side: z.enum(["buy", "sell"]),
       shares: z.number().int().positive().max(100000000),
       price: z.number().positive().max(1000000),
+      dividendCents:z.number().int().nonnegative().safe().optional(),
       // Trade fee in cents; omitted = 0 (older callers).
       feeCents: z.number().int().min(0).max(100000000).optional(),
       note: z.string().trim().max(300).nullable(),
@@ -281,7 +285,11 @@ export const routesPortfolio = {
         // the sell fee is deducted from proceeds, nothing released.
         realizedPnl = args.side === "sell" && holding
           ? round2(amount - feeCents / 100 - args.shares * holding.averageCost) : null;
-        tx.insert(schema.realTrades).values({
+        const fromDividend=args.dividendCents??0;
+        if(fromDividend && (args.side!=="buy" || fromDividend>Math.round(amount*100)+feeCents ||
+          !ctx.personal.allocate || fromDividend>(ctx.personal.available?.(args.date,taipeiTodayIso())??0)))
+          return "股息金額超過買進成本或交易日可用餘額。";
+        const inserted=tx.insert(schema.realTrades).values({
           date: args.date,
           account,
           symbol: args.symbol,
@@ -294,6 +302,7 @@ export const routesPortfolio = {
           realizedPnl,
           note: args.note && args.note.length > 0 ? args.note : null,
         }).returning({ id: schema.realTrades.id }).get();
+        if(fromDividend)ctx.personal.allocate!(inserted.id,fromDividend);
         return null;
       }, { behavior: "immediate" });
       if (error) return { ok: false, message: error };

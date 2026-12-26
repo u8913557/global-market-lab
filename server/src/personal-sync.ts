@@ -43,6 +43,7 @@ export class DividendSyncConflict extends Error {
 
 export function personalSync(db: Database) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS reinvestments (id INTEGER PRIMARY KEY REFERENCES real_trades(id) ON DELETE CASCADE, cents INTEGER NOT NULL CHECK(cents>0));
     CREATE TABLE IF NOT EXISTS receipt_status (id INTEGER PRIMARY KEY REFERENCES dividend_records(id) ON DELETE CASCADE, confirmed INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS synced_holdings (
       account TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
@@ -249,8 +250,25 @@ export function personalSync(db: Database) {
   });
 
   const receiptStatus=()=>new Map(db.query<{id:number;confirmed:number},[]>("SELECT * FROM receipt_status").all().map(r=>[r.id,!!r.confirmed]));
-  const confirmReceipt=(id:number,confirmed:boolean,today:string)=>db.query(
+  const confirmReceipt=(id:number,confirmed:boolean,today:string)=>!confirmed&&available("",today,id)<0?0:db.query(
     "INSERT OR REPLACE INTO receipt_status SELECT id, ? FROM dividend_records WHERE id=? AND (pay_date<=? OR ?=0)"
   ).run(Number(confirmed),id,today,Number(confirmed)).changes;
-  return { receiptStatus,confirmReceipt,snapshot, positionSnapshot, checkpointThrough, checkpointRows, write, updates };
+  const funding=()=>new Map(db.query<{id:number;cents:number},[]>("SELECT * FROM reinvestments").all().map(r=>[r.id,r.cents]));
+  // A backdated allocation may not consume funds already used by a later buy.
+  function available(day:string,today:string,exclude=-1){
+    const events=db.query<{day:string;cents:number},[string,number]>(`
+      SELECT pay_date day, CAST(ROUND(net_amount*100) AS INTEGER) cents FROM dividend_records d
+      LEFT JOIN receipt_status s ON s.id=d.id
+      WHERE pay_date<=? AND coalesce(s.confirmed,1)=1 AND d.id<>?
+      UNION ALL SELECT date,-cents FROM real_trades JOIN reinvestments USING(id)
+      ORDER BY day,cents DESC`).all(today,exclude);
+    let balance=0,min=Infinity;
+    for(const e of events){
+      if(e.day>day)min=Math.min(min,balance);
+      balance+=e.cents;
+    }
+    return Math.min(min,balance);
+  }
+  const allocate=(id:number,cents:number)=>db.query("INSERT INTO reinvestments VALUES (?,?)").run(id,cents);
+  return { funding,available,allocate,receiptStatus,confirmReceipt,snapshot, positionSnapshot, checkpointThrough, checkpointRows, write, updates };
 }
