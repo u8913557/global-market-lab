@@ -52,7 +52,7 @@ PRIVATE_FRAGMENTS = [
     ("台", "銀"),
     ("凱", "基"),
     ("母", "親"),
-    ("照護", "基金"),
+    ("照", "護"),
 ]
 PRIVATE_STRINGS = ["".join(parts) for parts in PRIVATE_FRAGMENTS]
 

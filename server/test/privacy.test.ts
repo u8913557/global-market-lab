@@ -11,7 +11,7 @@ test("published source contains no account samples or personal seed actions", as
     "台" + "銀",
     "凱" + "基",
     "母" + "親",
-    "照護" + "基金",
+    "照" + "護",
   ];
   const forbidden = [
     new RegExp(personalLabels.join("|")),
