@@ -16,8 +16,6 @@ import {
   computeMethodTrials,
   computePredictionPreview,
   ensureTwiiIntraday,
-  ensureYahooDailyBars,
-  fetchIndexHistory,
   fetchIndexOhlcHistory,
   loadChannelIntraday,
   loadChannelSignal,
@@ -25,6 +23,8 @@ import {
   loadSharedMarketSnapshot,
   sharedMarketStateKey,
 } from "./market-common";
+import { ensureYahooDailyBars } from "./market-daily-bars";
+import { fetchIndexHistory } from "./market-index-history";
 import {
   cachedDownload,
   dlGet,

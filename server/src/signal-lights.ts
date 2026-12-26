@@ -29,11 +29,10 @@ import {
   completedTwBars,
   fetchTwYearBars,
   fetchTwYearBarsRouted,
-  fetchUsLongBars,
-  fetchUsYearBars,
   srLevelOut,
   twSignalLightsCache,
 } from "./market-common";
+import { fetchUsLongBars, fetchUsYearBars } from "./market-daily-bars";
 import * as schema from "./schema";
 import {
   and,

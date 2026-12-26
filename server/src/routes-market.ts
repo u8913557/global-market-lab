@@ -44,12 +44,12 @@ import {
 import {
   computePredictionPreview,
   computeUsMarket,
-  doRefreshQuote,
   loadSharedMarketSnapshot,
   type SharedFuturesLeg,
   type SharedMarketSnapshot,
   usWeeklyData,
 } from "./market-common";
+import { doRefreshQuote } from "./market-quote-refresh";
 import {
   refreshBatchResponse,
   warmMarketResponse,

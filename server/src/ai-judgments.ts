@@ -40,10 +40,10 @@ import {
 import {
   askAnswerNumbersOk,
   computeAiSignals,
-  doRefreshQuote,
   fetchTaifexFutures,
   loadSharedMarketSnapshot,
 } from "./market-common";
+import { doRefreshQuote } from "./market-quote-refresh";
 import { loadMopsAnnouncements } from "./market-announcements";
 import {
   isoAddDays,

@@ -13,9 +13,9 @@ import {
   dirText,
   fetchTwYearBars,
   loadFocusDetail,
-  loadIndexChart,
   loadSharedMarketSnapshot,
 } from "./market-common";
+import { loadIndexChart } from "./market-index-chart";
 import {
   gradeOutcome,
 } from "./shared-prediction-engine";

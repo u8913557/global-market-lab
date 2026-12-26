@@ -31,7 +31,8 @@ import {
   type DowTheoryOut,
   type IndexChartOut,
 } from "./shared-focus-market";
-import { loadDowTheory, loadIndexChart } from "./market-common";
+import { loadDowTheory } from "./market-common";
+import { loadIndexChart } from "./market-index-chart";
 
 export const routesHistory = {
 

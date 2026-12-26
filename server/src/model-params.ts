@@ -45,11 +45,8 @@ import {
   type MantraBacktestRow,
   weeklyExpectation,
 } from "./shared-prediction-engine";
-import {
-  fetchIndexHistory,
-  fetchIndexOhlcHistory,
-  loadSharedMarketSnapshot,
-} from "./market-common";
+import { fetchIndexHistory } from "./market-index-history";
+import { fetchIndexOhlcHistory, loadSharedMarketSnapshot } from "./market-common";
 
 type MethodParamsPatch = Partial<{
   params: string;

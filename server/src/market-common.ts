@@ -1,96 +1,6 @@
 import { type Ctx, z } from "./runtime";
 import {
-  HOLDING_SYMBOLS,
-  NAME_BY_SYMBOL,
-  OTC_SYMBOLS,
-  QUOTE_SOURCE_LABEL,
-  STARTING_CASH,
-  STOCK_DAY_MONTH_MIN_SESSIONS,
-  STOCK_DAY_URL,
-  TPEX_DAY_REFERER,
-  TPEX_DAY_URL,
-  TPEX_MARGIN_REFERER,
-  TPEX_MARGIN_URL,
-  WATCHLIST_STOCKS,
-  cachedDownload,
-  describeFetchError,
-  dlGet,
-  dlIsFresh,
-  dlParse,
-  dlPut,
-  doRefreshMarket,
-  fetchJson,
-  fetchTwseQuotes,
-  fetchYahooQuotes,
-  fetchedAnchor,
-  fmtQuoteNum,
-  judgeQuoteFreshness,
-  latestCompletedSession,
-  latestIndexQuoteRow,
-  latestQuoteBySymbol,
-  loadIntradaySession,
-  loadMarket,
-  loadQuoteHealth,
-  loadQuoteRefreshState,
-  loadTaifexReportRows,
-  makeQuoteHealth,
-  parseNum,
-  preferredQuoteRow,
-  prevCloseMismatch,
-  pruneQuoteSnapshots,
-  quoteAnchor,
-  quoteOut,
-  quoteRefreshMessage,
-  quoteTimestampMs,
-  quotesAreFinalAndCurrent,
-  resolveTxNight,
-  round2,
-  routeTwData,
-  sleepMs,
-  storeIntradaySession,
-  storedPriorSession,
-  summarizeBatchFailures,
-  taipeiEpochSec,
-  taipeiNowParts,
-  tradeTimeMinutes,
-  type FetchedQuote,
-  type IntradayPointRow,
-  type MarketPayload,
-  type QuoteHealth,
-  type RoutedTwData,
-  type TaifexReportRow,
-  type TxNightLiveResult,
-  type TxNightSession,
-} from "./shared-market-runtime";
-import * as schema from "./schema";
-import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
-import {
-  FLAT_BAND,
-  INTL_INDICES,
-  TECH_SUB_DEFAULTS,
-  callOf,
-  callOfP,
-  clamp,
-  fetchIndexHistoryUncached,
-  indexHistoryCache,
-  indexHistoryInflight,
-  outcomeClass,
-  paramsFingerprint,
-  signalOut,
-  techProbability,
-  type IndexDay,
-  type IntlIndexData,
-  type IntlIndexDay,
-  type MethodParams,
-  type PredictionPreview,
-  type TechSubParams,
-  tzNowParts,
-  upRatio,
-} from "./shared-model-params";
-import {
   INTL_CACHE_MS,
-  REPLAY_DIAGNOSTIC_YEARS,
-  REPLAY_WARMUP_DAYS,
   TW_SIGNAL_MARKET,
   TW_SIGNAL_STOCKS,
   TW_SUFFIX_CACHE,
@@ -101,33 +11,42 @@ import {
   cacheSet,
   completedUsBars,
   computeSignalLightsFor,
-  fetchYahooDailySegment,
-  intlCache,
   intlCorrelation,
   intlGroupLatest,
   intlSessionStatus,
   loadIntlSnapshot,
   loadLatestStoredSignalStocks,
   loadSignalRuleState,
-  loadStoredYahooDailyBars,
-  loadStoredYahooDividends,
-  normalizeYahooTicker,
   saveIntlSnapshot,
   signalRuleLabel,
   signalRuleStateOutOf,
-  storeYahooDailyBars,
   twSuffixOrder,
   type SignalLightStockResult,
   type SignalLightsOut,
   type SignalRuleState,
   type UsMarketOut,
   type UsYearBar,
-  type YahooDailyCoverage,
-  type YahooStoredBar,
   tzDateIso,
   yearBarsCache,
-  yearBarsInflight,
 } from "./shared-international";
+import {
+  FLAT_BAND,
+  TECH_SUB_DEFAULTS,
+  callOf,
+  callOfP,
+  clamp,
+  outcomeClass,
+  paramsFingerprint,
+  signalOut,
+  techProbability,
+  type IndexDay,
+  type IntlIndexData,
+  type MethodParams,
+  type PredictionPreview,
+  type TechSubParams,
+  tzNowParts,
+  upRatio,
+} from "./shared-model-params";
 import {
   etfCardsInflight,
   etfClosesForDate,
@@ -145,6 +64,54 @@ import {
   type EtfClosesSnap,
   weeklyKd,
 } from "./shared-etf-history";
+import {
+  ensureYahooDailyBars,
+  fetchLongBars,
+  fetchUsYearBars,
+  fetchYearBars,
+} from "./market-daily-bars";
+import {
+  HOLDING_SYMBOLS,
+  NAME_BY_SYMBOL,
+  OTC_SYMBOLS,
+  STARTING_CASH,
+  STOCK_DAY_MONTH_MIN_SESSIONS,
+  STOCK_DAY_URL,
+  TPEX_DAY_REFERER,
+  TPEX_DAY_URL,
+  TPEX_MARGIN_REFERER,
+  TPEX_MARGIN_URL,
+  WATCHLIST_STOCKS,
+  cachedDownload,
+  dlGet,
+  dlIsFresh,
+  dlParse,
+  dlPut,
+  doRefreshMarket,
+  fetchJson,
+  latestCompletedSession,
+  latestIndexQuoteRow,
+  latestQuoteBySymbol,
+  loadIntradaySession,
+  loadMarket,
+  loadTaifexReportRows,
+  parseNum,
+  quoteOut,
+  resolveTxNight,
+  round2,
+  routeTwData,
+  sleepMs,
+  storeIntradaySession,
+  taipeiEpochSec,
+  taipeiNowParts,
+  tradeTimeMinutes,
+  type IntradayPointRow,
+  type MarketPayload,
+  type RoutedTwData,
+  type TaifexReportRow,
+  type TxNightLiveResult,
+  type TxNightSession,
+} from "./shared-market-runtime";
 import { cacheLifetime, mergeSeries, newer } from "./snapshot-cache";
 import {
   INTL_VOTE_BAND,
@@ -192,6 +159,9 @@ import {
   makeTxNightSession,
   txNightFromReportRow,
 } from "./market-night-futures";
+import { fetchIndexHistory } from "./market-index-history";
+import { fetchIntlIndices } from "./market-international-quotes";
+import { fetchUsdTwd } from "./market-exchange-rate";
 import {
   PARTIAL_DAY_MIN_ROWS,
   RADAR_MEMBER_CODES,
@@ -255,6 +225,8 @@ import {
 } from "./shared-backtest-model";
 import { nextSessionDate } from "./trading-calendar";
 import { storeCtx } from "./action-context";
+import * as schema from "./schema";
+import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
 import {
   COMPOSITE_SECTORS,
   INTRADAY_CACHE_MS,
@@ -296,7 +268,6 @@ import {
   type FocusBar,
   type FuturesLeg,
   type HoldingsNewsItem,
-  type IndexChartOut,
   type RawFactorRow,
   type SectorRotation,
   type SectorRow,
@@ -311,8 +282,6 @@ import {
   loadStoredDailyBars,
   storeFetchedDailyBars,
   type MisEtfNavRow,
-  type YahooDailySeries,
-  yahooDailyCache,
 } from "./shared-fundamentals";
 import {
   SR_VOL_THRESHOLDS,
@@ -363,575 +332,6 @@ import {
   type AiSignalRow,
   type AiSignalsOut,
 } from "./shared-ai-judgments";
-
-/** Cross-check one adopted index row's prevClose against the prior
- *  session's close, correcting it in place when it disagrees.
- *  Returns a disclosure note for the refresh message, or null when
- *  the baseline already agrees (the common case — no FMTQIK fetch
- *  is made then). */
-async function validateIndexPrevClose(
-  ctx: Ctx,
-  row: FetchedQuote,
-): Promise<string | null> {
-  if (row.symbol !== "t00" && row.symbol !== "o00") return null;
-  const label = row.symbol === "t00" ? "加權指數" : "櫃買指數";
-  const stored = await storedPriorSession(ctx, row.symbol, row.tradeDate).catch(
-    () => null,
-  );
-  if (
-    row.prevClose != null &&
-    stored?.close != null &&
-    !prevCloseMismatch(row.prevClose, stored.close)
-  ) {
-    return null;
-  }
-  if (row.prevClose == null && stored?.close != null) {
-    row.prevClose = stored.close;
-    return `${label}昨收基準未回報，已以本地存檔 ${stored.date} 收盤 ${fmtQuoteNum(stored.close)} 補上計算漲跌`;
-  }
-  // Mismatch against the stored close, or no stored final close to
-  // check against: adjudicate the TAIEX baseline with the official
-  // FMTQIK prior close. FMTQIK is only trusted when it is not
-  // behind the sessions already stored locally (a truncated month
-  // table ends weeks back — the 2026-11-30 incident) and the prior
-  // session sits within a long-holiday gap of this row's date.
-  let baseline: { close: number; label: string } | null = null;
-  if (row.symbol === "t00") {
-    try {
-      const history = await fetchIndexHistory(2);
-      const prior = [...history]
-        .reverse()
-        .find((d) => d.date < row.tradeDate);
-      const gapDays = prior
-        ? (Date.parse(`${row.tradeDate}T00:00:00Z`) -
-            Date.parse(`${prior.date}T00:00:00Z`)) /
-          86400000
-        : Number.POSITIVE_INFINITY;
-      if (
-        prior &&
-        prior.close > 0 &&
-        gapDays <= 12 &&
-        (!stored || prior.date >= stored.date)
-      ) {
-        baseline = {
-          close: round2(prior.close),
-          label: `證交所 FMTQIK ${prior.date} 官方收盤`,
-        };
-      }
-    } catch {
-      // Fall through to the stored baseline below.
-    }
-  }
-  if (!baseline && stored?.close != null) {
-    baseline = {
-      close: stored.close,
-      label: `本地存檔 ${stored.date} 收盤`,
-    };
-  }
-  if (!baseline) {
-    return row.prevClose != null && row.source === "yahoo"
-      ? `${label}昨收基準（Yahoo Finance ${fmtQuoteNum(row.prevClose)}）無官方對照可校驗（FMTQIK／本地存檔前一交易日收盤皆缺），漲跌請留意`
-      : null;
-  }
-  if (row.prevClose == null) {
-    row.prevClose = baseline.close;
-    return `${label}昨收基準未回報，已以${baseline.label} ${fmtQuoteNum(baseline.close)} 補上計算漲跌`;
-  }
-  if (!prevCloseMismatch(row.prevClose, baseline.close)) return null;
-  const reported = row.prevClose;
-  row.prevClose = baseline.close;
-  return `${label}昨收基準校驗：${QUOTE_SOURCE_LABEL[row.source]} 回報 ${fmtQuoteNum(reported)} 與${baseline.label} ${fmtQuoteNum(baseline.close)} 不符，已改以 ${fmtQuoteNum(baseline.close)} 計算漲跌`;
-}
-
-export async function doRefreshQuote(
-  ctx: Ctx,
-  opts: {
-    force?: boolean;
-    // Diagnostic-only switches (diagnoseQuoteRefresh): simulate a
-    // source outage and/or run without writing rows or state.
-    simulateTwseFailure?: boolean;
-    simulateYahooFailure?: boolean;
-    dryRun?: boolean;
-  } = {},
-): Promise<{
-  ok: boolean;
-  message: string;
-  quote: z.infer<typeof quoteOut> | null;
-  quoteHealth: QuoteHealth;
-}> {
-  const db = ctx.db<typeof schema>();
-  const attemptAt = new Date();
-  const now = taipeiNowParts();
-  // Local reuse: the stored quotes already hold the final close of
-  // the latest completed session and judge fresh — refetching
-  // would return the identical numbers. A stale verdict falls
-  // through to a real fetch (e.g. a weekday holiday evening, where
-  // the fetch itself is what proves the holiday).
-  if (!opts.force && !opts.dryRun) {
-    const stored = await latestIndexQuoteRow(ctx).catch(() => null);
-    if (stored && quotesAreFinalAndCurrent(stored, now)) {
-      const health = await loadQuoteHealth(ctx);
-      if (!health.stale) {
-        const bySymbol = await latestQuoteBySymbol(ctx);
-        // 昨收基準校驗：never reuse a stored t00 row whose
-        // prevClose disagrees with the stored prior-session close
-        // (2026-12-23 Yahoo ^TWII baseline) — fall through to a
-        // real fetch, which corrects it via MIS preference /
-        // validateIndexPrevClose instead of serving the wrong
-        // change from cache all evening.
-        const storedIndex = bySymbol.get("t00");
-        let baselineOk = true;
-        if (storedIndex?.prevClose != null) {
-          const prior = await storedPriorSession(
-            ctx,
-            "t00",
-            storedIndex.tradeDate,
-          ).catch(() => null);
-          if (
-            prior?.close != null &&
-            prevCloseMismatch(storedIndex.prevClose, prior.close)
-          ) {
-            baselineOk = false;
-          }
-        }
-        if (baselineOk) {
-          return {
-            ok: true,
-            message: `報價已是 ${health.tradeDate ?? stored.tradeDate} ${health.tradeTime ?? stored.tradeTime}（${health.sourceLabel}，${health.sessionLabel}），沿用本地快取，未重新抓取`,
-            quote: bySymbol.get("0050") ?? null,
-            quoteHealth: health,
-          };
-        }
-      }
-    }
-  }
-
-  const twse = opts.simulateTwseFailure
-    ? {
-        rows: [] as FetchedQuote[],
-        failures: ["（模擬）證交所 MIS 不可用"],
-        responded: false,
-        skippedNoPrice: 0,
-      }
-    : await fetchTwseQuotes();
-  const twseAnchor = fetchedAnchor(twse.rows);
-  const twseFreshness = judgeQuoteFreshness(twseAnchor, now, {
-    respondedAfterCloseToday:
-      twse.responded && now.minutes >= 13 * 60 + 35 && now.dow >= 1 && now.dow <= 5,
-  });
-  // Symbols the MIS leg did not deliver (failed batch or no
-  // price): even when the anchor is fresh, those symbols fall
-  // back to Yahoo individually instead of silently keeping an
-  // old stored row. o00 has no Yahoo ticker.
-  const expectedSymbols = [
-    "t00",
-    "o00",
-    ...WATCHLIST_STOCKS.map((s) => s.symbol),
-  ];
-  const twseSymbols = new Set(twse.rows.map((r) => r.symbol));
-  const missingFromTwse = expectedSymbols.filter(
-    (symbol) => !twseSymbols.has(symbol),
-  );
-  const anchorNeedsYahoo =
-    twse.rows.length === 0 || twseAnchor == null || twseFreshness.stale;
-  const needYahoo = anchorNeedsYahoo || missingFromTwse.length > 0;
-  const yahoo = !needYahoo
-    ? { rows: [] as FetchedQuote[], failures: [] as string[], responded: false }
-    : opts.simulateYahooFailure
-      ? {
-          rows: [] as FetchedQuote[],
-          failures: ["（模擬）Yahoo Finance 不可用"],
-          responded: false,
-        }
-      : await fetchYahooQuotes(
-          anchorNeedsYahoo ? undefined : missingFromTwse,
-        );
-  const yahooAnchor = fetchedAnchor(yahoo.rows);
-  const yahooFreshness = judgeQuoteFreshness(yahooAnchor, now, {
-    respondedAfterCloseToday:
-      yahoo.responded && now.minutes >= 13 * 60 + 35 && now.dow >= 1 && now.dow <= 5,
-  });
-
-  // Adopt per symbol by preferredQuoteRow: newer tradeDate wins;
-  // within one session MIS official beats Yahoo unless Yahoo is
-  // materially newer (frozen MIS batch). Pure newer-timestamp-wins
-  // let Yahoo's seconds-later stamp import its stale ^TWII
-  // prevClose on 2026-12-23 (see 昨收基準校驗 note).
-  const adoptedBySymbol = new Map<string, FetchedQuote>();
-  for (const row of [...twse.rows, ...yahoo.rows]) {
-    const existing = adoptedBySymbol.get(row.symbol);
-    adoptedBySymbol.set(
-      row.symbol,
-      existing ? preferredQuoteRow(existing, row) : row,
-    );
-  }
-  const adoptedRows = [...adoptedBySymbol.values()];
-  const anchor = fetchedAnchor(adoptedRows);
-  const responded = twse.responded || yahoo.responded;
-  const freshness = judgeQuoteFreshness(anchor, now, {
-    respondedAfterCloseToday:
-      responded && now.minutes >= 13 * 60 + 35 && now.dow >= 1 && now.dow <= 5,
-  });
-  const success = anchor != null && !freshness.stale;
-
-  const failureParts: string[] = [];
-  // 昨收基準校驗：index prevClose must equal the prior session's
-  // close; a mismatched baseline is corrected on the adopted row
-  // before anything is written, and the correction is disclosed
-  // in the refresh message / stored failure reason.
-  for (const row of adoptedRows) {
-    const note = await validateIndexPrevClose(ctx, row).catch(() => null);
-    if (note) failureParts.push(note);
-  }
-  if (twse.failures.length > 0) {
-    failureParts.push(
-      `證交所 MIS 失敗（${summarizeBatchFailures(twse.failures)}）`,
-    );
-  } else if (twseAnchor != null && twseFreshness.stale) {
-    failureParts.push(
-      `證交所 MIS 報價過期（${twseAnchor.tradeDate} ${twseAnchor.tradeTime}：${twseFreshness.reason ?? "未更新"}）`,
-    );
-  } else if (twse.rows.length > 0 && twseAnchor == null) {
-    failureParts.push("證交所 MIS 未回傳加權指數／0050 錨點報價");
-  }
-  if (needYahoo) {
-    if (yahoo.failures.length > 0 && yahoo.rows.length === 0) {
-      failureParts.push(`Yahoo Finance 備援失敗（${yahoo.failures.join("；")}）`);
-    } else if (yahooAnchor != null && yahooFreshness.stale) {
-      failureParts.push(
-        `Yahoo Finance 備援報價亦過期（${yahooAnchor.tradeDate} ${yahooAnchor.tradeTime}：${yahooFreshness.reason ?? "延遲行情未更新"}）`,
-      );
-    } else if (yahoo.failures.length > 0) {
-      failureParts.push(`Yahoo Finance 部分未取得（${yahoo.failures.join("；")}）`);
-    }
-  }
-  if (missingFromTwse.length > 0 && twse.rows.length > 0) {
-    const adoptedSymbols = new Set(adoptedRows.map((r) => r.symbol));
-    const filled = yahoo.rows.filter((r) =>
-      missingFromTwse.includes(r.symbol),
-    );
-    const stillMissing = missingFromTwse.filter(
-      (symbol) => !adoptedSymbols.has(symbol),
-    );
-    if (filled.length > 0) {
-      const newest = filled.reduce((a, b) =>
-        (quoteTimestampMs(b.tradeDate, b.tradeTime) ?? 0) >
-        (quoteTimestampMs(a.tradeDate, a.tradeTime) ?? 0)
-          ? b
-          : a,
-      );
-      const newestMs = quoteTimestampMs(newest.tradeDate, newest.tradeTime);
-      const fillLagMinutes =
-        newestMs != null ? (now.nowMs - newestMs) / 60000 : null;
-      const fillStaleNote =
-        freshness.sessionState === "intraday" &&
-        fillLagMinutes != null &&
-        fillLagMinutes > 5
-          ? `，落後約 ${Math.round(fillLagMinutes)} 分鐘，該等標的視為過期、不參與判讀/交易`
-          : "";
-      failureParts.push(
-        `${filled.map((r) => r.symbol).join("、")} 已切 Yahoo Finance 補（報價 ${newest.tradeDate} ${newest.tradeTime}，逐檔標來源${fillStaleNote}）`,
-      );
-    }
-    if (stillMissing.length > 0) {
-      failureParts.push(
-        `${stillMissing.join("、")} 兩來源皆未更新，保留存檔報價，該等標的不參與判讀/交易`,
-      );
-    }
-  }
-  const partialNote =
-    success && failureParts.length > 0 ? failureParts.join("；") : null;
-
-  const prevState = await loadQuoteRefreshState(ctx);
-  const prevSuccessSource =
-    prevState?.lastSuccessSource === "yahoo" ||
-    prevState?.lastSuccessSource === "twse_mis"
-      ? prevState.lastSuccessSource
-      : null;
-
-  if (opts.dryRun) {
-    const health = makeQuoteHealth({
-      anchor: anchor
-        ? {
-            source: anchor.source,
-            tradeDate: anchor.tradeDate,
-            tradeTime: anchor.tradeTime,
-            fetchedAt: attemptAt.toISOString(),
-          }
-        : null,
-      freshness,
-      consecutiveFailures: success
-        ? 0
-        : (prevState?.consecutiveFailures ?? 0) + 1,
-      lastFailureReason: success
-        ? partialNote
-        : failureParts.join("；") || freshness.reason,
-      lastAttemptAt: attemptAt.toISOString(),
-      lastSuccessAt: success
-        ? attemptAt.toISOString()
-        : (prevState?.lastSuccessAt?.toISOString() ?? null),
-      lastSuccessSource: success
-        ? (anchor?.source ?? prevSuccessSource)
-        : prevSuccessSource,
-    });
-    const bySymbol = await latestQuoteBySymbol(ctx).catch(
-      () => new Map<string, z.infer<typeof quoteOut>>(),
-    );
-    return {
-      ok: success,
-      message: quoteRefreshMessage({
-        success,
-        anchor,
-        freshness,
-        failureParts,
-        needYahoo,
-        written: 0,
-        skippedNoPrice: twse.skippedNoPrice,
-        dryRun: true,
-      }),
-      quote: bySymbol.get("0050") ?? null,
-      quoteHealth: health,
-    };
-  }
-
-  // Write adopted rows, never letting an older payload shadow a
-  // fresher stored row for the same symbol. Same-session exception
-  // mirroring preferredQuoteRow: an MIS official row may replace a
-  // Yahoo row stamped up to 15 minutes later (2026-12-23 t00:
-  // Yahoo 13:33:25 with a stale prevClose blocked MIS 13:33:00),
-  // but never a materially fresher Yahoo row.
-  const storedBySymbol = await latestQuoteBySymbol(ctx);
-  const toWrite = adoptedRows.filter((row) => {
-    const stored = storedBySymbol.get(row.symbol);
-    if (!stored) return true;
-    if (row.tradeDate !== stored.tradeDate)
-      return row.tradeDate > stored.tradeDate;
-    const rowMs = quoteTimestampMs(row.tradeDate, row.tradeTime) ?? 0;
-    const storedMs =
-      quoteTimestampMs(stored.tradeDate, stored.tradeTime) ?? 0;
-    // Dedup (2026-12-23 入庫）: the identical quote (same source,
-    // same exchange timestamp, same values) is already stored —
-    // re-refreshing must not append another copy. A same-timestamp
-    // correction (different values) still writes, as an upsert on
-    // the identity unique index below.
-    if (
-      rowMs === storedMs &&
-      row.source === stored.source &&
-      row.open === stored.open &&
-      row.high === stored.high &&
-      row.low === stored.low &&
-      row.latest === stored.latest &&
-      row.prevClose === stored.prevClose
-    ) {
-      return false;
-    }
-    if (rowMs >= storedMs) return true;
-    return (
-      row.source === "twse_mis" &&
-      stored.source === "yahoo" &&
-      storedMs - rowMs <= 15 * 60 * 1000
-    );
-  });
-  if (toWrite.length > 0) {
-    await db
-      .insert(schema.quoteSnapshots)
-      .values(
-        toWrite.map((row) => ({
-          symbol: row.symbol,
-          name: row.name,
-          tradeDate: row.tradeDate,
-          tradeTime: row.tradeTime,
-          open: row.open,
-          high: row.high,
-          low: row.low,
-          latest: row.latest,
-          prevClose: row.prevClose,
-          source: row.source,
-          fetchedAt: attemptAt,
-        })),
-      )
-      .onConflictDoUpdate({
-        target: [
-          schema.quoteSnapshots.symbol,
-          schema.quoteSnapshots.tradeDate,
-          schema.quoteSnapshots.tradeTime,
-          schema.quoteSnapshots.source,
-        ],
-        set: {
-          name: sql.raw("excluded.name"),
-          open: sql.raw("excluded.open"),
-          high: sql.raw("excluded.high"),
-          low: sql.raw("excluded.low"),
-          latest: sql.raw("excluded.latest"),
-          prevClose: sql.raw("excluded.prev_close"),
-          fetchedAt: sql.raw("excluded.fetched_at"),
-        },
-      });
-    await pruneQuoteSnapshots(ctx);
-  }
-
-  const bySymbol = await latestQuoteBySymbol(ctx);
-  const storedAnchor = quoteAnchor(bySymbol);
-  const consecutiveFailures = success
-    ? 0
-    : (prevState?.consecutiveFailures ?? 0) + 1;
-  const lastFailureReason = success
-    ? partialNote
-    : failureParts.join("；") || freshness.reason;
-  await db
-    .insert(schema.quoteRefreshState)
-    .values({
-      id: 1,
-      lastSource: anchor?.source ?? prevState?.lastSource ?? null,
-      lastSuccessAt: success ? attemptAt : (prevState?.lastSuccessAt ?? null),
-      lastSuccessSource: success
-        ? (anchor?.source ?? prevSuccessSource)
-        : prevSuccessSource,
-      lastAttemptAt: attemptAt,
-      lastRespondedAt: responded
-        ? attemptAt
-        : (prevState?.lastRespondedAt ?? null),
-      consecutiveFailures,
-      lastFailureReason,
-      stale: freshness.stale ? 1 : 0,
-      staleReason: freshness.reason,
-      quoteTradeDate: storedAnchor?.tradeDate ?? anchor?.tradeDate ?? null,
-      quoteTradeTime: storedAnchor?.tradeTime ?? anchor?.tradeTime ?? null,
-      updatedAt: attemptAt,
-    })
-    .onConflictDoUpdate({
-      target: schema.quoteRefreshState.id,
-      set: {
-        lastSource: anchor?.source ?? prevState?.lastSource ?? null,
-        lastSuccessAt: success
-          ? attemptAt
-          : (prevState?.lastSuccessAt ?? null),
-        lastSuccessSource: success
-          ? (anchor?.source ?? prevSuccessSource)
-          : prevSuccessSource,
-        lastAttemptAt: attemptAt,
-        lastRespondedAt: responded
-          ? attemptAt
-          : (prevState?.lastRespondedAt ?? null),
-        consecutiveFailures,
-        lastFailureReason,
-        stale: freshness.stale ? 1 : 0,
-        staleReason: freshness.reason,
-        quoteTradeDate: storedAnchor?.tradeDate ?? anchor?.tradeDate ?? null,
-        quoteTradeTime: storedAnchor?.tradeTime ?? anchor?.tradeTime ?? null,
-        updatedAt: attemptAt,
-      },
-    })
-    .catch((err: unknown) => {
-      console.warn(
-        `quote_refresh_state save failed: ${describeFetchError(err)}`,
-      );
-    });
-
-  const health = await loadQuoteHealth(ctx, bySymbol);
-  return {
-    ok: success,
-    message: quoteRefreshMessage({
-      success,
-      anchor,
-      freshness,
-      failureParts,
-      needYahoo,
-      written: toWrite.length,
-      skippedNoPrice: twse.skippedNoPrice,
-      dryRun: false,
-    }),
-    quote: bySymbol.get("0050") ?? null,
-    quoteHealth: health,
-  };
-}
-
-export async function fetchIndexHistory(monthCount = 7): Promise<IndexDay[]> {
-  // FMTQIK returns one month per call; pull the last 7 months to
-  // cover 100 base-rate days + 60 backtest days + buffers. 方法6
-  // (weekly expectation) passes 14 so its 120-session window still
-  // leaves dozens of weekly backtest samples.
-  // Month list derived from the Taipei calendar (taipeiNowParts is
-  // the canonical "today" source), computed with pure string /
-  // integer arithmetic so the server's own timezone never shifts
-  // the month boundary.
-  const [tpYear = 2026, tpMonth = 1] = taipeiNowParts()
-    .today.slice(0, 7)
-    .split("-")
-    .map(Number);
-  const months: string[] = [];
-  for (let i = 0; i < monthCount; i++) {
-    const total = tpYear * 12 + (tpMonth - 1) - i;
-    const y = Math.floor(total / 12);
-    const m = (total % 12) + 1;
-    months.push(`${y}${String(m).padStart(2, "0")}01`);
-  }
-  const cacheKey = `${monthCount}|${months.join(",")}`;
-  if (
-    indexHistoryCache.current &&
-    indexHistoryCache.current.key === cacheKey &&
-    Date.now() - indexHistoryCache.current.at < INTL_CACHE_MS
-  ) {
-    return indexHistoryCache.current.days;
-  }
-  const inflight = indexHistoryInflight.get(cacheKey);
-  if (inflight) return inflight;
-  const promise = (async () => {
-    try {
-      const days = await fetchIndexHistoryUncached(months);
-      const minDays = monthCount >= 14 ? 130 : 30;
-      if (days.length >= minDays) {
-        indexHistoryCache.current = { key: cacheKey, at: Date.now(), days };
-      }
-      return days;
-    } finally {
-      indexHistoryInflight.delete(cacheKey);
-    }
-  })();
-  indexHistoryInflight.set(cacheKey, promise);
-  return promise;
-}
-
-export async function fetchIntlIndices(force = false): Promise<IntlIndexData[]> {
-  if (!force && intlCache.current && Date.now() - intlCache.current.at < INTL_CACHE_MS) {
-    return intlCache.current.data;
-  }
-  const fetched = await Promise.all(
-    INTL_INDICES.map(async (def) => {
-      try {
-        // Stored daily bars (2026-12-23 入庫）; force only rechecks
-        // the tail, never re-downloads the stored year.
-        const fromIso = isoAddDays(tzNowParts(def.tz).date, -372);
-        const { bars } = await ensureYahooDailyBars(def.yahoo, def.tz, fromIso, {
-          force,
-        });
-        const byDate = new Map<string, number>(
-          bars.map((b) => [b.date, b.close]),
-        );
-        const dates = [...byDate.keys()].sort();
-        const days: IntlIndexDay[] = dates.map((date, i) => {
-          const close = byDate.get(date) ?? 0;
-          const prev = i > 0 ? (byDate.get(dates[i - 1] ?? "") ?? null) : null;
-          return {
-            date,
-            close: Math.round(close * 100) / 100,
-            changePct:
-              prev != null && prev > 0
-                ? Math.round(((close - prev) / prev) * 10000) / 100
-                : 0,
-          };
-        });
-        if (days.length < 2) return null;
-        return { def, days } satisfies IntlIndexData;
-      } catch {
-        return null;
-      }
-    }),
-  );
-  const data = fetched.filter((d): d is IntlIndexData => d != null);
-  if (data.length > 0) intlCache.current = { at: Date.now(), data };
-  return data;
-}
 
 export async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
   // Same shared snapshot 方法1/開盤前預估/日報 read — the card can
@@ -987,182 +387,6 @@ export async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
         : "國際指數來源暫時無回應，請稍後再試。",
     indices,
   };
-}
-
-/** Stored Yahoo daily bars from fromIso, downloading only the
- *  missing head / new tail. Throws only when nothing is stored and
- *  the download fails (the old fetchYearBars contract). */
-export async function ensureYahooDailyBars(
-  rawTicker: string,
-  tz: string,
-  fromIso: string,
-  opts?: { withEvents?: boolean; force?: boolean },
-): Promise<{
-  bars: YahooStoredBar[];
-  dividends: Array<{ date: string; amount: number }>;
-}> {
-  const norm = normalizeYahooTicker(rawTicker);
-  const today = tzNowParts(tz).date;
-  const coverageKey = `yahoo-daily-coverage:${norm}`;
-  const coverageRow = await dlGet(coverageKey);
-  const coverage = dlParse<YahooDailyCoverage>(coverageRow);
-  const stored = await loadStoredYahooDailyBars(norm, fromIso);
-  const needHead = !coverage || coverage.from > fromIso;
-  const needTail =
-    opts?.force === true || !coverage || !dlIsFresh(coverageRow);
-  if (!needHead && !needTail && stored.length > 0) {
-    return { bars: stored, dividends: await loadStoredYahooDividends(norm) };
-  }
-  try {
-    let newFrom = coverage?.from ?? fromIso;
-    let newTo = coverage?.to ?? "";
-    let lastDiv = coverage?.lastDividendExDate ?? null;
-    const segments: Array<{ from: string; to: string }> = [];
-    if (needHead) {
-      segments.push({
-        from: fromIso,
-        to: coverage ? isoAddDays(coverage.from, 1) : today,
-      });
-    }
-    if (needTail && coverage) {
-      segments.push({ from: isoAddDays(coverage.to, -1), to: today });
-    }
-    if (segments.length === 0) segments.push({ from: fromIso, to: today });
-    let fetchedAny = false;
-    let restateAdj = false;
-    for (const seg of segments) {
-      const { bars, dividends } = await fetchYahooDailySegment(
-        norm,
-        tz,
-        seg.from,
-        seg.to,
-        opts?.withEvents === true,
-      );
-      if (bars.length > 0) fetchedAny = true;
-      await storeYahooDailyBars(norm, tz, bars, dividends);
-      for (const b of bars) {
-        if (b.date < newFrom || !newFrom) newFrom = b.date;
-        if (b.date > newTo) newTo = b.date;
-      }
-      for (const d of dividends) {
-        if (lastDiv == null || d.date > lastDiv) {
-          if (coverage && lastDiv != null && d.date > (coverage.to ?? "")) {
-            restateAdj = true;
-          }
-          lastDiv = d.date;
-        }
-      }
-    }
-    if (restateAdj && coverage) {
-      // New dividend event: Yahoo restated adjClose history —
-      // refetch the stored span once so stored adjClose matches.
-      const { bars, dividends } = await fetchYahooDailySegment(
-        norm,
-        tz,
-        coverage.from,
-        today,
-        true,
-      );
-      await storeYahooDailyBars(norm, tz, bars, dividends);
-    }
-    if (fetchedAny || stored.length > 0) {
-      await dlPut(
-        coverageKey,
-        "yahoo_daily_bars",
-        {
-          from: newFrom || fromIso,
-          to: newTo || today,
-          lastDividendExDate: lastDiv,
-        } satisfies YahooDailyCoverage,
-        "Yahoo Finance",
-        newTo || null,
-        INTL_CACHE_MS,
-      );
-    }
-  } catch (err) {
-    if (stored.length === 0) throw err;
-    // Stored bars serve while Yahoo is unreachable (labelled by
-    // their dates at every consumer, as before).
-  }
-  const bars = await loadStoredYahooDailyBars(norm, fromIso);
-  return {
-    bars: bars.length > 0 ? bars : stored,
-    dividends: await loadStoredYahooDividends(norm),
-  };
-}
-
-/** The one fetch path for Yahoo 1-year daily bars, shared by the
- *  US and Taiwan consumers. `yahooTicker` is the raw Yahoo symbol
- *  ("NVDA", "%5EGSPC", "2330.TW"); `tz` is that market's session
- *  timezone. */
-export async function fetchYearBars(
-  yahooTicker: string,
-  tz: "America/New_York" | "Asia/Taipei",
-): Promise<UsYearBar[]> {
-  const key = `${yahooTicker}|1y`;
-  const cached = yearBarsCache.get(key);
-  if (cached !== undefined) return cached;
-  const inflight = yearBarsInflight.get(key);
-  if (inflight) return inflight;
-  const promise = (async () => {
-    try {
-      // Durable store first (2026-12-23 入庫）: only the missing
-      // head / new tail is downloaded; stored bars serve the rest.
-      const fromIso = isoAddDays(tzNowParts(tz).date, -372);
-      const { bars } = await ensureYahooDailyBars(yahooTicker, tz, fromIso);
-      if (bars.length > 0) {
-        yearBarsCache.set(key, bars);
-      }
-      return bars;
-    } finally {
-      yearBarsInflight.delete(key);
-    }
-  })();
-  yearBarsInflight.set(key, promise);
-  return promise;
-}
-
-/** Yahoo daily OHLCV bars for one US ticker over the past year
- *  (America/New_York session dates) — a thin shell over the shared
- *  bar-store; kept under this name so every existing caller is
- *  untouched. */
-export async function fetchUsYearBars(symbol: string): Promise<UsYearBar[]> {
-  return fetchYearBars(symbol, "America/New_York");
-}
-
-/** Yahoo daily OHLCV bars covering the last 3 calendar years plus
- *  indicator warmup, for one raw Yahoo ticker. */
-export async function fetchLongBars(
-  yahooTicker: string,
-  tz: "America/New_York" | "Asia/Taipei",
-): Promise<UsYearBar[]> {
-  const key = `${yahooTicker}|3y`;
-  const cached = yearBarsCache.get(key);
-  if (cached !== undefined) return cached;
-  const inflight = yearBarsInflight.get(key);
-  if (inflight) return inflight;
-  const promise = (async () => {
-    try {
-      const fromIso = isoAddDays(
-        tzNowParts(tz).date,
-        -Math.round(REPLAY_DIAGNOSTIC_YEARS * 365.25 + REPLAY_WARMUP_DAYS),
-      );
-      const { bars } = await ensureYahooDailyBars(yahooTicker, tz, fromIso);
-      if (bars.length > 0) {
-        yearBarsCache.set(key, bars);
-      }
-      return bars;
-    } finally {
-      yearBarsInflight.delete(key);
-    }
-  })();
-  yearBarsInflight.set(key, promise);
-  return promise;
-}
-
-/** Yahoo long-history bars for one US ticker (diagnostic replay). */
-export async function fetchUsLongBars(symbol: string): Promise<UsYearBar[]> {
-  return fetchLongBars(symbol, "America/New_York");
 }
 
 /** The latest completed session date expected right now in a
@@ -4663,111 +3887,6 @@ export async function loadFocusDetail(
     ? "深入區資料已更新"
     : "深入區資料暫時無法取得，請稍後重新整理。";
   return base;
-}
-
-export async function loadIndexChart(ctx: Ctx): Promise<IndexChartOut> {
-  const history = await fetchIndexHistory(16).catch(
-    () => [] as IndexDay[],
-  );
-  if (history.length === 0) {
-    return {
-      ok: false,
-      message: "大盤走勢資料暫時無法取得（證交所 FMTQIK 無回應）。",
-      asOf: null,
-      bars: [],
-    };
-  }
-  const firstDay = history[0];
-  const lastDay = history[history.length - 1];
-  if (!firstDay || !lastDay) {
-    return { ok: false, message: "大盤走勢資料不足。", asOf: null, bars: [] };
-  }
-  const ohlcDays = await fetchIndexOhlcWindow(
-    ctx,
-    firstDay.date,
-    lastDay.date,
-  ).catch(() => [] as IndexOhlcDay[]);
-  const ohlcByDate = new Map(ohlcDays.map((d) => [d.date, d]));
-
-  type RawBar = {
-    date: string;
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-    changePct: number | null;
-    volumeYi: number | null;
-  };
-  const raw: RawBar[] = history.map((d) => {
-    const o = ohlcByDate.get(d.date);
-    return {
-      date: d.date,
-      open: o?.open ?? d.close,
-      high: o?.high ?? d.close,
-      low: o?.low ?? d.close,
-      close: d.close,
-      changePct: d.changePct,
-      volumeYi: d.valueYi,
-    };
-  });
-
-  // Append today's live bar from the MIS t00 quote when it is newer
-  // than the last completed FMTQIK session (same rule as focus).
-  try {
-    const quotes = await latestQuoteBySymbol(ctx);
-    const q = quotes.get("t00");
-    const lastRaw = raw[raw.length - 1];
-    if (
-      q &&
-      q.latest != null &&
-      q.tradeDate &&
-      lastRaw &&
-      lastRaw.date < q.tradeDate
-    ) {
-      raw.push({
-        date: q.tradeDate,
-        open: q.open ?? q.latest,
-        high: q.high ?? q.latest,
-        low: q.low ?? q.latest,
-        close: q.latest,
-        changePct: q.changePct,
-        volumeYi: null,
-      });
-    }
-  } catch {
-    // The completed-session series stands on its own.
-  }
-
-  const closes = raw.map((b) => b.close);
-  const ma5Arr = smaArray(closes, 5);
-  const ma10Arr = smaArray(closes, 10);
-  const ma20Arr = smaArray(closes, 20);
-  const ma60Arr = smaArray(closes, 60);
-  const { sets } = computeIndicatorSeries(closes);
-  const r2n = (v: number | null | undefined) =>
-    v != null && Number.isFinite(v) ? round2(v) : null;
-  const bars = raw.map((b, i) => {
-    const s = sets[i] ?? null;
-    return {
-      ...b,
-      ma5: r2n(ma5Arr[i]),
-      ma10: r2n(ma10Arr[i]),
-      ma20: r2n(ma20Arr[i]),
-      ma60: r2n(ma60Arr[i]),
-      k: s ? round2(s.k) : null,
-      d: s ? round2(s.d) : null,
-      rsi: s ? round2(s.rsi) : null,
-      dif: s ? round2(s.dif) : null,
-      dea: s ? round2(s.dea) : null,
-      hist: s ? round2(s.hist) : null,
-    };
-  });
-  return {
-    ok: bars.length > 0,
-    message: bars.length > 0 ? "大盤走勢已更新" : "大盤走勢資料不足。",
-    asOf: bars[bars.length - 1]?.date ?? null,
-    bars,
-  };
 }
 
 async function fetchDowPairSeries(
@@ -8512,86 +7631,6 @@ export async function sectorRotationData(ctx: Ctx): Promise<SectorRotation> {
   return result;
 }
 
-/** Yahoo Finance chart daily series (10 y, close + adjclose +
- *  dividend events) for one ticker — ETF performance/dividends
- *  and benchmark indices. Cached 6 h; failures return an empty
- *  series so callers state 缺資料 instead of substituting. */
-export async function fetchYahooDailySeries(
-  ticker: string,
-  tz: string,
-): Promise<YahooDailySeries> {
-  const cached = yahooDailyCache.get(ticker);
-  if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) {
-    return cached.series;
-  }
-  const empty: YahooDailySeries = {
-    dates: [],
-    close: [],
-    adjClose: [],
-    dividends: [],
-  };
-  try {
-    // Durable store (2026-12-23 入庫）: 10 years of bars + dividend
-    // events accumulate in yahoo_daily_bars / yahoo_dividend_events;
-    // only the missing head / new tail downloads. A new dividend
-    // event restates stored adjClose once (see ensureYahooDailyBars).
-    const fromIso = isoAddDays(tzNowParts(tz).date, -3653);
-    const { bars, dividends } = await ensureYahooDailyBars(
-      ticker,
-      tz,
-      fromIso,
-      { withEvents: true },
-    );
-    const series: YahooDailySeries = {
-      dates: bars.map((b) => b.date),
-      close: bars.map((b) => b.close),
-      adjClose: bars.map((b) => b.adjClose ?? b.close),
-      dividends: dividends.filter((d) => d.date >= fromIso),
-    };
-    // Yahoo TW split-adjustment seams: after a split (00662 1拆5
-    // in 2026-11) Yahoo sometimes adjusts only the recent segment,
-    // leaving a fabricated ~-80% day where the unadjusted history
-    // meets the adjusted tail. Repair like the seasonality loader:
-    // a >40% jump whose implied factor snaps to a whole number
-    // 2–10 within 5% and whose new level persists rescales the
-    // earlier segment by that factor. Real crashes in this
-    // watchlist stay well under 40% a day.
-    const repairSeams = (values: Array<number | null>) => {
-      for (let i = 1; i < values.length; i++) {
-        const prev = values[i - 1];
-        const cur = values[i];
-        if (prev == null || cur == null || !(prev > 0) || !(cur > 0)) {
-          continue;
-        }
-        const ratio = cur / prev;
-        if (ratio >= 0.6 && ratio <= 1.67) continue;
-        const factor = ratio < 1 ? 1 / ratio : ratio;
-        const snapped = Math.round(factor);
-        if (snapped < 2 || snapped > 10) continue;
-        if (Math.abs(factor - snapped) / snapped > 0.05) continue;
-        const later = values[Math.min(i + 5, values.length - 1)];
-        if (later == null || !(later > 0)) continue;
-        const persist = later / cur;
-        if (persist < 0.7 || persist > 1.43) continue;
-        for (let j = 0; j < i; j++) {
-          const v = values[j];
-          if (v != null) {
-            values[j] = ratio < 1 ? v / snapped : v * snapped;
-          }
-        }
-      }
-    };
-    repairSeams(series.adjClose);
-    repairSeams(series.close);
-    if (series.dates.length > 0) {
-      yahooDailyCache.set(ticker, { at: Date.now(), series });
-    }
-    return series;
-  } catch {
-    return cached?.series ?? empty;
-  }
-}
-
 /** Every number in the model's answer must already appear in the
  *  facts (or the question itself) — same value, commas and a
  *  trailing % aside. Rounding or unit conversion （萬／億） fails the
@@ -9292,24 +8331,4 @@ export async function computeAiSignals(
     aiSignalsCache.current = { key: cacheKey, at: Date.now(), value };
   }
   return value;
-}
-
-export async function fetchUsdTwd(): Promise<{
-  value: number;
-  changePct: number;
-  date: string;
-} | null> {
-  try {
-    const bars = await fetchYearBars("TWD%3DX", "Asia/Taipei");
-    const last = bars[bars.length - 1];
-    const prev = bars[bars.length - 2];
-    if (!last || !prev || prev.close <= 0) return null;
-    return {
-      value: round2(last.close),
-      changePct: round2((last.close / prev.close - 1) * 100),
-      date: last.date,
-    };
-  } catch {
-    return null;
-  }
 }

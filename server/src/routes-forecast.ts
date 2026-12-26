@@ -19,11 +19,11 @@ import {
   computeMethodTrials,
   computePredictionPreview,
   computeWeeklyExpectation,
-  fetchIndexHistory,
   loadSharedMarketSnapshot,
   stockWeeklyData,
   taiexWeeklyData,
 } from "./market-common";
+import { fetchIndexHistory } from "./market-index-history";
 import {
   addDaysIso,
   buildWeeks,

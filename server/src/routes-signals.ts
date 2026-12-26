@@ -32,9 +32,9 @@ import {
 import {
   buildTwSignalLights,
   computeTwSignalLights,
-  fetchUsYearBars,
   twSignalLightsCache,
 } from "./market-common";
+import { fetchUsYearBars } from "./market-daily-bars";
 import {
   SIGNAL_LIGHT_THRESHOLDS,
   barsFromRows,
