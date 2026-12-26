@@ -1069,14 +1069,17 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   });
   const delMut = useMutation({
     mutationFn: async (id: number) => await api.deleteRealTrade({ id }),
-    onSuccess: () => {
+    onSuccess: (r) => {
+      if (!r.ok) return setTError(r.message);
+      setTError("");
       queryClient.invalidateQueries({ queryKey: qk.realTrades() });
       setConfirmDelId(null);
     },
-    onError: () => setConfirmDelId(null),
+    onError: () => setTError("刪除失敗，請檢查連線後重試。"),
   });
   function submitTrade() {
-    if (!tSymbol.trim()) return setTError("請填代號（例如 0050）。");
+    if(tDate>taipeiTodayIso()) return setTError("交易日不能晚於今天");
+    if (!/^[0-9][0-9A-Z]{3,9}$/.test(tSymbol.trim().toUpperCase())) return setTError("請填代號（例如 0050）。");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(tDate)) return setTError("請選擇交易日期。");
     if (!(Number(tShares) > 0) || !Number.isInteger(Number(tShares)))
       return setTError("「股數」請填正整數。");
@@ -1176,7 +1179,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
           <input
             {...FIELDS.addRealTrade.date}
             type="date"
-            value={tDate}
+            max={today} value={tDate}
             onChange={(e) => setTDate(e.target.value)}
           />
         </label>
