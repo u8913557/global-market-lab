@@ -2461,6 +2461,12 @@
       "selfHosted": "server/src/shared/valuation.ts",
       "category": "shared",
       "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": "server/src/shared/quote-session.ts",
+      "selfHosted": "server/src/shared/quote-session.ts",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
     }
   ]
 }
