@@ -1,3 +1,7 @@
+export function jobKey(name:string,args:object){
+  const detail="batch" in args?args.batch:"kind" in args?args.kind:"checkpoint" in args?args.checkpoint:null;
+  return detail?name+" · "+String(detail):name;
+}
 import type {Database} from "bun:sqlite";
 import {BROKER_ACCOUNTS} from "./account-labels";
 import {z} from "./runtime";
@@ -9,6 +13,7 @@ export function operations(db:Database,android:boolean){
   const success=(name:string)=>ok.run(name,Date.now());
   const failure=(name:string,reason:string)=>fail.run(name,Date.now(),reason);
   const interval=()=>Number((db.query("SELECT detail FROM local_ops WHERE name='interval'").get() as {detail:string}|null)?.detail??5);
+  const retry=new Map<string,number>();
   const next=new Map<string,()=>Date|null>();
   async function handle(req:Request){
     const path=new URL(req.url).pathname;
@@ -27,7 +32,7 @@ export function operations(db:Database,android:boolean){
     const jobs=db.query<{name:string;success:number|null;failure:number|null;detail:string|null},[]>("SELECT * FROM local_ops WHERE name!='interval' ORDER BY name").all();
     return Response.json({accounts:BROKER_ACCOUNTS,ai,configured,android,interval:interval(),scheduler:env.ENABLE_SCHEDULER!=="0",
       migration:db.query("SELECT count(*) AS count,max(created_at) AS version FROM __drizzle_migrations").get(),
-      jobs:jobs.map(j=>({...j,next:next.get(j.name)?.()?.getTime()}))},{headers:{"Cache-Control":"no-store"}});
+      version:env.APP_VERSION||"local",jobs:jobs.map(j=>({...j,retry:retry.get(j.name),next:next.get(j.name)?.()?.getTime()}))},{headers:{"Cache-Control":"no-store"}});
   }
-  return {handle,success,failure,interval,next};
+  return {handle,success,failure,interval,next,retry};
 }

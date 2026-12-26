@@ -7,6 +7,8 @@ services:
     ports:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
     environment:
+      APP_VERSION: ${APP_VERSION:-local}
+      AUTO_BACKUP: ${AUTO_BACKUP:-1}
       APP_USERNAME: ${APP_USERNAME:-admin}
       APP_PASSWORD: ${APP_PASSWORD:-}
       ACCOUNT_1_LABEL: ${ACCOUNT_1_LABEL:-}

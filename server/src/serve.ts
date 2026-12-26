@@ -1,5 +1,5 @@
 import {backups} from "./backups";
-import {operations} from "./operations";
+import {operations,jobKey} from "./operations";
 import {taipeiTodayIso} from "./shared/taipei-date";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -163,12 +163,13 @@ const server = Bun.serve({
 });
 
 if (process.env.ENABLE_SCHEDULER !== "0") startScheduler(async (name, args) => {
+  const key=jobKey(name,args);
   try {
   const result = await execute(name, args);
-  if(result.problem || (result.data as {ok?:boolean})?.ok===false)ops.failure(name,"無有效結果");else ops.success(name);
+  if(result.problem || (result.data as {ok?:boolean})?.ok===false)ops.failure(key,"無有效結果");else ops.success(key);
   if (result.problem) throw new Error(result.problem);
   return result.data as { ok?: boolean; date?: string; targetDate?: string };
-  } catch(e){ops.failure(name,"執行失敗");throw e}
+  } catch(e){ops.failure(key,"執行失敗");throw e}
 }, sqlite,ops);
 console.log("Global Market Lab listening on port", server.port);
 

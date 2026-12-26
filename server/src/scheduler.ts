@@ -1,3 +1,4 @@
+import {jobKey} from "./operations";
 import { scheduledMethods } from "./strategy-registry";
 import { addClosures, closures, isSession } from "./trading-calendar";
 import type { Database } from "bun:sqlite";
@@ -50,15 +51,33 @@ export function startScheduler(invoke: Invoke, sqlite: Database, ops?:ReturnType
       for (const [name, args] of jobs) {
         try {
           if (["lockPrediction","lockMethodPredictions","generateAiJudgment","runSimCheckpoint","checkPriceAlerts"].includes(name) && !isSession(new Date(Date.now()+28800000).toISOString().slice(0,10))) continue;
+          if(name==="refreshDataBatch" && "batch" in args && args.batch==="quotes" && ops?.interval()===0)continue;
           if(name==="refreshQuote" && ops && (!ops.interval() || new Date().getUTCMinutes()%ops.interval()))continue;
-          const body = await invoke(name, args);
+          let body;
+          try{body=await invoke(name,args)}catch(error){
+            if(name!=="refreshQuote")throw error;
+            body={ok:false};
+          }
+          if(name==="refreshQuote" && body.ok===false && ops?.interval()){
+            ops.retry.set(name,Date.now()+60000);
+            try{
+              await new Promise(resolve=>setTimeout(resolve,60000));
+              if(ops.interval())body=await invoke(name,args);
+            }finally{ops.retry.delete(name)}
+          }
           if (body.ok === false) console.warn("Scheduled action returned no result:", name);
         } catch (error) {
           console.error("Scheduled action failed:", name, error instanceof Error ? error.name : "UnknownError");
         }
       }
     });
-    for(const [name] of jobs)ops?.next.set(name,()=>timer.nextRun());
+    for(const [name,args] of jobs)ops?.next.set(jobKey(name,args),()=>{
+      if(name==="refreshQuote"){
+        const interval=ops.interval();
+        return interval?timer.nextRuns(7).find(d=>d.getUTCMinutes()%interval===0)??null:null;
+      }
+      return timer.nextRun();
+    });
   }
 
   schedule("*/5 9-13 * * 1-5", [["refreshQuote", {}]]);

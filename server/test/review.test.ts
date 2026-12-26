@@ -315,3 +315,6 @@ test("preview buys only underweight shares without spending more than budget",()
 
 import {eligibleShares} from "../src/shared/receipts";
 test("ex-date purchase is excluded and later sale preserves entitlement",()=>expect(eligibleShares(120,"2025-01-02",[{date:"2025-01-02",side:"buy",shares:30},{date:"2025-01-04",side:"sell",shares:10}])).toBe(100));
+
+import {jobKey} from "../src/operations";
+test("schedule keys isolate distinct quote and board runs",()=>expect(jobKey("batch",{batch:"quotes"})).not.toBe(jobKey("batch",{batch:"boards"})));
