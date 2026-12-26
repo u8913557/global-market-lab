@@ -46,6 +46,8 @@ fmtSigned,
 useGroupScroll,
 } from "./shared";
 import { fmtWan, fmtWanSigned } from "./strategy-shared";
+import { round2 } from "../../server/src/shared/math";
+import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -1022,10 +1024,7 @@ function PnlContributionCard({
 
 function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   const queryClient = useQueryClient();
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Taipei",
-  }).format(new Date());
-  const round2 = (v: number) => Math.round(v * 100) / 100;
+  const today = taipeiTodayIso();
 
   const [tAccount, setTAccount] = useState<string>(ACCOUNT_1_LABEL);
   const [tSymbol, setTSymbol] = useState("");

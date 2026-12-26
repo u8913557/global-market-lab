@@ -4,6 +4,7 @@ import {
   parseNum,
   taipeiNowParts,
 } from "./shared-market-runtime";
+import { DIRECTION_DOWN_THRESHOLD, DIRECTION_UP_THRESHOLD } from "./shared/constants";
 import {
   METHOD_KEYS,
   labels as methodNames,
@@ -208,7 +209,7 @@ export function techProbability(
 }
 
 export function callOf(probability: number): "up" | "down" | "flat" {
-  return callOfP(probability, 55, 45);
+  return callOfP(probability, DIRECTION_UP_THRESHOLD, DIRECTION_DOWN_THRESHOLD);
 }
 
 /** Direction call under explicit up/down probability thresholds —
@@ -254,8 +255,8 @@ export const METHOD_PARAM_DEFS: Record<
       { key: "momCap", label: "動能調整上限（±百分點）", min: 2, max: 12, step: 0.5, def: 6, decimals: 1 },
       { key: "devWeight", label: "月線乖離權重（每 +1% 加幾點）", min: 0, max: 3, step: 0.1, def: 1, decimals: 1 },
       { key: "devCap", label: "乖離調整上限（±百分點）", min: 1, max: 10, step: 0.5, def: 5, decimals: 1 },
-      { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: 55, decimals: 0 },
-      { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: 45, decimals: 0 },
+      { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: DIRECTION_UP_THRESHOLD, decimals: 0 },
+      { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: DIRECTION_DOWN_THRESHOLD, decimals: 0 },
     ],
   },
   mantra: {
@@ -271,8 +272,8 @@ export const METHOD_PARAM_DEFS: Record<
     note: "每淨票百分點與偏漲／偏跌門檻共同決定要幾票才出方向；RSI 與布林 %B 門檻決定該票怎麼投；國際票門檻是美股／日經／KOSPI 漲跌超過多少才算一票（KD、MACD、均線三票的規則沒有可調門檻）。",
     defs: [
       { key: "ppPerVote", label: "每淨票百分點", min: 2, max: 10, step: 0.5, def: 5, decimals: 1 },
-      { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: 55, decimals: 0 },
-      { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: 45, decimals: 0 },
+      { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: DIRECTION_UP_THRESHOLD, decimals: 0 },
+      { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: DIRECTION_DOWN_THRESHOLD, decimals: 0 },
       { key: "rsiUp", label: "RSI 偏漲門檻（≥）", min: 50, max: 70, step: 1, def: 55, decimals: 0 },
       { key: "rsiDown", label: "RSI 偏跌門檻（≤）", min: 30, max: 50, step: 1, def: 45, decimals: 0 },
       { key: "bbThreshold", label: "布林 %B 門檻（>）", min: 0.3, max: 0.7, step: 0.05, def: 0.5, decimals: 2 },
@@ -311,8 +312,8 @@ export const METHOD_PARAM_DEFS: Record<
       { key: "windowDays", label: "分解窗口（交易日）", min: 100, max: 250, step: 10, def: 160, decimals: 0 },
       { key: "maxImfs", label: "IMF 個數上限", min: 4, max: 8, step: 1, def: 6, decimals: 0 },
       { key: "probScale", label: "機率映射幅度（分數 ×N）", min: 10, max: 50, step: 5, def: 30, decimals: 0 },
-      { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: 55, decimals: 0 },
-      { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: 45, decimals: 0 },
+      { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: DIRECTION_UP_THRESHOLD, decimals: 0 },
+      { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: DIRECTION_DOWN_THRESHOLD, decimals: 0 },
     ],
   },
   bbands: {
@@ -321,8 +322,8 @@ export const METHOD_PARAM_DEFS: Record<
     defs: [
       { key: "period", label: "布林帶週期（交易日）", min: 10, max: 40, step: 1, def: 20, decimals: 0 },
       { key: "mult", label: "標準差倍數（σ）", min: 1, max: 3, step: 0.25, def: 2, decimals: 2 },
-      { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: 55, decimals: 0 },
-      { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: 45, decimals: 0 },
+      { key: "upThreshold", label: "偏漲門檻（機率 ≥）", min: 51, max: 70, step: 1, def: DIRECTION_UP_THRESHOLD, decimals: 0 },
+      { key: "downThreshold", label: "偏跌門檻（機率 ≤）", min: 30, max: 49, step: 1, def: DIRECTION_DOWN_THRESHOLD, decimals: 0 },
     ],
   },
 };

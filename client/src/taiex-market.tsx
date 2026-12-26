@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
+import { TW_SESSION_CLOSE_MIN, TW_SESSION_OPEN_MIN } from "../../server/src/shared/constants";
 
 // 市場頁「大盤」組 (added 2026-12-21, user request after comparing
 // with 存股 App max's 市場 page): 加權分時主圖 + 大盤 W/M 型態回放
@@ -34,8 +35,8 @@ type Replay = ApiResponse<typeof api, "getTaiexWmReplay">;
 type KindRow = Replay["kinds"][number];
 type Current = NonNullable<Replay["current"]>;
 
-const SESSION_START = 9 * 60;
-const SESSION_END = 13 * 60 + 30;
+const SESSION_START = TW_SESSION_OPEN_MIN;
+const SESSION_END = TW_SESSION_CLOSE_MIN;
 const X_TICKS = [540, 600, 660, 720, 780, 810];
 
 function tickLabel(minutes: number): string {

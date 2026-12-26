@@ -15,6 +15,7 @@ import {
   rocToIso,
   taipeiNowParts,
 } from "./shared-market-runtime";
+import { DIRECTION_UP_THRESHOLD } from "./shared/constants";
 import {
   type Ctx,
   z,
@@ -490,14 +491,9 @@ const KNOWN_EVENTS: KnownEvent[] = [
   },
 ];
 
-// ROC slash date "115/12/01" -> "2026-12-01"; "" when unparsable.
-export function rocSlashToIso(raw: string): string {
-  const parts = raw.trim().split("/");
-  if (parts.length !== 3) return "";
-  const y = Number(parts[0]);
-  if (!Number.isFinite(y) || y < 100) return "";
-  return `${y + 1911}-${(parts[1] ?? "").padStart(2, "0")}-${(parts[2] ?? "").padStart(2, "0")}`;
-}
+// ROC slash date 轉 ISO：單一定義於 shared/taipei-date（P2）。
+import { rocSlashToIso } from "./shared/taipei-date";
+export { rocSlashToIso };
 
 export const calendarEventOut = z.object({
   id: z.number(),
@@ -1404,7 +1400,7 @@ export function computeStockBoards(sessions: HistSession[]): StockBoards {
     .slice(0, 20);
   const etfBullish = rows
     .filter(
-      (r) => r.market === "listed" && r.code.startsWith("00") && r.probability >= 55,
+      (r) => r.market === "listed" && r.code.startsWith("00") && r.probability >= DIRECTION_UP_THRESHOLD,
     )
     .sort((a, b) => b.probability - a.probability)
     .slice(0, 12);

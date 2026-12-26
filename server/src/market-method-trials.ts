@@ -5,6 +5,7 @@ import {
   type IndexDay,
   type MethodParams,
 } from "./shared-model-params";
+import { DIRECTION_DOWN_THRESHOLD, DIRECTION_UP_THRESHOLD } from "./shared/constants";
 import {
   INTL_VOTE_BAND,
   bbandsCallFor,
@@ -31,8 +32,8 @@ export async function computeMethodTrials(
   bbandsP?: MethodParams,
   historyArg?: IndexDay[],
 ): Promise<MethodTrials> {
-  const techUp = techP?.upThreshold ?? 55;
-  const techDown = techP?.downThreshold ?? 45;
+  const techUp = techP?.upThreshold ?? DIRECTION_UP_THRESHOLD;
+  const techDown = techP?.downThreshold ?? DIRECTION_DOWN_THRESHOLD;
   const arimaOpts = {
     maxP: arimaP?.maxP ?? 2,
     maxQ: arimaP?.maxQ ?? 2,
@@ -43,12 +44,12 @@ export async function computeMethodTrials(
     maxImfs: hhtP?.maxImfs ?? 6,
     probScale: hhtP?.probScale ?? 30,
   };
-  const hhtUp = hhtP?.upThreshold ?? 55;
-  const hhtDown = hhtP?.downThreshold ?? 45;
+  const hhtUp = hhtP?.upThreshold ?? DIRECTION_UP_THRESHOLD;
+  const hhtDown = hhtP?.downThreshold ?? DIRECTION_DOWN_THRESHOLD;
   const bbPeriod = Math.round(bbandsP?.period ?? 20);
   const bbMult = bbandsP?.mult ?? 2;
-  const bbUp = bbandsP?.upThreshold ?? 55;
-  const bbDown = bbandsP?.downThreshold ?? 45;
+  const bbUp = bbandsP?.upThreshold ?? DIRECTION_UP_THRESHOLD;
+  const bbDown = bbandsP?.downThreshold ?? DIRECTION_DOWN_THRESHOLD;
   const cacheKey = `${techP ? paramsFingerprint(techP) : "default"}|${arimaP ? paramsFingerprint(arimaP) : "default"}|${hhtP ? paramsFingerprint(hhtP) : "default"}|${bbandsP ? paramsFingerprint(bbandsP) : "default"}`;
   // Optional caller-supplied history (the method lock shares its
   // one pull). The returned asOf is computed HERE from the history

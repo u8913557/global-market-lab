@@ -19,11 +19,13 @@ import { api } from "./api";
 import type { Actions } from "../../server/src/actions";
 import { fmtInt, fmtPrice, InfoTip } from "./shared";
 import { BROKER_ACCOUNTS } from "./data";
+import { dividendAmount, round2 } from "../../server/src/shared/math";
+import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
 
 const FIELDS = actionFields<typeof Actions>();
 
 function todayTaipei(): string {
-  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" });
+  return taipeiTodayIso();
 }
 
 function fmtDate(d: string): string {
@@ -307,7 +309,6 @@ export function DividendRecordsCard() {
   // ex-date / pay-date, with the gross and net amounts computed
   // live from the optional deduction lines. Writes through the
   // same addDividendRecord action as the full form below.
-  const round2 = (v: number) => Math.round(v * 100) / 100;
   const [dSymbol, setDSymbol] = useState("");
   const [dAccount, setDAccount] = useState<string>(ACCOUNT_1_LABEL);
   const [dPerUnit, setDPerUnit] = useState("");
@@ -333,7 +334,7 @@ export function DividendRecordsCard() {
         payDate: dPayDate,
         units: Number(dUnits),
         perUnit: Number(dPerUnit),
-        grossAmount: round2(dGross),
+        grossAmount: dividendAmount(Number(dPerUnit) || 0, Number(dUnits) || 0),
         taxWithheld: Number(dTax) || 0,
         nhiPremium: Number(dNhi) || 0,
         unclaimed: 0,

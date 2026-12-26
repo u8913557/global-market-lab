@@ -560,6 +560,180 @@
       "category": "shared"
     },
     {
+      "space": "server/src/engine/foundation.ts",
+      "selfHosted": "server/src/engine/foundation.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/engine/indicators.ts",
+      "selfHosted": "server/src/engine/indicators.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/engine/market-rules.ts",
+      "selfHosted": "server/src/engine/market-rules.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/engine/metrics-templates.ts",
+      "selfHosted": "server/src/engine/metrics-templates.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/engine/patterns.ts",
+      "selfHosted": "server/src/engine/patterns.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/engine/portfolio-sims.ts",
+      "selfHosted": "server/src/engine/portfolio-sims.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/engine/signal-lights.ts",
+      "selfHosted": "server/src/engine/signal-lights.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/engine/simulation.ts",
+      "selfHosted": "server/src/engine/simulation.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/engine/sr-vol.ts",
+      "selfHosted": "server/src/engine/sr-vol.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/calendar-portfolio-handler.ts",
+      "selfHosted": "server/src/services/calendar-portfolio-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/channel-signal.ts",
+      "selfHosted": "server/src/services/channel-signal.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/ctx.ts",
+      "selfHosted": "server/src/services/ctx.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/feeds.ts",
+      "selfHosted": "server/src/services/feeds.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/http-cache.ts",
+      "selfHosted": "server/src/services/http-cache.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/intl-bars.ts",
+      "selfHosted": "server/src/services/intl-bars.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/prediction-locks-handler.ts",
+      "selfHosted": "server/src/services/prediction-locks-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/response-schemas.ts",
+      "selfHosted": "server/src/services/response-schemas.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/sim-accounts-handler.ts",
+      "selfHosted": "server/src/services/sim-accounts-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/sim-checkpoint-handler.ts",
+      "selfHosted": "server/src/services/sim-checkpoint-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/strategy-backtest-handler.ts",
+      "selfHosted": "server/src/services/strategy-backtest-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/strategy-comparison-handler.ts",
+      "selfHosted": "server/src/services/strategy-comparison-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/strategy-grid-handler.ts",
+      "selfHosted": "server/src/services/strategy-grid-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/strategy-walkforward-handler.ts",
+      "selfHosted": "server/src/services/strategy-walkforward-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/thesis-handler.ts",
+      "selfHosted": "server/src/services/thesis-handler.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/services/universe.ts",
+      "selfHosted": "server/src/services/universe.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/shared/constants.ts",
+      "selfHosted": "server/src/shared/constants.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/shared/math.ts",
+      "selfHosted": "server/src/shared/math.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/shared/taipei-date.ts",
+      "selfHosted": "server/src/shared/taipei-date.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
+      "space": "server/src/shared/watchlist.ts",
+      "selfHosted": "server/src/shared/watchlist.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
+    },
+    {
       "space": "server/test/engine.test.ts",
       "selfHosted": "server/test/engine.test.ts",
       "category": "shared",
@@ -1049,6 +1223,12 @@
       "space": "server/src/trading-calendar.ts",
       "selfHosted": "server/src/trading-calendar.ts",
       "category": "shared"
+    },
+    {
+      "space": "server/test/shared.test.ts",
+      "selfHosted": "server/test/shared.test.ts",
+      "category": "shared",
+      "note": "P2 重構新檔（engine/shared 抽取、core/shared-snapshot 拆分、胖 handler 下沉），自架同步同名同路徑"
     },
     {
       "space": "server/tsconfig.json",

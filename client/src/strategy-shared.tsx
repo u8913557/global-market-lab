@@ -12,6 +12,7 @@ import { WATCHLIST } from "./data";
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from "./shared";
 import { actionFields } from "./action-fields";
 import type { Actions } from "../../server/src/actions";
+import { DEFAULT_FEE_DISCOUNT, DEFAULT_SLIPPAGE_BPS } from "../../server/src/shared/constants";
 
 /** NT$ 萬 amount for chart axis labels. Two legacy roundings exist
  *  and differ exactly at negative half-萬 (e.g. −125000): the
@@ -1838,8 +1839,8 @@ export const DEFAULT_SHARED_SETTINGS: SharedBacktestSettings = {
   allowOddLot: false,
   useAdjusted: true,
   realMode: false,
-  feeDiscount: "0.6",
-  slippageBps: "5",
+  feeDiscount: String(DEFAULT_FEE_DISCOUNT),
+  slippageBps: String(DEFAULT_SLIPPAGE_BPS),
   volumeLimitPct: "2.5",
   settlementRule: "loose",
   reward: DEFAULT_REWARD_WEIGHTS,

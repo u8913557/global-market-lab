@@ -2,6 +2,7 @@ import {
   type Ctx,
   z,
 } from "./runtime";
+import { DIRECTION_DOWN_THRESHOLD, DIRECTION_UP_THRESHOLD } from "./shared/constants";
 import {
   type MethodKey,
 } from "./strategy-registry";
@@ -353,7 +354,7 @@ export async function searchGpParams(
     return out;
   };
   const thresholdPairs: Array<[number, number]> = [
-    [current.upThreshold ?? 55, current.downThreshold ?? 45],
+    [current.upThreshold ?? DIRECTION_UP_THRESHOLD, current.downThreshold ?? DIRECTION_DOWN_THRESHOLD],
     [55, 45],
     [58, 42],
     [52, 48],
@@ -409,13 +410,13 @@ export async function searchGpParams(
   if (!best) return null;
   const candB = scoreProbSamples(
     splitSamples(probsFor(best.params)).b,
-    best.params.upThreshold ?? 55,
-    best.params.downThreshold ?? 45,
+    best.params.upThreshold ?? DIRECTION_UP_THRESHOLD,
+    best.params.downThreshold ?? DIRECTION_DOWN_THRESHOLD,
   );
   const currB = scoreProbSamples(
     splitSamples(probsFor(current)).b,
-    current.upThreshold ?? 55,
-    current.downThreshold ?? 45,
+    current.upThreshold ?? DIRECTION_UP_THRESHOLD,
+    current.downThreshold ?? DIRECTION_DOWN_THRESHOLD,
   );
   return {
     candidate: best.params,
@@ -476,7 +477,7 @@ export async function searchTechParams(
       actualChangePct: r.actualChangePct,
     }));
   const thresholdPairs: Array<[number, number]> = [
-    [current.upThreshold ?? 55, current.downThreshold ?? 45],
+    [current.upThreshold ?? DIRECTION_UP_THRESHOLD, current.downThreshold ?? DIRECTION_DOWN_THRESHOLD],
     [55, 45],
     [58, 42],
     [52, 48],
@@ -526,13 +527,13 @@ export async function searchTechParams(
   if (!best) return null;
   const candB = scoreProbSamples(
     splitSamples(probsFor(best.params)).b,
-    best.params.upThreshold ?? 55,
-    best.params.downThreshold ?? 45,
+    best.params.upThreshold ?? DIRECTION_UP_THRESHOLD,
+    best.params.downThreshold ?? DIRECTION_DOWN_THRESHOLD,
   );
   const currB = scoreProbSamples(
     splitSamples(probsFor(current)).b,
-    current.upThreshold ?? 55,
-    current.downThreshold ?? 45,
+    current.upThreshold ?? DIRECTION_UP_THRESHOLD,
+    current.downThreshold ?? DIRECTION_DOWN_THRESHOLD,
   );
   return {
     candidate: best.params,
@@ -788,8 +789,8 @@ export async function searchBbandsParams(
     }
     return out;
   };
-  const up = current.upThreshold ?? 55;
-  const down = current.downThreshold ?? 45;
+  const up = current.upThreshold ?? DIRECTION_UP_THRESHOLD;
+  const down = current.downThreshold ?? DIRECTION_DOWN_THRESHOLD;
   const configs: Array<{ period: number; mult: number }> = [
     { period: 15, mult: 1.75 },
     { period: 15, mult: 2 },
@@ -919,7 +920,7 @@ export async function searchHhtParams(
     },
   ];
   const thresholdPairs: Array<[number, number]> = [
-    [current.upThreshold ?? 55, current.downThreshold ?? 45],
+    [current.upThreshold ?? DIRECTION_UP_THRESHOLD, current.downThreshold ?? DIRECTION_DOWN_THRESHOLD],
     [55, 45],
     [58, 42],
     [52, 48],
@@ -983,13 +984,13 @@ export async function searchHhtParams(
   );
   const candB = scoreProbSamples(
     splitSamples(toSamples(candScores, best.params.probScale ?? 30)).b,
-    best.params.upThreshold ?? 55,
-    best.params.downThreshold ?? 45,
+    best.params.upThreshold ?? DIRECTION_UP_THRESHOLD,
+    best.params.downThreshold ?? DIRECTION_DOWN_THRESHOLD,
   );
   const currB = scoreProbSamples(
     splitSamples(toSamples(currScores, current.probScale ?? 30)).b,
-    current.upThreshold ?? 55,
-    current.downThreshold ?? 45,
+    current.upThreshold ?? DIRECTION_UP_THRESHOLD,
+    current.downThreshold ?? DIRECTION_DOWN_THRESHOLD,
   );
   return {
     candidate: best.params,

@@ -30,6 +30,7 @@ import { PeerComparisonCard } from "./peer-comparison";
 import { ThesisCard } from "./thesis";
 import { actionFields } from "./action-fields";
 import type { Actions } from "../../server/src/actions";
+import { DIRECTION_DOWN_THRESHOLD, DIRECTION_UP_THRESHOLD } from "../../server/src/shared/constants";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -411,9 +412,9 @@ export function FocusDetail({
   const modelDir =
     d?.model == null
       ? ""
-      : d.model.probability >= 55
+      : d.model.probability >= DIRECTION_UP_THRESHOLD
         ? "up"
-        : d.model.probability <= 45
+        : d.model.probability <= DIRECTION_DOWN_THRESHOLD
           ? "down"
           : "flat";
 

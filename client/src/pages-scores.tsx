@@ -28,6 +28,7 @@ import { MANTRAS, MANTRA_NOTES, SNAPSHOT_HOLDINGS, WATCHLIST } from "./data";
 import { SCORE_METHOD_LABELS, SnapshotsSection, type ScoreMethod } from "./snapshots";
 import { ConsensusSection } from "./consensus";
 import { SignalReplaySummaryCard } from "./signal-replay";
+import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Preview = ApiResponse<typeof api, "getPredictionPreview">;
@@ -66,18 +67,6 @@ function actualClass(pct: number | null): "up" | "down" | "flat" | null {
 
 type IndexQuoteLike = NonNullable<Ledger["indexQuote"]>;
 
-// Today's date in Asia/Taipei as YYYY-MM-DD — the same yardstick the
-// Today page's verification badge uses.
-function taipeiTodayIso(): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Taipei",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-  return `${get("year")}-${get("month")}-${get("day")}`;
-}
 
 /** Live post-close verification — the SAME rule as the Today page's
  *  今日已驗證 badge. A lock's stored outcome is only written when the

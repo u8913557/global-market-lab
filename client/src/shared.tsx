@@ -16,6 +16,7 @@ useQuery,
 useQueryClient,
 } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { DIRECTION_DOWN_THRESHOLD, DIRECTION_UP_THRESHOLD, TW_SESSION_CLOSE_MIN, TW_SESSION_OPEN_MIN } from "../../server/src/shared/constants";
 
 export function fmtInt(n: number): string {
   return Math.round(n).toLocaleString("en-US");
@@ -184,7 +185,7 @@ export function isTwMarketOpen(d: Date): boolean {
   const wd = get("weekday");
   if (wd === "Sat" || wd === "Sun") return false;
   const minutes = Number(get("hour")) * 60 + Number(get("minute"));
-  return minutes >= 9 * 60 && minutes <= 13 * 60 + 30;
+  return minutes >= TW_SESSION_OPEN_MIN && minutes <= TW_SESSION_CLOSE_MIN;
 }
 
 export function chgCls(v: number | null | undefined): string {
@@ -719,8 +720,8 @@ export function ProbBar({
       </div>
       <div className="prob-scale">
         <span>0%</span>
-        <span>45% 偏跌門檻</span>
-        <span>55% 偏漲門檻</span>
+        <span>{DIRECTION_DOWN_THRESHOLD}% 偏跌門檻</span>
+        <span>{DIRECTION_UP_THRESHOLD}% 偏漲門檻</span>
         <span>100%</span>
       </div>
     </>

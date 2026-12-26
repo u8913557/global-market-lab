@@ -1,4 +1,5 @@
 import { TtlSlotCache, intlGroupLatest } from "./shared-international";
+import { DIRECTION_DOWN_THRESHOLD, DIRECTION_UP_THRESHOLD } from "./shared/constants";
 import {
   TECH_SUB_DEFAULTS,
   callOfP,
@@ -38,8 +39,8 @@ export async function computePredictionPreview(
     devWeight: gp?.devWeight ?? TECH_SUB_DEFAULTS.devWeight,
     devCap: gp?.devCap ?? TECH_SUB_DEFAULTS.devCap,
   };
-  const upT = gp?.upThreshold ?? 55;
-  const downT = gp?.downThreshold ?? 45;
+  const upT = gp?.upThreshold ?? DIRECTION_UP_THRESHOLD;
+  const downT = gp?.downThreshold ?? DIRECTION_DOWN_THRESHOLD;
   const cacheKey = gp ? paramsFingerprint(gp) : "default";
   // One shared market snapshot for every leg of this trial
   // （指數歷史/籌碼/P-C/夜盤/國際） — the same copy 作戰室/日報/AI

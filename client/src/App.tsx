@@ -43,6 +43,7 @@ import { LatestReportLink, ReportPage } from "./report";
 import { AskCard } from "./ask";
 import { MacroReleaseCard } from "./macro-release";
 import { TechChart, type TechBar } from "./tech-chart";
+import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
 // Heavy pages are lazy-loaded so the first paint only pays for the
 // Today page; each chunk loads on first navigation to that page.
 // The 深入區 detail chunk loads only after a stock is selected on
@@ -97,18 +98,6 @@ function fmtFetchedAt(iso: string | null | undefined): string {
   return `${get("month")}/${get("day")} ${get("hour")}:${get("minute")}`;
 }
 
-// Today's date in Asia/Taipei as YYYY-MM-DD — the yardstick for
-// the prediction card's 今日已驗證 badge.
-function taipeiTodayIso(): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Taipei",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
-  return `${get("year")}-${get("month")}-${get("day")}`;
-}
 
 function weekdayLabel(iso: string): string {
   const d = new Date(`${iso}T00:00:00`);

@@ -85,174 +85,71 @@ export function personalAccountBases(ctx: Ctx): Array<{
   });
 }
 
-const HOLDING_STOCKS = [
-  { symbol: "0050", name: "元大台灣50" },
-  { symbol: "0056", name: "元大高股息" },
-  { symbol: "00878", name: "國泰永續高股息" },
-  { symbol: "00919", name: "群益台灣精選高息" },
-  { symbol: "2884", name: "玉山金" },
-  { symbol: "006208", name: "富邦台50" },
-  { symbol: "00687B", name: "國泰20年美債" },
-  { symbol: "00646", name: "元大S&P500" },
-  { symbol: "00662", name: "富邦NASDAQ" },
-  { symbol: "00679B", name: "元大美債20年" },
-  { symbol: "00937B", name: "群益ESG投等債20+" },
-  { symbol: "00918", name: "大華優利高填息30" },
-  { symbol: "00891", name: "中信關鍵半導體" },
-  { symbol: "00927", name: "群益半導體收益" },
-  { symbol: "009800", name: "中信NASDAQ" },
-  { symbol: "1101", name: "台泥" },
-] as const;
-
-const PICK_STOCKS = [
-  { symbol: "2330", name: "台積電" },
-  { symbol: "2454", name: "聯發科" },
-  { symbol: "2317", name: "鴻海" },
-  { symbol: "2382", name: "廣達" },
-  { symbol: "3231", name: "緯創" },
-] as const;
-
-export const HOLDING_SYMBOLS = new Set<string>(HOLDING_STOCKS.map((s) => s.symbol));
-
-export const ALL_STOCKS = [...HOLDING_STOCKS, ...PICK_STOCKS] as const;
-
-// Watch-only stocks added 2026-12-03 at the user's direction: the
-// 11 below joined the OBSERVATION scope first (7805 威聯通科技
-// joined them 2026-12-11). The watchlist (WATCHLIST_STOCKS, its
-// size always derived from its length): quotes, the watchlist page, focus mode,
-// the factor screener, seasonality and the strategy backtests span
-// all of it. The sim accounts' TRADABLE universe stays exactly the 21
-// in ALL_STOCKS — runSimCheckpoint's DMAC pool and recordSimTrade
-// (TRADABLE_SYMBOLS) never see the watch-only 11, and
-// recordOpeningHoldings still validates against STOCK_SYMBOLS.
-// Exception (user decision 2026-12-10): the MANTRA ledger
-// (recordPortfolioTrade) now trades the whole watchlist — the
-// non-core names form its free-pick pool (ETFs included), at most
-// MAX_PICK_SLOTS of them held at once.
-const WATCH_ONLY_STOCKS = [
-  { symbol: "2303", name: "聯電" },
-  { symbol: "2603", name: "長榮" },
-  { symbol: "2881", name: "富邦金" },
-  { symbol: "2412", name: "中華電" },
-  { symbol: "6669", name: "緯穎" },
-  { symbol: "3017", name: "奇鋐" },
-  { symbol: "2308", name: "台達電" },
-  { symbol: "3711", name: "日月光投控" },
-  { symbol: "2408", name: "南亞科" },
-  { symbol: "00713", name: "元大台灣高息低波" },
-  { symbol: "00929", name: "復華台灣科技優息" },
-  // Added 2026-12-11: 7805 威聯通科技 (QNAP), TPEx-listed
-  // （上櫃， 數位雲端） on 2025-12-22 — under a year of history,
-  // so every history-hungry surface shows what exists and
-  // reports 資料不足 for the rest; nothing is backfilled.
-  { symbol: "7805", name: "威聯通科技" },
-] as const;
-
-export const WATCHLIST_STOCKS = [...ALL_STOCKS, ...WATCH_ONLY_STOCKS] as const;
-
-type WatchSymbol = (typeof WATCHLIST_STOCKS)[number]["symbol"];
-export const WATCHLIST_SYMBOLS = WATCHLIST_STOCKS.map((s) => s.symbol) as [
-  WatchSymbol,
-  ...WatchSymbol[],
-];
-
-export const NAME_BY_SYMBOL = new Map<string, string>(
-  WATCHLIST_STOCKS.map((s) => [s.symbol, s.name]),
-);
-
-// Sim-only tradable symbol (added 2026-12-13 for the 轉折通道
-// paper account): 00631L 元大台灣50正2 is tradable inside the
-// 模擬交易 ledgers (simBuy / simSell / recordSimTrade) but is NOT
-// on the watchlist — it must not enter ALL_STOCKS /
-// WATCHLIST_STOCKS, or it would leak into the DMAC pool, the
-// mantra pick pool, the signal lights and every watchlist surface.
-// Its quotes come from the TWSE STOCK_DAY monthly reports (see
-// fetchStockDayCloses), never from the MIS watchlist feed.
-export const SIM_ONLY_STOCKS = [{ symbol: "00631L", name: "元大台灣50正2" }] as const;
-export const SIM_NAME_BY_SYMBOL = new Map<string, string>([
-  ...NAME_BY_SYMBOL,
-  ...SIM_ONLY_STOCKS.map((s) => [s.symbol, s.name] as const),
-]);
-
-export const STARTING_CASH = 1_000_000;
-
-// 口訣策略 account generation: the current account is era 1,
-// opened 2026-12-09 with NT$1,000,000 cash and zero shares — the
-// same starting line as the seven comparison accounts, whose
-// ranking it joins. (The original era 1, opened 2026-11-26 with
-// 16 core x 1 lot granted, was cleared entirely on 2026-12-10 by
-// user decision, and the surviving account — briefly numbered
-// era 2 — was renumbered to era 1 in the same cleanup; see
-// migration 0028. There is no scheduled restart anymore: the only
-// way to open a new era is the manual restart button, which
-// archives the closed era into mantra_archives.)
-export const MANTRA_ERA_START = "2026-12-09";
-
-// TPEx-listed watchlist names: the three bond ETFs plus 7805
-// 威聯通科技 (added 2026-12-11). MIS serves them on otc_, Yahoo
-// under .TWO, and the whole-market daily tables carry them in
-// the TPEx (otc) map — every market-routed lookup keys off this
-// set, so it must list every TPEx name on the watchlist.
-export const OTC_SYMBOLS = new Set(["00687B", "00679B", "00937B", "7805"]);
-
-// The MIS API also serves the TPEx index as otc_o00 — used for the
-// live 櫃買指數 tile (no more fixed snapshot constant).
-
-export const TWT48U_ALL_URL = "https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL";
-export const TPEX_EXRIGHT_URL = "https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost";
-export const MOPS_NEWS_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap04_L";
-export const BLS_DEC2026_URL = "https://www.bls.gov/schedule/2026/12_sched_list.htm";
-
-export const STOCK_DAY_ALL_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL";
-const MI_INDEX_URL = "https://openapi.twse.com.tw/v1/indicesReport/MI_INDEX";
-export const TPEX_QUOTES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes";
-
-// --- Live sources added 2026-11-28 （補齊遺漏） ---
-// TAIFEX futures daily market report (includes the 盤後 night session
-// rows used for the 台指期夜盤 prediction signal).
-const TAIFEX_FUT_URL = "https://openapi.taifex.com.tw/v1/DailyMarketReportFut";
-// TWSE per-stock institutional investors daily report (T86), by date —
-// the basis of the 連買／連賣 consecutive-day boards.
-export const T86_URL = (yyyymmdd: string) =>
-  `https://www.twse.com.tw/rwd/zh/fund/T86?date=${yyyymmdd}&selectType=ALLBUT0999&response=json`;
-// TPEx per-stock institutional report by date (ROC slash date).
-export const TPEX_3INSTI_URL = (rocSlash: string) =>
-  `https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge_result.php?l=zh-tw&d=${rocSlash}&se=EW&t=D`;
-export const TPEX_3INSTI_REFERER =
-  "https://www.tpex.org.tw/web/stock/3insti/daily_trade/3itrade_hedge.php?l=zh-tw";
-// TPEx margin balance by date (ROC slash date).
-export const TPEX_MARGIN_URL = (rocSlash: string) =>
-  `https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal_result.php?l=zh-tw&d=${rocSlash}`;
-export const TPEX_MARGIN_REFERER =
-  "https://www.tpex.org.tw/web/stock/margin_trading/margin_balance/margin_bal.php?l=zh-tw";
-// TWSE all-listed-stocks daily quotes by date (MI_INDEX type=ALLBUT0999)
-// and TPEx all-stock daily quotes by date (se=EW = stocks only) — the
-// full-market history behind the per-stock model boards.
-export const MI_INDEX_DAY_URL = (yyyymmdd: string) =>
-  `https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date=${yyyymmdd}&type=ALLBUT0999&response=json`;
-export const TPEX_DAY_URL = (rocSlash: string) =>
-  `https://www.tpex.org.tw/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430_result.php?l=zh-tw&d=${rocSlash}&se=EW`;
-export const TPEX_DAY_REFERER =
-  "https://www.tpex.org.tw/web/stock/aftertrading/otc_quotes_no1430/stk_wn1430.php?l=zh-tw";
-// TWSE per-stock monthly daily quotes — for the 52-week high/low boards.
-export const STOCK_DAY_URL = (yyyymm: string, code: string) =>
-  `https://www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY?date=${yyyymm}01&stockNo=${code}&response=json`;
-// A stored STOCK_DAY month counts as complete at this many sessions
-// (refactor item 21, 2026-12-15: the threshold used to be a bare 10
-// in three places — fetchListedFocusBarsInner's 42-month diagnostic
-// path, backfillRebalanceHistory's 0050 segment, and
-// backfillTwseHistoryStep Phase A). A genuinely shorter month
-// (mid-month listing/delisting, long suspension) is instead marked
-// confirmed-short in twse_stock_day_short_months once the official
-// reply itself proves it short — see fetchStockDayMonth /
-// monthIsComplete below — so it is not refetched forever.
-export const STOCK_DAY_MONTH_MIN_SESSIONS = 10;
-// (BWIBBU_ALL was evaluated and dropped: it covers individual stocks
-// only, no ETFs — see the ETF basics section below.)
-
-export function round2(n: number): number {
-  return Math.round(n * 100) / 100;
-}
+// P2: watchlist/universe/URL 常數單一定義於 services/universe
+// （觀察名單本體在 shared/watchlist），本檔 re-export 保持自架
+// 扁平 import 路徑不變；round2 單一定義於 shared/math。
+import {
+  ALL_STOCKS,
+  BLS_DEC2026_URL,
+  HOLDING_SYMBOLS,
+  MANTRA_ERA_START,
+  MI_INDEX_DAY_URL,
+  MI_INDEX_URL,
+  MOPS_NEWS_URL,
+  NAME_BY_SYMBOL,
+  OTC_SYMBOLS,
+  SIM_NAME_BY_SYMBOL,
+  STARTING_CASH,
+  STOCK_DAY_ALL_URL,
+  STOCK_DAY_MONTH_MIN_SESSIONS,
+  STOCK_DAY_URL,
+  STOCK_SYMBOLS,
+  T86_URL,
+  TAIFEX_FUT_URL,
+  TPEX_3INSTI_REFERER,
+  TPEX_3INSTI_URL,
+  TPEX_DAY_REFERER,
+  TPEX_DAY_URL,
+  TPEX_EXRIGHT_URL,
+  TPEX_MARGIN_REFERER,
+  TPEX_MARGIN_URL,
+  TPEX_QUOTES_URL,
+  TWT48U_ALL_URL,
+  WATCHLIST_STOCKS,
+  WATCHLIST_SYMBOLS,
+} from "./services/universe";
+import { SIM_ONLY_STOCKS } from "./shared/watchlist";
+import { round2 } from "./shared/math";
+export {
+  ALL_STOCKS,
+  BLS_DEC2026_URL,
+  HOLDING_SYMBOLS,
+  MANTRA_ERA_START,
+  MI_INDEX_DAY_URL,
+  MOPS_NEWS_URL,
+  NAME_BY_SYMBOL,
+  OTC_SYMBOLS,
+  SIM_NAME_BY_SYMBOL,
+  SIM_ONLY_STOCKS,
+  STARTING_CASH,
+  STOCK_DAY_ALL_URL,
+  STOCK_DAY_MONTH_MIN_SESSIONS,
+  STOCK_DAY_URL,
+  STOCK_SYMBOLS,
+  T86_URL,
+  TPEX_3INSTI_REFERER,
+  TPEX_3INSTI_URL,
+  TPEX_DAY_REFERER,
+  TPEX_DAY_URL,
+  TPEX_EXRIGHT_URL,
+  TPEX_MARGIN_REFERER,
+  TPEX_MARGIN_URL,
+  TPEX_QUOTES_URL,
+  TWT48U_ALL_URL,
+  WATCHLIST_STOCKS,
+  WATCHLIST_SYMBOLS,
+  round2,
+};
 
 /** Human-readable fetch failure, keeping the transport cause code
  *  (ECONNRESET / ETIMEDOUT / ...) that Bun/undici bury in
@@ -1569,21 +1466,8 @@ export async function loadMarket(ctx: Ctx): Promise<MarketPayload | null> {
 // nothing here ever skips.
 // ---------------------------------------------------------------------------
 
-export function taipeiNowParts(): {
-  today: string;
-  minutes: number;
-  dow: number;
-  nowMs: number;
-} {
-  const nowMs = Date.now();
-  const d = new Date(nowMs + 8 * 60 * 60 * 1000);
-  return {
-    today: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`,
-    minutes: d.getUTCHours() * 60 + d.getUTCMinutes(),
-    dow: d.getUTCDay(),
-    nowMs,
-  };
-}
+import { taipeiNowParts } from "./shared/taipei-date";
+export { taipeiNowParts };
 
 type StoredIndexQuote = {
   tradeDate: string;

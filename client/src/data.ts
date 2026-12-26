@@ -56,6 +56,13 @@ export const REAL_TOTAL_COST_1 = REAL_TOTAL_COST;
 
 // Published defaults omit user records.
 export const REAL_TOTAL_COST_2 = 0;
+// 觀察名單單一定義在 server/src/shared/watchlist（P2 收斂雙份定義）；
+// 本檔 WATCHLIST/US_WATCHLIST 由該表推導，順序/顯示名/cat 不變。
+import {
+  CLIENT_HOLDING_ORDER,
+  US_WATCHLIST_ENTRIES,
+  WATCHLIST_ENTRIES,
+} from "../../server/src/shared/watchlist";
 
 export const MANTRAS = [
   { no: "01", txt: "早上大跌就要買，早上大漲就要賣" },
@@ -88,24 +95,15 @@ export const MANTRA_NOTES: Record<string, string> = {};
 // watchlist page's category label for
 // stocks that have no SNAPSHOT_HOLDINGS row.
 export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = [
-  ...SNAPSHOT_HOLDINGS.map((h) => ({ code: h.code, name: h.name })),
-  { code: "2330", name: "台積電" },
-  { code: "2454", name: "聯發科" },
-  { code: "2317", name: "鴻海" },
-  { code: "2382", name: "廣達" },
-  { code: "3231", name: "緯創" },
-  { code: "2303", name: "聯電", cat: "個股・半導體" },
-  { code: "2603", name: "長榮", cat: "個股・航運" },
-  { code: "2881", name: "富邦金", cat: "個股・金融" },
-  { code: "2412", name: "中華電", cat: "個股・電信" },
-  { code: "6669", name: "緯穎", cat: "個股・電子" },
-  { code: "3017", name: "奇鋐", cat: "個股・電子" },
-  { code: "2308", name: "台達電", cat: "個股・電子" },
-  { code: "3711", name: "日月光投控", cat: "個股・半導體" },
-  { code: "2408", name: "南亞科", cat: "個股・半導體" },
-  { code: "00713", name: "元大台灣高息低波", cat: "高股息 ETF" },
-  { code: "00929", name: "復華台灣科技優息", cat: "高股息 ETF" },
-  { code: "7805", name: "威聯通科技", cat: "個股・數位雲端" },
+  ...CLIENT_HOLDING_ORDER.map((code) => {
+    const e = WATCHLIST_ENTRIES.find((x) => x.symbol === code);
+    return { code, name: e?.clientName ?? e?.name ?? code };
+  }),
+  ...WATCHLIST_ENTRIES.filter((e) => e.group !== "holding").map((e) => ({
+    code: e.symbol,
+    name: e.clientName ?? e.name,
+    ...(e.cat ? { cat: e.cat } : {}),
+  })),
 ];
 
 // US watchlist stocks (added 2026-12-08 at the user's direction;
@@ -118,22 +116,8 @@ export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = [
 // these are deliberately NOT in WATCHLIST above, so they stay out
 // of the global search, the 深入區 detail, the mantra ledger, the
 // sim accounts and every strategy scope.
-export const US_WATCHLIST: Array<{ code: string; name: string; cat: string }> = [
-  { code: "NVDA", name: "NVIDIA 輝達", cat: "半導體" },
-  { code: "GOOGL", name: "Alphabet（Google）", cat: "科技・網路" },
-  { code: "QCOM", name: "高通 Qualcomm", cat: "半導體" },
-  { code: "MSFT", name: "微軟 Microsoft", cat: "科技・軟體" },
-  { code: "AAPL", name: "蘋果 Apple", cat: "科技・消費電子" },
-  { code: "AMZN", name: "亞馬遜 Amazon", cat: "科技・電商雲端" },
-  { code: "META", name: "Meta", cat: "科技・社群" },
-  { code: "TSLA", name: "特斯拉 Tesla", cat: "電動車" },
-  { code: "AMD", name: "超微 AMD", cat: "半導體" },
-  { code: "AVGO", name: "博通 Broadcom", cat: "半導體" },
-  { code: "TSM", name: "台積電 ADR", cat: "半導體・ADR" },
-  { code: "BIIB", name: "百健 Biogen", cat: "生技" },
-  { code: "FTNT", name: "飛塔 Fortinet", cat: "資安" },
-  { code: "QQQ", name: "Invesco QQQ", cat: "ETF・Nasdaq-100" },
-];
+export const US_WATCHLIST: Array<{ code: string; name: string; cat: string }> =
+  US_WATCHLIST_ENTRIES.map((e) => ({ code: e.symbol, name: e.name, cat: e.cat }));
 
 // Bottom-navigation pages. Three-layer restructure (2026-12-01):
 // the old 策略 page is split into 回測 (historical experiments) and

@@ -537,11 +537,8 @@ export function twseSleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-export function isoAddDays(iso: string, days: number): string {
-  const d = new Date(`${iso}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
+import { isoAddDays } from "./shared/taipei-date";
+export { isoAddDays };
 
 export function isoWeekday(iso: string): number {
   return new Date(`${iso}T00:00:00Z`).getUTCDay();

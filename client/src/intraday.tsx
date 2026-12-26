@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
+import { TW_SESSION_CLOSE_MIN, TW_SESSION_OPEN_MIN } from "../../server/src/shared/constants";
+import { taipeiDateOffset } from "../../server/src/shared/taipei-date";
 
 // 當日分時走勢 (added 2026-12-11): Yahoo Finance 1-minute bars for
 // the focused Taiwan stock, fetched through getFocusIntraday and
@@ -47,8 +49,8 @@ const VOL_H = 34;
 const PLOT_W = W - PAD_L - PAD_R;
 // Taiwan continuous session 09:00–13:30; the domain only widens if
 // Yahoo returns points outside it.
-const SESSION_START = 9 * 60;
-const SESSION_END = 13 * 60 + 30;
+const SESSION_START = TW_SESSION_OPEN_MIN;
+const SESSION_END = TW_SESSION_CLOSE_MIN;
 const X_TICKS = [540, 600, 660, 720, 780, 810];
 
 function tickLabel(minutes: number): string {
@@ -362,12 +364,6 @@ function ModeToggle({
   );
 }
 
-// Taipei calendar date helpers for the history date picker
-// (Yahoo keeps ~30 days of 1-minute bars).
-function taipeiDateOffset(daysAgo: number): string {
-  const now = new Date(Date.now() + 8 * 60 * 60 * 1000 - daysAgo * 86400000);
-  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}`;
-}
 
 export function TradeDetailCard({ symbol }: { symbol: string }) {
   const [mode, setMode] = useState<"live" | "history">("live");

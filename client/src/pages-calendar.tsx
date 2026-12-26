@@ -13,6 +13,7 @@ import {
 ImpactFrameworkSection,
 type ImpactRelation,
 } from "./impact-framework";
+import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
 
 type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
 
@@ -239,7 +240,7 @@ export function CalendarPage({
 
   const todayIso = useMemo(
     () =>
-      new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Taipei" }),
+      taipeiTodayIso(),
     [],
   );
 
