@@ -12,7 +12,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 class MarketStore(private val context: Context, name: String = "market-lab.db") :
-    SQLiteOpenHelper(context, name, null, 25) {
+    SQLiteOpenHelper(context, name, null, 26) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE index_bars (day TEXT PRIMARY KEY, open REAL NOT NULL, close REAL NOT NULL, high REAL, low REAL)")
         db.execSQL("""CREATE TABLE quotes (code TEXT PRIMARY KEY, name TEXT NOT NULL, day TEXT NOT NULL,
@@ -37,6 +37,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         createUsCalendarTable(db)
         createFundamentalsTables(db)
         createEtfConstituentsTable(db)
+        addFundingColumn(db)
         db.execSQL("CREATE TABLE backtests (id INTEGER PRIMARY KEY, result TEXT NOT NULL)")
         db.execSQL("CREATE TABLE paper (day TEXT PRIMARY KEY, cash REAL NOT NULL, units REAL NOT NULL, side TEXT, execution_price REAL)")
         db.execSQL("CREATE TABLE stock_bars (code TEXT NOT NULL, day TEXT NOT NULL, close REAL NOT NULL, PRIMARY KEY(code,day))")
@@ -80,6 +81,10 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             dirty INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (account, code))""")
         db.execSQL("CREATE TABLE dividends (key TEXT PRIMARY KEY, data TEXT NOT NULL, pending INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE sync_settings (server TEXT PRIMARY KEY)")
+    }
+
+    private fun addFundingColumn(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE stock_trades ADD COLUMN dividend_cents INTEGER NOT NULL DEFAULT 0 CHECK(dividend_cents >= 0)")
     }
 
     private fun createTradeTables(db: SQLiteDatabase) {
@@ -333,12 +338,12 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     }
 
     /** 一檔 ETF 最新資料日期的成分股快照；沒有快照時為 null。 */
-    fun latestConstituents(etfCode: String): EtfConstituentSnapshot? = readableDatabase.rawQuery(
+    fun latestConstituents(etfCode: String, before: String = "9999-12-31"): EtfConstituentSnapshot? = readableDatabase.rawQuery(
         """SELECT issuer, source, data_date, fetched_at, constituent_code, constituent_name, weight
             FROM etf_constituents WHERE etf_code=? AND data_date=(
-              SELECT max(data_date) FROM etf_constituents WHERE etf_code=?)
+              SELECT max(data_date) FROM etf_constituents WHERE etf_code=? AND data_date<?)
             ORDER BY weight DESC""",
-        arrayOf(etfCode, etfCode),
+        arrayOf(etfCode, etfCode, before),
     ).use { cursor ->
         if (!cursor.moveToFirst()) return null
         val issuer = cursor.getString(0)
@@ -354,6 +359,10 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     }
 
     /** 各 ETF 最新快照的摘要（issuer／source／dataDate／fetchedAt／檔數），供健檢卡新鮮度列。 */
+    fun latestIndustries() = readableDatabase.rawQuery(
+        "SELECT code, industry FROM fund_revenue_monthly WHERE industry<>'' ORDER BY year_month", null,
+    ).use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0),cursor.getString(1)) } }
+
     fun constituentMetaAll(): List<EtfConstituentMeta> = readableDatabase.rawQuery(
         """SELECT e.etf_code, e.issuer, e.source, e.data_date, e.fetched_at, COUNT(*)
             FROM etf_constituents e
@@ -402,7 +411,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     }
 
     /** 寫入美股行事曆事件（同日＋代號＋種類已存在就不寫）；回傳新寫入筆數。 */
-    fun putUsCalendarEventsIfMissing(events: List<UsCalendarEvent>): Int = transaction { db ->
+    internal fun putUsCalendarEventsIfMissing(events: List<UsCalendarEvent>): Int = transaction { db ->
         var inserted = 0
         for (event in events) {
             val rowId = db.insertWithOnConflict(
@@ -427,7 +436,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
     }
 
     /** 全部美股行事曆事件（依日期、種類排序）。 */
-    fun usCalendarEvents(): List<UsCalendarEvent> = readableDatabase.rawQuery(
+    internal fun usCalendarEvents(): List<UsCalendarEvent> = readableDatabase.rawQuery(
         "SELECT day,symbol,name,kind,title,detail,source,time_label,origin FROM us_calendar_events ORDER BY day,kind,symbol",
         null,
     ).use { cursor ->
@@ -585,10 +594,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
      * - sim_accounts／sim_positions／sim_trades／sim_snapshots／sim_archives
      *   補 era 欄位（sim_snapshots 另補 stale）；舊列回填：口訣帳戶 era 2、
      *   其餘 era 1；已封存列的 era 跟封存列走。
-     * - 建 sim_trades 唯一索引前先清掉既有重複交易（同帳戶＋日＋檢查點＋
-     *   代號＋方向只留 id 最小的一筆），否則唯一索引建不起來。
-     * - 建 sim_trades (account_key, era, day, checkpoint, code, side) 唯一
-     *   索引與 sim_archives (account_key, era, end_day) 唯一索引。
+     * - 歷史若有同日多筆紀錄全部保留，只限制新寫入。
      */
     private fun migrateArchitectureV21(db: SQLiteDatabase) {
         if (!hasColumn(db, "sim_accounts", "era")) {
@@ -623,18 +629,33 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         db.execSQL("""UPDATE sim_snapshots SET era=COALESCE((SELECT era FROM sim_archives
             WHERE sim_archives.id=CAST(substr(sim_snapshots.account_key,9) AS INTEGER)),1)
             WHERE account_key LIKE 'archive:%'""")
-        db.execSQL("""DELETE FROM sim_trades WHERE id NOT IN
-            (SELECT MIN(id) FROM sim_trades
-             GROUP BY account_key, day, checkpoint, code, side)""")
-        db.execSQL("""DELETE FROM sim_archives WHERE id NOT IN
-            (SELECT MIN(id) FROM sim_archives
-             GROUP BY account_key, era, end_day)""")
-        db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_sim_trades_dedup
-            ON sim_trades(account_key, era, day, checkpoint, code, side)""")
-        db.execSQL("""CREATE INDEX IF NOT EXISTS idx_sim_trades_account_day
-            ON sim_trades(account_key, day)""")
-        db.execSQL("""CREATE UNIQUE INDEX IF NOT EXISTS idx_sim_archives_account_era_end
-            ON sim_archives(account_key, era, end_day)""")
+        protectSimHistory(db)
+    }
+
+    internal fun prepareSimRestore(db: SQLiteDatabase) {
+        db.execSQL("DROP INDEX IF EXISTS idx_sim_trades_dedup")
+        db.execSQL("DROP INDEX IF EXISTS idx_sim_archives_account_era_end")
+        db.execSQL("DROP TRIGGER IF EXISTS protect_sim_trades")
+        db.execSQL("DROP TRIGGER IF EXISTS protect_sim_archives")
+    }
+
+    internal fun protectSimHistory(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sim_trades_account_day ON sim_trades(account_key, day)")
+        fun guard(table: String, columns: String, index: String) {
+            val duplicates = db.rawQuery("SELECT 1 FROM $table GROUP BY $columns HAVING count(*)>1 LIMIT 1", null)
+                .use { it.moveToFirst() }
+            if (!duplicates) {
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS $index ON $table($columns)")
+                return
+            }
+            val matches = columns.split(",").joinToString(" AND ") { "$it=NEW.$it" }
+            val action = if (table == "sim_trades") "IGNORE" else "ABORT,'duplicate archive'"
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS protect_$table BEFORE INSERT ON $table
+                WHEN EXISTS (SELECT 1 FROM $table WHERE $matches)
+                BEGIN SELECT RAISE($action); END""")
+        }
+        guard("sim_trades", "account_key,era,day,checkpoint,code,side", "idx_sim_trades_dedup")
+        guard("sim_archives", "account_key,era,end_day", "idx_sim_archives_account_era_end")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -717,6 +738,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         // a74：持股健檢 ETF 成分股（對照 Space migration 0036＋0037
         // etf_constituents，含 source 欄）。
         if (oldVersion < 25) createEtfConstituentsTable(db)
+        if (oldVersion < 26) addFundingColumn(db)
         // oldVersion < 3 時 createPaperSettings 已用含均線欄位的定義建表，不用再 ALTER。
         if (oldVersion in 3..9) {
             db.execSQL("ALTER TABLE paper_settings ADD COLUMN fast_ma INTEGER NOT NULL DEFAULT 10")
@@ -1095,19 +1117,20 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             val (holding, gain) = applyStockTrade(old, trade)
             saveHolding(db, holding)
             db.execSQL("""INSERT INTO stock_trades
-                (account,code,side,day,shares,price,fee_cents,realized_pnl) VALUES (?,?,?,?,?,?,?,?)""",
+                (account,code,side,day,shares,price,fee_cents,realized_pnl,dividend_cents) VALUES (?,?,?,?,?,?,?,?,?)""",
                 arrayOf(trade.account, trade.code, if (trade.buy) "buy" else "sell",
-                    trade.day.toString(), trade.shares, trade.price, trade.feeCents, gain))
+                    trade.day.toString(), trade.shares, trade.price, trade.feeCents, gain, trade.dividendCents))
+            if (trade.dividendCents > 0) checkIncome()
             gain
         }
     }
 
     internal fun recentStockTrades(): List<Pair<StockTrade, Double?>> = readableDatabase.rawQuery(
-        "SELECT account,code,side,day,shares,price,fee_cents,realized_pnl FROM stock_trades ORDER BY day DESC,id DESC LIMIT 50", null,
+        "SELECT account,code,side,day,shares,price,fee_cents,realized_pnl,dividend_cents FROM stock_trades ORDER BY day DESC,id DESC LIMIT 50", null,
     ).use { cursor -> buildList {
         while (cursor.moveToNext()) add(StockTrade(cursor.getString(0), cursor.getString(1), "",
             cursor.getString(2) == "buy", cursor.getLong(4), cursor.getDouble(5),
-            LocalDate.parse(cursor.getString(3)), cursor.getLong(6)) to
+            LocalDate.parse(cursor.getString(3)), cursor.getLong(6), cursor.getLong(8)) to
             if (cursor.isNull(7)) null else cursor.getDouble(7))
     } }
 
@@ -1118,11 +1141,11 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
      * recentStockTrades() 只取最近 50 筆，筆數一多就會漏算。
      */
     internal fun allStockTrades(): List<StockTrade> = readableDatabase.rawQuery(
-        "SELECT account,code,side,day,shares,price,fee_cents FROM stock_trades ORDER BY day,id", null,
+        "SELECT account,code,side,day,shares,price,fee_cents,dividend_cents FROM stock_trades ORDER BY day,id", null,
     ).use { cursor -> buildList {
         while (cursor.moveToNext()) add(StockTrade(cursor.getString(0), cursor.getString(1), "",
             cursor.getString(2) == "buy", cursor.getLong(4), cursor.getDouble(5),
-            LocalDate.parse(cursor.getString(3)), cursor.getLong(6)))
+            LocalDate.parse(cursor.getString(3)), cursor.getLong(6), cursor.getLong(7)))
     } }
 
     fun dividends(): List<JSONObject> = readableDatabase.rawQuery(
@@ -1137,10 +1160,33 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         writableDatabase.execSQL("INSERT INTO dividends VALUES (?,?,1)", arrayOf(key, row.put("key", key).toString()))
     }
 
-    fun deleteDividend(row: JSONObject) {
-        if (row.has("id")) writableDatabase.execSQL("UPDATE dividends SET pending=2 WHERE key=?", arrayOf(row.getLong("id").toString()))
-        else writableDatabase.delete("dividends", "key=?", arrayOf(row.getString("key")))
+    private fun receiptIdentity(row: JSONObject) =
+        listOf("account","symbol","exDate","payDate").map { row.optString(it) } +
+            listOf("units","netAmount").map { row.optDouble(it).toString() }
+
+    fun confirmIncome(row: JSONObject, confirmed: Boolean) = synchronized(MarketSync) {
+        transaction { db ->
+            val key = if (row.has("id")) row.getLong("id").toString() else row.getString("key")
+            val current = db.rawQuery("SELECT data FROM dividends WHERE key=? AND pending<>2", arrayOf(key))
+                .use { require(it.moveToFirst()) { "紀錄已變動，請重新開啟" }; JSONObject(it.getString(0)) }
+            require(receiptIdentity(row) == receiptIdentity(current))
+            require(!confirmed || LocalDate.parse(current.getString("payDate")) <= taipeiToday())
+            current.put("confirmed", confirmed)
+            db.execSQL("UPDATE dividends SET data=? WHERE key=?", arrayOf(current.toString(), key))
+            checkIncome()
+        }
     }
+
+    internal fun checkIncome() {
+        val buys = allStockTrades().filter { it.dividendCents > 0 }
+        if (buys.isNotEmpty()) require(availableIncome(dividends(), buys) >= 0) { "這筆變更會使已投入的股息超過當時可用金額，已取消變更。" }
+    }
+
+    fun deleteDividend(row: JSONObject) = synchronized(MarketSync) { transaction { db ->
+        if (row.has("id")) writableDatabase.execSQL("UPDATE dividends SET pending=2 WHERE key=?", arrayOf(row.getLong("id").toString()))
+        else db.delete("dividends", "key=?", arrayOf(row.getString("key")))
+        checkIncome()
+    } }
 
     fun syncServer(): String? = readableDatabase.rawQuery("SELECT server FROM sync_settings", null)
         .use { if (it.moveToFirst()) it.getString(0) else null }
@@ -1163,6 +1209,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
             db.rawQuery("SELECT data,pending FROM dividends WHERE pending<>0", null).use { rows ->
                 while (rows.moveToNext()) {
                     val row = JSONObject(rows.getString(0))
+                    row.remove("confirmed")
                     if (rows.getInt(1) == 1) dividends.put(row) else deleted.put(row.getLong("id"))
                 }
             }
@@ -1172,6 +1219,7 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
 
     fun applyPersonal(server: String, response: JSONObject) = transaction { db ->
         val holdings = response.getJSONArray("holdings")
+        val pendingHere = dividends().filter { !it.optBoolean("confirmed", true) }.map(::receiptIdentity).toSet()
         val dividends = response.getJSONArray("dividends")
         db.delete("holdings", null, null)
         db.delete("dividends", null, null)
@@ -1186,8 +1234,10 @@ class MarketStore(private val context: Context, name: String = "market-lab.db") 
         }
         for (i in 0 until dividends.length()) {
             val row = dividends.getJSONObject(i)
+            if (receiptIdentity(row) in pendingHere) row.put("confirmed", false)
             db.execSQL("INSERT INTO dividends VALUES (?,?,0)", arrayOf(row.getLong("id").toString(), row.toString()))
         }
+        checkIncome()
         db.execSQL("INSERT OR IGNORE INTO sync_settings VALUES (?)", arrayOf(server))
     }
 

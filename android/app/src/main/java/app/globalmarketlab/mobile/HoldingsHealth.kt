@@ -71,13 +71,14 @@ fun healthRows(positions: List<Holding>, store: MarketStore): Pair<List<HealthRo
     for (h in positions) byCode.getOrPut(h.code) { mutableListOf() }.add(h)
     val priced = mutableListOf<PricedRow>()
     var missing = 0
+    val session = byCode.keys.mapNotNull { store.quote(it)?.date }.maxOrNull()
     for ((code, hs) in byCode) {
         val quote = store.quote(code)
-        if (quote == null) {
+        if (quote == null || quote.date != session) {
             missing++
             continue
         }
-        priced.add(PricedRow(code, hs.first().name, hs.sumOf { it.shares * quote.close }, quote.date))
+        priced.add(PricedRow(code, hs.first().name, hs.sumOf { it.shares * quote.close }, quote.date.toString()))
     }
     val total = priced.sumOf { it.mv }
     val sorted = priced
@@ -231,6 +232,10 @@ fun HoldingsHealthSection(activity: MainActivity, positions: List<Holding>) {
         store.constituentMetaAll().associateBy { it.etfCode }
     }
 
+    if (missingCount > 0) {
+        AppCard("持股健檢") { EmptyHint("有 ${missingCount} 檔缺同日行情，暫不計算組合占比。") }
+        return
+    }
     if (sorted.isEmpty()) {
         AppCard("持股健檢") {
             Text(
@@ -266,6 +271,31 @@ fun HoldingsHealthSection(activity: MainActivity, positions: List<Holding>) {
     val pinnedPairs = pairs.filter { it.sameIndex != null }
     val shownPairs = pinnedPairs + pairs.filter { it.sameIndex == null && it.overlap >= 5 }.take(6)
     val effective = effectiveExposure(withData, sorted, shareByCode)
+    val industries = remember(constTick) { store.latestIndustries() }
+    val previous = remember(withData) {
+        withData.associate { it.etfCode to store.latestConstituents(it.etfCode, it.dataDate) }
+    }
+    AppCard("產業曝險與成分變化") {
+        EmptyHint("依本機月營收產業分類與最新 ETF 權重估算，未涵蓋部分不重新分攤。")
+        val exposure = effective.groupBy { industries[it.code] ?: "未分類" }
+            .mapValues { (_, rows) -> rows.sumOf { it.effShare } }
+        exposure.entries.sortedByDescending { it.value }.forEach { KvRow(it.key, pct1(it.value)) }
+        KvRow("已涵蓋", pct1(exposure.values.sum()))
+        for (current in withData) {
+            val prior = previous[current.etfCode]
+            if (prior == null) {
+                EmptyHint(current.etfCode + " 尚無前期快照")
+                continue
+            }
+            Text(current.etfCode + "・" + prior.dataDate + " → " + current.dataDate)
+            val old = prior.rows.associate { it.code to it.weight }
+            val latest = current.rows.associate { it.code to it.weight }
+            (old.keys + latest.keys).map { it to ((latest[it] ?: 0.0) - (old[it] ?: 0.0)) }
+                .sortedByDescending { kotlin.math.abs(it.second) }.take(5).forEach { (code, delta) ->
+                    KvRow(code, String.format(Locale.TAIWAN, "%+.2f 個百分點", delta))
+                }
+        }
+    }
     val topEffective = effective.take(10)
     val tsmc = effective.find { it.code == "2330" }
 

@@ -101,7 +101,7 @@ object HoldingsValueHistory {
      * stock_bars／quotes 算出總市值走勢。[accounts] 是要分開看的帳戶清單
      *（預設 MainActivity.accounts，即帳號一／帳號二）。
      */
-    fun compute(
+    internal fun compute(
         store: MarketStore,
         positions: List<Holding>,
         trades: List<StockTrade>,
@@ -153,15 +153,15 @@ object HoldingsValueHistory {
             val holding = positions.find { it.account == account && it.code == code }
             if (holding != null) {
                 var shares = holding.shares
-                var avg = holding.averageCost
+                var avg = holding.totalCost / shares
                 val later = trades
                     .filter { it.account == account && it.code == code && it.day.isAfter(date) }
-                    .sortedByDescending { it.day }
+                    .sortedBy { it.day }.asReversed()
                 for (t in later) {
                     if (t.buy) {
                         val before = shares - t.shares
                         if (before < 0) return null
-                        avg = if (before > 0) (shares * avg - t.shares * t.price) / before else 0.0
+                        avg = if (before > 0) (shares * avg - t.shares * t.price - t.feeCents / 100.0) / before else 0.0
                         shares = before
                     } else {
                         shares += t.shares
@@ -176,7 +176,7 @@ object HoldingsValueHistory {
             for (t in upto) {
                 state = runCatching { applyStockTrade(state, t).first }.getOrNull() ?: return null
             }
-            return state?.averageCost
+            return state?.let { if (it.shares > 0) it.totalCost / it.shares else null }
         }
 
         // 某帳戶某日的總市值與總成本；任一持有檔缺當日價就整日不列入。
@@ -211,8 +211,8 @@ object HoldingsValueHistory {
             }
             // 合併合計只計所有帳戶同日都有完整紀錄的日子；損益合計
             // 另要求兩帳戶當日成本都重建得出來，否則該日不列入損益曲線。
-            val all = totals.values.toList()
-            if (all.all { it != null }) {
+            val all = totals.filterKeys { account -> codes.any { sharesOn(account, it, date) > 0 } }.values
+            if (all.isNotEmpty() && all.all { it != null }) {
                 val costs = all.map { it!!.second }
                 combined.add(
                     HoldingsValuePoint(

@@ -65,7 +65,7 @@ object DividendSummary {
 
     /** 已入帳：發放日 <= 今天；發放日不明者視為待入帳。 */
     private fun isPaid(row: JSONObject, today: LocalDate): Boolean =
-        payDateOf(row)?.let { !it.isAfter(today) } ?: false
+        row.optBoolean("confirmed", true) && payDateOf(row)?.let { !it.isAfter(today) } == true
 
     private fun netOf(row: JSONObject): Double = row.optDouble("netAmount", 0.0)
 

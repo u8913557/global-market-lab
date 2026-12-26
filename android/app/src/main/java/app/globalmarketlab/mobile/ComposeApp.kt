@@ -54,7 +54,7 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
             .navigationBarsPadding(),
     ) {
         AppHeader(activity, state)
-        TabBar(activity, state)
+        TabBar(activity, state, main = false)
         if (state.status.isNotBlank()) {
             Text(
                 state.status,
@@ -73,8 +73,8 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
             Box(
                 Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth()
-                    .widthIn(max = 840.dp),
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth(),
             ) {
                 key(page, state.tick) {
                     when (page) {
@@ -97,6 +97,7 @@ fun AppScaffold(activity: MainActivity, state: AppState) {
                 }
             }
         }
+        TabBar(activity, state, main = true)
     }
     state.confirm?.let { spec ->
         AlertDialog(
@@ -185,22 +186,22 @@ private fun AppHeader(activity: MainActivity, state: AppState) {
 }
 
 @Composable
-private fun TabBar(activity: MainActivity, state: AppState) {
+private fun TabBar(activity: MainActivity, state: AppState, main: Boolean) {
     val page = when (activity.page) {
         Page.DIVIDENDS -> Page.HOLDINGS
         Page.FOCUS -> Page.WATCH
         else -> activity.page
     }
     val active = navigationGroups.values.firstOrNull { page in it }
-    Row(Modifier.fillMaxWidth().background(HeaderBackground).padding(horizontal = 4.dp)) {
+    if (main) Row(Modifier.fillMaxWidth().background(HeaderBackground).padding(horizontal = 4.dp)) {
         navigationGroups.forEach { (label, pages) ->
-            TextButton(onClick = { state.open(pages.first()) }, modifier = Modifier.weight(1f)) {
+            TextButton(onClick = { state.open(pages.first()) }, modifier = Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                 Text(label, color = if (active == pages) androidx.compose.ui.graphics.Color(0xFFFFCC66)
                     else androidx.compose.ui.graphics.Color.White, maxLines = 1)
             }
         }
     }
-    if (active != null && active.size > 1) {
+    if (!main && active != null && active.size > 1) {
         GroupBar(labels = active.map { it.title }, selected = active.indexOf(page),
             onSelect = { state.open(active[it]) }, modifier = Modifier.padding(horizontal = 12.dp))
     }

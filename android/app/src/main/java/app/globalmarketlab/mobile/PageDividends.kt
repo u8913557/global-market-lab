@@ -224,7 +224,7 @@ private fun DividendRecordCard(
     onToggle: () -> Unit,
 ) {
     val payDate = runCatching { LocalDate.parse(row.optString("payDate")) }.getOrNull()
-    val pending = payDate?.let { it.isAfter(taipeiToday()) } ?: true
+    val pending = !row.optBoolean("confirmed", true) || payDate == null || payDate > taipeiToday()
     val account = row.optString("account")
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -269,6 +269,13 @@ private fun DividendRecordCard(
             Spacer(Modifier.height(6.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(Modifier.height(6.dp))
+            if (payDate != null && payDate <= taipeiToday()) {
+                OutlineButton(if (pending) "確認入帳（本機）" else "改為待入帳（本機）", onClick = {
+                    runCatching { activity.store.confirmIncome(row, pending) }
+                        .onSuccess { activity.appState.refresh() }
+                        .onFailure { activity.showStatus(it.message ?: "入帳狀態未變更") }
+                })
+            }
             DividendDetail(activity, row, holdings)
         }
     }
@@ -334,12 +341,15 @@ private fun DividendDetail(activity: MainActivity, row: JSONObject, holdings: Li
             KvRow("小計", activity.fmt(subtotal))
         }
         val units = row.optDouble("units")
-        val held = holdings.filter { it.code == symbol }
-        val heldTotal = held.sumOf { it.shares }
-        if (heldTotal > 0 && heldTotal.toDouble() != units) {
+        val account = row.optString("account")
+        val ex = runCatching { LocalDate.parse(row.optString("exDate")) }.getOrNull()
+        fun matches(code: String, owner: String) = code == symbol && (account.isBlank() || owner == account)
+        val held = holdings.filter { matches(it.code, it.account) }
+        val later = activity.store.allStockTrades().filter { matches(it.code, it.account) && ex != null && it.day >= ex }
+        val heldTotal = held.sumOf { it.shares } + later.sumOf { if (it.buy) -it.shares else it.shares }
+        if (ex != null && (held.isNotEmpty() || later.isNotEmpty()) && heldTotal >= 0 && heldTotal.toDouble() != units) {
             Text(
-                "注意：通知書上的持有單位為 ${activity.fmt(units)} 單位，與持股合計 " +
-                    "${activity.fmt(heldTotal)} 股（${held.joinToString("＋") { "${it.account} ${activity.fmt(it.shares)} 股" }}）" +
+                "通知書單位 " + activity.fmt(units) + "，與依本機紀錄推估的除息前股數 " + activity.fmt(heldTotal) + " 股" +
                     "不同；本紀錄以通知書數字為準，持股紀錄未更動。",
                 fontSize = 14.sp,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -364,7 +374,7 @@ private fun DividendDetail(activity: MainActivity, row: JSONObject, holdings: Li
                 "刪除這筆紀錄",
                 onClick = {
                     activity.confirm("刪除這筆股息？", "已同步的紀錄會在下次同步時從伺服器移除。") {
-                        activity.store.deleteDividend(row)
+                        runCatching { activity.store.deleteDividend(row) }.onFailure { activity.showStatus(it.message ?: "刪除失敗") }
                         activity.appState.refresh()
                     }
                 },
@@ -413,6 +423,10 @@ private fun AddDividendDialog(activity: MainActivity, onDismiss: () -> Unit) {
             payDateError = "請輸入 YYYY-MM-DD"
             return
         }
+        if (LocalDate.parse(exDate) > LocalDate.parse(payDate)) {
+            payDateError = "發放日不可早於除息日"
+            return
+        }
         payDateError = null
         fun parseNumber(input: String): Double? {
             val value = input.toDoubleOrNull()
@@ -422,7 +436,7 @@ private fun AddDividendDialog(activity: MainActivity, onDismiss: () -> Unit) {
         val parsedPerUnit = parseNumber(perUnit)
         val parsedGross = parseNumber(grossAmount)
         val parsedNet = parseNumber(netAmount)
-        unitsError = if (parsedUnits == null) "請輸入有效數字" else null
+        unitsError = if (parsedUnits == null || parsedUnits <= 0 || parsedUnits % 1.0 != 0.0) "請輸入有效數字" else null
         perUnitError = if (parsedPerUnit == null) "請輸入有效數字" else null
         grossError = if (parsedGross == null) "請輸入有效數字" else null
         netError = if (parsedNet == null) "請輸入有效數字" else null

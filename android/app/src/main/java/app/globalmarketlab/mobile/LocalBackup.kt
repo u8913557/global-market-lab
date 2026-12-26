@@ -33,7 +33,7 @@ internal class LocalBackup(private val store: MarketStore) {
             }
             tables.put(table.name, rows)
         }
-        JSONObject().put("format", FORMAT).put("version", 8)
+        JSONObject().put("format", FORMAT).put("version", 9)
             .put("createdAt", Instant.now().toString()).put("tables", tables)
             .toString().toByteArray(Charsets.UTF_8).also {
                 require(it.size <= MAX_BYTES) { "目前資料超過 16 MB 備份上限。" }
@@ -51,7 +51,7 @@ internal class LocalBackup(private val store: MarketStore) {
         }
         val data = JSONObject(output.toString(Charsets.UTF_8.name()))
         val version = data.getInt("version")
-        require(data.getString("format") == FORMAT && version in 1..8) { "不支援這份備份的格式。" }
+        require(data.getString("format") == FORMAT && version in 1..9) { "不支援這份備份的格式。" }
         Instant.parse(data.getString("createdAt"))
         val tables = data.getJSONObject("tables")
         val unavailable = buildSet {
@@ -64,6 +64,14 @@ internal class LocalBackup(private val store: MarketStore) {
             if (version < 7) addAll(legacyPaperTables)
         }
         require(tables.length() == schema.size - unavailable.size) { "備份缺少資料表或包含不支援的資料。" }
+        val legacyMantra = mutableSetOf(MantraAccount.KEY)
+        if (version == 8) {
+            val archives = tables.getJSONArray("sim_archives")
+            for (i in 0 until archives.length()) {
+                val archive = archives.getJSONArray(i)
+                if (archive.getString(1) == MantraAccount.KEY) legacyMantra.add("archive:" + archive.getLong(0))
+            }
+        }
         return Prepared(schema.associate { table ->
             val rows = if (table.name in unavailable) JSONArray() else tables.getJSONArray(table.name)
             if (table.name == "sync_settings" || table.name == "paper_settings") require(rows.length() <= 1)
@@ -77,6 +85,14 @@ internal class LocalBackup(private val store: MarketStore) {
                     row.put(JSONObject.NULL).put(JSONObject.NULL)
                 }
                 if (version < 6 && table.name == "holdings" && row.length() == 7) row.put(0)
+                if (version < 9 && table.name == "stock_trades" && row.length() == 9) row.put(0)
+                if (version == 8) when (table.name) {
+                    "sim_accounts", "sim_positions" -> row.put(if (row.getString(0) in legacyMantra) 2 else 1)
+                    "sim_trades" -> row.put(if (row.getString(3) in legacyMantra) 2 else 1)
+                    "sim_snapshots" -> row.put(if (row.getString(0) in legacyMantra) 2 else 1).put(0)
+                    "sim_archives" -> row.put(if (row.getString(1) in legacyMantra) 2 else 1)
+                    "mantra_state" -> row.put(JSONObject.NULL)
+                }
                 require(row.length() == table.types.length)
                 Array(table.types.length) { column -> checked(row.get(column), table.types[column]) }
                     .also { checkPayload(table.name, it) }
@@ -87,6 +103,7 @@ internal class LocalBackup(private val store: MarketStore) {
     fun restore(backup: Prepared) = synchronized(SimCheckpointRunner) {
         synchronized(MarketSync) {
             store.transaction { db ->
+                store.prepareSimRestore(db)
                 for (table in schema) {
                     if (table.name in backup.unavailable && (table.name in simTables || table.name in legacyPaperTables)) continue
                     db.delete(table.name, null, null)
@@ -94,6 +111,8 @@ internal class LocalBackup(private val store: MarketStore) {
                     val sql = "INSERT INTO ${table.name} (${table.columns}) VALUES ($placeholders)"
                     for (row in backup.tables.getValue(table.name)) db.execSQL(sql, row)
                 }
+                store.protectSimHistory(db)
+                store.checkIncome()
             }
         }
     }
@@ -127,6 +146,8 @@ internal class LocalBackup(private val store: MarketStore) {
                 require(row[1] in setOf("帳號一", "帳號二") && row[3] in setOf("buy", "sell"))
                 require((row[2] as String).matches(Regex("[0-9][0-9A-Z]{3,9}")))
                 require(row[5] as Long > 0 && row[6] as Double > 0 && row[7] as Long >= 0)
+                val funded = row[9] as Long
+                require(funded >= 0 && (funded == 0L || (row[3] == "buy" && funded <= Math.round((row[5] as Long) * (row[6] as Double) * 100) + (row[7] as Long))))
             }
             "dividends" -> {
                 val record = JSONObject(row[1] as String)
@@ -185,7 +206,7 @@ internal class LocalBackup(private val store: MarketStore) {
             Table("index_bars", "day,open,close,high,low", "DNNnn"),
             Table("quotes", "code,name,day,close,change,market", "SSDNnS"),
             Table("holdings", "account,code,name,shares,cost,revision,dirty,buy_fee_cents", "SSSINsII"),
-            Table("stock_trades", "id,account,code,side,day,shares,price,fee_cents,realized_pnl", "ISSSDINIn"),
+            Table("stock_trades", "id,account,code,side,day,shares,price,fee_cents,realized_pnl,dividend_cents", "ISSSDINInI"),
             Table("dividends", "key,data,pending", "SSI"),
             Table("backtests", "id,result", "IS"),
             Table("paper", "day,cash,units,side,execution_price", "DNNsn"),
@@ -198,14 +219,14 @@ internal class LocalBackup(private val store: MarketStore) {
             Table("index_reference", "id,day,close,change_pct", "SDNN"),
             Table("public_announcements", "code,day,time,subject", "SDSS"),
             Table("forecast_locks", "method,target,stage,as_of,locked_at,probability,details,actual,grade", "SDSDSNSns"),
-            Table("sim_accounts", "key,cash,start_day,last_day,last_checkpoint", "SNDds"),
-            Table("sim_positions", "account_key,code,shares,avg_cost", "SSIN"),
-            Table("sim_trades", "id,day,checkpoint,account_key,code,side,shares,price,commission,tax,cash_after,realized_pnl,signal", "IDSSSSINNNNnS"),
-            Table("sim_snapshots", "account_key,day,total_value", "SDN"),
+            Table("sim_accounts", "key,cash,start_day,last_day,last_checkpoint,era", "SNDdsI"),
+            Table("sim_positions", "account_key,code,shares,avg_cost,era", "SSINI"),
+            Table("sim_trades", "id,day,checkpoint,account_key,code,side,shares,price,commission,tax,cash_after,realized_pnl,signal,era", "IDSSSSINNNNnSI"),
+            Table("sim_snapshots", "account_key,day,total_value,era,stale", "SDNII"),
             Table("sim_account_params", "account_key,params", "SS"),
             Table("sim_account_param_log", "id,account_key,changed_at,params", "ISSS"),
-            Table("mantra_state", "key,pending_buy,pending_buy_date", "SSd"),
-            Table("sim_archives", "id,account_key,start_day,end_day,cash", "ISDDN"),
+            Table("mantra_state", "key,pending_buy,pending_buy_date,pending_buy_dates", "SSds"),
+            Table("sim_archives", "id,account_key,start_day,end_day,cash,era", "ISDDNI"),
             Table("etf_bars", "day,open,close", "DNN"),
             Table("paper_runs", "id,strategy,start_day,archived_day", "ISDd"),
             Table("paper_run_days", "run_id,day,cash,units,side,execution_price", "IDNNsn"),

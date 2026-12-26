@@ -37,12 +37,15 @@ data class Holding(
 internal data class StockTrade(
     val account: String, val code: String, val name: String, val buy: Boolean,
     val shares: Long, val price: Double, val day: LocalDate, val feeCents: Long,
+    val dividendCents: Long = 0,
 ) {
     val gross get() = Math.round(shares * price * 100) / 100.0
     val settlement get() = gross + (if (buy) feeCents else -feeCents) / 100.0
 }
 
 internal fun applyStockTrade(existing: Holding?, trade: StockTrade): Pair<Holding, Double?> {
+    require(trade.shares in 1..100_000_000L && trade.price > 0 && trade.price <= 1e6 && trade.feeCents in 0..1_000_000_000_000L)
+    require(trade.dividendCents >= 0 && (trade.buy || trade.dividendCents == 0L) && trade.dividendCents <= Math.round(trade.settlement*100)) { "股息投入不可超過買進應付金額。" }
     val old = existing ?: Holding(trade.code, trade.name, 0, 0.0, trade.account)
     val shares = old.shares + if (trade.buy) trade.shares else -trade.shares
     require(shares in 0..10_000_000_000L) { "股數超出可用範圍。" }
