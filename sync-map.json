@@ -9,7 +9,7 @@
       "branch": "main",
       "headBeforeP1": "7ed6472e",
       "headAfterP1": "70bff496",
-      "note": "2026-12-26 晚重構 P1-P3 私人備份 main 至 217726d4（起始 e69de1e2）；其後 AI 日報右移備份 d7e59629；股息編輯同步後私人備份至 9c73c784。quote-session 交易日曆注入與 P4 六分類（設定頁）Space 已先行、本次同步自架，Space 功能未改；Space sync-map 同步更新待 artifact edit。舊 server/src/engine.test.ts 刪檔 snapshot 不支援、交 Codex；五支 Space 先行 action（confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus）已同步自架同名同介面，sync-map 兩邊逐字相同",
+      "note": "2026-12-26 晚重構 P1-P3 私人備份 main 至 217726d4（起始 e69de1e2）；其後 AI 日報右移備份 d7e59629；股息編輯同步後私人備份至 9c73c784。quote-session 交易日曆注入與 P4 六分類（設定頁）Space 已先行、本次同步自架，Space 功能未改；Space sync-map 同步更新待 artifact edit。舊 server/src/engine.test.ts 刪檔 snapshot 不支援、交 Codex；五支 Space 先行 action（confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus）已同步自架同名同介面，sync-map 兩邊逐字相同；income.test.ts 已同步自架、color-scheme 兩邊統一 light，sync-map 兩邊逐字相同（本次小項一致化）",
       "headAfterMigrationRealign": "be2d1fd0",
       "headBeforeRefactorP1": "e69de1e2",
       "headAfterRefactorP1": "bb587085",
@@ -20,7 +20,7 @@
       "repo": "u8913557/global-market-lab",
       "branch": "self-hosted",
       "headAtAlignment": "ad47917d",
-      "note": "2026-12-26 晚重構 P1-P3 自架 self-hosted 至 533d1643（起始 62b28d6f）；其後 AI 日報右移 3044ef2e、文件 883a63c3、股息編輯同步 5762a21f；本次 quote-session 注入交易日曆（shared-market-runtime wrapper 注入 trading-calendar.isSession）與 P4 六分類含設定頁（維護面板移入設定頁、公開展示不顯示設定）同步 commit 在本 sync-map 更新之後；CI 無法本機驗證請看 GitHub Actions；五支 action 同步 commit 在本 sync-map 更新之後（基底 fea9b635）：routes-portfolio 新增五支、personal-sync 建 portfolio_prefs、client income/rebalance 改走 prefs（含 localStorage 遷移）、platform 接 action、operations 匯出改走 action（divergent 最小手術未整檔覆蓋）",
+      "note": "2026-12-26 晚重構 P1-P3 自架 self-hosted 至 533d1643（起始 62b28d6f）；其後 AI 日報右移 3044ef2e、文件 883a63c3、股息編輯同步 5762a21f；本次 quote-session 注入交易日曆（shared-market-runtime wrapper 注入 trading-calendar.isSession）與 P4 六分類含設定頁（維護面板移入設定頁、公開展示不顯示設定）同步 commit 在本 sync-map 更新之後；CI 無法本機驗證請看 GitHub Actions；五支 action 同步 commit 在本 sync-map 更新之後（基底 fea9b635）：routes-portfolio 新增五支、personal-sync 建 portfolio_prefs、client income/rebalance 改走 prefs（含 localStorage 遷移）、platform 接 action、operations 匯出改走 action（divergent 最小手術未整檔覆蓋）；income.test.ts 同步與 color-scheme light 統一 commit 在本 sync-map 更新之後（基底 4007dedf）",
       "headAfterP1": "8aaaf4ce",
       "headAfterAlignmentFixes": "a43f1e2e",
       "headAfterMigrationRealign": "814ef2f2",
@@ -2472,7 +2472,7 @@
       "space": "server/src/shared/valuation.ts",
       "selfHosted": "server/src/shared/valuation.ts",
       "category": "shared",
-      "note": "P0–P6 同步：估值基準日/完整性共用模組"
+      "note": "P0–P6 同步：估值基準日/完整性共用模組（2026-12-26 自架補齊 valuationCoverage/valuationTotals，與 Space 邏輯等價）"
     },
     {
       "space": "server/src/shared/quote-session.ts",
@@ -2496,7 +2496,7 @@
       "space": "server/src/shared/receipts.ts",
       "selfHosted": "server/src/shared/receipts.ts",
       "category": "shared",
-      "note": "P0–P6 同步：股息入帳/配息資格共用模組"
+      "note": "P0–P6 同步：股息入帳/配息資格共用模組（2026-12-26 自架補齊 reinvestableBalance，與 Space 邏輯等價）"
     },
     {
       "space": null,
@@ -2584,9 +2584,9 @@
     },
     {
       "space": "server/test/income.test.ts",
-      "selfHosted": null,
+      "selfHosted": "server/test/income.test.ts",
       "category": "shared",
-      "note": "P0–P6 共用模組測試（Space 先行，自架待補此檔）"
+      "note": "P0–P6 共用模組測試（Space 先行，2026-12-26 已同步自架同路徑；color-scheme 兩邊統一 light）"
     },
     {
       "space": "client/src/operations.tsx",

@@ -17,3 +17,16 @@ export function eligibleShares(
     ),
   );
 }
+
+/** 可再投入股息餘額（元）：累計已入帳實收 − 已再投入。
+ *  只計 paidBy 的紀錄，未發放/待確認不提前使用。 */
+export function reinvestableBalance(
+  receipts: readonly (Receipt & { netAmount: number })[],
+  reinvested: number,
+  day: string,
+): number {
+  const earned = receipts
+    .filter((r) => paidBy(r, day))
+    .reduce((s, r) => s + r.netAmount, 0);
+  return earned - reinvested;
+}
