@@ -20018,11 +20018,6 @@ const lockPredictionResponse = z.object({
   graded: z.number(),
   locked: z.boolean(),
 });
-const seedResponse = z.object({
-  ok: z.boolean(),
-  message: z.string(),
-});
-
 const portfolioTradeRequest = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   // The mantra ledger trades the whole watchlist since 2026-12-10

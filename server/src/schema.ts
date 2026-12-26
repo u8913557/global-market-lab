@@ -789,8 +789,7 @@ export const strategyBacktestArchives = sqliteTable(
 // 分配通知書 (distribution notice). This is the user's own money
 // record, fully separate from the calendar's ex-dividend forecasts
 // (calendar_events) and from the mantra paper ledger. Rows are added
-// only from a notice the user supplies (seedDividendRecords imports
-// the 00878 notice handed over on 2026-12-01; addDividendRecord is
+// only from user input or an authenticated sync.
 // the page's entry form). Amounts are stored exactly as printed on
 // the notice — never estimated from holdings or calendar forecasts.
 export const dividendRecords = sqliteTable("dividend_records", {
