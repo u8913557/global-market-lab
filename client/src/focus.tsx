@@ -394,7 +394,7 @@ export function FocusDetail({
   const position = usePortfolio().data?.positions.find(p => p.account === "帳號一" && p.code === symbol && p.shares > 0);
   const real = position && { ...position, avgCost: position.averageCost };
   const holdingMv = real && price != null ? real.shares * price : null;
-  const holdingCost = real ? real.shares * real.avgCost + real.buyFeeCents / 100 : null;
+  const holdingCost = real ? real.shares * real.avgCost : null; // avgCost already includes buy fees
   const holdingPnl =
     holdingMv != null && holdingCost != null ? holdingMv - holdingCost : null;
   const holdingPnlPct =

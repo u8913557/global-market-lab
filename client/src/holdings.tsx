@@ -66,7 +66,7 @@ type RealTrade = ApiResponse<typeof api, "getRealTrades">["trades"][number];
  *  the shared applyTrade (server/src/real-holdings.ts, the same
  *  helper the server's adjustPosition loops over), so the timeline
  *  figures always agree with the server's per-call adjustment. */
-type PositionState = { fee: number; date: string; shares: number; cost: number };
+type PositionState = { date: string; shares: number; cost: number };
 
 type AccountTimeline = {
   account: string;
@@ -96,17 +96,14 @@ function buildPositionTimelines(trades: RealTrade[], bases: Portfolio["bases"]):
         shares: baseShares,
         cost: baseShares * (basePos?.averageCost ?? 0),
       };
-      let fee = basePos?.buyFeeCents ?? 0;
-      const states: PositionState[] = [{ date: "", ...state, fee }];
+      const states: PositionState[] = [{ date: "", ...state }];
       const sorted = accountTrades
         .filter((t) => t.symbol === sym)
         .slice()
         .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
       for (const t of sorted) {
-        const prior = state.shares;
         state = applyTrade(state, t);
-        fee = t.side === "buy" ? fee + t.feeCents : prior ? Math.round(fee * state.shares / prior) : 0;
-        states.push({ date: t.date, fee, ...state });
+        states.push({ date: t.date, ...state });
       }
       statesBySymbol.set(sym, states);
     }
@@ -120,7 +117,7 @@ function stateToPosition(
   if (!state) return { shares: 0, avgCost: 0 };
   return {
     shares: state.shares,
-    avgCost: state.shares > 0 ? (state.cost + state.fee / 100) / state.shares : 0,
+    avgCost: state.shares > 0 ? state.cost / state.shares : 0,
   };
 }
 
@@ -204,7 +201,7 @@ function useAccountHoldings(
       const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === code);
       const q = quotesBySymbol.get(code);
       const adj = { shares: pos.shares, avgCost: pos.averageCost };
-      const cost = adj.shares * adj.avgCost + pos.buyFeeCents / 100;
+      const cost = adj.shares * adj.avgCost; // averageCost already includes buy fees
       const mv = q?.latest != null ? adj.shares * q.latest : null;
       const pnl = mv != null ? mv - cost : null;
       return {
@@ -1117,7 +1114,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
       <h2>
         買進／賣出交易{" "}
         <span className="mode-badge real">持有・自行記錄</span>
-        <InfoTip text="你自己輸入的買進／賣出交易——寫入交易紀錄並即時調整上方持股總覽：買進增加股數並重算加權平均成本，賣出按當時平均成本扣股數；依帳戶分開計算。買進手續費計入成本，賣出手續費從收入扣除，留白為零。股息入帳請用「股息」組股息入帳紀錄卡內的快速新增或完整表單。" />
+        <InfoTip text="你自己輸入的買進／賣出交易——寫入交易紀錄並即時調整上方持股總覽：買進增加股數並重算加權平均成本，賣出按當時平均成本扣股數；依帳戶分開計算。平均成本已含手續費（與券商持有成本同口徑），不再另外加計；買進手續費折入平均成本，賣出手續費從收入扣除，留白為零。股息入帳請用「股息」組股息入帳紀錄卡內的快速新增或完整表單。" />
       </h2>
       <div className="seg segwrap compact" role="group" aria-label="買賣別">
         <button
@@ -1623,7 +1620,7 @@ export function HoldingsPage({
               <div className="lab">帳號一總成本（元）</div>
               <div className="big">{fmtInt(twFullCost)}</div>
               <div className="note">
-                {holdings.length} 檔・含剩餘買進手續費
+                {holdings.length} 檔・成本已含手續費
               </div>
             </div>
             <div>
@@ -1672,7 +1669,7 @@ export function HoldingsPage({
               <div className="lab">帳號二總成本（元）</div>
               <div className="val num">{fmtInt(kgiFullCost)}</div>
               <div className="note">
-                {kgiHoldings.length} 檔・含剩餘買進手續費
+                {kgiHoldings.length} 檔・成本已含手續費
               </div>
             </div>
           </div>

@@ -42,6 +42,10 @@ export type HoldingTrade = {
   side: "buy" | "sell";
   shares: number;
   price: number;
+  /** Buy fee in cents, folded into cost once; absent = 0. The
+   *  average cost is fee-inclusive (broker 持有成本 basis), so no
+   *  separate fee amount is added on top anywhere. */
+  feeCents?: number;
 };
 
 /** Running position while replaying trades: shares held and their
@@ -52,11 +56,11 @@ export type PositionCostState = { shares: number; cost: number };
  *  state (the input state is not mutated). */
 export function applyTrade(
   state: PositionCostState,
-  trade: Pick<HoldingTrade, "side" | "shares" | "price">,
+  trade: Pick<HoldingTrade, "side" | "shares" | "price" | "feeCents">,
 ): PositionCostState {
   let { shares, cost } = state;
   if (trade.side === "buy") {
-    cost += trade.shares * trade.price;
+    cost += trade.shares * trade.price + (trade.feeCents ?? 0) / 100;
     shares += trade.shares;
   } else {
     const avg = shares > 0 ? cost / shares : 0;

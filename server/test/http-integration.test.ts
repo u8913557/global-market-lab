@@ -35,7 +35,10 @@ test("authenticated Android writes are immediately reflected in the web ledger a
     expect((await action("getRealTrades",{})).positions[0].shares).toBe(100);
     expect((await snapshot()).dividends).toHaveLength(1);
     expect((await action("addRealTrade",{account,symbol,name,side:"buy",shares:10,price:10,feeCents:100,date:"2025-01-15",note:null})).ok).toBe(true);
-    expect((await snapshot()).holdings[0]).toMatchObject({shares:110,buyFeeCents:100});
+    const synced=(await snapshot()).holdings[0];
+    expect(synced.shares).toBe(110);
+    expect(synced.buyFeeCents).toBe(0);
+    expect(synced.shares*synced.averageCost).toBeCloseTo(1101,6); // buy fee folded into cost once
     expect((await fetch(url+"/sync/personal",{headers,method:"PUT",body})).status).toBe(409);
     expect((await snapshot()).holdings[0].shares).toBe(110);
     const id=(await snapshot()).dividends[0].id;

@@ -81,6 +81,34 @@ export function personalSync(db: Database) {
     value.account, value.code, value.name, value.shares, value.averageCost,
     ...(value.buyFeeCents ? [value.buyFeeCents] : []),
   ])).digest("hex");
+  // Cost basis follows the Space convention: averageCost already
+  // includes buy fees (broker 持有成本), so no separate fee amount
+  // is ever added on top. Legacy rows / sync clients that still
+  // carry buyFeeCents apart from a fee-exclusive averageCost are
+  // folded once into averageCost and the fee field zeroed, which
+  // keeps the total identical and prevents double counting.
+  const foldFee = <T extends Holding & { buyFeeCents?: number }>(row: T): T => {
+    const fee = row.buyFeeCents ?? 0;
+    if (!fee) return { ...row, buyFeeCents: 0 };
+    return {
+      ...row,
+      averageCost: row.shares > 0 ? (row.shares * row.averageCost + fee / 100) / row.shares : 0,
+      buyFeeCents: 0,
+    };
+  };
+  // One-time migration of stored checkpoints written under the old
+  // fee-exclusive model; import-revision mappings are re-pointed at
+  // the folded revision so older clients can still sync.
+  db.transaction(() => {
+    for (const row of checkpoints.all()) {
+      if (!row.buyFeeCents) continue;
+      const folded = foldFee(row);
+      saveHolding.run(folded.account, folded.code, folded.name, folded.shares,
+        folded.averageCost, folded.through, 0);
+      db.query("UPDATE holdings_fee_import_revision SET new_revision=? WHERE account=? AND code=?")
+        .run(revision(folded), row.account, row.code);
+    }
+  }).immediate();
 
   function holdings(tradeRows = trades.all()) {
     const positions = new Map(checkpoints.all().map(row => [key(row.account, row.code), row]));
@@ -98,12 +126,13 @@ export function personalSync(db: Database) {
       if (trade.id <= position.through) continue;
       if (trade.side === "buy") {
         const shares = position.shares + trade.shares;
-        position.averageCost = (position.shares * position.averageCost + trade.shares * trade.price) / shares;
+        // Buy fee folds into the average cost once (Space basis).
+        position.averageCost = (position.shares * position.averageCost + trade.shares * trade.price + trade.feeCents / 100) / shares;
         position.shares = shares;
-        position.buyFeeCents += trade.feeCents;
+        position.buyFeeCents = 0;
       } else {
         const remaining = Math.max(0, position.shares - trade.shares);
-        position.buyFeeCents = position.shares ? Math.round(position.buyFeeCents * (remaining / position.shares)) : 0;
+        position.buyFeeCents = 0;
         position.shares = remaining;
         if (!position.shares) position.averageCost = 0;
       }
@@ -134,10 +163,10 @@ export function personalSync(db: Database) {
       for (const row of rows) {
         cost += row.shares * row.averageCost;
         const next = Math.round(cents * (cost / total));
-        const buyFeeCents = row.buyFeeCents + next - allocated;
-        saveHolding.run(row.account, row.code, row.name, row.shares, row.averageCost, current.lastTrade, buyFeeCents);
+        const folded = foldFee({ ...row, buyFeeCents: next - allocated });
+        saveHolding.run(row.account, row.code, row.name, row.shares, folded.averageCost, current.lastTrade, 0);
         db.query("INSERT INTO holdings_fee_import_revision VALUES (?, ?, ?, ?)")
-          .run(row.account, row.code, row.revision, revision({ ...row, buyFeeCents }));
+          .run(row.account, row.code, row.revision, revision(folded));
         allocated = next;
       }
     }
@@ -171,22 +200,29 @@ export function personalSync(db: Database) {
     const tradeRows = trades.all();
     const current = holdings(tradeRows);
     const indexed = new Map(current.values.map(row => [key(row.account, row.code), row]));
-    const incoming = body.holdings.map(row => {
-      const previous = indexed.get(key(row.account, row.code));
-      const retained = previous?.shares
-        ? Math.round(previous.buyFeeCents * Math.min(1, row.shares / previous.shares)) : 0;
-      return { ...row, buyFeeCents: row.shares ? row.buyFeeCents ?? retained : 0 };
-    });
+    // Older clients may still send a fee-exclusive averageCost plus
+    // buyFeeCents; fold before revision checks so retries of the
+    // same batch match the stored (folded) revision.
+    const incoming = body.holdings.map(row => foldFee({ ...row, buyFeeCents: row.shares ? row.buyFeeCents ?? 0 : 0 }));
+    const skipImported = new Set<string>();
     for (const row of incoming) {
       const previous = indexed.get(key(row.account, row.code));
       if (revision(row) === previous?.revision) continue;
-      if ((previous?.revision ?? null) === row.revision) continue;
       const imported = db.query<{ old_revision: string; new_revision: string }, [string, string]>(
         "SELECT old_revision, new_revision FROM holdings_fee_import_revision WHERE account=? AND code=?",
       ).get(row.account, row.code);
+      if (imported && imported.new_revision === previous?.revision) {
+        // Client still based on the pre-import snapshot: an exact
+        // resend is a no-op (writing it would erase the folded
+        // fee); changed values must re-base on the folded snapshot.
+        if (revision(row) === imported.old_revision) { skipImported.add(key(row.account, row.code)); continue; }
+        if (row.revision === imported.old_revision) return null;
+      }
+      if ((previous?.revision ?? null) === row.revision) continue;
       if (!imported || imported.old_revision !== row.revision || imported.new_revision !== previous?.revision) return null;
     }
     for (const row of incoming) {
+      if (skipImported.has(key(row.account, row.code))) continue;
       const previous = indexed.get(key(row.account, row.code));
       if (previous?.checkpoint && revision(row) === previous.revision) continue;
       saveHolding.run(row.account, row.code, row.name, row.shares, row.averageCost, current.lastTrade, row.buyFeeCents);

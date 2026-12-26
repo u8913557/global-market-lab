@@ -29,7 +29,6 @@ import {
   desc,
   eq,
   gt,
-  sql,
 } from "drizzle-orm";
 import {
   loadHoldingsValueHistory,
@@ -193,8 +192,6 @@ export const routesPortfolio = {
     }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
-      // fee_cents / realized_pnl are self-hosted columns (migration
-      // 0023) the shared schema does not declare; read them raw.
       const rows = await db
         .select({
           id: schema.realTrades.id,
@@ -206,8 +203,8 @@ export const routesPortfolio = {
           shares: schema.realTrades.shares,
           price: schema.realTrades.price,
           amount: schema.realTrades.amount,
-          feeCents: sql<number>`fee_cents`,
-          realizedPnl: sql<number | null>`realized_pnl`,
+          feeCents: schema.realTrades.feeCents,
+          realizedPnl: schema.realTrades.realizedPnl,
           note: schema.realTrades.note,
         })
         .from(schema.realTrades)
@@ -276,11 +273,11 @@ export const routesPortfolio = {
           .find((row) => row.account === account && row.code === args.symbol);
         if (args.side === "sell" && (!holding || args.shares > holding.shares)) return "賣出股數超過目前持有股數。";
         if (args.side === "sell" && feeCents > Math.round(amount * 100)) return "賣出手續費超過成交金額。";
-        const released = holding && args.side === "sell"
-          ? holding.buyFeeCents - Math.round(holding.buyFeeCents * ((holding.shares - args.shares) / holding.shares)) : 0;
+        // averageCost already includes buy fees (Space basis); only
+        // the sell fee is deducted from proceeds, nothing released.
         const realizedPnl = args.side === "sell" && holding
-          ? round2(amount - feeCents / 100 - args.shares * holding.averageCost - released / 100) : null;
-        const inserted = tx.insert(schema.realTrades).values({
+          ? round2(amount - feeCents / 100 - args.shares * holding.averageCost) : null;
+        tx.insert(schema.realTrades).values({
           date: args.date,
           account,
           symbol: args.symbol,
@@ -289,11 +286,10 @@ export const routesPortfolio = {
           shares: args.shares,
           price: args.price,
           amount,
+          feeCents,
+          realizedPnl,
           note: args.note && args.note.length > 0 ? args.note : null,
         }).returning({ id: schema.realTrades.id }).get();
-        // fee_cents / realized_pnl are self-hosted columns
-        // (migration 0023) the shared schema does not declare.
-        tx.run(sql`UPDATE real_trades SET fee_cents = ${feeCents}, realized_pnl = ${realizedPnl} WHERE id = ${inserted.id}`);
         return null;
       }, { behavior: "immediate" });
       if (error) return { ok: false, message: error };

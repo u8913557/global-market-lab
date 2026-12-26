@@ -63,11 +63,11 @@ export const BROKER_ACCOUNTS = ["帳號一", "帳號二"] as const;
  *  with the server's per-call adjustment. */
 export function applyTrade(
   state: { shares: number; cost: number },
-  t: { side: "buy" | "sell"; shares: number; price: number },
+  t: { side: "buy" | "sell"; shares: number; price: number; feeCents?: number },
 ): { shares: number; cost: number } {
   let { shares, cost } = state;
   if (t.side === "buy") {
-    cost += t.shares * t.price;
+    cost += t.shares * t.price + (t.feeCents ?? 0) / 100; // buy fee folded into cost once
     shares += t.shares;
   } else {
     const avg = shares > 0 ? cost / shares : 0;

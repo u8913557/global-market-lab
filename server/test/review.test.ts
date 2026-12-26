@@ -27,23 +27,63 @@ test("a synced position is available even without a web trade", async () => {
   sqlite.close();
 });
 
-test("remaining fees released on sale; omitted fee stays zero", async () => {
+test("buy fee folds into average cost once, never added on top", async () => {
   const { ctx, personal, sqlite } = fixture();
   const a = Actions.addRealTrade;
   const trade = { account: holding.account, symbol: holding.code, name: "Fixture", date: "2025-01-02", price: 10, shares: 100, note: null };
   for (const row of [{side:"buy",feeCents:200},{side:"sell",shares:50,price:11,feeCents:100},{side:"buy",shares:10}]) {
     expect((await a.handler(ctx, a.request.parse({...trade,...row}))).ok).toBe(true);
   }
-  expect(personal.positionSnapshot()[0]).toMatchObject({shares:60,averageCost:10,buyFeeCents:100});
+  const pos=personal.positionSnapshot()[0]!;
+  expect(pos.shares).toBe(60);
+  expect(pos.buyFeeCents).toBe(0);
+  expect(pos.shares*pos.averageCost).toBeCloseTo(601,6); // 50x10.02 + 10x10, fee counted once
   expect(sqlite.query("SELECT realized_pnl FROM real_trades WHERE side='sell'").get()).toEqual({realized_pnl:48});
   sqlite.close();
 });
 
-test("chart bases include trade watermark and remaining fee", async () => {
+test("legacy synced buyFeeCents folds into average cost, total unchanged", async () => {
   const {ctx,personal,sqlite}=fixture();
   personal.write.immediate(personal.updates.parse({...batch,holdings:[{...holding,buyFeeCents:123}]}));
   const a=Actions.getRealTrades;
-  expect(a.response.parse(await a.handler(ctx,{})).bases[0]).toMatchObject({through:0,buyFeeCents:123});
+  const base=a.response.parse(await a.handler(ctx,{})).bases[0]!;
+  expect(base.through).toBe(0);
+  expect(base.buyFeeCents).toBe(0);
+  expect(base.shares*base.averageCost).toBeCloseTo(1001.23,6); // 100x10 + 1.23 fee, not double counted
+  // retrying the same legacy batch stays accepted and unchanged
+  expect(personal.write.immediate(personal.updates.parse({...batch,holdings:[{...holding,buyFeeCents:123}]}))).not.toBeNull();
+  expect(personal.positionSnapshot()[0]!.shares*personal.positionSnapshot()[0]!.averageCost).toBeCloseTo(1001.23,6);
+  sqlite.close();
+});
+
+test("stored legacy checkpoint fee migrates into average cost on startup", () => {
+  const {personal,sqlite}=fixture();
+  personal.write.immediate(personal.updates.parse(batch));
+  sqlite.query("UPDATE synced_holdings SET buy_fee_cents=250").run();
+  const migrated=personalSync(sqlite);
+  const pos=migrated.positionSnapshot()[0]!;
+  expect(pos.buyFeeCents).toBe(0);
+  expect(pos.shares*pos.averageCost).toBeCloseTo(1002.5,6);
+  sqlite.close();
+});
+
+test("pre-import client resend does not erase the folded fee", () => {
+  const {personal,sqlite}=fixture();
+  personal.write.immediate(personal.updates.parse(batch));
+  const before=personal.snapshot().holdings[0]!;
+  Bun.env.HOLDINGS_ACCOUNT_1_BUY_FEES="2.50";
+  try {
+    const imported=personalSync(sqlite);
+    expect(imported.positionSnapshot()[0]!.shares*imported.positionSnapshot()[0]!.averageCost).toBeCloseTo(1002.5,6);
+    // exact resend based on the pre-import revision: no-op, fee kept
+    const resend={...batch,holdings:[{...holding,revision:before.revision}]};
+    expect(imported.write.immediate(imported.updates.parse(resend))).not.toBeNull();
+    expect(imported.positionSnapshot()[0]!.shares*imported.positionSnapshot()[0]!.averageCost).toBeCloseTo(1002.5,6);
+    // changed values on the stale base: conflict, fee kept
+    const changed={...batch,holdings:[{...holding,shares:90,revision:before.revision}]};
+    expect(imported.write.immediate(imported.updates.parse(changed))).toBeNull();
+    expect(imported.positionSnapshot()[0]!.shares).toBe(100);
+  } finally { delete Bun.env.HOLDINGS_ACCOUNT_1_BUY_FEES; }
   sqlite.close();
 });
 
