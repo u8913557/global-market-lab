@@ -1,10 +1,7 @@
 import { quoteCodes } from "./services/universe";
 import {
-  ALL_STOCKS,
   HOLDING_SYMBOLS,
   NAME_BY_SYMBOL,
-  SIM_ONLY_STOCKS,
-  WATCHLIST_STOCKS,
   ensurePortfolioState,
   latestQuoteBySymbol,
   loadMantraStats,
@@ -61,34 +58,8 @@ export const SIM_WRITE_ACTIONS = new Set([
 export function simArchiveKey(id: number): string {
   return `archive:${id}`;
 }
-const MIN_HOLDING_SHARES = 1_000;
-// Mantra free-pick slots held at once: 10, with the pick pool
-// widened (2026-12-10, user decision) to every non-core name on
-// the watchlist (MANTRA_PICK_SYMBOLS below).
-const MAX_PICK_SLOTS = 10;
-type StockSymbol = (typeof ALL_STOCKS)[number]["symbol"];
-export const STOCK_SYMBOLS = ALL_STOCKS.map((s) => s.symbol) as [
-  StockSymbol,
-  ...StockSymbol[],
-];
-const TRADABLE_SYMBOLS = new Set<string>(STOCK_SYMBOLS);
-// The mantra ledger's free-pick pool, DERIVED from the watchlist
-// (user clarification 2026-12-10): the watchlist is variable, so
-// the pool is computed as WATCHLIST_STOCKS minus the 16 core
-// holdings — never a fixed candidate list or a fixed-size
-// universe. Adding or removing a watchlist name changes this pool
-// automatically. Core holdings never consume pick slots; they
-// keep their own min-1-lot rule.
-const MANTRA_PICK_SYMBOLS = new Set<string>(
-  WATCHLIST_STOCKS.filter((s) => !HOLDING_SYMBOLS.has(s.symbol)).map(
-    (s) => s.symbol,
-  ),
-);
-export const SIM_TRADABLE_SYMBOLS = new Set<string>([
-  ...TRADABLE_SYMBOLS,
-  ...SIM_ONLY_STOCKS.map((s) => s.symbol),
-]);
-const DEFAULT_BUY_SHARES = 1_000;
+import { MIN_HOLDING_SHARES, MAX_PICK_SLOTS, MANTRA_PICK_SYMBOLS, DEFAULT_BUY_SHARES } from "./services/universe";
+export { STOCK_SYMBOLS,SIM_TRADABLE_SYMBOLS } from "./services/universe";
 
 const dayOut = z.object({
   id: z.number(),
