@@ -1449,10 +1449,17 @@ export function HoldingsPage({
   const positions = tradesQ.data?.positions ?? [];
 
   const idx = ledger?.indexQuote ?? null;
-  const day=valuationDay([idx?.tradeDate,...Array.from(quotesBySymbol.values(),q=>q.tradeDate)]);
+  // 全域估值基準日（同 Space）：只看兩帳戶目前持股（股數 > 0）
+  // 的報價日最新交易日，不含指數與觀察名單報價日；兩帳戶合計
+  // 都以此為基準、舊報價不混算。指數日期只用於舊報價標示。
+  const day = valuationDay(
+    positions
+      .filter((p) => p.shares > 0)
+      .map((p) => quotesBySymbol.get(p.code)?.tradeDate),
+  );
   const live = day === taipeiTodayIso() && idx!=null;
   const index = {
-    tradeDate: day,
+    tradeDate: idx?.tradeDate ?? "",
     tradeTime: idx?.tradeTime ?? "",
   };
 
