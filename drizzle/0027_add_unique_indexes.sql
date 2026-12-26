@@ -1,13 +1,3 @@
--- Migration 0030: unique indexes for every upsert key (architecture
--- fix, ported from Space 0027). Each index is preceded by a dedup
--- that keeps the best surviving row (graded over ungraded, flagged
--- over unflagged, newest id otherwise). sim_snapshots is NOT
--- rebuilt here — its (account_key, era, date) index landed in
--- migration 0029.
---
--- Naming note: sim_account_archives keys on `generation` on this
--- codebase (Space keys the same table on `era`); the other keys
--- are identical to Space.
 UPDATE `prediction_snapshots` SET `window_days` = -1 WHERE `window_days` IS NULL;
 --> statement-breakpoint
 DELETE FROM `prediction_snapshots` WHERE `id` NOT IN (
@@ -94,8 +84,8 @@ UPDATE `sim_positions` SET
 	),
 	`avg_cost` = (
 		SELECT CASE WHEN SUM(`s`.`shares`) > 0
-		THEN ROUND(SUM(`s`.`shares` * `s`.`avg_cost`) / SUM(`s`.`shares`), 4)
-		ELSE 0 END
+			THEN ROUND(SUM(`s`.`shares` * `s`.`avg_cost`) / SUM(`s`.`shares`), 4)
+			ELSE 0 END
 		FROM `sim_positions` AS `s`
 		WHERE `s`.`account_key` = `sim_positions`.`account_key`
 			AND `s`.`era` = `sim_positions`.`era`
@@ -129,10 +119,10 @@ CREATE UNIQUE INDEX `mantra_archives_era_unique` ON `mantra_archives` (`era`);
 --> statement-breakpoint
 DELETE FROM `sim_account_archives` WHERE `id` NOT IN (
 	SELECT MIN(`id`) FROM `sim_account_archives`
-	GROUP BY `account_key`, `generation`
+	GROUP BY `account_key`, `era`
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX `sim_account_archives_account_key_generation_unique` ON `sim_account_archives` (`account_key`, `generation`);
+CREATE UNIQUE INDEX `sim_account_archives_account_key_era_unique` ON `sim_account_archives` (`account_key`, `era`);
 --> statement-breakpoint
 DELETE FROM `strategy_positions` WHERE `id` NOT IN (
 	SELECT MAX(`id`) FROM `strategy_positions`

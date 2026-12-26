@@ -278,7 +278,7 @@ def cmd_preflight(root: Path, expect_head: str | None,
     print(f"migrations: {len(migrations)} files, latest {latest}; "
           f"map freeze: space {expected.get('space')}, "
           f"self-hosted {expected.get('selfHosted')} "
-          "(numbering differs, never overwrite drizzle/)")
+          "(0001-0065 same numbering; 0021/0065 divergent, never overwrite)")
 
     # HEAD.
     try:

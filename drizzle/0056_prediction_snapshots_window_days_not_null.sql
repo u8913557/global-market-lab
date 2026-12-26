@@ -1,4 +1,4 @@
--- Migration 0059: align prediction_snapshots.window_days with the
+-- Migration 0056: align prediction_snapshots.window_days with the
 -- -1 sentinel mechanism by rebuilding the table with
 -- `window_days` integer DEFAULT -1 NOT NULL.
 --
@@ -6,7 +6,7 @@
 -- method: window_days is part of the (method, target_date, kind,
 -- window_days) unique index, and SQLite treats NULLs as distinct
 -- in a unique index, so a stored NULL would let duplicate
--- no-window rows coexist. Migration 0030 already rewrote the
+-- no-window rows coexist. Migration 0027 already rewrote the
 -- historical NULLs to -1 before creating that unique index, and
 -- the only write path, savePredictionSnapshot, writes
 -- snap.windowDays ?? -1, so no NULL can be stored anymore; the
@@ -14,7 +14,9 @@
 -- sees null. This migration closes the remaining drift: the
 -- column was still declared nullable with no default in both
 -- the DB and schema.ts. The COALESCE in the copy below is
--- defensive only. This table has no foreign keys and no triggers;
+-- defensive only — verified before applying that no NULL
+-- remains (values are -1 / 60 / 120 only, no unique-key
+-- duplicates). This table has no foreign keys and no triggers;
 -- its unique index is recreated at the end of this migration.
 CREATE TABLE `prediction_snapshots_new` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,

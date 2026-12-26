@@ -108,9 +108,10 @@ exit code：0 通過、1 有差異、2 用法/環境錯誤。
   （applyTrade/adjustPosition，Space 在 services/ 下）是共用邏輯；
   `real-holdings.ts` 只留資料（自架空版、Space 私人持股），內容絕不互覆。
   Client 同名 logic 檔承載同一 applyTrade 規則。
-- migration 編號不同（Space 至 0065、自架至 0068），drizzle 不可直接覆蓋；
-  `0021` 兩邊同名但 Space 版含私人帳戶預設、`0065` 兩邊同號不同內容，
-  sync-map 標 `divergent`，絕不互覆。
+- migration 已同號（2026-12-26 重編）：0001–0065 兩邊同號同名，
+  自架另有專屬尾號 0066（scheduled_morning_runs）、0067（curve_json）。
+  `0021` 帳戶預設值分歧、`0065` Space 含私人回填而自架為一般化版，
+  sync-map 標 `divergent`，絕不互覆。自架舊 DB 須重建後套用新編號。
 - Docker/serve/scheduler/personal-sync/public-mode/inference、
   AsyncLocalStorage 與 db.transaction、seed actions（Space 私人）、
   real-holdings 內容、client public-* 皆刻意保留差異。

@@ -159,323 +159,316 @@
     {
       "idx": 22,
       "version": "6",
-      "when": 1796707930706,
-      "tag": "0023_add_real_trade_fees",
+      "when": 1796810820354,
+      "tag": "0023_add_sim_account_params_and_mantra_restart",
       "breakpoints": true
     },
     {
       "idx": 23,
       "version": "6",
-      "when": 1796781000000,
-      "tag": "0024_add_sim_account_params",
+      "when": 1796824953467,
+      "tag": "0024_add_sim_account_restart_eras",
       "breakpoints": true
     },
     {
       "idx": 24,
       "version": "6",
-      "when": 1796781000000,
-      "tag": "0025_add_mantra_restart",
+      "when": 1796832131972,
+      "tag": "0025_add_signal_lights",
       "breakpoints": true
     },
     {
       "idx": 25,
       "version": "6",
-      "when": 1796781000001,
-      "tag": "0026_add_manual_mantra_restart",
+      "when": 1796869740085,
+      "tag": "0026_add_mantra_era_to_days_stats_and_snapshots",
       "breakpoints": true
     },
     {
       "idx": 26,
       "version": "6",
-      "when": 1796833404963,
-      "tag": "0027_add_signal_lights",
+      "when": 1796870530193,
+      "tag": "0027_add_unique_indexes",
       "breakpoints": true
     },
     {
       "idx": 27,
       "version": "6",
-      "when": 1796862210655,
-      "tag": "0028_add_mantra_era_to_days_and_stats",
+      "when": 1796903632435,
+      "tag": "0028_renumber_mantra_era_2_to_era_1",
       "breakpoints": true
     },
     {
       "idx": 28,
       "version": "6",
-      "when": 1796872056636,
-      "tag": "0029_add_sim_era_and_stale",
+      "when": 1796962797315,
+      "tag": "0029_add_pattern_signals",
       "breakpoints": true
     },
     {
       "idx": 29,
       "version": "6",
-      "when": 1796872056637,
-      "tag": "0030_add_unique_indexes",
+      "when": 1796964054539,
+      "tag": "0030_add_sr_vol_signals",
       "breakpoints": true
     },
     {
       "idx": 30,
       "version": "6",
-      "when": 1796963689363,
-      "tag": "0031_add_pattern_signals",
+      "when": 1796970191912,
+      "tag": "0031_add_history_sessions_and_board_snapshots",
       "breakpoints": true
     },
     {
       "idx": 31,
       "version": "6",
-      "when": 1796983179521,
-      "tag": "0032_add_sr_vol_signals",
+      "when": 1796970980055,
+      "tag": "0032_add_weekly_expectation_snapshots",
       "breakpoints": true
     },
     {
       "idx": 32,
       "version": "6",
-      "when": 1796983421633,
-      "tag": "0033_add_history_sessions_and_board_snapshots",
+      "when": 1797035808079,
+      "tag": "0033_add_order_book_snapshots",
       "breakpoints": true
     },
     {
       "idx": 33,
       "version": "6",
-      "when": 1796983776058,
-      "tag": "0034_add_weekly_expectation_snapshots",
+      "when": 1797045055214,
+      "tag": "0034_add_twse_history_tables",
       "breakpoints": true
     },
     {
       "idx": 34,
       "version": "6",
-      "when": 1797040278549,
-      "tag": "0035_add_order_book_snapshots",
+      "when": 1797048947492,
+      "tag": "0035_add_fundamentals_income_quarterly_and_revenue_market",
       "breakpoints": true
     },
     {
       "idx": 35,
       "version": "6",
-      "when": 1797046147419,
-      "tag": "0036_add_twse_history_tables",
+      "when": 1797057356130,
+      "tag": "0036_add_etf_constituents",
       "breakpoints": true
     },
     {
       "idx": 36,
       "version": "6",
-      "when": 1797072621119,
-      "tag": "0040_prune_expired_calendar_events",
+      "when": 1797057950397,
+      "tag": "0037_add_source_to_etf_constituents",
       "breakpoints": true
     },
     {
       "idx": 37,
       "version": "6",
-      "when": 1797075995210,
-      "tag": "0037_add_fundamentals_income_quarterly_and_revenue_market",
+      "when": 1797065189540,
+      "tag": "0038_prune_expired_calendar_events",
       "breakpoints": true
     },
     {
       "idx": 38,
       "version": "6",
-      "when": 1797077980521,
-      "tag": "0038_add_etf_constituents",
+      "when": 1797093576209,
+      "tag": "0039_add_thesis_tracker_tables",
       "breakpoints": true
     },
     {
       "idx": 39,
       "version": "6",
-      "when": 1797077980521,
-      "tag": "0039_add_source_to_etf_constituents",
+      "when": 1797094523271,
+      "tag": "0040_add_earnings_commentaries",
       "breakpoints": true
     },
     {
       "idx": 40,
       "version": "6",
-      "when": 1797130831714,
-      "tag": "0041_add_thesis_tracker_tables",
+      "when": 1797095331447,
+      "tag": "0041_add_thesis_sim_recommendations",
       "breakpoints": true
     },
     {
       "idx": 41,
       "version": "6",
-      "when": 1797130990245,
-      "tag": "0042_add_earnings_commentaries",
+      "when": 1797097327925,
+      "tag": "0042_add_sim_channel_state",
       "breakpoints": true
     },
     {
       "idx": 42,
       "version": "6",
-      "when": 1797130831714,
-      "tag": "0043_add_thesis_sim_recommendations",
+      "when": 1797098866706,
+      "tag": "0043_add_watchlist_additions",
       "breakpoints": true
     },
     {
       "idx": 43,
       "version": "6",
-      "when": 1797135672194,
-      "tag": "0044_add_sim_channel_state",
+      "when": 1797137349948,
+      "tag": "0044_add_channel_slippage_and_signal_locks",
       "breakpoints": true
     },
     {
       "idx": 44,
       "version": "6",
-      "when": 1797136056317,
-      "tag": "0045_add_watchlist_additions",
+      "when": 1797138762769,
+      "tag": "0045_add_signal_replay_runs",
       "breakpoints": true
     },
     {
       "idx": 45,
       "version": "6",
-      "when": 1797230409579,
-      "tag": "0046_add_channel_slippage_and_signal_locks",
+      "when": 1797140469916,
+      "tag": "0046_add_window_years_to_signal_replay_runs",
       "breakpoints": true
     },
     {
       "idx": 46,
       "version": "6",
-      "when": 1797230409580,
-      "tag": "0047_add_signal_replay_runs",
+      "when": 1797142031100,
+      "tag": "0047_add_signal_rule_version_and_v2_adoption_state",
       "breakpoints": true
     },
     {
       "idx": 47,
       "version": "6",
-      "when": 1797230409581,
-      "tag": "0048_add_window_years_to_signal_replay_runs",
+      "when": 1797208258140,
+      "tag": "0048_add_strategy_backtest_archives",
       "breakpoints": true
     },
     {
       "idx": 48,
       "version": "6",
-      "when": 1797230409582,
-      "tag": "0049_add_signal_rule_version_and_v2_adoption_state",
+      "when": 1797256756840,
+      "tag": "0049_add_unique_index_to_thesis_sim_recommendations",
       "breakpoints": true
     },
     {
       "idx": 49,
       "version": "6",
-      "when": 1797230409583,
-      "tag": "0050_add_strategy_backtest_archives",
+      "when": 1797257307015,
+      "tag": "0050_add_flat_band_snapshot_to_weekly_predictions",
       "breakpoints": true
     },
     {
       "idx": 50,
       "version": "6",
-      "when": 1797230409584,
-      "tag": "0051_add_scheduled_morning_runs",
+      "when": 1797259660328,
+      "tag": "0051_add_client_key_to_thesis_pillars",
       "breakpoints": true
     },
     {
       "idx": 51,
       "version": "6",
-      "when": 1797230409585,
-      "tag": "0052_add_unique_index_to_thesis_sim_recommendations",
+      "when": 1797260008469,
+      "tag": "0052_add_deleted_at_to_theses",
       "breakpoints": true
     },
     {
       "idx": 52,
       "version": "6",
-      "when": 1797230409586,
-      "tag": "0053_add_flat_band_snapshot_to_weekly_predictions",
+      "when": 1797260388499,
+      "tag": "0053_add_unique_index_to_method_param_log",
       "breakpoints": true
     },
     {
       "idx": 53,
       "version": "6",
-      "when": 1797230409587,
-      "tag": "0054_add_client_key_to_thesis_pillars",
+      "when": 1797268748626,
+      "tag": "0054_add_quote_snapshots_indexes",
       "breakpoints": true
     },
     {
       "idx": 54,
       "version": "6",
-      "when": 1797230409588,
-      "tag": "0055_add_deleted_at_to_theses",
+      "when": 1797273028748,
+      "tag": "0055_add_twse_stock_day_short_months",
       "breakpoints": true
     },
     {
       "idx": 55,
       "version": "6",
-      "when": 1797230409589,
-      "tag": "0056_add_unique_index_to_method_param_log",
+      "when": 1797289335857,
+      "tag": "0056_prediction_snapshots_window_days_not_null",
       "breakpoints": true
     },
     {
       "idx": 56,
       "version": "6",
-      "when": 1797230409590,
-      "tag": "0057_add_quote_snapshots_indexes",
+      "when": 1797294942625,
+      "tag": "0057_add_price_alerts_ai_signals_judgments_prediction_ledger",
       "breakpoints": true
     },
     {
       "idx": 57,
       "version": "6",
-      "when": 1797230409591,
-      "tag": "0058_add_twse_stock_day_short_months",
+      "when": 1797839614644,
+      "tag": "0058_add_channel_vote_version_columns",
       "breakpoints": true
     },
     {
       "idx": 58,
       "version": "6",
-      "when": 1797230409592,
-      "tag": "0059_prediction_snapshots_window_days_not_null",
+      "when": 1797867525557,
+      "tag": "0059_add_macro_release_actuals",
       "breakpoints": true
     },
     {
       "idx": 59,
       "version": "6",
-      "when": 1797230409593,
-      "tag": "0060_add_price_alerts_ai_signals_judgments_prediction_ledger",
+      "when": 1797904853843,
+      "tag": "0060_add_opening_replay_runs",
       "breakpoints": true
     },
     {
       "idx": 60,
       "version": "6",
-      "when": 1797230409594,
-      "tag": "0061_add_channel_vote_version_columns",
+      "when": 1797988963316,
+      "tag": "0061_add_quote_source_and_refresh_state",
       "breakpoints": true
     },
     {
       "idx": 61,
       "version": "6",
-      "when": 1797230409595,
-      "tag": "0062_add_macro_release_actuals",
+      "when": 1797989167312,
+      "tag": "0062_add_last_success_source_to_quote_refresh_state",
       "breakpoints": true
     },
     {
       "idx": 62,
       "version": "6",
-      "when": 1797230409596,
-      "tag": "0063_add_opening_replay_runs",
+      "when": 1798033709389,
+      "tag": "0063_add_inst_radar_days",
       "breakpoints": true
     },
     {
       "idx": 63,
       "version": "6",
-      "when": 1797230409597,
-      "tag": "0064_add_quote_source_and_refresh_state",
+      "when": 1798036419854,
+      "tag": "0064_download_cache_and_durable_market_stores",
       "breakpoints": true
     },
     {
       "idx": 64,
       "version": "6",
-      "when": 1797230409598,
-      "tag": "0065_add_last_success_source_to_quote_refresh_state",
+      "when": 1798257600000,
+      "tag": "0065_add_real_trade_fees",
       "breakpoints": true
     },
     {
       "idx": 65,
       "version": "6",
-      "when": 1797230409599,
-      "tag": "0066_add_inst_radar_days",
+      "when": 1798257600001,
+      "tag": "0066_add_scheduled_morning_runs",
       "breakpoints": true
     },
     {
       "idx": 66,
       "version": "6",
-      "when": 1797230409600,
-      "tag": "0067_download_cache_and_durable_market_stores",
-      "breakpoints": true
-    },
-    {
-      "idx": 67,
-      "version": "6",
-      "when": 1797230409601,
-      "tag": "0068_align_sim_era_columns",
+      "when": 1798257600002,
+      "tag": "0067_add_mantra_archives_curve_json",
       "breakpoints": true
     }
   ]

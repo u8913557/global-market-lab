@@ -1271,7 +1271,7 @@ export const realTrades = sqliteTable("real_trades", {
   price: real("price").notNull(),
   // shares x price, as entered.
   amount: real("amount").notNull(),
-  // Trade fee in cents (migration 0023). A buy fee folds into the
+  // Trade fee in cents (migration 0065). A buy fee folds into the
   // average cost once — the cost basis is fee-inclusive and no
   // separate fee amount is added on top. A sell fee is deducted
   // from proceeds in realizedPnl.

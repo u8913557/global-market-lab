@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedAt": "2026-12-26",
-  "description": "Space（私人版）與自架版（公開 global-market-lab self-hosted）逐檔對照。shared=共用碼可同步（仍須逐檔 diff）；selfhost-only=自架專屬不回同步；private-space-only=私人資料/種子絕不進公開樹；divergent=兩邊同名/同號但內容刻意分歧、不可互相覆蓋。多對多對應以多筆 entries 表示（同一路徑可重複出現）。同步前跑 scripts/sync-check.py。",
+  "description": "Space（私人版）與自架版（公開 global-market-lab self-hosted）逐檔對照。shared=共用碼可同步（仍須逐檔 diff）；selfhost-only=自架專屬不回同步；private-space-only=私人資料/種子絕不進公開樹；divergent=兩邊同名/同號但內容刻意分歧、不可互相覆蓋。migration 0001–0065 已同號（0021/0065 divergent），自架 0066/0067 專屬尾號。多對多對應以多筆 entries 表示（同一路徑可重複出現）。同步前跑 scripts/sync-check.py。",
   "freezePoint": {
     "space": {
       "slug": "wo-de-tai-gu-jin-ri-live",
@@ -23,8 +23,8 @@
     "ciTypecheck": "已完成（self-hosted-checks workflow 含 bun run typecheck；workflow 檔勿由 snapshot push 覆蓋）",
     "migrations": {
       "space": "至 0065",
-      "selfHosted": "至 0068",
-      "note": "編號不同、drizzle 不可直接覆蓋；0021 與 0065 兩邊同號但內容分歧（見 entries divergent），絕不互覆"
+      "selfHosted": "至 0067（0001–0065 與 Space 同號，0066/0067 自架專屬尾號）",
+      "note": "2026-12-26 重編對齊：0001–0065 同號同名，0021/0065 內容分歧標 divergent 絕不互覆；自架舊 DB 須重建後套用。自架 rename commit 待 Codex 推上後本 map 才生效於遠端"
     }
   },
   "actions": {
@@ -530,402 +530,6 @@
       "space": "client/tsconfig.json",
       "selfHosted": "client/tsconfig.json",
       "category": "shared"
-    },
-    {
-      "space": "drizzle/0001_initial.sql",
-      "selfHosted": "drizzle/0001_initial.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0002_ledger_and_market_tables.sql",
-      "selfHosted": "drizzle/0002_ledger_and_market_tables.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0003_add_calendar_events.sql",
-      "selfHosted": "drizzle/0003_add_calendar_events.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0004_add_method_predictions.sql",
-      "selfHosted": "drizzle/0004_add_method_predictions.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0005_add_mantra_backtest_snapshots.sql",
-      "selfHosted": "drizzle/0005_add_mantra_backtest_snapshots.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0006_add_focus_state_and_targets.sql",
-      "selfHosted": "drizzle/0006_add_focus_state_and_targets.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0007_add_daily_reports.sql",
-      "selfHosted": "drizzle/0007_add_daily_reports.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0008_add_daily_report_ai_failures.sql",
-      "selfHosted": "drizzle/0008_add_daily_report_ai_failures.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0009_add_index_history_cache.sql",
-      "selfHosted": "drizzle/0009_add_index_history_cache.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0010_add_corporate_actions.sql",
-      "selfHosted": "drizzle/0010_add_corporate_actions.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0011_add_strategy_orders_and_positions.sql",
-      "selfHosted": "drizzle/0011_add_strategy_orders_and_positions.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0012_seed_00662_split_in_corporate_actions.sql",
-      "selfHosted": "drizzle/0012_seed_00662_split_in_corporate_actions.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0013_add_method_predictions_data_quality.sql",
-      "selfHosted": "drizzle/0013_add_method_predictions_data_quality.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0014_add_intl_snapshots.sql",
-      "selfHosted": "drizzle/0014_add_intl_snapshots.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0015_add_dividend_records.sql",
-      "selfHosted": "drizzle/0015_add_dividend_records.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0016_add_account_to_dividend_records.sql",
-      "selfHosted": "drizzle/0016_add_account_to_dividend_records.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0017_add_sim_strategy_accounts.sql",
-      "selfHosted": "drizzle/0017_add_sim_strategy_accounts.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0018_add_sim_trade_costs.sql",
-      "selfHosted": "drizzle/0018_add_sim_trade_costs.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0019_add_weekly_predictions.sql",
-      "selfHosted": "drizzle/0019_add_weekly_predictions.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0020_add_method_params_and_optimizer_log.sql",
-      "selfHosted": "drizzle/0020_add_method_params_and_optimizer_log.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0021_add_real_trades.sql",
-      "selfHosted": "drizzle/0021_add_real_trades.sql",
-      "category": "divergent",
-      "note": "兩邊同名同號但內容分歧：Space 版含私人帳戶預設值（私人資料層）、自架版為一般化預設；不可互相覆蓋，同步時逐檔跳過"
-    },
-    {
-      "space": "drizzle/0022_add_prediction_snapshots.sql",
-      "selfHosted": "drizzle/0022_add_prediction_snapshots.sql",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0023_add_sim_account_params_and_mantra_restart.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0024_add_sim_account_restart_eras.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0025_add_signal_lights.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0026_add_mantra_era_to_days_stats_and_snapshots.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0027_add_unique_indexes.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0028_renumber_mantra_era_2_to_era_1.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0029_add_pattern_signals.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0030_add_sr_vol_signals.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0031_add_history_sessions_and_board_snapshots.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0032_add_weekly_expectation_snapshots.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0033_add_order_book_snapshots.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0034_add_twse_history_tables.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0035_add_fundamentals_income_quarterly_and_revenue_market.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0036_add_etf_constituents.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0037_add_source_to_etf_constituents.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0038_prune_expired_calendar_events.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0039_add_thesis_tracker_tables.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0040_add_earnings_commentaries.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0041_add_thesis_sim_recommendations.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0042_add_sim_channel_state.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0043_add_watchlist_additions.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0044_add_channel_slippage_and_signal_locks.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0045_add_signal_replay_runs.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0046_add_window_years_to_signal_replay_runs.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0047_add_signal_rule_version_and_v2_adoption_state.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0048_add_strategy_backtest_archives.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0049_add_unique_index_to_thesis_sim_recommendations.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0050_add_flat_band_snapshot_to_weekly_predictions.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0051_add_client_key_to_thesis_pillars.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0052_add_deleted_at_to_theses.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0053_add_unique_index_to_method_param_log.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0054_add_quote_snapshots_indexes.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0055_add_twse_stock_day_short_months.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0056_prediction_snapshots_window_days_not_null.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0057_add_price_alerts_ai_signals_judgments_prediction_ledger.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0058_add_channel_vote_version_columns.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0059_add_macro_release_actuals.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0060_add_opening_replay_runs.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0061_add_quote_source_and_refresh_state.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0062_add_last_success_source_to_quote_refresh_state.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0063_add_inst_radar_days.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0064_download_cache_and_durable_market_stores.sql",
-      "selfHosted": null,
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
-    },
-    {
-      "space": "drizzle/0065_add_real_trade_fees.sql",
-      "selfHosted": null,
-      "category": "divergent",
-      "note": "Space 0065（real trade fees）與自架 0065（quote refresh state）同號不同內容；不可覆蓋、不可改號同步"
-    },
-    {
-      "space": "drizzle/meta/_journal.json",
-      "selfHosted": "drizzle/meta/_journal.json",
-      "category": "shared",
-      "note": "migration 編號兩邊不同，不可直接覆蓋"
     },
     {
       "space": "package.json",
@@ -1548,282 +1152,6 @@
     },
     {
       "space": null,
-      "selfHosted": "drizzle/0023_add_real_trade_fees.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0024_add_sim_account_params.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0025_add_mantra_restart.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0026_add_manual_mantra_restart.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0027_add_signal_lights.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0028_add_mantra_era_to_days_and_stats.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0029_add_sim_era_and_stale.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0030_add_unique_indexes.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0031_add_pattern_signals.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0032_add_sr_vol_signals.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0033_add_history_sessions_and_board_snapshots.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0034_add_weekly_expectation_snapshots.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0035_add_order_book_snapshots.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0036_add_twse_history_tables.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0037_add_fundamentals_income_quarterly_and_revenue_market.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0038_add_etf_constituents.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0039_add_source_to_etf_constituents.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0040_prune_expired_calendar_events.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0041_add_thesis_tracker_tables.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0042_add_earnings_commentaries.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0043_add_thesis_sim_recommendations.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0044_add_sim_channel_state.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0045_add_watchlist_additions.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0046_add_channel_slippage_and_signal_locks.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0047_add_signal_replay_runs.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0048_add_window_years_to_signal_replay_runs.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0049_add_signal_rule_version_and_v2_adoption_state.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0050_add_strategy_backtest_archives.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0051_add_scheduled_morning_runs.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0052_add_unique_index_to_thesis_sim_recommendations.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0053_add_flat_band_snapshot_to_weekly_predictions.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0054_add_client_key_to_thesis_pillars.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0055_add_deleted_at_to_theses.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0056_add_unique_index_to_method_param_log.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0057_add_quote_snapshots_indexes.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0058_add_twse_stock_day_short_months.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0059_prediction_snapshots_window_days_not_null.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0060_add_price_alerts_ai_signals_judgments_prediction_ledger.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0061_add_channel_vote_version_columns.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0062_add_macro_release_actuals.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0063_add_opening_replay_runs.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0064_add_quote_source_and_refresh_state.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0065_add_last_success_source_to_quote_refresh_state.sql",
-      "category": "divergent",
-      "note": "自架 0065（quote refresh state）與 Space 0065（real trade fees）同號不同內容；不可覆蓋、不可改號同步"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0066_add_inst_radar_days.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0067_download_cache_and_durable_market_stores.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
-      "selfHosted": "drizzle/0068_align_sim_era_columns.sql",
-      "category": "selfhost-only",
-      "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
-    },
-    {
-      "space": null,
       "selfHosted": "scripts/update_pages_snapshot.py",
       "category": "selfhost-only",
       "note": "自架專屬（Docker/runtime/公開模式/隔離層或扁平拆分檔），不回同步 Space 前逐檔確認"
@@ -2319,6 +1647,414 @@
       "selfHosted": "server/src/shared-opening-replay.ts",
       "category": "selfhost-only",
       "note": "自架扁平拆分/隔離層檔；Space 對應 services/ 下同概念檔，同步前逐檔確認"
+    },
+    {
+      "space": "drizzle/0001_initial.sql",
+      "selfHosted": "drizzle/0001_initial.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0002_ledger_and_market_tables.sql",
+      "selfHosted": "drizzle/0002_ledger_and_market_tables.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0003_add_calendar_events.sql",
+      "selfHosted": "drizzle/0003_add_calendar_events.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0004_add_method_predictions.sql",
+      "selfHosted": "drizzle/0004_add_method_predictions.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0005_add_mantra_backtest_snapshots.sql",
+      "selfHosted": "drizzle/0005_add_mantra_backtest_snapshots.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0006_add_focus_state_and_targets.sql",
+      "selfHosted": "drizzle/0006_add_focus_state_and_targets.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0007_add_daily_reports.sql",
+      "selfHosted": "drizzle/0007_add_daily_reports.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0008_add_daily_report_ai_failures.sql",
+      "selfHosted": "drizzle/0008_add_daily_report_ai_failures.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0009_add_index_history_cache.sql",
+      "selfHosted": "drizzle/0009_add_index_history_cache.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0010_add_corporate_actions.sql",
+      "selfHosted": "drizzle/0010_add_corporate_actions.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0011_add_strategy_orders_and_positions.sql",
+      "selfHosted": "drizzle/0011_add_strategy_orders_and_positions.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0012_seed_00662_split_in_corporate_actions.sql",
+      "selfHosted": "drizzle/0012_seed_00662_split_in_corporate_actions.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0013_add_method_predictions_data_quality.sql",
+      "selfHosted": "drizzle/0013_add_method_predictions_data_quality.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0014_add_intl_snapshots.sql",
+      "selfHosted": "drizzle/0014_add_intl_snapshots.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0015_add_dividend_records.sql",
+      "selfHosted": "drizzle/0015_add_dividend_records.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0016_add_account_to_dividend_records.sql",
+      "selfHosted": "drizzle/0016_add_account_to_dividend_records.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0017_add_sim_strategy_accounts.sql",
+      "selfHosted": "drizzle/0017_add_sim_strategy_accounts.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0018_add_sim_trade_costs.sql",
+      "selfHosted": "drizzle/0018_add_sim_trade_costs.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0019_add_weekly_predictions.sql",
+      "selfHosted": "drizzle/0019_add_weekly_predictions.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0020_add_method_params_and_optimizer_log.sql",
+      "selfHosted": "drizzle/0020_add_method_params_and_optimizer_log.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0021_add_real_trades.sql",
+      "selfHosted": "drizzle/0021_add_real_trades.sql",
+      "category": "divergent",
+      "note": "同號同名；帳戶預設值分歧（Space 私人標籤 vs 自架一般化預設），絕不互覆"
+    },
+    {
+      "space": "drizzle/0022_add_prediction_snapshots.sql",
+      "selfHosted": "drizzle/0022_add_prediction_snapshots.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0023_add_sim_account_params_and_mantra_restart.sql",
+      "selfHosted": "drizzle/0023_add_sim_account_params_and_mantra_restart.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0024_add_sim_account_restart_eras.sql",
+      "selfHosted": "drizzle/0024_add_sim_account_restart_eras.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0025_add_signal_lights.sql",
+      "selfHosted": "drizzle/0025_add_signal_lights.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0026_add_mantra_era_to_days_stats_and_snapshots.sql",
+      "selfHosted": "drizzle/0026_add_mantra_era_to_days_stats_and_snapshots.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0027_add_unique_indexes.sql",
+      "selfHosted": "drizzle/0027_add_unique_indexes.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0028_renumber_mantra_era_2_to_era_1.sql",
+      "selfHosted": "drizzle/0028_renumber_mantra_era_2_to_era_1.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0029_add_pattern_signals.sql",
+      "selfHosted": "drizzle/0029_add_pattern_signals.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0030_add_sr_vol_signals.sql",
+      "selfHosted": "drizzle/0030_add_sr_vol_signals.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0031_add_history_sessions_and_board_snapshots.sql",
+      "selfHosted": "drizzle/0031_add_history_sessions_and_board_snapshots.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0032_add_weekly_expectation_snapshots.sql",
+      "selfHosted": "drizzle/0032_add_weekly_expectation_snapshots.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0033_add_order_book_snapshots.sql",
+      "selfHosted": "drizzle/0033_add_order_book_snapshots.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0034_add_twse_history_tables.sql",
+      "selfHosted": "drizzle/0034_add_twse_history_tables.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0035_add_fundamentals_income_quarterly_and_revenue_market.sql",
+      "selfHosted": "drizzle/0035_add_fundamentals_income_quarterly_and_revenue_market.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0036_add_etf_constituents.sql",
+      "selfHosted": "drizzle/0036_add_etf_constituents.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0037_add_source_to_etf_constituents.sql",
+      "selfHosted": "drizzle/0037_add_source_to_etf_constituents.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0038_prune_expired_calendar_events.sql",
+      "selfHosted": "drizzle/0038_prune_expired_calendar_events.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0039_add_thesis_tracker_tables.sql",
+      "selfHosted": "drizzle/0039_add_thesis_tracker_tables.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0040_add_earnings_commentaries.sql",
+      "selfHosted": "drizzle/0040_add_earnings_commentaries.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0041_add_thesis_sim_recommendations.sql",
+      "selfHosted": "drizzle/0041_add_thesis_sim_recommendations.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0042_add_sim_channel_state.sql",
+      "selfHosted": "drizzle/0042_add_sim_channel_state.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0043_add_watchlist_additions.sql",
+      "selfHosted": "drizzle/0043_add_watchlist_additions.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0044_add_channel_slippage_and_signal_locks.sql",
+      "selfHosted": "drizzle/0044_add_channel_slippage_and_signal_locks.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0045_add_signal_replay_runs.sql",
+      "selfHosted": "drizzle/0045_add_signal_replay_runs.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0046_add_window_years_to_signal_replay_runs.sql",
+      "selfHosted": "drizzle/0046_add_window_years_to_signal_replay_runs.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0047_add_signal_rule_version_and_v2_adoption_state.sql",
+      "selfHosted": "drizzle/0047_add_signal_rule_version_and_v2_adoption_state.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0048_add_strategy_backtest_archives.sql",
+      "selfHosted": "drizzle/0048_add_strategy_backtest_archives.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0049_add_unique_index_to_thesis_sim_recommendations.sql",
+      "selfHosted": "drizzle/0049_add_unique_index_to_thesis_sim_recommendations.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0050_add_flat_band_snapshot_to_weekly_predictions.sql",
+      "selfHosted": "drizzle/0050_add_flat_band_snapshot_to_weekly_predictions.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0051_add_client_key_to_thesis_pillars.sql",
+      "selfHosted": "drizzle/0051_add_client_key_to_thesis_pillars.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0052_add_deleted_at_to_theses.sql",
+      "selfHosted": "drizzle/0052_add_deleted_at_to_theses.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0053_add_unique_index_to_method_param_log.sql",
+      "selfHosted": "drizzle/0053_add_unique_index_to_method_param_log.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0054_add_quote_snapshots_indexes.sql",
+      "selfHosted": "drizzle/0054_add_quote_snapshots_indexes.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0055_add_twse_stock_day_short_months.sql",
+      "selfHosted": "drizzle/0055_add_twse_stock_day_short_months.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0056_prediction_snapshots_window_days_not_null.sql",
+      "selfHosted": "drizzle/0056_prediction_snapshots_window_days_not_null.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0057_add_price_alerts_ai_signals_judgments_prediction_ledger.sql",
+      "selfHosted": "drizzle/0057_add_price_alerts_ai_signals_judgments_prediction_ledger.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0058_add_channel_vote_version_columns.sql",
+      "selfHosted": "drizzle/0058_add_channel_vote_version_columns.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0059_add_macro_release_actuals.sql",
+      "selfHosted": "drizzle/0059_add_macro_release_actuals.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0060_add_opening_replay_runs.sql",
+      "selfHosted": "drizzle/0060_add_opening_replay_runs.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0061_add_quote_source_and_refresh_state.sql",
+      "selfHosted": "drizzle/0061_add_quote_source_and_refresh_state.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0062_add_last_success_source_to_quote_refresh_state.sql",
+      "selfHosted": "drizzle/0062_add_last_success_source_to_quote_refresh_state.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0063_add_inst_radar_days.sql",
+      "selfHosted": "drizzle/0063_add_inst_radar_days.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0064_download_cache_and_durable_market_stores.sql",
+      "selfHosted": "drizzle/0064_download_cache_and_durable_market_stores.sql",
+      "category": "shared",
+      "note": "migration 已同號同名同內容（2026-12-26 重編對齊）"
+    },
+    {
+      "space": "drizzle/0065_add_real_trade_fees.sql",
+      "selfHosted": "drizzle/0065_add_real_trade_fees.sql",
+      "category": "divergent",
+      "note": "同號同名；Space 含私人回填、自架一般化版無回填，絕不互覆"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0066_add_scheduled_morning_runs.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬 migration（尾號），Space 無對應"
+    },
+    {
+      "space": null,
+      "selfHosted": "drizzle/0067_add_mantra_archives_curve_json.sql",
+      "category": "selfhost-only",
+      "note": "自架專屬 migration（尾號），Space 無對應"
+    },
+    {
+      "space": "drizzle/meta/_journal.json",
+      "selfHosted": "drizzle/meta/_journal.json",
+      "category": "divergent",
+      "note": "journal 條目數分歧（Space 65、自架 67 含專屬尾號），不可互覆"
     }
   ]
 }
