@@ -52,9 +52,7 @@ import {
 import {
   isoAddDays,
 } from "./shared-etf-history";
-import {
-  computeFactorBundle,
-} from "./market-common";
+import { computeFactorBundle } from "./market-common";
 
 // ---------------------------------------------------------------------------
 // Actions

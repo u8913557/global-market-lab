@@ -32,7 +32,6 @@ import {
 } from "./shared-simulation-engine";
 import {
   beginnerListsData,
-  doRefreshCalendar,
   etfCardsData,
   fetchHoldingsNewsItems,
   instBoardsData,
@@ -40,6 +39,7 @@ import {
   updateInstRadar,
   yearBoardsData,
 } from "./market-common";
+import { doRefreshCalendar } from "./market-calendar-refresh";
 import {
   sectorRotationResponse,
   type SectorRotation,

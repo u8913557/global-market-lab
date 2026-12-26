@@ -31,10 +31,8 @@ import {
   round2,
   taipeiNowParts,
 } from "./shared-market-runtime";
-import {
-  fetchYahooDailySeries,
-  loadMopsAnnouncements,
-} from "./market-common";
+import { fetchYahooDailySeries } from "./market-common";
+import { loadMopsAnnouncements } from "./market-announcements";
 import {
   type Ctx,
   z,

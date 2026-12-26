@@ -1,75 +1,17 @@
-import {
-  CAL_RANGE_END,
-  CAL_RANGE_START,
-  PARTIAL_DAY_MIN_ROWS,
-  RADAR_MEMBER_CODES,
-  RADAR_SESSIONS,
-  alignSeries,
-  buildHistory,
-  calendarEventOut,
-  calendarKeepFromIso,
-  calendarResponse,
-  collectInstDays,
-  computeTopBuyAmount,
-  ensureKnownCalendarEvents,
-  fetchEtfBasics,
-  fetchListedDay,
-  fetchOtcDay,
-  fetchT86DayUncached,
-  fetchTpex3InstiDayUncached,
-  histCache,
-  instCache,
-  instRadarUpdateResponse,
-  instRowOut,
-  instStreakRows,
-  loadBoardSnapshot,
-  loadCalendar,
-  loadRadarDays,
-  loadWeeklySnapshot,
-  pruneExpiredCalendarEvents,
-  radarInflight,
-  rocSlashOf,
-  rocSlashToIso,
-  saveBoardSnapshot,
-  saveRadarDay,
-  saveWeeklySnapshot,
-  stockProbability,
-  streakOf,
-  toIsoLocal,
-  type BeginnerLists,
-  type HistSession,
-  type HistStock,
-  type InstDay,
-  type InstNet,
-  type InstStreakRow,
-  type MarginRow,
-  type RadarDayPayload,
-  type RadarStockDay,
-  type YearBoards,
-  warnPartialDay,
-  yearCache,
-  yearRowOut,
-} from "./shared-market-boards";
+import { type Ctx, z } from "./runtime";
 import {
   HOLDING_SYMBOLS,
-  MANTRA_ERA_START,
-  MOPS_FEED_CHECK_TTL_MS,
-  MOPS_NEWS_URL,
   NAME_BY_SYMBOL,
   OTC_SYMBOLS,
   QUOTE_SOURCE_LABEL,
   STARTING_CASH,
   STOCK_DAY_MONTH_MIN_SESSIONS,
   STOCK_DAY_URL,
-  TAIFEX_MIS_QUOTE_URL,
   TPEX_DAY_REFERER,
   TPEX_DAY_URL,
-  TPEX_EXRIGHT_URL,
   TPEX_MARGIN_REFERER,
   TPEX_MARGIN_URL,
-  TWT48U_ALL_URL,
   WATCHLIST_STOCKS,
-  YAHOO_WTX_URL,
   cachedDownload,
   describeFetchError,
   dlGet,
@@ -77,7 +19,6 @@ import {
   dlParse,
   dlPut,
   doRefreshMarket,
-  ensurePortfolioState,
   fetchJson,
   fetchTwseQuotes,
   fetchYahooQuotes,
@@ -93,12 +34,7 @@ import {
   loadQuoteRefreshState,
   loadTaifexReportRows,
   makeQuoteHealth,
-  mantraArchiveOut,
-  mdLabel,
-  mopsSyncInflight,
   parseNum,
-  portfolioOut,
-  positionOut,
   preferredQuoteRow,
   prevCloseMismatch,
   pruneQuoteSnapshots,
@@ -108,97 +44,26 @@ import {
   quoteTimestampMs,
   quotesAreFinalAndCurrent,
   resolveTxNight,
-  rocToIso,
   round2,
   routeTwData,
   sleepMs,
   storeIntradaySession,
-  storeTxNightSnapshot,
   storedPriorSession,
   summarizeBatchFailures,
   taipeiEpochSec,
   taipeiNowParts,
-  toPortfolioTradeOut,
   tradeTimeMinutes,
-  txNightLiveCache,
-  txNightLiveInFlight,
   type FetchedQuote,
   type IntradayPointRow,
   type MarketPayload,
-  type MopsAnnouncement,
   type QuoteHealth,
   type RoutedTwData,
   type TaifexReportRow,
   type TxNightLiveResult,
   type TxNightSession,
-  upsertChunked,
 } from "./shared-market-runtime";
 import * as schema from "./schema";
-import {
-  storeCtx,
-} from "./action-context";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gte,
-  inArray,
-  like,
-  lt,
-  lte,
-  notInArray,
-  or,
-  sql,
-} from "drizzle-orm";
-import {
-  etfCardsInflight,
-  etfClosesForDate,
-  etfDividendHistory,
-  insertChunked,
-  isoAddDays,
-  isoDiffDays,
-  isoWeekday,
-  mapPool,
-  marketTableData,
-  prevWeekdayIso,
-  twseSleep,
-  type DailyBarInsert,
-  type EtfCards,
-  type EtfClosesSnap,
-  weeklyKd,
-} from "./shared-etf-history";
-import {
-  type Ctx,
-  z,
-} from "./runtime";
-import {
-  CHANNEL_00631L_SPLIT_DATE,
-  CHANNEL_00631L_SPLIT_RATIO,
-  CHANNEL_KEY,
-  CHANNEL_OPEN_DATE,
-  CHANNEL_SIGNAL_LOCK_START,
-  channelSignalCache,
-  computeChannelSignal,
-  loadChannelStateRow,
-  maxAffordableShares,
-  maxDrawdownPctOf,
-  maybeLockChannelSignal,
-  monthsCovering,
-  rebalanceChannelAccount,
-  repairInterruptedMantraRestart,
-  repairMantraLedgerIfTorn,
-  repairSimLedgerIfTorn,
-  saveChannelState,
-  simAccountPositions,
-  simBuy,
-  stockDayCloseCache,
-  type ChannelIntradayOut,
-  type ChannelSignal,
-  type ChannelSignalLockResult,
-  type InstBoardsOut,
-  upsertSimSnapshot,
-} from "./shared-simulation-engine";
+import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
 import {
   FLAT_BAND,
   INTL_INDICES,
@@ -264,10 +129,23 @@ import {
   yearBarsInflight,
 } from "./shared-international";
 import {
-  cacheLifetime,
-  mergeSeries,
-  newer,
-} from "./snapshot-cache";
+  etfCardsInflight,
+  etfClosesForDate,
+  etfDividendHistory,
+  insertChunked,
+  isoAddDays,
+  isoDiffDays,
+  isoWeekday,
+  mapPool,
+  marketTableData,
+  prevWeekdayIso,
+  twseSleep,
+  type DailyBarInsert,
+  type EtfCards,
+  type EtfClosesSnap,
+  weeklyKd,
+} from "./shared-etf-history";
+import { cacheLifetime, mergeSeries, newer } from "./snapshot-cache";
 import {
   INTL_VOTE_BAND,
   STOCK_WEEKLY_SESSIONS,
@@ -310,6 +188,57 @@ import {
   weeklyWindowLabel,
 } from "./shared-prediction-engine";
 import {
+  fetchTxNightLiveDetailed,
+  makeTxNightSession,
+  txNightFromReportRow,
+} from "./market-night-futures";
+import {
+  PARTIAL_DAY_MIN_ROWS,
+  RADAR_MEMBER_CODES,
+  RADAR_SESSIONS,
+  alignSeries,
+  buildHistory,
+  calendarEventOut,
+  collectInstDays,
+  computeTopBuyAmount,
+  fetchEtfBasics,
+  fetchListedDay,
+  fetchOtcDay,
+  fetchT86DayUncached,
+  fetchTpex3InstiDayUncached,
+  histCache,
+  instCache,
+  instRadarUpdateResponse,
+  instRowOut,
+  instStreakRows,
+  loadBoardSnapshot,
+  loadCalendar,
+  loadRadarDays,
+  loadWeeklySnapshot,
+  radarInflight,
+  rocSlashOf,
+  rocSlashToIso,
+  saveBoardSnapshot,
+  saveRadarDay,
+  saveWeeklySnapshot,
+  stockProbability,
+  streakOf,
+  toIsoLocal,
+  type BeginnerLists,
+  type HistSession,
+  type HistStock,
+  type InstDay,
+  type InstNet,
+  type InstStreakRow,
+  type MarginRow,
+  type RadarDayPayload,
+  type RadarStockDay,
+  type YearBoards,
+  warnPartialDay,
+  yearCache,
+  yearRowOut,
+} from "./shared-market-boards";
+import {
   LISTED_HISTORY_NOTE,
   SIM_OPEN_DATE,
   SIM_TEMPLATE_ACCOUNTS,
@@ -324,9 +253,8 @@ import {
   type CorpActionRow,
   type StrategyBarsResult,
 } from "./shared-backtest-model";
-import {
-  nextSessionDate,
-} from "./trading-calendar";
+import { nextSessionDate } from "./trading-calendar";
+import { storeCtx } from "./action-context";
 import {
   COMPOSITE_SECTORS,
   INTRADAY_CACHE_MS,
@@ -394,14 +322,33 @@ import {
   type StrategyId,
   type StrategyParams,
 } from "./engine";
+import { ensureMopsAnnouncements, loadMopsAnnouncements } from "./market-announcements";
+import { labels as methodNames } from "./strategy-registry";
 import {
-  labels as methodNames,
-} from "./strategy-registry";
-import {
-  ETF_CATEGORIES,
-  classifyEtf,
-  dividendCadence,
-} from "./etf-categories";
+  CHANNEL_00631L_SPLIT_DATE,
+  CHANNEL_00631L_SPLIT_RATIO,
+  CHANNEL_KEY,
+  CHANNEL_OPEN_DATE,
+  CHANNEL_SIGNAL_LOCK_START,
+  channelSignalCache,
+  computeChannelSignal,
+  loadChannelStateRow,
+  maxAffordableShares,
+  maybeLockChannelSignal,
+  monthsCovering,
+  rebalanceChannelAccount,
+  repairSimLedgerIfTorn,
+  saveChannelState,
+  simAccountPositions,
+  simBuy,
+  stockDayCloseCache,
+  type ChannelIntradayOut,
+  type ChannelSignal,
+  type ChannelSignalLockResult,
+  type InstBoardsOut,
+  upsertSimSnapshot,
+} from "./shared-simulation-engine";
+import { ETF_CATEGORIES, classifyEtf, dividendCadence } from "./etf-categories";
 import {
   AI_FACTOR_KEYS,
   AI_FACTOR_LABEL,
@@ -416,921 +363,6 @@ import {
   type AiSignalRow,
   type AiSignalsOut,
 } from "./shared-ai-judgments";
-
-function mopsDateToIso(raw: string): string {
-  const v = raw.trim();
-  if (/^\d{3}\/\d{2}\/\d{2}$/.test(v)) return rocSlashToIso(v);
-  if (/^\d{7}$/.test(v)) return rocToIso(v);
-  return v;
-}
-
-async function ensureMopsAnnouncements(): Promise<{
-  ok: boolean;
-  inserted: number;
-  downloaded: boolean;
-}> {
-  const marker = await dlGet("mops:feed-check");
-  if (dlIsFresh(marker)) return { ok: true, inserted: 0, downloaded: false };
-  if (mopsSyncInflight.current) return mopsSyncInflight.current;
-  const run = (async (): Promise<{
-    ok: boolean;
-    inserted: number;
-    downloaded: boolean;
-  }> => {
-    try {
-      const rows = (await fetchJson(MOPS_NEWS_URL, 30000)) as Array<
-        Record<string, string>
-      >;
-      const now = new Date();
-      const inserts: Array<Record<string, unknown>> = [];
-      let feedDate = "";
-      for (const r of rows) {
-        const code = (r["公司代號"] ?? "").trim();
-        const subject = ((r["主旨 "] ?? r["主旨"]) ?? "").trim();
-        const date = mopsDateToIso(r["發言日期"] ?? "");
-        if (!code || !subject || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-          continue;
-        }
-        const time = (r["發言時間"] ?? "").trim();
-        const clause = (r["符合條款"] ?? "").trim();
-        if (!feedDate && r["出表日期"]) {
-          feedDate = mopsDateToIso(r["出表日期"]);
-        }
-        inserts.push({
-          dedupKey: `${code}|${date}|${time}|${subject}|${clause}`,
-          code,
-          name: (r["公司名稱"] ?? "").trim(),
-          announceDate: date,
-          announceTime: time,
-          subject,
-          body: r["說明"] ?? "",
-          clause,
-          factDate: mopsDateToIso(r["事實發生日"] ?? ""),
-          source: "MOPS",
-          fetchedAt: now,
-        });
-      }
-      await upsertChunked(
-        schema.mopsAnnouncements,
-        inserts,
-        [schema.mopsAnnouncements.dedupKey],
-        ["name", "body", "factDate", "fetchedAt"],
-      );
-      await dlPut(
-        "mops:feed-check",
-        "mops_announcements",
-        { rows: rows.length, stored: inserts.length },
-        "公開資訊觀測站 t187ap04_L",
-        feedDate || null,
-        MOPS_FEED_CHECK_TTL_MS,
-      );
-      return { ok: true, inserted: inserts.length, downloaded: true };
-    } catch {
-      // Feed unreachable: consumers serve the stored announcements;
-      // ok=false only matters when the store is still empty.
-      return { ok: false, inserted: 0, downloaded: true };
-    } finally {
-      mopsSyncInflight.current = null;
-    }
-  })();
-  mopsSyncInflight.current = run;
-  return run;
-}
-
-/** Stored announcements for the given codes, newest first. Syncs
- *  the feed first when the 10-minute check is due. */
-export async function loadMopsAnnouncements(
-  codes: string[],
-  opts?: { sinceDate?: string; limit?: number },
-): Promise<MopsAnnouncement[]> {
-  await ensureMopsAnnouncements();
-  const ctx = storeCtx();
-  if (!ctx || codes.length === 0) return [];
-  try {
-    const db = ctx.db<typeof schema>();
-    const conds = [inArray(schema.mopsAnnouncements.code, codes)];
-    if (opts?.sinceDate) {
-      conds.push(gte(schema.mopsAnnouncements.announceDate, opts.sinceDate));
-    }
-    const rows = await db
-      .select()
-      .from(schema.mopsAnnouncements)
-      .where(and(...conds))
-      .orderBy(
-        desc(schema.mopsAnnouncements.announceDate),
-        desc(schema.mopsAnnouncements.announceTime),
-        desc(schema.mopsAnnouncements.id),
-      )
-      .limit(opts?.limit ?? 200);
-    return rows.map((r) => ({
-      code: r.code,
-      name: r.name,
-      date: r.announceDate,
-      time: r.announceTime,
-      subject: r.subject,
-      body: r.body,
-      clause: r.clause,
-      factDate: r.factDate,
-    }));
-  } catch {
-    return [];
-  }
-}
-
-/** Stored 法人說明會 announcements (subject match), newest first —
- *  accumulated locally, so a conference announced days ago but
- *  still upcoming is not lost when the feed rolls to a new day. */
-async function loadMopsConferences(): Promise<{
-  rows: MopsAnnouncement[];
-  downloaded: boolean;
-}> {
-  const sync = await ensureMopsAnnouncements();
-  const ctx = storeCtx();
-  if (!ctx) return { rows: [], downloaded: sync.downloaded };
-  try {
-    const db = ctx.db<typeof schema>();
-    const since = isoAddDays(taipeiNowParts().today, -60);
-    const rows = await db
-      .select()
-      .from(schema.mopsAnnouncements)
-      .where(
-        and(
-          gte(schema.mopsAnnouncements.announceDate, since),
-          or(
-            like(schema.mopsAnnouncements.subject, "%法人說明會%"),
-            like(schema.mopsAnnouncements.subject, "%法說會%"),
-          ),
-        ),
-      )
-      .orderBy(
-        desc(schema.mopsAnnouncements.announceDate),
-        desc(schema.mopsAnnouncements.id),
-      )
-      .limit(400);
-    return {
-      downloaded: sync.downloaded,
-      rows: rows.map((r) => ({
-        code: r.code,
-        name: r.name,
-        date: r.announceDate,
-        time: r.announceTime,
-        subject: r.subject,
-        body: r.body,
-        clause: r.clause,
-        factDate: r.factDate,
-      })),
-    };
-  } catch {
-    return { rows: [], downloaded: sync.downloaded };
-  }
-}
-
-function txNightLabel(startDate: string): string {
-  return `${mdLabel(startDate)} 15:00–${mdLabel(isoAddDays(startDate, 1))} 05:00 夜盤`;
-}
-
-// Start date of the latest night session that has begun by now
-// (Taipei clock, weekday calendar; exchange holidays are not in
-// this calendar, so on a holiday the freshness note names the
-// expected session explicitly and a live quote still wins).
-// Sessions open Mon–Fri 15:00 and close the next day 05:00.
-function expectedLatestTxNightStart(): string {
-  const now = taipeiNowParts();
-  if (now.minutes >= 15 * 60 && now.dow >= 1 && now.dow <= 5) {
-    return now.today;
-  }
-  return prevWeekdayIso(now.today);
-}
-
-function makeTxNightSession(fields: {
-  startDate: string;
-  month: string;
-  open: number | null;
-  high: number | null;
-  low: number | null;
-  last: number;
-  volume: number | null;
-  base: number | null;
-  change: number | null;
-  changePct: number | null;
-  source: string;
-  quoteTime?: string | null;
-  fallbackNote?: string | null;
-}): TxNightSession {
-  const now = taipeiNowParts();
-  const endDate = isoAddDays(fields.startDate, 1);
-  const label = txNightLabel(fields.startDate);
-  const expected = expectedLatestTxNightStart();
-  const stale = fields.startDate < expected;
-  const ongoing =
-    (fields.startDate === now.today && now.minutes >= 15 * 60) ||
-    (endDate === now.today && now.minutes < 5 * 60);
-  const quoteSuffix = fields.quoteTime
-    ? `，報價時間 ${fields.quoteTime}（台北）`
-    : "";
-  const freshnessNote = stale
-    ? `過期／尚未更新：最新一節夜盤（${txNightLabel(expected)}）尚未取得，顯示的是上一節（${label}），不以舊值代替最新夜盤${quoteSuffix}`
-    : ongoing
-      ? `夜盤進行中（${label}），為盤後即時行情${quoteSuffix}`
-      : `最新完成夜盤（${label}）${quoteSuffix}`;
-  return {
-    ...fields,
-    quoteTime: fields.quoteTime ?? null,
-    fallbackNote: fields.fallbackNote ?? null,
-    endDate,
-    label,
-    stale,
-    ongoing,
-    freshnessNote,
-  };
-}
-
-// The 盤後 row of a DailyMarketReportFut report dated reportDate:
-// the session that started the previous weekday 15:00 and ended
-// reportDate 05:00. Change / % are the row's own fields (already
-// paired vs the previous trading day's settlement); the base is
-// recovered as last - change for display.
-function txNightFromReportRow(
-  row: Record<string, string> | undefined,
-  month: string,
-  reportDate: string,
-): TxNightSession | null {
-  const last = parseNum(row?.Last);
-  if (!row || last == null || last <= 0 || !reportDate) return null;
-  const change = parseNum(row.Change);
-  const pctField = parseNum(row["%"]);
-  const base = change != null ? last - change : null;
-  const changePct =
-    change != null && base != null && base > 0
-      ? (change / base) * 100
-      : pctField;
-  return makeTxNightSession({
-    startDate: prevWeekdayIso(reportDate),
-    month,
-    open: parseNum(row.Open),
-    high: parseNum(row.High),
-    low: parseNum(row.Low),
-    last,
-    volume: parseNum(row.Volume),
-    base,
-    change,
-    changePct,
-    source: "期交所 DailyMarketReportFut 盤後列",
-  });
-}
-
-async function fetchTxNightLiveDetailed(
-  force = false,
-): Promise<TxNightLiveResult> {
-  const ttl = txNightLiveCache.current?.value.session ? 30 * 1000 : 10 * 1000;
-  if (
-    !force &&
-    txNightLiveCache.current &&
-    Date.now() - txNightLiveCache.current.at < ttl
-  ) {
-    return txNightLiveCache.current.value;
-  }
-  // Stored latest night quote inside its 30 s window serves from
-  // the DB (survives process restarts; stale/freshness re-judged).
-  const storedNightRow = await dlGet("tx-night:latest");
-  const storedNight = dlParse<TxNightSession>(storedNightRow);
-  const rebuildStored = (
-    fallbackNote: string | null,
-  ): TxNightSession | null =>
-    storedNight
-      ? makeTxNightSession({
-          startDate: storedNight.startDate,
-          month: storedNight.month,
-          open: storedNight.open,
-          high: storedNight.high,
-          low: storedNight.low,
-          last: storedNight.last,
-          volume: storedNight.volume,
-          base: storedNight.base,
-          change: storedNight.change,
-          changePct: storedNight.changePct,
-          source: storedNight.source,
-          quoteTime: storedNight.quoteTime,
-          fallbackNote,
-        })
-      : null;
-  if (
-    !force &&
-    dlIsFresh(storedNightRow) &&
-    storedNight &&
-    storedNight.startDate === expectedLatestTxNightStart()
-  ) {
-    const session = rebuildStored(storedNight.fallbackNote);
-    if (session) {
-      const value: TxNightLiveResult = { session, failures: [] };
-      txNightLiveCache.current = { at: Date.now(), value };
-      return value;
-    }
-  }
-  if (txNightLiveInFlight.current) return txNightLiveInFlight.current;
-  txNightLiveInFlight.current = fetchTxNightLiveUncached()
-    .then(async (fetched) => {
-      let value = fetched;
-      // Never let an older live session overwrite the stored
-      // latest night quote.
-      if (
-        value.session &&
-        (!storedNight || value.session.startDate >= storedNight.startDate)
-      ) {
-        await storeTxNightSnapshot(value.session);
-      }
-      // Stored completed-night fallback: once the day session
-      // opens, Yahoo WTX& becomes a day quote (rejected above),
-      // TAIFEX MIS answers 429 to cloud IPs, and the daily
-      // report still carries the night before last — so without
-      // this leg the panel fell back to a two-sessions-old night
-      // flagged stale all day, even though the completed night
-      // quote was already stored that morning. Serve that stored
-      // quote (real, quote-time labelled, never presented as the
-      // settled report row) when that session has completed and
-      // no newer live session was fetched. This also covers the
-      // first hours of a new night session whose live legs fail:
-      // the stored previous completed session (2026-12-24
-      // 15:26: the 12/23–12/24 session, close 38,162) is shown
-      // flagged stale with the reason, instead of silently
-      // dropping to the report's two-sessions-old settled row
-      // (12/22–12/23) as 方法1/作戰室 did that afternoon. Signal
-      // consumers still gate on the stale flag and do not score
-      // it; an ongoing session's own stored quote is NOT served
-      // as live (completed check), and a stored session older
-      // than the long-holiday bound is not served at all.
-      const expected = expectedLatestTxNightStart();
-      if (
-        storedNight &&
-        storedNight.startDate <= expected &&
-        storedNight.startDate >= isoAddDays(expected, -14) &&
-        (!value.session || value.session.startDate < storedNight.startDate)
-      ) {
-        const now = taipeiNowParts();
-        const endDate = isoAddDays(storedNight.startDate, 1);
-        const completed =
-          now.today > endDate ||
-          (now.today === endDate && now.minutes >= 5 * 60);
-        if (completed) {
-          const reason =
-            value.failures.length > 0
-              ? value.failures.join("；")
-              : "即時來源只回傳上一節夜盤";
-          const session = rebuildStored(
-            storedNight.startDate === expected
-              ? `即時夜盤來源未取得（${reason}），顯示入庫的該節夜盤最後報價（報價時間 ${storedNight.quoteTime ?? "未標示"}），非期交所結算列`
-              : `最新一節夜盤（${txNightLabel(expected)}）即時來源未取得（${reason}），顯示入庫的上一完成節夜盤最後報價（報價時間 ${storedNight.quoteTime ?? "未標示"}），非期交所結算列`,
-          );
-          if (session) value = { session, failures: value.failures };
-        }
-      }
-      txNightLiveCache.current = { at: Date.now(), value };
-      return value;
-    })
-    .finally(() => {
-      txNightLiveInFlight.current = null;
-    });
-  return txNightLiveInFlight.current;
-}
-
-async function fetchTxNightLiveUncached(): Promise<TxNightLiveResult> {
-  const yahoo = await fetchTxNightYahoo();
-  if (yahoo.session) return { session: yahoo.session, failures: [] };
-  const mis = await fetchTxNightMis();
-  const failures = [yahoo.failure, mis.failure].filter(
-    (f): f is string => f != null,
-  );
-  if (mis.session) {
-    return {
-      session: {
-        ...mis.session,
-        fallbackNote: `Yahoo 台灣站夜盤未採用：${yahoo.failure ?? "未取得"}；改用期交所 MIS 盤後行情`,
-      },
-      failures,
-    };
-  }
-  return { session: null, failures };
-}
-
-async function fetchTxNightYahoo(): Promise<{
-  session: TxNightSession | null;
-  failure: string | null;
-}> {
-  const fail = (failure: string) => ({ session: null, failure });
-  try {
-    const payload = (await fetchJson(YAHOO_WTX_URL, 10000, {
-      Referer: "https://tw.stock.yahoo.com/quote/WTX%26",
-      Accept: "application/json",
-    })) as Array<{
-      chart?: {
-        meta?: {
-          symbol?: string;
-          regularMarketPrice?: number;
-          regularMarketTime?: number;
-          chartPreviousClose?: number;
-          previousClose?: number;
-        };
-        timestamp?: Array<number | null>;
-        indicators?: {
-          quote?: Array<{
-            open?: Array<number | null>;
-            high?: Array<number | null>;
-            low?: Array<number | null>;
-            close?: Array<number | null>;
-            volume?: Array<number | null>;
-          }>;
-        };
-        quote?: {
-          openPrice?: string;
-          dayHighPrice?: string;
-          dayLowPrice?: string;
-          volume?: string;
-          previousClose?: string;
-          // True UTC instant of Yahoo's last quote refresh; the
-          // corroborating clock for the whole-day timestamp shift
-          // normalization below.
-          refreshedTs?: string;
-        };
-      };
-    }>;
-    const chart = Array.isArray(payload) ? payload[0]?.chart : undefined;
-    const meta = chart?.meta;
-    const rawQuoteTimeSec = meta?.regularMarketTime;
-    if (!chart || !meta || rawQuoteTimeSec == null || !(rawQuoteTimeSec > 0)) {
-      return fail("Yahoo 台灣站未回傳台指期近一（WTX&）報價");
-    }
-    // Whole-day timestamp shift over a holiday stretch (verified
-    // 2026-12-24 15:30 Taipei, the night session before the
-    // 12/25 行憲紀念日 closure + weekend): the session trades
-    // live — bid/ask and volume move, quote.refreshedTs is the
-    // true current instant — but regularMarketTime and every
-    // 1-minute bar are stamped exactly +3 calendar days
-    // (12/27 15:30), because Yahoo attributes the session to the
-    // next trading day (12/28) and dates its tick window from
-    // the evening before that day. Rejecting the quote as
-    // "from the future" threw away the only live night source
-    // (TAIFEX MIS answers 429 to cloud IPs), so the report tile
-    // froze null, the war-room panel fell back to the
-    // two-sessions-old settled row, and 方法1 scored the night
-    // leg 資料不足 (user reports 2026-12-24 15:30). Normalize
-    // only a whole-day shift (Taipei wall clock preserved) and
-    // only when refreshedTs corroborates it: the adjusted quote
-    // must land in the recent past and refreshedTs must sit
-    // between just before it and now. Anything else future-
-    // stamped stays rejected with the reason stated.
-    let quoteTimeSec = rawQuoteTimeSec;
-    let shiftDays = 0;
-    const nowSec = Date.now() / 1000;
-    if (quoteTimeSec > nowSec + 5 * 60) {
-      const days = Math.round((quoteTimeSec - nowSec) / 86400);
-      const adjusted = quoteTimeSec - days * 86400;
-      const refreshedSec =
-        Date.parse(chart.quote?.refreshedTs ?? "") / 1000;
-      const corroborated =
-        days >= 1 &&
-        days <= 7 &&
-        adjusted <= nowSec + 5 * 60 &&
-        adjusted >= nowSec - 4 * 86400 &&
-        Number.isFinite(refreshedSec) &&
-        refreshedSec <= nowSec + 5 * 60 &&
-        refreshedSec >= adjusted - 6 * 3600;
-      if (!corroborated) {
-        return fail("Yahoo 台灣站報價時間異常（在未來），未採用");
-      }
-      shiftDays = days;
-      quoteTimeSec = adjusted;
-    }
-    // Taipei wall-clock parts of the quote timestamp.
-    const tp = new Date(quoteTimeSec * 1000 + 8 * 60 * 60 * 1000);
-    const quoteDate = `${tp.getUTCFullYear()}-${String(tp.getUTCMonth() + 1).padStart(2, "0")}-${String(tp.getUTCDate()).padStart(2, "0")}`;
-    const quoteMinutes = tp.getUTCHours() * 60 + tp.getUTCMinutes();
-    const quoteTime = `${mdLabel(quoteDate)} ${String(tp.getUTCHours()).padStart(2, "0")}:${String(tp.getUTCMinutes()).padStart(2, "0")}:${String(tp.getUTCSeconds()).padStart(2, "0")}`;
-    // Night window: 15:00–05:00, closing tick inclusive. Yahoo
-    // stamps the completed night session's frozen quote exactly
-    // 05:00:00 (verified 2026-12-24 08:17 Taipei:
-    // regularMarketTime 12/24 05:00:00, last 38,162 vs
-    // previousClose 37,364, last 1-minute bar 05:00) — rejecting
-    // 05:00 as a day quote threw away every completed night
-    // session each morning, and with TAIFEX MIS answering 429 to
-    // cloud IPs and the daily report one session behind, the
-    // panel showed the previous night as stale （使用者 2026-12-24
-    // 08:16 回報「台指夜盤資料更新不到」). A quote stamped after
-    // 05:00 and before 15:00 is the day session (or its frozen
-    // close) — not a night quote.
-    if (quoteMinutes > 5 * 60 && quoteMinutes < 15 * 60) {
-      return fail(
-        `Yahoo 台灣站目前為日盤報價（${quoteTime}），非夜盤`,
-      );
-    }
-    const startDate =
-      quoteMinutes >= 15 * 60 ? quoteDate : isoAddDays(quoteDate, -1);
-    // During the ongoing night session a quote older than 20
-    // minutes is a stalled feed, not a live price; after the
-    // 05:00 close the frozen quote stays valid until the day
-    // session replaces it (handled by the window check above).
-    const now = taipeiNowParts();
-    const ongoingNow =
-      (startDate === now.today && now.minutes >= 15 * 60) ||
-      (isoAddDays(startDate, 1) === now.today && now.minutes < 5 * 60);
-    if (ongoingNow && Date.now() - quoteTimeSec * 1000 > 20 * 60 * 1000) {
-      return fail(
-        `Yahoo 台灣站夜盤報價停在 ${quoteTime}（超過 20 分鐘未更新），未採用`,
-      );
-    }
-    // Bars inside this night session only, up to the quote time;
-    // the series also carries the next day session and future
-    // null minutes, which must never enter the night OHLC.
-    const sessionStartSec =
-      Date.parse(`${startDate}T15:00:00+08:00`) / 1000;
-    const sessionEndSec = sessionStartSec + 14 * 60 * 60;
-    const bars = chart.indicators?.quote?.[0];
-    const stamps = chart.timestamp ?? [];
-    let open: number | null = null;
-    let high: number | null = null;
-    let low: number | null = null;
-    let lastClose: number | null = null;
-    let barVolume = 0;
-    let sawBar = false;
-    for (let i = 0; i < stamps.length; i++) {
-      const rawT = stamps[i];
-      // Bars carry the same whole-day shift as the quote stamp.
-      const t = rawT == null ? null : rawT - shiftDays * 86400;
-      if (t == null || t < sessionStartSec || t > sessionEndSec) continue;
-      if (t > quoteTimeSec + 60) continue;
-      const close = bars?.close?.[i];
-      if (close == null || !(close > 0)) continue;
-      sawBar = true;
-      lastClose = close;
-      const o = bars?.open?.[i];
-      if (open == null && o != null && o > 0) open = o;
-      const h = bars?.high?.[i];
-      if (h != null && h > 0) high = high == null ? h : Math.max(high, h);
-      const l = bars?.low?.[i];
-      if (l != null && l > 0) low = low == null ? l : Math.min(low, l);
-      const v = bars?.volume?.[i];
-      if (v != null && v > 0) barVolume += v;
-    }
-    const last =
-      lastClose ??
-      (meta.regularMarketPrice != null && meta.regularMarketPrice > 0
-        ? meta.regularMarketPrice
-        : null);
-    if (last == null) {
-      return fail("Yahoo 台灣站未回傳台指期近一夜盤成交價");
-    }
-    const base =
-      meta.chartPreviousClose != null && meta.chartPreviousClose > 0
-        ? meta.chartPreviousClose
-        : meta.previousClose != null && meta.previousClose > 0
-          ? meta.previousClose
-          : parseNum(chart.quote?.previousClose);
-    const change = base != null && base > 0 ? last - base : null;
-    const changePct =
-      change != null && base != null && base > 0
-        ? (change / base) * 100
-        : null;
-    const positive = (v: number | null) => (v != null && v > 0 ? v : null);
-    return {
-      session: makeTxNightSession({
-        startDate,
-        month: "",
-        open: open ?? positive(parseNum(chart.quote?.openPrice)),
-        high: high ?? positive(parseNum(chart.quote?.dayHighPrice)),
-        low: low ?? positive(parseNum(chart.quote?.dayLowPrice)),
-        last,
-        volume:
-          positive(parseNum(chart.quote?.volume)) ??
-          (sawBar && barVolume > 0 ? barVolume : null),
-        base: positive(base),
-        change,
-        changePct,
-        source: "Yahoo 台灣站台指期近一（WTX&）即時行情",
-        quoteTime,
-        fallbackNote:
-          shiftDays > 0
-            ? `Yahoo 台灣站報價時間戳超前 ${shiftDays} 天（連假期間歸屬次一交易日），已依台北牆鐘時間與 refreshedTs 校正為 ${quoteTime}（台北）`
-            : null,
-      }),
-      failure: null,
-    };
-  } catch (err) {
-    return fail(
-      `Yahoo 台灣站夜盤抓取失敗（${err instanceof Error ? err.message : String(err)}）`,
-    );
-  }
-}
-
-// Backup live 盤後 quote from the TAIFEX MIS quote list
-// (MarketType "1" = 盤後）. Front month = highest night-session
-// volume among the TXF *-M rows with a real last price. CDate is
-// the session start date; CRefPrice is the previous day
-// settlement the change pairs against; CTime is the quote time.
-async function fetchTxNightMis(): Promise<{
-  session: TxNightSession | null;
-  failure: string | null;
-}> {
-  const fail = (failure: string) => ({ session: null, failure });
-  try {
-    // One retry: the MIS host sits behind Cloudflare and answers
-    // intermittent 520s (observed 2026-12-16 morning); a second
-    // attempt a moment later usually lands. Cloud IPs also draw
-    // 429s (2026-12-22), which is why Yahoo is primary now.
-    type TxMisPayload = {
-      RtData?: { QuoteList?: Array<Record<string, string>> };
-    };
-    let payload: TxMisPayload | null = null;
-    let lastStatus: string | null = null;
-    for (let attempt = 0; attempt < 2 && !payload; attempt++) {
-      if (attempt > 0) {
-        await new Promise((r) => setTimeout(r, 800));
-      }
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15000);
-      try {
-        const res = await fetch(TAIFEX_MIS_QUOTE_URL, {
-          method: "POST",
-          headers: {
-            "User-Agent": "Mozilla/5.0",
-            "Content-Type": "application/json",
-            Referer: "https://mis.taifex.com.tw/futures/",
-          },
-          body: JSON.stringify({
-            MarketType: "1",
-            SymbolType: "F",
-            KindID: "1",
-            CID: "TXF",
-            ExpireMonth: "",
-            RowSize: "全部",
-            PageNo: "",
-            SortColumn: "",
-            AscDesc: "A",
-          }),
-          signal: ctrl.signal,
-        });
-        if (res.ok) payload = (await res.json()) as TxMisPayload;
-        else lastStatus = `HTTP ${res.status}`;
-      } catch (err) {
-        lastStatus = err instanceof Error ? err.message : String(err);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    if (!payload) {
-      return fail(
-        `期交所 MIS 盤後行情未回應${lastStatus ? `（${lastStatus}）` : ""}`,
-      );
-    }
-    const rows = (payload.RtData?.QuoteList ?? []).filter((r) =>
-      String(r.SymbolID ?? "").endsWith("-M"),
-    );
-    let best: Record<string, string> | undefined;
-    let bestVol = -1;
-    for (const r of rows) {
-      const last = parseNum(r.CLastPrice);
-      const vol = parseNum(r.CTotalVolume) ?? 0;
-      if (last == null || last <= 0 || vol <= 0) continue;
-      if (vol > bestVol) {
-        bestVol = vol;
-        best = r;
-      }
-    }
-    if (!best) return fail("期交所 MIS 未回傳 TX 盤後成交列");
-    const last = parseNum(best.CLastPrice);
-    const rawDate = String(best.CDate ?? "");
-    if (last == null || last <= 0 || !/^\d{8}$/.test(rawDate)) {
-      return fail("期交所 MIS 盤後列缺成交價或日期");
-    }
-    const startDate = `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`;
-    // SymbolID TXF<month code A–L><year digit>-M, e.g. TXFL6-M =
-    // 202612. The year digit resolves against the Taipei year.
-    let month = "";
-    const m = /^TXF([A-L])(\d)-M$/.exec(String(best.SymbolID ?? ""));
-    if (m) {
-      const mm = String((m[1] ?? "A").charCodeAt(0) - 64).padStart(2, "0");
-      const digit = Number(m[2]);
-      const thisYear = Number(taipeiNowParts().today.slice(0, 4));
-      let year = thisYear;
-      for (let y = thisYear - 1; y <= thisYear + 2; y++) {
-        if (y % 10 === digit) year = y;
-      }
-      month = `${year}${mm}`;
-    }
-    const base = parseNum(best.CRefPrice);
-    const change =
-      base != null && base > 0 ? last - base : parseNum(best.CDiff);
-    const changePct =
-      change != null && base != null && base > 0
-        ? (change / base) * 100
-        : parseNum(best.CDiffRate);
-    const positive = (v: number | null) => (v != null && v > 0 ? v : null);
-    const rawTime = String(best.CTime ?? "").trim();
-    // CTime after midnight belongs to the session's end date.
-    const quoteTime = /^\d{6}$/.test(rawTime)
-      ? `${mdLabel(Number(rawTime.slice(0, 2)) < 12 ? isoAddDays(startDate, 1) : startDate)} ${rawTime.slice(0, 2)}:${rawTime.slice(2, 4)}:${rawTime.slice(4, 6)}`
-      : null;
-    return {
-      session: makeTxNightSession({
-        startDate,
-        month,
-        open: positive(parseNum(best.COpenPrice)),
-        high: positive(parseNum(best.CHighPrice)),
-        low: positive(parseNum(best.CLowPrice)),
-        last,
-        volume: parseNum(best.CTotalVolume),
-        base: positive(base),
-        change,
-        changePct,
-        source: "期交所 MIS 盤後行情（即時）",
-        quoteTime,
-      }),
-      failure: null,
-    };
-  } catch (err) {
-    return fail(
-      `期交所 MIS 盤後行情抓取失敗（${err instanceof Error ? err.message : String(err)}）`,
-    );
-  }
-}
-
-/** The closed era's archive for the current portfolio view, or
- *  null while era 1 is still live. Reads the frozen mantra_archives
- *  row plus the era's own trades and snapshot curve — history is
- *  read back exactly as recorded, never recomputed. */
-async function loadMantraArchive(
-  ctx: Ctx,
-  currentEra: number,
-): Promise<z.infer<typeof mantraArchiveOut> | null> {
-  if (currentEra < 2) return null;
-  const db = ctx.db<typeof schema>();
-  const rows = await db
-    .select()
-    .from(schema.mantraArchives)
-    .where(eq(schema.mantraArchives.era, currentEra - 1))
-    .limit(1);
-  const row = rows[0];
-  if (!row) return null;
-  const tradeRows = await db
-    .select()
-    .from(schema.portfolioTrades)
-    .where(eq(schema.portfolioTrades.era, row.era))
-    .orderBy(desc(schema.portfolioTrades.id));
-  const snaps = await db
-    .select()
-    .from(schema.simSnapshots)
-    .where(
-      and(
-        eq(schema.simSnapshots.accountKey, "mantra"),
-        eq(schema.simSnapshots.era, row.era),
-      ),
-    )
-    .orderBy(asc(schema.simSnapshots.date));
-  const curve = snaps
-    .filter((s) => s.date >= row.startDate && s.date <= row.endDate)
-    .map((s) => ({ date: s.date, total: s.totalAssets }));
-  let positions: z.infer<typeof mantraArchiveOut>["positions"] = [];
-  try {
-    const parsed = JSON.parse(row.positionsJson) as unknown;
-    if (Array.isArray(parsed)) {
-      positions = parsed
-        .filter(
-          (p): p is { symbol: string; name: string; shares: number; avgCost: number } =>
-            typeof p === "object" &&
-            p !== null &&
-            typeof (p as { symbol?: unknown }).symbol === "string" &&
-            typeof (p as { shares?: unknown }).shares === "number",
-        )
-        .map((p) => ({
-          symbol: p.symbol,
-          name: typeof p.name === "string" ? p.name : p.symbol,
-          shares: p.shares,
-          avgCost: typeof p.avgCost === "number" ? p.avgCost : 0,
-        }));
-    }
-  } catch {
-    positions = [];
-  }
-  return {
-    era: row.era,
-    startDate: row.startDate,
-    endDate: row.endDate,
-    startingCash: row.startingCash,
-    openingTotal: row.openingTotal,
-    finalCash: row.finalCash,
-    finalPositionsValue: row.finalPositionsValue,
-    finalTotalAssets: row.finalTotalAssets,
-    returnPct:
-      row.openingTotal > 0
-        ? Math.round(
-            ((row.finalTotalAssets - row.openingTotal) / row.openingTotal) *
-              10000,
-          ) / 100
-        : null,
-    maxDrawdownPct: maxDrawdownPctOf(curve.map((c) => c.total)),
-    positions,
-    trades: tradeRows.map(toPortfolioTradeOut),
-    curve,
-  };
-}
-
-export async function loadPortfolio(
-  ctx: Ctx,
-  quotesBySymbol?: Map<string, z.infer<typeof quoteOut>>,
-): Promise<z.infer<typeof portfolioOut>> {
-  const db = ctx.db<typeof schema>();
-  // Integrity repairs first (all no-ops on a healthy ledger): a
-  // manual restart torn mid-flight is completed, then any cash /
-  // position state that disagrees with the era's trade history is
-  // rebuilt from the trades.
-  await repairInterruptedMantraRestart(ctx);
-  await repairMantraLedgerIfTorn(ctx);
-  const state = await ensurePortfolioState(ctx);
-  const positionRows = await db
-    .select()
-    .from(schema.positions)
-    .orderBy(asc(schema.positions.symbol));
-  const tradeRows = await db
-    .select()
-    .from(schema.portfolioTrades)
-    .where(eq(schema.portfolioTrades.era, state.era))
-    .orderBy(desc(schema.portfolioTrades.id));
-  // Callers that already loaded the quotes (loadLedger) pass them
-  // in so the same snapshot set values the portfolio — no second
-  // latestQuoteBySymbol round trip, and the ledger's quotes and
-  // portfolio marks can never disagree within one response.
-  const quotes = quotesBySymbol ?? (await latestQuoteBySymbol(ctx));
-
-  let positionsValue = 0;
-  let unrealizedPnl = 0;
-  const positions: z.infer<typeof positionOut>[] = positionRows
-    .filter((p) => p.shares > 0)
-    .map((p) => {
-      const latest = quotes.get(p.symbol)?.latest ?? null;
-      const markPrice = latest ?? p.avgCost;
-      const marketValue = round2(markPrice * p.shares);
-      const pnl = round2((markPrice - p.avgCost) * p.shares);
-      positionsValue += marketValue;
-      unrealizedPnl += pnl;
-      return {
-        symbol: p.symbol,
-        name: p.name,
-        shares: p.shares,
-        avgCost: p.avgCost,
-        latestPrice: latest,
-        marketValue,
-        unrealizedPnl: pnl,
-        unrealizedPct:
-          p.avgCost > 0
-            ? Math.round(((markPrice - p.avgCost) / p.avgCost) * 10000) / 100
-            : null,
-      };
-    });
-
-  const realizedPnl = tradeRows.reduce(
-    (sum, t) => sum + (t.realizedPnl ?? 0),
-    0,
-  );
-
-  // Stale disclosure only — derived from the same quote snapshot,
-  // no numeric field above changes. Freshest tradeDate is the
-  // newest across ALL quotes (indices included, as in
-  // stockWeeklyData's latestIso) so a suspended holding's old
-  // quote is flagged even when it is the only position, while a
-  // uniform weekend/holiday snapshot flags nothing.
-  let freshestTradeDate = "";
-  for (const q of quotes.values()) {
-    if (q.tradeDate && q.tradeDate > freshestTradeDate)
-      freshestTradeDate = q.tradeDate;
-  }
-  const staleSymbols = positions
-    .filter((p) => {
-      const q = quotes.get(p.symbol);
-      return (
-        !q || q.latest == null || !q.tradeDate || q.tradeDate !== freshestTradeDate
-      );
-    })
-    .map((p) => p.symbol);
-
-  return {
-    startingCash: state.startingCash,
-    cash: state.cash,
-    positionsValue: round2(positionsValue),
-    totalAssets: round2(state.cash + positionsValue),
-    unrealizedPnl: round2(unrealizedPnl),
-    realizedPnl: round2(realizedPnl),
-    positions,
-    staleSymbols,
-    quotedCount: positions.length - staleSymbols.length,
-    trades: tradeRows.map(toPortfolioTradeOut),
-    era: state.era,
-    // Every era opens cash-only, so the opening total is always
-    // the era's starting cash; the open date is the era's recorded
-    // start (MANTRA_ERA_START only backstops a missing value on
-    // the current era 1).
-    openDate: state.eraStartDate ?? MANTRA_ERA_START,
-    openingTotal: state.startingCash,
-    archive: await loadMantraArchive(ctx, state.era),
-  };
-}
 
 /** Cross-check one adopted index row's prevClose against the prior
  *  session's close, correcting it in place when it disagrees.
@@ -1860,7 +892,7 @@ export async function fetchIndexHistory(monthCount = 7): Promise<IndexDay[]> {
   return promise;
 }
 
-async function fetchIntlIndices(force = false): Promise<IntlIndexData[]> {
+export async function fetchIntlIndices(force = false): Promise<IntlIndexData[]> {
   if (!force && intlCache.current && Date.now() - intlCache.current.at < INTL_CACHE_MS) {
     return intlCache.current.data;
   }
@@ -2100,7 +1132,7 @@ export async function fetchUsYearBars(symbol: string): Promise<UsYearBar[]> {
 
 /** Yahoo daily OHLCV bars covering the last 3 calendar years plus
  *  indicator warmup, for one raw Yahoo ticker. */
-async function fetchLongBars(
+export async function fetchLongBars(
   yahooTicker: string,
   tz: "America/New_York" | "Asia/Taipei",
 ): Promise<UsYearBar[]> {
@@ -2140,7 +1172,7 @@ export async function fetchUsLongBars(symbol: string): Promise<UsYearBar[]> {
  *  today, the stored lights (last session) do not cover it,
  *  and the read path falls through to the live computation,
  *  which discovers the holiday from the bars themselves. */
-function expectedLatestSessionDate(
+export function expectedLatestSessionDate(
   tz: "America/New_York" | "Asia/Taipei",
   closeMinutes: number,
 ): string {
@@ -2461,7 +1493,8 @@ export const srLevelOut = z.object({
 // market is closed the inputs cannot change, so a cached result for
 // the same asOf stays valid for the rest of the day; intraday it
 // refreshes at most every 30 minutes.
-const PREVIEW_CACHE_MS = 30 * 60 * 1000;
+export const PREVIEW_CACHE_MS = 30 * 60 * 1000;
+
 const previewCache = new TtlSlotCache<PredictionPreview>(PREVIEW_CACHE_MS);
 
 // Shared chips snapshot for the two forecast paths that read the
@@ -2522,7 +1555,7 @@ async function loadBfi82u(): Promise<{ date?: string; data?: string[][] }> {
   return value;
 }
 
-async function loadMiMargnLatest(): Promise<Array<Record<string, string>>> {
+export async function loadMiMargnLatest(): Promise<Array<Record<string, string>>> {
   const { value } = await cachedDownload(
     "mi-margn:latest",
     "mi_margn",
@@ -2873,6 +1906,7 @@ function mergeSnapshot(old: SharedMarketSnapshot, fresh: SharedMarketSnapshot) {
 
 let sharedMarketCache: { at: number; ttl: number; value: SharedMarketSnapshot } | null =
   null;
+
 let sharedMarketInFlight: Promise<SharedMarketSnapshot> | null = null;
 
 /** The one current-market snapshot every module reads. Served
@@ -2976,7 +2010,6 @@ export function chipsSnapshotOf(market: SharedMarketSnapshot): ChipsSnapshot {
     nightNote: market.tx.nightNote,
   };
 }
-
 
 export async function computePredictionPreview(
   gp?: MethodParams,
@@ -4187,388 +3220,6 @@ export async function usWeeklyData(
   return value;
 }
 
-export async function doRefreshCalendar(
-  ctx: Ctx,
-): Promise<z.infer<typeof calendarResponse>> {
-  const db = ctx.db<typeof schema>();
-  await ensureKnownCalendarEvents(ctx);
-  const errors: string[] = [];
-  const fresh: Array<typeof schema.calendarEvents.$inferInsert> = [];
-  const now = new Date();
-  // Auto sources only contribute events inside the retention
-  // window, so a refresh never re-inserts an event the prune
-  // deleted (the forecast tables still list recent past dates).
-  const keepFrom = calendarKeepFromIso();
-  const freshFrom = keepFrom > CAL_RANGE_START ? keepFrom : CAL_RANGE_START;
-
-  // Per-source stored payloads (2026-12-23 入庫）: each forecast
-  // table downloads at most every 6 hours, US dividend events per
-  // ticker at most weekly, MOPS conferences read the accumulated
-  // announcement store — a refresh with everything fresh downloads
-  // nothing and does not churn calendar rows.
-  let downloadedAny = false;
-
-  // --- Ex-dividend / ex-rights: TWSE listed forecast table ---
-  try {
-    const { value: rows, fromCache } = await cachedDownload(
-      "calendar:twt48u",
-      "calendar_forecast",
-      "證交所 TWT48U 除權除息預告表",
-      6 * 60 * 60 * 1000,
-      async () =>
-        (await fetchJson(TWT48U_ALL_URL, 25000)) as Array<
-          Record<string, string>
-        >,
-    );
-    if (!fromCache) downloadedAny = true;
-    for (const r of rows) {
-      const iso = r.Date ? rocToIso(r.Date) : "";
-      if (!iso || iso < freshFrom || iso > CAL_RANGE_END) continue;
-      const code = r.Code ?? "";
-      const name = r.Name ?? "";
-      if (!code || !name) continue;
-      const type = (r.Exdividend ?? "").trim(); // 息 / 權 / 權息
-      const cash = parseNum(r.CashDividend);
-      const detail =
-        cash != null && cash > 0
-          ? `每股現金股利 NT$${Number.parseFloat(cash.toFixed(6))} 元（證交所除權除息預告表）。`
-          : "股利金額以發行公司於公開資訊觀測站的公告為準。";
-      fresh.push({
-        date: iso,
-        endDate: null,
-        timeLabel: "",
-        title: `${name}（${code}）除${type || "權息"}`,
-        detail,
-        kind: "exdiv",
-        symbol: code,
-        name,
-        source: "證交所 OpenAPI 除權除息預告表（TWT48U）",
-        sourceUrl: TWT48U_ALL_URL,
-        origin: "auto",
-        sortOrder: 30,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-  } catch (err) {
-    errors.push(`上市除權息：${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // --- Ex-dividend / ex-rights: TPEx OTC forecast table ---
-  try {
-    const { value: rows, fromCache } = await cachedDownload(
-      "calendar:tpex-exright",
-      "calendar_forecast",
-      "櫃買中心除權除息預告表",
-      6 * 60 * 60 * 1000,
-      async () =>
-        (await fetchJson(TPEX_EXRIGHT_URL, 30000)) as Array<
-          Record<string, string>
-        >,
-    );
-    if (!fromCache) downloadedAny = true;
-    for (const r of rows) {
-      const iso = r.ExRrightsExDividendDate
-        ? rocToIso(r.ExRrightsExDividendDate)
-        : "";
-      if (!iso || iso < freshFrom || iso > CAL_RANGE_END) continue;
-      const code = r.SecuritiesCompanyCode ?? "";
-      const name = r.CompanyName ?? "";
-      if (!code || !name || /[購售]/.test(name)) continue;
-      const type = (r.ExRrightsExDividend ?? "").trim(); // 除息 / 除權
-      const cash = parseNum(r.CashDividend);
-      const detail =
-        cash != null && cash > 0
-          ? `每股現金股利 NT$${cash} 元（櫃買中心除權除息預告表）。`
-          : "股利金額以發行公司於公開資訊觀測站的公告為準。";
-      fresh.push({
-        date: iso,
-        endDate: null,
-        timeLabel: "",
-        title: `${name}（${code}）${type || "除權息"}`,
-        detail,
-        kind: "exdiv",
-        symbol: code,
-        name,
-        source: "櫃買中心 OpenAPI 除權除息預告表",
-        sourceUrl: TPEX_EXRIGHT_URL,
-        origin: "auto",
-        sortOrder: 31,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-  } catch (err) {
-    errors.push(`上櫃除權息：${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // --- Investor conferences: stored MOPS announcements (the feed
-  // syncs into mops_announcements at most every 10 minutes; the
-  // accumulated store keeps conferences announced days ago) ---
-  try {
-    const { rows, downloaded } = await loadMopsConferences();
-    if (downloaded) downloadedAny = true;
-    const seen = new Set<string>();
-    for (const r of rows) {
-      const body = r.body;
-      const dateMatch = body.match(
-        /召開法人說明會之日期：\s*(\d{3}\/\d{2}\/\d{2})/,
-      );
-      if (!dateMatch?.[1]) continue;
-      const iso = rocSlashToIso(dateMatch[1]);
-      if (!iso || iso < freshFrom || iso > CAL_RANGE_END) continue;
-      const code = r.code;
-      const name = r.name;
-      if (!code || !name) continue;
-      const key = `${code}|${iso}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const timeMatch = body.match(
-        /召開法人說明會之時間：\s*(\d{1,2})\s*時\s*(\d{1,2})\s*分/,
-      );
-      const timeLabel =
-        timeMatch?.[1] && timeMatch?.[2]
-          ? `${timeMatch[1].padStart(2, "0")}:${timeMatch[2].padStart(2, "0")}`
-          : "";
-      const locMatch = body.match(/召開法人說明會之地點：\s*([^\r\n]+)/);
-      const venue = locMatch?.[1]?.trim() ?? "";
-      const agendaMatch = body.match(
-        /法人說明會擇要訊息：\s*([^\r\n]+(?:\r?\n[^\r\n]+)?)/,
-      );
-      const agenda = (agendaMatch?.[1] ?? "")
-        .replace(/\s+/g, " ")
-        .split(/5\.其他應敘明事項/)[0]
-        ?.trim() ?? "";
-      const detailParts: string[] = [];
-      if (venue) detailParts.push(`地點：${venue}`);
-      if (agenda) detailParts.push(agenda.slice(0, 160));
-      fresh.push({
-        date: iso,
-        endDate: null,
-        timeLabel,
-        title: `${name}（${code}）法人說明會`,
-        detail:
-          detailParts.join("・") ||
-          "法人說明會，議程以公開資訊觀測站公告為準。",
-        kind: "conference",
-        symbol: code,
-        name,
-        source: "公開資訊觀測站重大訊息（法說會公告）",
-        sourceUrl: MOPS_NEWS_URL,
-        origin: "auto",
-        sortOrder: 15,
-        createdAt: now,
-        updatedAt: now,
-      });
-      if (seen.size >= 80) break;
-    }
-  } catch (err) {
-    errors.push(`法說會：${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // --- US dividend events: Yahoo Finance chart events=div,split ---
-  // Verified live 2026-12-10: the chart payload's events.dividends
-  // carries declared dividends (ex-date timestamp + amount). The
-  // period window reaches ~200 days forward so already-declared
-  // upcoming ex-dates are included; undeclared future dividends do
-  // not exist in the source and are never invented. Rows are
-  // insert-if-missing; only the 7-day expired-event prune at the
-  // end of the refresh deletes them, like every other category.
-  let usDivInserted = 0;
-  try {
-    const usSymbols = US_WATCH_STOCKS.map((s) => s.symbol);
-    const existingAuto = await db
-      .select({
-        date: schema.calendarEvents.date,
-        symbol: schema.calendarEvents.symbol,
-        kind: schema.calendarEvents.kind,
-      })
-      .from(schema.calendarEvents)
-      .where(eq(schema.calendarEvents.origin, "auto"));
-    const existingKeys = new Set(
-      existingAuto
-        .filter((r) => r.symbol != null && usSymbols.includes(r.symbol))
-        .map((r) => `${r.date}|${r.symbol}|${r.kind}`),
-    );
-    const nowSec = Math.floor(Date.now() / 1000);
-    const period1 = nowSec - 150 * 86_400;
-    const period2 = nowSec + 200 * 86_400;
-    // Per-ticker stored dividend events (2026-12-23 入庫）: declared
-    // dividends change rarely, so each ticker downloads at most
-    // weekly and only stale/missing tickers fetch; events also
-    // accumulate in yahoo_dividend_events. Parallel like before; a
-    // failed ticker yields null and is skipped.
-    const divPayloads = await Promise.all(
-      US_WATCH_STOCKS.map(async (s) => {
-        try {
-          const { value, fromCache } = await cachedDownload(
-            `calendar-us-div:${s.symbol}`,
-            "yahoo_dividend_events",
-            "Yahoo Finance 股利事件",
-            7 * 24 * 60 * 60 * 1000,
-            async () => {
-              const payload = (await fetchJson(
-                `https://query1.finance.yahoo.com/v8/finance/chart/${s.symbol}?period1=${period1}&period2=${period2}&interval=1d&events=div,split`,
-                20000,
-              )) as {
-                chart?: {
-                  result?: Array<{
-                    events?: {
-                      dividends?: Record<
-                        string,
-                        { amount?: number; date?: number }
-                      >;
-                    };
-                  }>;
-                };
-              };
-              const events = Object.values(
-                payload.chart?.result?.[0]?.events?.dividends ?? {},
-              )
-                .filter(
-                  (ev): ev is { amount: number; date: number } =>
-                    ev.date != null && ev.amount != null,
-                )
-                .map((ev) => ({
-                  date: tzDateIso(ev.date, "America/New_York"),
-                  amount: ev.amount,
-                }))
-                .sort((a, b) => a.date.localeCompare(b.date));
-              await upsertChunked(
-                schema.yahooDividendEvents,
-                events.map((ev) => ({
-                  ticker: s.symbol,
-                  exDate: ev.date,
-                  amount: ev.amount,
-                  fetchedAt: new Date(),
-                })),
-                [
-                  schema.yahooDividendEvents.ticker,
-                  schema.yahooDividendEvents.exDate,
-                ],
-                ["amount", "fetchedAt"],
-              );
-              return events;
-            },
-          );
-          if (!fromCache) downloadedAny = true;
-          return value;
-        } catch {
-          return null;
-        }
-      }),
-    );
-    for (let i = 0; i < US_WATCH_STOCKS.length; i++) {
-      const s = US_WATCH_STOCKS[i];
-      const dividends = divPayloads[i];
-      if (!s || !dividends) continue;
-      try {
-        for (const ev of dividends) {
-          const iso = ev.date;
-          if (!iso || iso < keepFrom) continue;
-          const key = `${iso}|${s.symbol}|exdiv`;
-          if (existingKeys.has(key)) continue;
-          existingKeys.add(key);
-          await db.insert(schema.calendarEvents).values({
-            date: iso,
-            endDate: null,
-            timeLabel: "",
-            title: `${s.name}（${s.symbol}）除息`,
-            detail: `每股現金股利 US$${ev.amount} 元（除息日為美東日期；Yahoo Finance chart events 公布之已宣告股利事件）。`,
-            kind: "exdiv",
-            symbol: s.symbol,
-            name: s.name,
-            source: "Yahoo Finance 股利事件（chart API events=div）",
-            sourceUrl: null,
-            origin: "auto",
-            sortOrder: 32,
-            createdAt: now,
-            updatedAt: now,
-          });
-          usDivInserted += 1;
-        }
-      } catch {
-        // One ticker's failure must not sink the others.
-      }
-    }
-  } catch (err) {
-    errors.push(
-      `美股除息：${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-
-  if (fresh.length > 0) {
-    // Dedupe across sources by date+symbol+kind (a security appears in
-    // only one of TWSE / TPEx, but be safe).
-    const dedup = new Map<string, (typeof fresh)[number]>();
-    for (const f of fresh) {
-      dedup.set(`${f.date}|${f.symbol}|${f.kind}`, f);
-    }
-    // Replace TAIWAN auto rows only when the assembled set actually
-    // changed (2026-12-23 入庫）: with every source served from the
-    // local store the rows already match and are left untouched.
-    // US auto rows are excluded from the delete — insert-if-missing
-    // by design.
-    const existingTw = await db
-      .select()
-      .from(schema.calendarEvents)
-      .where(
-        and(
-          eq(schema.calendarEvents.origin, "auto"),
-          notInArray(
-            schema.calendarEvents.symbol,
-            US_WATCH_STOCKS.map((s) => s.symbol),
-          ),
-        ),
-      );
-    const signature = (
-      rows: Array<{
-        date: string;
-        symbol?: string | null;
-        kind?: string;
-        title: string;
-        detail?: string;
-      }>,
-    ) =>
-      rows
-        .map((r) => `${r.date}|${r.symbol}|${r.kind}|${r.title}|${r.detail}`)
-        .sort()
-        .join("\n");
-    if (signature(existingTw) !== signature([...dedup.values()])) {
-      await db
-        .delete(schema.calendarEvents)
-        .where(
-          and(
-            eq(schema.calendarEvents.origin, "auto"),
-            notInArray(
-              schema.calendarEvents.symbol,
-              US_WATCH_STOCKS.map((s) => s.symbol),
-            ),
-          ),
-        );
-      for (const f of dedup.values()) {
-        await db.insert(schema.calendarEvents).values(f);
-      }
-    }
-  }
-  // Retention rule: every refresh deletes events that ended more
-  // than 7 days ago (all categories, known and auto alike); the
-  // last 7 days stay for looking back. Runs even when a source
-  // failed above, so cleanup never waits on a healthy fetch.
-  const pruned = await pruneExpiredCalendarEvents(ctx);
-  const prunedNote =
-    pruned > 0 ? `，已清理過期超過 7 天事件 ${pruned} 筆` : "";
-  const loaded = await loadCalendar(ctx);
-  return {
-    ...loaded,
-    ok: errors.length === 0,
-    message:
-      errors.length === 0
-        ? `行事曆已更新：自動事件 ${loaded.autoCount} 筆（除權息預告＋法說會公告＋美股除息${usDivInserted > 0 ? `，本次新增 ${usDivInserted} 筆` : ""}）${downloadedAny ? "" : "（來源皆已存檔，本次未重複下載）"}${prunedNote}`
-        : `行事曆部分更新（${errors.join("；")}），其餘來源已更新${prunedNote}`,
-  };
-}
-
 // Stored institutional day tables (2026-12-23 入庫）: a finalized
 // T86 / TPEx 3insti day is never refetched; a not-yet-published or
 // holiday null rechecks briefly (20 min) near the publication
@@ -4629,7 +3280,7 @@ export async function fetchTpex3InstiDay(iso: string): Promise<InstDay | null> {
   return fetchInstDayStored("tpex3insti", iso, fetchTpex3InstiDayUncached);
 }
 
-async function fetchMarginRows(latestIso: string): Promise<MarginRow[]> {
+export async function fetchMarginRows(latestIso: string): Promise<MarginRow[]> {
   const rows: MarginRow[] = [];
   try {
     const data = await loadMiMargnLatest();
@@ -4888,7 +3539,7 @@ export async function updateInstRadar(
   };
 }
 
-async function computeYearBoards(ctx: Ctx): Promise<YearBoards> {
+export async function computeYearBoards(ctx: Ctx): Promise<YearBoards> {
   const market = await loadMarket(ctx);
   if (!market) {
     return {
@@ -5074,7 +3725,7 @@ async function computeYearBoards(ctx: Ctx): Promise<YearBoards> {
   return result;
 }
 
-async function computeBeginnerLists(ctx: Ctx): Promise<BeginnerLists> {
+export async function computeBeginnerLists(ctx: Ctx): Promise<BeginnerLists> {
   const market = await loadMarket(ctx);
   if (!market) {
     return {
@@ -5448,7 +4099,7 @@ export async function fetchStockDayMonth(
  *  like fetchYearBars already did for Yahoo. A shared round may
  *  skip one caller's store-as-fetched side effect; the next
  *  unshared fetch stores as usual. */
-async function fetchListedFocusBars(
+export async function fetchListedFocusBars(
   symbol: string,
   latestIso: string,
   ctx?: Ctx,
@@ -5631,7 +4282,7 @@ async function fetchListedFocusBarsInner(
   return bars;
 }
 
-async function focusInstDays(
+export async function focusInstDays(
   market: "listed" | "otc",
   latestIso: string,
 ): Promise<InstDay[]> {
@@ -10643,7 +9294,7 @@ export async function computeAiSignals(
   return value;
 }
 
-async function fetchUsdTwd(): Promise<{
+export async function fetchUsdTwd(): Promise<{
   value: number;
   changePct: number;
   date: string;

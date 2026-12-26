@@ -20,9 +20,9 @@ import {
   fetchStockDayCloses,
   fetchTwYearBars,
   loadChannelSignal,
-  loadPortfolio,
   loadStrategyBars,
 } from "./market-common";
+import { loadPortfolio } from "./market-portfolio-archive";
 import {
   CHANNEL_KEY,
   CHANNEL_VOTE_START,

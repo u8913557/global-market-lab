@@ -28,11 +28,7 @@ import {
   TW_SOURCE_LABEL,
   taipeiNowParts,
 } from "./shared-market-runtime";
-import {
-  focusDetailResponse,
-  loadFocusDetail,
-  type FocusDetail,
-} from "./market-common";
+import { focusDetailResponse, loadFocusDetail, type FocusDetail } from "./market-common";
 import {
   loadStockScreens,
   loadTwseBoards,

@@ -37,7 +37,6 @@ import {
   computeMethodTrials,
   computePredictionPreview,
   computeUsMarket,
-  doRefreshCalendar,
   doRefreshQuote,
   etfCardsData,
   fetchOtcStrategyBars,
@@ -53,6 +52,7 @@ import {
   usWeeklyData,
   yearBoardsData,
 } from "./market-common";
+import { doRefreshCalendar } from "./market-calendar-refresh";
 import {
   type Ctx,
   z,

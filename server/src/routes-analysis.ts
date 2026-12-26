@@ -24,9 +24,7 @@ import {
   channelIntradayResponse,
   type ChannelIntradayOut,
 } from "./shared-simulation-engine";
-import {
-  loadChannelIntraday,
-} from "./market-common";
+import { loadChannelIntraday } from "./market-common";
 import {
   loadOpeningList,
   loadOpeningReplay,

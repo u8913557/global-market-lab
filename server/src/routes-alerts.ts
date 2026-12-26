@@ -36,9 +36,7 @@ import {
   aiSignalsResponse,
   loadAiModelState,
 } from "./shared-ai-judgments";
-import {
-  computeAiSignals,
-} from "./market-common";
+import { computeAiSignals } from "./market-common";
 import {
   NAME_BY_SYMBOL,
   latestQuoteBySymbol,

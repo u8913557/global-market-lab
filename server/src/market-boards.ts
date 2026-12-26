@@ -36,11 +36,7 @@ import {
   paramsFingerprint,
   tzNowParts,
 } from "./shared-model-params";
-import {
-  ensureRadarData,
-  fetchUsBarsBundle,
-  fetchUsYearBars,
-} from "./market-common";
+import { ensureRadarData, fetchUsBarsBundle, fetchUsYearBars } from "./market-common";
 import {
   round2,
 } from "./shared-market-runtime";

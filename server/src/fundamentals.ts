@@ -34,11 +34,7 @@ import {
   type CompanyProfile,
   type MisEtfNavRow,
 } from "./shared-fundamentals";
-import {
-  askAnswerNumbersOk,
-  fetchYahooDailySeries,
-  fetchYearBars,
-} from "./market-common";
+import { askAnswerNumbersOk, fetchYahooDailySeries, fetchYearBars } from "./market-common";
 import {
   and,
   asc,

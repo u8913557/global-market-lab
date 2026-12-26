@@ -48,10 +48,7 @@ import {
   loadStockDayMonthStats,
   monthIsComplete,
 } from "./shared-focus-market";
-import {
-  fetchStockDayMonth,
-  sectorRotationData,
-} from "./market-common";
+import { fetchStockDayMonth, sectorRotationData } from "./market-common";
 import {
   tzDateIso,
 } from "./shared-international";

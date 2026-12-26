@@ -46,10 +46,7 @@ import {
   fetchEtfBasics,
   type InstDay,
 } from "./shared-market-boards";
-import {
-  fetchT86Day,
-  fetchTpex3InstiDay,
-} from "./market-common";
+import { fetchT86Day, fetchTpex3InstiDay } from "./market-common";
 import {
   fetchCompanyProfiles,
   fetchMisEtfNav,

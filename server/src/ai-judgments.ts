@@ -42,9 +42,9 @@ import {
   computeAiSignals,
   doRefreshQuote,
   fetchTaifexFutures,
-  loadMopsAnnouncements,
   loadSharedMarketSnapshot,
 } from "./market-common";
+import { loadMopsAnnouncements } from "./market-announcements";
 import {
   isoAddDays,
 } from "./shared-etf-history";

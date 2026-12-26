@@ -30,9 +30,7 @@ import {
   desc,
   eq,
 } from "drizzle-orm";
-import {
-  loadPortfolio,
-} from "./market-common";
+import { loadPortfolio } from "./market-portfolio-archive";
 
 // Simulation-write serialization (self-hosted): restart / checkpoint
 // / manual sim-trade entry points run one at a time so two writers

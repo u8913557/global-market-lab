@@ -31,9 +31,9 @@ import {
   doRefreshQuote,
   ensureSimSeed,
   loadChannelSignal,
-  loadPortfolio,
   loadSharedMarketSnapshot,
 } from "./market-common";
+import { loadPortfolio } from "./market-portfolio-archive";
 import * as schema from "./schema";
 import {
   CHANNEL_KEY,
