@@ -1253,9 +1253,15 @@ let txNightLiveCache: { at: number; value: TxNightLiveResult } | null =
   null;
 let txNightLiveInFlight: Promise<TxNightLiveResult> | null = null;
 
-async function fetchTxNightLiveDetailed(): Promise<TxNightLiveResult> {
+async function fetchTxNightLiveDetailed(
+  force = false,
+): Promise<TxNightLiveResult> {
   const ttl = txNightLiveCache?.value.session ? 30 * 1000 : 10 * 1000;
-  if (txNightLiveCache && Date.now() - txNightLiveCache.at < ttl) {
+  if (
+    !force &&
+    txNightLiveCache &&
+    Date.now() - txNightLiveCache.at < ttl
+  ) {
     return txNightLiveCache.value;
   }
   // Stored latest night quote inside its 30 s window serves from
@@ -1283,6 +1289,7 @@ async function fetchTxNightLiveDetailed(): Promise<TxNightLiveResult> {
         })
       : null;
   if (
+    !force &&
     dlIsFresh(storedNightRow) &&
     storedNight &&
     storedNight.startDate === expectedLatestTxNightStart()
@@ -1314,14 +1321,24 @@ async function fetchTxNightLiveDetailed(): Promise<TxNightLiveResult> {
       // flagged stale all day, even though the completed night
       // quote was already stored that morning. Serve that stored
       // quote (real, quote-time labelled, never presented as the
-      // settled report row) when it is the expected latest
-      // session and that session has completed; during an ongoing
-      // night session an old stored quote is NOT served as live.
+      // settled report row) when that session has completed and
+      // no newer live session was fetched. This also covers the
+      // first hours of a new night session whose live legs fail:
+      // the stored previous completed session (2026-12-24
+      // 15:26: the 12/23–12/24 session, close 38,162) is shown
+      // flagged stale with the reason, instead of silently
+      // dropping to the report's two-sessions-old settled row
+      // (12/22–12/23) as 方法1/作戰室 did that afternoon. Signal
+      // consumers still gate on the stale flag and do not score
+      // it; an ongoing session's own stored quote is NOT served
+      // as live (completed check), and a stored session older
+      // than the long-holiday bound is not served at all.
       const expected = expectedLatestTxNightStart();
       if (
         storedNight &&
-        storedNight.startDate === expected &&
-        (!value.session || value.session.startDate < expected)
+        storedNight.startDate <= expected &&
+        storedNight.startDate >= isoAddDays(expected, -14) &&
+        (!value.session || value.session.startDate < storedNight.startDate)
       ) {
         const now = taipeiNowParts();
         const endDate = isoAddDays(storedNight.startDate, 1);
@@ -1334,7 +1351,9 @@ async function fetchTxNightLiveDetailed(): Promise<TxNightLiveResult> {
               ? value.failures.join("；")
               : "即時來源只回傳上一節夜盤";
           const session = rebuildStored(
-            `即時夜盤來源未取得（${reason}），顯示入庫的該節夜盤最後報價（報價時間 ${storedNight.quoteTime ?? "未標示"}），非期交所結算列`,
+            storedNight.startDate === expected
+              ? `即時夜盤來源未取得（${reason}），顯示入庫的該節夜盤最後報價（報價時間 ${storedNight.quoteTime ?? "未標示"}），非期交所結算列`
+              : `最新一節夜盤（${txNightLabel(expected)}）即時來源未取得（${reason}），顯示入庫的上一完成節夜盤最後報價（報價時間 ${storedNight.quoteTime ?? "未標示"}），非期交所結算列`,
           );
           if (session) value = { session, failures: value.failures };
         }
@@ -1383,9 +1402,12 @@ async function fetchTxNightLiveUncached(): Promise<TxNightLiveResult> {
 // not a night quote, and is rejected here so the MIS/report
 // night leg serves the last completed night instead; exactly
 // 05:00:00 is the night session's closing tick and stays a
-// night quote (see the window check below). The payload carries
-// no contract month, so month stays "" and callers label it
-// 近一 rather than guessing the month.
+// night quote (see the window check below). Over a holiday
+// stretch Yahoo stamps the live session a whole number of days
+// in the future (next-trading-day attribution); that shift is
+// normalized against quote.refreshedTs below, never guessed.
+// The payload carries no contract month, so month stays "" and
+// callers label it 近一 rather than guessing the month.
 const YAHOO_WTX_URL =
   'https://tw.stock.yahoo.com/_td-stock/api/resource/FinanceChartService.ApacLibraCharts;symbols=["WTX%26"];type=tick';
 
@@ -1423,17 +1445,59 @@ async function fetchTxNightYahoo(): Promise<{
           dayLowPrice?: string;
           volume?: string;
           previousClose?: string;
+          // True UTC instant of Yahoo's last quote refresh; the
+          // corroborating clock for the whole-day timestamp shift
+          // normalization below.
+          refreshedTs?: string;
         };
       };
     }>;
     const chart = Array.isArray(payload) ? payload[0]?.chart : undefined;
     const meta = chart?.meta;
-    const quoteTimeSec = meta?.regularMarketTime;
-    if (!chart || !meta || quoteTimeSec == null || !(quoteTimeSec > 0)) {
+    const rawQuoteTimeSec = meta?.regularMarketTime;
+    if (!chart || !meta || rawQuoteTimeSec == null || !(rawQuoteTimeSec > 0)) {
       return fail("Yahoo 台灣站未回傳台指期近一（WTX&）報價");
     }
-    if (quoteTimeSec * 1000 > Date.now() + 5 * 60 * 1000) {
-      return fail("Yahoo 台灣站報價時間異常（在未來），未採用");
+    // Whole-day timestamp shift over a holiday stretch (verified
+    // 2026-12-24 15:30 Taipei, the night session before the
+    // 12/25 行憲紀念日 closure + weekend): the session trades
+    // live — bid/ask and volume move, quote.refreshedTs is the
+    // true current instant — but regularMarketTime and every
+    // 1-minute bar are stamped exactly +3 calendar days
+    // (12/27 15:30), because Yahoo attributes the session to the
+    // next trading day (12/28) and dates its tick window from
+    // the evening before that day. Rejecting the quote as
+    // "from the future" threw away the only live night source
+    // (TAIFEX MIS answers 429 to cloud IPs), so the report tile
+    // froze null, the war-room panel fell back to the
+    // two-sessions-old settled row, and 方法1 scored the night
+    // leg 資料不足 (user reports 2026-12-24 15:30). Normalize
+    // only a whole-day shift (Taipei wall clock preserved) and
+    // only when refreshedTs corroborates it: the adjusted quote
+    // must land in the recent past and refreshedTs must sit
+    // between just before it and now. Anything else future-
+    // stamped stays rejected with the reason stated.
+    let quoteTimeSec = rawQuoteTimeSec;
+    let shiftDays = 0;
+    const nowSec = Date.now() / 1000;
+    if (quoteTimeSec > nowSec + 5 * 60) {
+      const days = Math.round((quoteTimeSec - nowSec) / 86400);
+      const adjusted = quoteTimeSec - days * 86400;
+      const refreshedSec =
+        Date.parse(chart.quote?.refreshedTs ?? "") / 1000;
+      const corroborated =
+        days >= 1 &&
+        days <= 7 &&
+        adjusted <= nowSec + 5 * 60 &&
+        adjusted >= nowSec - 4 * 86400 &&
+        Number.isFinite(refreshedSec) &&
+        refreshedSec <= nowSec + 5 * 60 &&
+        refreshedSec >= adjusted - 6 * 3600;
+      if (!corroborated) {
+        return fail("Yahoo 台灣站報價時間異常（在未來），未採用");
+      }
+      shiftDays = days;
+      quoteTimeSec = adjusted;
     }
     // Taipei wall-clock parts of the quote timestamp.
     const tp = new Date(quoteTimeSec * 1000 + 8 * 60 * 60 * 1000);
@@ -1487,7 +1551,9 @@ async function fetchTxNightYahoo(): Promise<{
     let barVolume = 0;
     let sawBar = false;
     for (let i = 0; i < stamps.length; i++) {
-      const t = stamps[i];
+      const rawT = stamps[i];
+      // Bars carry the same whole-day shift as the quote stamp.
+      const t = rawT == null ? null : rawT - shiftDays * 86400;
       if (t == null || t < sessionStartSec || t > sessionEndSec) continue;
       if (t > quoteTimeSec + 60) continue;
       const close = bars?.close?.[i];
@@ -1539,6 +1605,10 @@ async function fetchTxNightYahoo(): Promise<{
         changePct,
         source: "Yahoo 台灣站台指期近一（WTX&）即時行情",
         quoteTime,
+        fallbackNote:
+          shiftDays > 0
+            ? `Yahoo 台灣站報價時間戳超前 ${shiftDays} 天（連假期間歸屬次一交易日），已依台北牆鐘時間與 refreshedTs 校正為 ${quoteTime}（台北）`
+            : null,
       }),
       failure: null,
     };
@@ -1827,8 +1897,15 @@ async function loadTaifexReportRows(): Promise<TaifexReportRow[]> {
       "期交所 DailyMarketReportFut",
       reportDate || null,
       // Today's report stored = final until tomorrow's session;
-      // otherwise recheck in 30 minutes for the new report.
-      reportDate >= today ? 12 * 60 * 60 * 1000 : 30 * 60 * 1000,
+      // otherwise recheck for the new report — every 5 minutes
+      // after the day close (the report publishes in the
+      // evening; a 30-minute window left the war-room day leg
+      // reading as old data, 2026-12-24), 30 minutes otherwise.
+      reportDate >= today
+        ? 12 * 60 * 60 * 1000
+        : taipeiNowParts().minutes >= 13 * 60 + 45
+          ? 5 * 60 * 1000
+          : 30 * 60 * 1000,
     );
     const merged = await loadStoredTaifexReport();
     return merged?.rows ?? rows;
@@ -5710,11 +5787,12 @@ async function searchGpParams(
 async function searchTechParams(
   current: MethodParams,
 ): Promise<OptSearchResult | null> {
-  const history = await fetchIndexHistory();
+  const market = await loadSharedMarketSnapshot();
+  const history = market.indexHistory;
   if (history.length < 110) return null;
   const closes = history.map((h) => h.close);
   const series = computeIndicatorSeries(closes);
-  const intl = await fetchIntlIndices().catch(() => [] as IntlIndexData[]);
+  const intl = market.intl;
   type Row = {
     date: string;
     actualChangePct: number;
@@ -5826,10 +5904,11 @@ async function searchTechParams(
 async function searchArimaParams(
   current: MethodParams,
 ): Promise<OptSearchResult | null> {
-  const history = await fetchIndexHistory();
+  const market = await loadSharedMarketSnapshot();
+  const history = market.indexHistory;
   if (history.length < 130) return null;
   const closes = history.map((h) => h.close);
-  const intl = await fetchIntlIndices().catch(() => [] as IntlIndexData[]);
+  const intl = market.intl;
   const exogByIndex = buildExogByIndex(intl, history);
   const combos: Array<{ maxP: number; maxQ: number }> = [
     { maxP: 2, maxQ: 2 },
@@ -6043,7 +6122,7 @@ async function searchWeeklyParams(
 async function searchBbandsParams(
   current: MethodParams,
 ): Promise<OptSearchResult | null> {
-  const history = await fetchIndexHistory();
+  const history = (await loadSharedMarketSnapshot()).indexHistory;
   if (history.length < 120) return null;
   const closes = history.map((h) => h.close);
   const samplesFor = (period: number, mult: number): ProbSample[] => {
@@ -6142,7 +6221,7 @@ async function searchBbandsParams(
 async function searchHhtParams(
   current: MethodParams,
 ): Promise<OptSearchResult | null> {
-  const history = await fetchIndexHistory();
+  const history = (await loadSharedMarketSnapshot()).indexHistory;
   if (history.length < 200) return null;
   const closes = history.map((h) => h.close);
   type ScoreSample = {
@@ -6769,10 +6848,11 @@ const usMarketResponse = z.object({
 type UsMarketOut = z.infer<typeof usMarketResponse>;
 
 async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
-  const [intl, history] = await Promise.all([
-    fetchIntlIndices(),
-    fetchIndexHistory().catch(() => [] as IndexDay[]),
-  ]);
+  // Same shared snapshot 方法1/開盤前預估/日報 read — the card can
+  // no longer show a different intl close than the votes beside it.
+  const market = await loadSharedMarketSnapshot();
+  const intl = market.intl;
+  const history = market.indexHistory;
   const indices: UsMarketOut["indices"] = intl.map((d) => {
     const last = d.days[d.days.length - 1];
     // VIX rises when fear rises — its same-direction share vs the
@@ -6795,7 +6875,7 @@ async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
       sameDirRate: corr.sameDirRate,
     };
   });
-  if (ctx && indices.length > 0 && intlCache) {
+  if (ctx && indices.length > 0) {
     // Durably record this cache fill (same data, same fill time) so
     // getDataStatus still reports it after a process/VM restart.
     // Write only when the durable record is older than this fill, so
@@ -6805,8 +6885,9 @@ async function computeUsMarket(ctx?: Ctx): Promise<UsMarketOut> {
     // failure must never fail the read path.
     try {
       const prev = await loadIntlSnapshot(ctx);
-      if (!prev || new Date(prev.fetchedAt).getTime() < intlCache.at) {
-        await saveIntlSnapshot(ctx, intlCache.data, intlCache.at);
+      const snapshotMs = new Date(market.snapshotAt).getTime();
+      if (!prev || new Date(prev.fetchedAt).getTime() < snapshotMs) {
+        await saveIntlSnapshot(ctx, intl, snapshotMs);
       }
     } catch {
       // Best-effort only; the in-memory cache still serves this call.
@@ -6877,6 +6958,9 @@ const preOpenEstimateResponse = z.object({
   factors: z.array(preOpenFactorOut),
   missingFactors: z.array(z.string()),
   updatedAt: z.string(),
+  // The shared market snapshot this vote read (same copy as
+  // 作戰室/方法1/日報）.
+  snapshotAt: z.string(),
 });
 
 type PreOpenEstimateOut = z.infer<typeof preOpenEstimateResponse>;
@@ -6895,48 +6979,38 @@ function preOpenVote(
 async function computePreOpenEstimate(
   force: boolean,
 ): Promise<PreOpenEstimateOut> {
-  const [panel, intl] = await Promise.all([
-    fetchTxPanel().catch(() => null),
-    fetchIntlIndices(force).catch(() => [] as IntlIndexData[]),
-  ]);
+  // One shared market snapshot: the night leg is the 作戰室 panel's
+  // leg and the intl legs are the 國際指數 card's, by construction.
+  // force （更新預估） rebuilds the snapshot (intl tail + live night
+  // forced) and every other module then reads that same copy.
+  const market = await loadSharedMarketSnapshot({ force });
+  const intl = market.intl;
   const factors: PreOpenFactor[] = [];
 
-  // 台指夜盤 (2 votes) — same night leg as the 作戰室 panel
-  // (fetchTxPanel: Yahoo Taiwan WTX& live quote primary, TAIFEX
-  // MIS backup, daily-report 盤後 row as settled fallback,
-  // change vs the previous trading day's settlement). A stale
-  // or unpaired night quote votes 無訊號 (vote null + stated
-  // reason) instead of voting on an old session — the
-  // 2026-12-16 morning failure this guards.
-  const night = panel?.night ?? null;
-  const nightSession = panel?.nightSession ?? null;
-  const nightPct = night?.changePct ?? null;
-  const nightStale = nightSession?.stale ?? false;
+  // 台指夜盤 (2 votes). A stale or unpaired night quote votes
+  // 無訊號 (vote null + stated reason) instead of voting on an old
+  // session — the single nightUsable gate every scorer shares.
+  const night = market.tx.night;
+  const nightPct =
+    night?.changePct != null ? round2(night.changePct) : null;
   factors.push({
     key: "txNight",
     label: "台指夜盤",
     weight: 2,
     value: night?.last ?? null,
     valueLabel: "夜盤最後成交",
-    date: nightSession?.endDate ?? panel?.dataDate ?? null,
+    date: night?.endDate ?? market.tx.reportDate ?? null,
     changePct: nightPct,
-    vote: nightStale ? null : preOpenVote(nightPct, false),
-    missingReason: nightStale
-      ? `無訊號：${nightSession?.freshnessNote ?? "夜盤資料過期／尚未更新"}${nightSession?.fallbackNote ? `；${nightSession.fallbackNote}` : ""}`
-      : nightPct != null
-        ? null
-        : (panel?.error ??
-          (panel == null
-            ? "台指期夜盤資料抓取失敗"
-            : night == null
-              ? "夜盤來源未回傳盤後交易時段資料"
-              : "夜盤漲跌幅配對不到前一交易日結算價，留空不硬算")),
-    source: nightSession
-      ? `${nightSession.source}（較前一交易日日盤結算）`
+    vote: market.tx.nightUsable ? preOpenVote(nightPct, false) : null,
+    missingReason: market.tx.nightUsable
+      ? null
+      : `無訊號：${market.tx.nightNote ?? "夜盤資料過期／尚未更新"}`,
+    source: night
+      ? `${night.source}（較前一交易日日盤結算）`
       : "夜盤行情（Yahoo 台灣站／期交所，較前一交易日日盤結算）",
-    detail: nightSession
-      ? `${nightSession.freshnessNote}${nightSession.fallbackNote ? `；${nightSession.fallbackNote}` : ""}`
-      : null,
+    detail: night
+      ? `${night.freshnessNote}${night.fallbackNote ? `；${night.fallbackNote}` : ""}`
+      : market.tx.nightNote,
   });
 
   // 納斯達克 / 道瓊 / VIX (1 vote each) — Yahoo daily bars, the
@@ -7006,7 +7080,8 @@ async function computePreOpenEstimate(
     totalVotes: 5,
     factors,
     missingFactors,
-    updatedAt: new Date().toISOString(),
+    updatedAt: market.snapshotAt,
+    snapshotAt: market.snapshotAt,
   };
 }
 
@@ -11418,148 +11493,542 @@ async function loadMiMargnLatest(): Promise<Array<Record<string, string>>> {
   return value;
 }
 
-async function fetchChipsSnapshot(): Promise<ChipsSnapshot> {
-  const [foreignTrustYi, marginDeltaLots, night] = await Promise.all([
-    // Foreign investor + investment trust net buy/sell (BFI82U on
-    // the TWSE main site; the OpenAPI mirror path 404s), in 億元.
-    (async (): Promise<number | null> => {
-      try {
-        const payload = await loadBfi82u();
-        let net = 0;
-        for (const r of payload.data ?? []) {
-          const name = r[0] ?? "";
-          if (name.includes("外資") || name.includes("投信")) {
-            net += parseNum(r[3]) ?? 0; // 買賣差額
-          }
-        }
-        return net / 1e8; // 元 -> 億元
-      } catch {
-        return null;
+// ---------------------------------------------------------------------------
+// 共用市場快照 (shared market snapshot, 2026-12-24 user direction:
+// 「各模組應該要共用同一份市場資料，而不是自己有自己的玩法」).
+//
+// Before this layer the same current-market legs were re-derived by
+// every module with its own cache age, front-month pick, stale
+// policy and nulling rule, so at one moment the 日報 tile could read
+// 無資料， the 作戰室 panel the previous night, 方法1 資料不足 and the
+// 開盤前預估 a live quote — all from the same sources. The legs that
+// describe the CURRENT market state now resolve exactly once into
+// one snapshot, stored as one download_cache row
+// (shared-market:latest, 60 s window) so separate action processes
+// read the same copy, not just one process's memory:
+//
+//   - 加權指數歷史 (FMTQIK 7-month series + latest close/asOf)
+//   - 台指期 TX / 台積電期貨 CDF 日盤 + 夜盤 + 已結算夜盤對照
+//     (one front-month rule: highest 一般-session volume, spread
+//     months excluded — 方法1's chips leg previously kept spread
+//     months; one stale judgement from makeTxNightSession; the
+//     night value is always carried with its stale flag for
+//     display, and `nightUsable` is the single gate scoring
+//     consumers （方法1/開盤前預估/AI) check instead of each module
+//     nulling the value its own way)
+//   - 籌碼： 三大法人拆分 (BFI82U, one parser — the chips leg used
+//     to return 0 when no rows parsed, the war-room split null),
+//     融資增減 (MI_MARGN), 選擇權 P/C 比 (PutCallRatio)
+//   - 國際指數 (the fetchIntlIndices series) + 美元兌台幣
+//
+// Consumers: 方法1試算/鎖定 (preview + chips + intl + P/C),
+// 方法3/4/5 intl votes, 開盤前預估， 作戰室面板+籌碼面， 日報產生，
+// AI五因子/每日研判， 國際指數卡， 道氏相互驗證最新收盤 overlay.
+// Module result caches that embed these legs (preview, war room)
+// key on the snapshot fingerprint, so a new night quote / intl
+// session invalidates them instead of serving a 30/5-minute-old
+// copy beside a fresh panel.
+//
+// Boundaries (specialized series, same underlying stores, not this
+// snapshot): long index windows (14/16/25 months for 方法6/轉折通道/
+// 道氏）, intraday minute bars （分時/開盤法/作戰室劇本）, per-stock
+// daily bars and whole-market closing tables （廣度/板塊/排行）,
+// live watchlist quotes (quote_snapshots + quoteHealth, already one
+// DB copy), ETF NAV, five-level books. Those keep their own
+// session/freshness rules because their data shape and trading
+// gates differ; the DATA-PLAN inventory lists each one.
+// ---------------------------------------------------------------------------
+
+const SHARED_MARKET_TTL_MS = 60 * 1000;
+
+type SharedFuturesDay = {
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  last: number | null;
+  volume: number | null;
+  settle: number | null;
+  change: number | null;
+  changePct: number | null;
+};
+
+type SharedFuturesLeg = {
+  contract: string;
+  // Front month (report pick); the night session may carry its own
+  // month (MIS) or none (Yahoo WTX& 近一）.
+  month: string;
+  reportDate: string | null;
+  day: SharedFuturesDay | null;
+  night: TxNightSession | null;
+  nightSettled: TxNightSession | null;
+  // Single scoring gate: a night leg may be scored only when it is
+  // the latest session and its change pairs against the previous
+  // day settlement. Display always shows the value + stale flag.
+  nightUsable: boolean;
+  nightNote: string | null;
+  reportError: string | null;
+};
+
+type SharedChips = {
+  date: string | null;
+  foreignYi: number | null;
+  trustYi: number | null;
+  dealerYi: number | null;
+  foreignTrustYi: number | null;
+  marginDeltaLots: number | null;
+  putCallOiRatio: number | null;
+  putCallDate: string | null;
+};
+
+type SharedMarketSnapshot = {
+  snapshotAt: string;
+  fingerprint: string;
+  indexHistory: IndexDay[];
+  indexAsOf: string | null;
+  intl: IntlIndexData[];
+  tx: SharedFuturesLeg;
+  tsmc: SharedFuturesLeg;
+  chips: SharedChips;
+  usdTwd: { value: number; changePct: number; date: string } | null;
+  errors: string[];
+};
+
+/** TAIFEX Put/Call OI ratio, one shared download (was inline in
+ *  the 方法1 preview only). */
+async function loadPutCallRatio(): Promise<{
+  oiRatio: number;
+  date: string | null;
+} | null> {
+  try {
+    const { value: rows } = await cachedDownload(
+      "taifex-putcall:latest",
+      "put_call_ratio",
+      "期交所 PutCallRatio",
+      30 * 60 * 1000,
+      async () =>
+        (await fetchJson(
+          "https://openapi.taifex.com.tw/v1/PutCallRatio",
+          15000,
+        )) as Array<Record<string, string>>,
+    );
+    const latest = rows[0];
+    const oiRatio = parseNum(latest?.["PutCallOIRatio%"]);
+    if (oiRatio == null) return null;
+    const rawDate = String(latest?.Date ?? "").replace(/[/-]/g, "");
+    return {
+      oiRatio,
+      date:
+        rawDate.length === 8
+          ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
+          : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The one front-month rule for every futures consumer: highest
+ *  一般-session volume, spread months (202701/202702) excluded. */
+function pickFrontMonthRow(
+  rows: TaifexReportRow[],
+  contract: string,
+): TaifexReportRow | undefined {
+  let front: TaifexReportRow | undefined;
+  let frontVol = -1;
+  for (const r of rows) {
+    if (r.Contract !== contract) continue;
+    if (String(r["ContractMonth(Week)"] ?? "").includes("/")) continue;
+    if (r.TradingSession !== "一般") continue;
+    const v = parseNum(r.Volume) ?? 0;
+    if (v > frontVol) {
+      frontVol = v;
+      front = r;
+    }
+  }
+  return front;
+}
+
+function finalizeFuturesLeg(leg: SharedFuturesLeg): SharedFuturesLeg {
+  const night = leg.night;
+  const nightUsable =
+    night != null && !night.stale && night.changePct != null;
+  const nightNote = nightUsable
+    ? night.fallbackNote
+    : night
+      ? night.stale
+        ? `${night.freshnessNote}${night.fallbackNote ? `；${night.fallbackNote}` : ""}`
+        : (night.fallbackNote ??
+          "夜盤漲跌幅配對不到前一交易日結算價，留空不硬算")
+      : leg.nightNote;
+  return { ...leg, nightUsable, nightNote };
+}
+
+function buildFuturesLeg(
+  contract: string,
+  rows: TaifexReportRow[] | null,
+  reportError: string | null,
+  liveResult: TxNightLiveResult,
+): SharedFuturesLeg {
+  const front = rows ? pickFrontMonthRow(rows, contract) : undefined;
+  const month = front?.["ContractMonth(Week)"] ?? "";
+  const rawDate = front?.Date ?? "";
+  const reportDate =
+    rawDate.length === 8
+      ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
+      : null;
+  const nightRow =
+    rows && month
+      ? rows.find(
+          (r) =>
+            r.Contract === contract &&
+            r.TradingSession === "盤後" &&
+            r["ContractMonth(Week)"] === month,
+        )
+      : undefined;
+  const reportNight = txNightFromReportRow(
+    nightRow,
+    month,
+    reportDate ?? "",
+  );
+  const dayLast = parseNum(front?.Last);
+  const dayChange = parseNum(front?.Change);
+  const dayBase =
+    dayLast != null && dayChange != null ? dayLast - dayChange : null;
+  const day: SharedFuturesDay | null = front
+    ? {
+        open: parseNum(front.Open),
+        high: parseNum(front.High),
+        low: parseNum(front.Low),
+        last: dayLast,
+        volume: parseNum(front.Volume),
+        settle: parseNum(front.SettlementPrice),
+        change: dayChange != null ? round2(dayChange) : null,
+        changePct:
+          dayChange != null && dayBase != null && dayBase > 0
+            ? round2((dayChange / dayBase) * 100)
+            : null,
       }
-    })(),
-    // Margin balance change (MI_MARGN totals, in lots).
-    (async (): Promise<number | null> => {
-      try {
-        const rows = await loadMiMargnLatest();
-        let deltaLots = 0;
-        for (const r of rows) {
-          const todayBal = parseNum(r["融資今日餘額"]) ?? 0;
-          const prevBal = parseNum(r["融資前日餘額"]) ?? 0;
-          deltaLots += todayBal - prevBal;
-        }
-        return deltaLots;
-      } catch {
-        return null;
-      }
-    })(),
-    // TX night session: the newest 盤後 session via the shared
-    // resolution layer (Yahoo Taiwan WTX& live quote primary,
-    // TAIFEX MIS backup, DailyMarketReportFut 盤後 row as settled
-    // fallback), change vs the previous trading day's settlement,
-    // unrounded percent. A stale session (a newer night exists
-    // but no live source has it) returns null pct with the
-    // reason — the signal reports 資料未取得 instead of scoring
-    // an old night (2026-12-16 fix; the report row alone lags
-    // every morning and two sessions every evening, and its
-    // change was previously mispaired against the same report's
-    // day settlement). Front-month pick for the report fallback
-    // keeps the callers' original rule (highest 一般 volume,
-    // spread months not excluded).
-    (async (): Promise<{
-      nightPct: number | null;
-      nightMonth: string | null;
-      nightLast: number | null;
-      nightDate: string | null;
-      nightSource: string | null;
-      nightQuoteTime: string | null;
-      nightNote: string | null;
-    }> => {
-      try {
-        const [rows, liveResult] = await Promise.all([
-          loadTaifexReportRows().catch(() => null),
-          fetchTxNightLiveDetailed(),
-        ]);
-        const live = liveResult.session;
-        let reportNight: TxNightSession | null = null;
-        if (rows) {
-          const tx = rows.filter((r) => r.Contract === "TX");
-          const dayRows = tx.filter((r) => r.TradingSession === "一般");
-          let front: Record<string, string> | undefined;
-          let frontVol = -1;
-          for (const r of dayRows) {
-            const v = parseNum(r.Volume) ?? 0;
-            if (v > frontVol) {
-              frontVol = v;
-              front = r;
-            }
-          }
-          const month = front?.["ContractMonth(Week)"] ?? "";
-          const nightRow = tx.find(
-            (r) =>
-              r.TradingSession === "盤後" &&
-              r["ContractMonth(Week)"] === month,
-          );
-          const rawDate = front?.Date ?? "";
-          const reportDate =
-            rawDate.length === 8
-              ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
-              : "";
-          reportNight = txNightFromReportRow(nightRow, month, reportDate);
-        }
-        const night = resolveTxNight(
-          reportNight,
-          live,
-          liveResult.failures,
-        );
-        if (!night || night.stale || night.changePct == null) {
-          return {
-            nightPct: null,
-            nightMonth: null,
-            nightLast: null,
-            nightDate: null,
-            nightSource: null,
-            nightQuoteTime: null,
-            nightNote: night?.stale
-              ? night.freshnessNote
-              : liveResult.failures.length > 0
-                ? `即時夜盤未取得（${liveResult.failures.join("；")}）${rows ? "" : "；期交所 DailyMarketReportFut 亦未回應"}`
-                : "夜盤漲跌幅配對不到前一交易日結算價，留空不硬算",
-          };
-        }
-        return {
-          nightPct: night.changePct,
-          nightMonth: night.month,
-          nightLast: night.last,
-          nightDate: night.label,
-          nightSource: night.source,
-          nightQuoteTime: night.quoteTime,
-          nightNote: night.fallbackNote,
-        };
-      } catch (err) {
-        return {
-          nightPct: null,
-          nightMonth: null,
-          nightLast: null,
-          nightDate: null,
-          nightSource: null,
-          nightQuoteTime: null,
-          nightNote: `夜盤抓取失敗（${err instanceof Error ? err.message : String(err)}）`,
-        };
-      }
-    })(),
-  ]);
+    : null;
+  if (contract === "TX") {
+    const night = resolveTxNight(
+      reportNight,
+      liveResult.session,
+      liveResult.failures,
+    );
+    return finalizeFuturesLeg({
+      contract,
+      month,
+      reportDate,
+      day,
+      night,
+      nightSettled: reportNight,
+      nightUsable: false,
+      nightNote:
+        night == null
+          ? liveResult.failures.length > 0
+            ? `即時夜盤未取得（${liveResult.failures.join("；")}）${rows ? "" : "；期交所 DailyMarketReportFut 亦未回應"}`
+            : "夜盤來源未回傳盤後交易時段資料"
+          : null,
+      reportError,
+    });
+  }
+  // CDF （台積電期貨） has no verified live-quote mapping; the night
+  // leg is the report 盤後 row, judged by the same stale rule.
+  return finalizeFuturesLeg({
+    contract,
+    month,
+    reportDate,
+    day,
+    night: reportNight,
+    nightSettled: reportNight,
+    nightUsable: false,
+    nightNote:
+      reportNight == null
+        ? rows
+          ? "期交所每日行情無台積電期貨盤後列"
+          : "期交所每日行情未取得，台積電期貨夜盤未取得"
+        : null,
+    reportError,
+  });
+}
+
+/** One BFI82U parser for 方法1籌碼 / 作戰室籌碼面： a leg with no
+ *  parsed row is null (never 0), and 外資+投信 needs both rows. */
+function parseInstitutionalSplit(
+  payload: { date?: string; data?: string[][] } | null,
+): Pick<
+  SharedChips,
+  "date" | "foreignYi" | "trustYi" | "dealerYi" | "foreignTrustYi"
+> {
+  let foreign = 0;
+  let trust = 0;
+  let dealer = 0;
+  let seenForeign = false;
+  let seenTrust = false;
+  let seenDealer = false;
+  for (const r of payload?.data ?? []) {
+    const name = r[0] ?? "";
+    const net = parseNum(r[3]);
+    if (net == null) continue;
+    if (name.includes("外資")) {
+      foreign += net;
+      seenForeign = true;
+    } else if (name.includes("投信")) {
+      trust += net;
+      seenTrust = true;
+    } else if (name.includes("自營商")) {
+      dealer += net;
+      seenDealer = true;
+    }
+  }
+  const raw = payload?.date ?? "";
   return {
-    foreignTrustYi,
-    marginDeltaLots,
-    nightPct: night.nightPct,
-    nightMonth: night.nightMonth,
-    nightLast: night.nightLast,
-    nightDate: night.nightDate,
-    nightSource: night.nightSource,
-    nightQuoteTime: night.nightQuoteTime,
-    nightNote: night.nightNote,
+    date:
+      raw.length === 8
+        ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`
+        : raw || null,
+    foreignYi: seenForeign ? foreign / 1e8 : null,
+    trustYi: seenTrust ? trust / 1e8 : null,
+    dealerYi: seenDealer ? dealer / 1e8 : null,
+    foreignTrustYi:
+      seenForeign && seenTrust ? (foreign + trust) / 1e8 : null,
   };
 }
+
+function parseMarginDelta(
+  rows: Array<Record<string, string>> | null,
+): number | null {
+  if (!rows || rows.length === 0) return null;
+  let deltaLots = 0;
+  let seen = 0;
+  for (const r of rows) {
+    const todayBal = parseNum(r["融資今日餘額"]);
+    const prevBal = parseNum(r["融資前日餘額"]);
+    if (todayBal == null || prevBal == null) continue;
+    deltaLots += todayBal - prevBal;
+    seen++;
+  }
+  return seen > 0 ? deltaLots : null;
+}
+
+function sharedMarketFingerprint(
+  s: Omit<SharedMarketSnapshot, "fingerprint" | "snapshotAt">,
+): string {
+  const lastIndex = s.indexHistory[s.indexHistory.length - 1];
+  const nightKey = (leg: SharedFuturesLeg) =>
+    leg.night
+      ? `${leg.night.startDate}:${leg.night.last}:${leg.night.quoteTime ?? ""}:${leg.night.stale ? "stale" : "fresh"}`
+      : "none";
+  const intlKey = s.intl
+    .map((d) => {
+      const day = d.days[d.days.length - 1];
+      return `${d.def.key}@${day?.date ?? ""}:${day?.close ?? ""}`;
+    })
+    .join(",");
+  return [
+    `idx:${lastIndex?.date ?? ""}:${lastIndex?.close ?? ""}`,
+    `tx:${s.tx.reportDate ?? ""}:${s.tx.day?.settle ?? ""}:${nightKey(s.tx)}`,
+    `cdf:${s.tsmc.reportDate ?? ""}:${nightKey(s.tsmc)}`,
+    `chips:${s.chips.date ?? ""}:${s.chips.foreignTrustYi ?? ""}:${s.chips.marginDeltaLots ?? ""}:${s.chips.putCallOiRatio ?? ""}`,
+    `intl:${intlKey}`,
+    `fx:${s.usdTwd?.date ?? ""}:${s.usdTwd?.value ?? ""}`,
+  ].join("|");
+}
+
+/** Re-judge night stale/ongoing against the current Taipei clock
+ *  when a stored snapshot is served (a session boundary can pass
+ *  inside the 60 s window) and recompute the fingerprint. */
+function refreshSnapshotJudgement(
+  s: SharedMarketSnapshot,
+): SharedMarketSnapshot {
+  const refreshLeg = (leg: SharedFuturesLeg): SharedFuturesLeg => {
+    const rebuild = (n: TxNightSession | null) =>
+      n
+        ? makeTxNightSession({
+            startDate: n.startDate,
+            month: n.month,
+            open: n.open,
+            high: n.high,
+            low: n.low,
+            last: n.last,
+            volume: n.volume,
+            base: n.base,
+            change: n.change,
+            changePct: n.changePct,
+            source: n.source,
+            quoteTime: n.quoteTime,
+            fallbackNote: n.fallbackNote,
+          })
+        : null;
+    return finalizeFuturesLeg({
+      ...leg,
+      night: rebuild(leg.night),
+      nightSettled: rebuild(leg.nightSettled),
+    });
+  };
+  const refreshed = { ...s, tx: refreshLeg(s.tx), tsmc: refreshLeg(s.tsmc) };
+  return { ...refreshed, fingerprint: sharedMarketFingerprint(refreshed) };
+}
+
+async function buildSharedMarketSnapshot(
+  force: boolean,
+): Promise<SharedMarketSnapshot> {
+  const errors: string[] = [];
+  const [
+    indexHistory,
+    intl,
+    taifex,
+    liveResult,
+    bfi,
+    marginRows,
+    putCall,
+    usdTwd,
+  ] = await Promise.all([
+    fetchIndexHistory().catch((err: unknown) => {
+      errors.push(
+        `加權指數歷史未取得（${err instanceof Error ? err.message : String(err)}）`,
+      );
+      return [] as IndexDay[];
+    }),
+    fetchIntlIndices(force).catch(() => [] as IntlIndexData[]),
+    loadTaifexReportRows()
+      .then((rows) => ({ rows, error: null as string | null }))
+      .catch((err: unknown) => ({
+        rows: null as TaifexReportRow[] | null,
+        error: err instanceof Error ? err.message : String(err),
+      })),
+    fetchTxNightLiveDetailed(force).catch((err: unknown) => ({
+      session: null,
+      failures: [
+        `即時夜盤抓取失敗（${err instanceof Error ? err.message : String(err)}）`,
+      ],
+    })),
+    loadBfi82u().catch(() => null),
+    loadMiMargnLatest().catch(() => null),
+    loadPutCallRatio(),
+    fetchUsdTwd(),
+  ]);
+  if (taifex.error) {
+    errors.push(`期交所每日行情未取得（${taifex.error}）`);
+  }
+  if (intl.length === 0) errors.push("國際指數未取得");
+  const inst = parseInstitutionalSplit(bfi);
+  const base: Omit<SharedMarketSnapshot, "fingerprint"> = {
+    snapshotAt: new Date().toISOString(),
+    indexHistory,
+    indexAsOf: indexHistory[indexHistory.length - 1]?.date ?? null,
+    intl,
+    tx: buildFuturesLeg("TX", taifex.rows, taifex.error, liveResult),
+    tsmc: buildFuturesLeg("CDF", taifex.rows, taifex.error, liveResult),
+    chips: {
+      ...inst,
+      marginDeltaLots: parseMarginDelta(marginRows),
+      putCallOiRatio: putCall?.oiRatio ?? null,
+      putCallDate: putCall?.date ?? null,
+    },
+    usdTwd,
+    errors,
+  };
+  return { ...base, fingerprint: sharedMarketFingerprint(base) };
+}
+
+let sharedMarketCache: { at: number; value: SharedMarketSnapshot } | null =
+  null;
+let sharedMarketInFlight: Promise<SharedMarketSnapshot> | null = null;
+
+/** The one current-market snapshot every module reads. Served
+ *  from memory, else the shared DB row, else rebuilt once
+ *  (in-flight deduped) from the shared download layer and stored
+ *  back for other processes. force （更新預估/預熱） rebuilds and
+ *  forces the intl tail + live night legs. */
+async function loadSharedMarketSnapshot(
+  opts: { force?: boolean } = {},
+): Promise<SharedMarketSnapshot> {
+  const force = opts.force ?? false;
+  if (
+    !force &&
+    sharedMarketCache &&
+    Date.now() - sharedMarketCache.at < SHARED_MARKET_TTL_MS
+  ) {
+    return refreshSnapshotJudgement(sharedMarketCache.value);
+  }
+  if (!force) {
+    const row = await dlGet("shared-market:latest");
+    if (dlIsFresh(row)) {
+      const stored = dlParse<SharedMarketSnapshot>(row);
+      if (
+        stored &&
+        typeof stored.snapshotAt === "string" &&
+        Array.isArray(stored.indexHistory) &&
+        Array.isArray(stored.intl) &&
+        stored.tx &&
+        stored.chips
+      ) {
+        sharedMarketCache = {
+          at: row?.fetchedAt.getTime() ?? Date.now(),
+          value: stored,
+        };
+        return refreshSnapshotJudgement(stored);
+      }
+    }
+  }
+  if (sharedMarketInFlight) return sharedMarketInFlight;
+  sharedMarketInFlight = buildSharedMarketSnapshot(force)
+    .then(async (snapshot) => {
+      sharedMarketCache = { at: Date.now(), value: snapshot };
+      const degraded =
+        snapshot.indexHistory.length === 0 &&
+        snapshot.intl.length === 0 &&
+        snapshot.tx.night == null;
+      await dlPut(
+        "shared-market:latest",
+        "shared_market",
+        snapshot,
+        "共用市場快照（證交所／期交所／Yahoo）",
+        snapshot.indexAsOf,
+        degraded ? 10 * 1000 : SHARED_MARKET_TTL_MS,
+      );
+      return snapshot;
+    })
+    .finally(() => {
+      sharedMarketInFlight = null;
+    });
+  return sharedMarketInFlight;
+}
+
+/** Market-state identity for heavy result caches （方法試算/AI/
+ *  作戰室）: session/stale/intl/index/chips-date changes invalidate,
+ *  a ticking night price inside the same session does not force a
+ *  full recompute on every open (their TTL still bounds age). */
+function sharedMarketStateKey(s: SharedMarketSnapshot): string {
+  const intlKey = s.intl
+    .map((d) => `${d.def.key}@${d.days[d.days.length - 1]?.date ?? ""}`)
+    .join(",");
+  return [
+    `idx:${s.indexAsOf ?? ""}`,
+    `tx:${s.tx.night?.startDate ?? ""}:${s.tx.night?.stale ? "stale" : "fresh"}`,
+    `chips:${s.chips.date ?? ""}`,
+    `intl:${intlKey}`,
+  ].join("|");
+}
+
+/** Chips view of one shared snapshot instance (方法1/LSTM). */
+function chipsSnapshotOf(market: SharedMarketSnapshot): ChipsSnapshot {
+  const night = market.tx.night;
+  const usable = market.tx.nightUsable && night != null;
+  return {
+    foreignTrustYi: market.chips.foreignTrustYi,
+    marginDeltaLots: market.chips.marginDeltaLots,
+    nightPct: usable ? night.changePct : null,
+    nightMonth: usable ? night.month : null,
+    nightLast: usable ? night.last : null,
+    nightDate: usable ? night.label : null,
+    nightSource: usable ? night.source : null,
+    nightQuoteTime: usable ? night.quoteTime : null,
+    nightNote: market.tx.nightNote,
+  };
+}
+
 
 async function computePredictionPreview(
   gp?: MethodParams,
@@ -11575,16 +12044,19 @@ async function computePredictionPreview(
   const upT = gp?.upThreshold ?? 55;
   const downT = gp?.downThreshold ?? 45;
   const cacheKey = gp ? paramsFingerprint(gp) : "default";
-  // historyArg lets the lock path share the one history it already
-  // fetched (one FMTQIK pull per lock run, not two); the asOf
-  // checked against previewCache below is still derived from the
-  // history actually used. Without it, fetchIndexHistory's own
-  // cache is the asOf source — the cache check effectively runs
-  // before any network fetch.
-  const history = historyArg ?? (await fetchIndexHistory());
+  // One shared market snapshot for every leg of this trial
+  // （指數歷史/籌碼/P-C/夜盤/國際） — the same copy 作戰室/日報/AI
+  // read. historyArg lets the lock path share the one history it
+  // already fetched; chips/intl still come from the snapshot.
+  // The result cache keys on the snapshot fingerprint, so a new
+  // night quote or intl session recomputes instead of serving a
+  // 30-minute-old trial beside a fresh panel.
+  const market = await loadSharedMarketSnapshot();
+  const history = historyArg ?? market.indexHistory;
   const cachedFor = history[history.length - 1]?.date ?? null;
+  const previewKey = `${cachedFor ?? ""}|${cacheKey}|${market.fingerprint}`;
   if (cachedFor != null) {
-    const hit = previewCache.get(`${cachedFor}|${cacheKey}`);
+    const hit = previewCache.get(previewKey);
     if (hit !== undefined) return hit;
   }
   if (history.length < 30) {
@@ -11625,7 +12097,7 @@ async function computePredictionPreview(
   // (fetchChipsSnapshot, unrounded values; null leg = 資料未取得）.
   // Signal order and adjustment order are unchanged: 法人、融資、
   // then the preview-only P/C ratio below, then 夜盤.
-  const chips = await fetchChipsSnapshot();
+  const chips = chipsSnapshotOf(market);
 
   if (chips.foreignTrustYi != null) {
     const netYi = chips.foreignTrustYi;
@@ -11665,21 +12137,10 @@ async function computePredictionPreview(
     });
   }
 
-  // Futures/options: TX options put/call OI ratio (TAIFEX).
-  try {
-    const { value: rows } = await cachedDownload(
-      "taifex-putcall:latest",
-      "put_call_ratio",
-      "期交所 PutCallRatio",
-      30 * 60 * 1000,
-      async () =>
-        (await fetchJson(
-          "https://openapi.taifex.com.tw/v1/PutCallRatio",
-          15000,
-        )) as Array<Record<string, string>>,
-    );
-    const latest = rows[0];
-    const oiRatio = parseNum(latest?.["PutCallOIRatio%"]);
+  // Futures/options: TX options put/call OI ratio (TAIFEX), from
+  // the same shared snapshot as every other leg.
+  {
+    const oiRatio = market.chips.putCallOiRatio;
     if (oiRatio != null) {
       const adj = clamp((50 - oiRatio) * 0.1, -4, 4);
       probability = clamp(probability + adj, 5, 95);
@@ -11690,15 +12151,13 @@ async function computePredictionPreview(
         note: "期交所臺指選擇權 Put/Call 未平倉比；低於 50% 偏多解讀",
       });
     } else {
-      throw new Error("no P/C row");
+      signals.push({
+        name: "選擇權 P/C 比（未平倉）",
+        value: "資料未取得",
+        adjustment: 0,
+        note: "來源暫時無回應，本次試算不計入",
+      });
     }
-  } catch {
-    signals.push({
-      name: "選擇權 P/C 比（未平倉）",
-      value: "資料未取得",
-      adjustment: 0,
-      note: "來源暫時無回應，本次試算不計入",
-    });
   }
 
   // Futures night session (from the chips snapshot above): TX front
@@ -11735,7 +12194,7 @@ async function computePredictionPreview(
   // session must be within 6 calendar days of the TAIEX asOf date,
   // otherwise the signal is reported as not counted.
   try {
-    const intl = await fetchIntlIndices();
+    const intl = market.intl;
     if (intl.length === 0) throw new Error("no intl data");
     const groups: Array<{
       group: "us" | "asia";
@@ -11925,7 +12384,7 @@ async function computePredictionPreview(
       wrongList: wrongList.slice(-12).reverse(),
     },
   };
-  previewCache.set(result, `${last.date}|${cacheKey}`);
+  previewCache.set(result, previewKey);
   return result;
 }
 
@@ -13943,13 +14402,18 @@ async function computeMethodTrials(
   // actually used — the lock handler's trialsFresh cross-check
   // compares it against its own last date and stays an independent
   // gate, never a tautology.
-  const history = historyArg ?? (await fetchIndexHistory());
+  const market = await loadSharedMarketSnapshot();
+  const history = historyArg ?? market.indexHistory;
   const asOf = history[history.length - 1]?.date ?? null;
+  // Fingerprint in the key: a new intl session invalidates the
+  // 30-minute trial cache instead of voting on yesterday's close
+  // beside a fresh 國際指數 card.
+  const trialsKey = `${cacheKey}|${sharedMarketStateKey(market)}`;
   if (
     methodCache &&
     asOf != null &&
     methodCache.asOf === asOf &&
-    methodCache.key === cacheKey &&
+    methodCache.key === trialsKey &&
     Date.now() - methodCache.at < PREVIEW_CACHE_MS
   ) {
     return methodCache.value;
@@ -13971,7 +14435,7 @@ async function computeMethodTrials(
   // International indices feed both added tracks (tech votes +
   // ARIMAX exogenous inputs). An empty fetch degrades gracefully:
   // the intl votes turn flat and the fit falls back to plain ARIMA.
-  const intl = await fetchIntlIndices().catch(() => [] as IntlIndexData[]);
+  const intl = market.intl;
   const targetDate = nextWeekdayIso(asOf);
   const exogByIndex = buildExogByIndex(intl, history);
   // The target (next) session's exogenous pair: the latest foreign
@@ -14169,7 +14633,7 @@ async function computeMethodTrials(
     hhtBacktest,
     bbandsBacktest,
   };
-  methodCache = { asOf, at: Date.now(), key: cacheKey, value };
+  methodCache = { asOf, at: Date.now(), key: trialsKey, value };
   return value;
 }
 
@@ -14416,7 +14880,8 @@ async function computeLstmForecast(
   // the rounding below is this caller's display layer, exactly as
   // before: 法人 0.1 億元、融資 whole lots、夜盤 2 decimals. A null
   // leg stays null and the prompt says 未取得.
-  const chips = await fetchChipsSnapshot();
+  const market = await loadSharedMarketSnapshot();
+  const chips = chipsSnapshotOf(market);
   const foreignTrustYi =
     chips.foreignTrustYi == null
       ? null
@@ -14432,7 +14897,7 @@ async function computeLstmForecast(
   let intlText = "未取得";
   let intlDetail: Record<string, number> = {};
   try {
-    const intl = await fetchIntlIndices();
+    const intl = market.intl;
     const parts: string[] = [];
     for (const d of intl) {
       // Display-only indices (費城半導體) stay out of the LSTM
@@ -19453,7 +19918,77 @@ const dataStatusResponse = z.object({
     twAsOf: z.string().nullable(),
     usAsOf: z.string().nullable(),
   }),
+  // The one shared market snapshot （指數/期貨日夜盤/籌碼/國際/匯率）
+  // every module reads; null until first built. Read from the
+  // stored row only — getDataStatus never triggers a fetch.
+  sharedMarket: z.object({
+    snapshotAt: z.string().nullable(),
+    indexAsOf: z.string().nullable(),
+    txNightLabel: z.string().nullable(),
+    txNightStale: z.boolean().nullable(),
+  }),
 });
+const sharedMarketResponse = z.object({
+  snapshotAt: z.string(),
+  fingerprint: z.string(),
+  indexAsOf: z.string().nullable(),
+  indexClose: z.number().nullable(),
+  indexChangePct: z.number().nullable(),
+  tx: z.object({
+    month: z.string(),
+    reportDate: z.string().nullable(),
+    dayLast: z.number().nullable(),
+    daySettle: z.number().nullable(),
+    nightLast: z.number().nullable(),
+    nightChangePct: z.number().nullable(),
+    nightBase: z.number().nullable(),
+    nightLabel: z.string().nullable(),
+    nightStale: z.boolean().nullable(),
+    nightUsable: z.boolean(),
+    nightSource: z.string().nullable(),
+    nightQuoteTime: z.string().nullable(),
+    nightNote: z.string().nullable(),
+    settledLabel: z.string().nullable(),
+    settledLast: z.number().nullable(),
+  }),
+  tsmc: z.object({
+    month: z.string(),
+    reportDate: z.string().nullable(),
+    dayLast: z.number().nullable(),
+    daySettle: z.number().nullable(),
+    nightLast: z.number().nullable(),
+    nightChangePct: z.number().nullable(),
+    nightLabel: z.string().nullable(),
+    nightStale: z.boolean().nullable(),
+  }),
+  chips: z.object({
+    date: z.string().nullable(),
+    foreignYi: z.number().nullable(),
+    trustYi: z.number().nullable(),
+    dealerYi: z.number().nullable(),
+    foreignTrustYi: z.number().nullable(),
+    marginDeltaLots: z.number().nullable(),
+    putCallOiRatio: z.number().nullable(),
+  }),
+  intl: z.array(
+    z.object({
+      key: z.string(),
+      name: z.string(),
+      date: z.string(),
+      close: z.number(),
+      changePct: z.number(),
+    }),
+  ),
+  usdTwd: z
+    .object({
+      value: z.number(),
+      changePct: z.number(),
+      date: z.string(),
+    })
+    .nullable(),
+  errors: z.array(z.string()),
+});
+
 const refreshBatchResponse = z.object({
   ok: z.boolean(),
   batch: z.string(),
@@ -22256,6 +22791,31 @@ async function loadDowConfirmation(): Promise<DowTheoryOut["confirmation"]> {
       ...merged,
     };
   }
+  // Latest-close overlay from the shared market snapshot: 道瓊工業/
+  // 費半/那斯達克 displayed closes are the 國際指數 card's closes,
+  // even when this 2-year series cache is older than the snapshot.
+  // （道瓊運輸 has no intl-card leg and stays series-only.)
+  const shared = await loadSharedMarketSnapshot().catch(() => null);
+  const overlay = (
+    days: DowConfirmSeries,
+    intlKey: string,
+  ): DowConfirmSeries => {
+    if (!days || days.length === 0 || !shared) return days;
+    const d = shared.intl.find((i) => i.def.key === intlKey);
+    const day = d?.days[d.days.length - 1];
+    const last = days[days.length - 1];
+    if (!day || !last || day.date < last.date) return days;
+    if (day.date === last.date) {
+      return [...days.slice(0, -1), { date: day.date, close: day.close }];
+    }
+    return [...days, { date: day.date, close: day.close }];
+  };
+  const dowSeries = {
+    data: overlay(dowPairCache.data, "dji"),
+    trans: dowPairCache.trans,
+    sox: overlay(dowPairCache.sox, "sox"),
+    nasdaq: overlay(dowPairCache.nasdaq, "ixic"),
+  };
   const summarize = (
     days: DowConfirmSeries,
   ): z.infer<typeof dowConfirmIndexOut> | null => {
@@ -22281,10 +22841,10 @@ async function loadDowConfirmation(): Promise<DowTheoryOut["confirmation"]> {
           : 0,
     };
   };
-  const industrial = summarize(dowPairCache.data);
-  const transportation = summarize(dowPairCache.trans);
-  const semiconductor = summarize(dowPairCache.sox);
-  const nasdaq = summarize(dowPairCache.nasdaq);
+  const industrial = summarize(dowSeries.data);
+  const transportation = summarize(dowSeries.trans);
+  const semiconductor = summarize(dowSeries.sox);
+  const nasdaq = summarize(dowSeries.nasdaq);
   const named: Array<{
     name: string;
     v: z.infer<typeof dowConfirmIndexOut> | null;
@@ -24004,7 +24564,6 @@ let factorOtcPartial: {
   key: string;
   byDate: Map<string, Map<string, FactorBar>>;
 } | null = null;
-let factorIndexCache: { at: number; days: IndexDay[] } | null = null;
 
 async function computeFactorBundle(ctx: Ctx): Promise<FactorBundle> {
   const quotes = await latestQuoteBySymbol(ctx);
@@ -24182,15 +24741,12 @@ async function computeFactorBundle(ctx: Ctx): Promise<FactorBundle> {
         return bySymbol;
       })();
       const idxHistoryPromise = (async (): Promise<IndexDay[]> => {
-        if (
-          factorIndexCache &&
-          Date.now() - factorIndexCache.at < 30 * 60 * 1000
-        ) {
-          return factorIndexCache.days;
-        }
-        const days = await fetchIndexHistory().catch(() => [] as IndexDay[]);
-        if (days.length > 0) factorIndexCache = { at: Date.now(), days };
-        return days;
+        // Shared market snapshot index history (no module-local
+        // 30-minute copy).
+        return (
+          (await loadSharedMarketSnapshot().catch(() => null))
+            ?.indexHistory ?? []
+        );
       })();
       const [otcBars, listedBars, idxHistory, bwibbu, sentiment] =
         await Promise.all([
@@ -24745,6 +25301,13 @@ type FuturesLeg = {
   nightLabel: string | null;
   nightQuoteTime: string | null;
   nightNote: string | null;
+  // Shared-snapshot stale judgement + scoring gate. Display shows
+  // the value either way (same as 作戰室）; scorers must check
+  // nightUsable, never re-derive staleness from the value's age.
+  nightStale: boolean;
+  nightUsable: boolean;
+  nightEndDate: string | null;
+  snapshotAt: string;
 };
 
 // One TAIFEX daily-report fetch -> the front-month leg of a contract
@@ -24765,81 +25328,38 @@ async function fetchTaifexFutures(): Promise<{
   tx: FuturesLeg | null;
   tsmc: FuturesLeg | null;
 }> {
-  const [rows, liveResult] = await Promise.all([
-    loadTaifexReportRows(),
-    fetchTxNightLiveDetailed(),
-  ]);
-  const liveNight = liveResult.session;
-  const leg = (contract: string): FuturesLeg | null => {
-    const all = rows.filter(
-      (r) =>
-        r.Contract === contract &&
-        !String(r["ContractMonth(Week)"] ?? "").includes("/"),
-    );
-    let front: Record<string, string> | undefined;
-    let frontVol = -1;
-    for (const r of all) {
-      if (r.TradingSession !== "一般") continue;
-      const v = parseNum(r.Volume) ?? 0;
-      if (v > frontVol) {
-        frontVol = v;
-        front = r;
-      }
-    }
-    if (!front) return null;
-    const month = front["ContractMonth(Week)"] ?? "";
-    const night = all.find(
-      (r) => r.TradingSession === "盤後" && r["ContractMonth(Week)"] === month,
-    );
-    const daySettle = parseNum(front.SettlementPrice) ?? parseNum(front.Last);
-    const rawDate = front.Date ?? "";
-    const reportDate =
-      rawDate.length === 8
-        ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
-        : "";
-    const reportNight = txNightFromReportRow(night, month, reportDate);
-    if (contract === "TX") {
-      const resolved = resolveTxNight(
-        reportNight,
-        liveNight,
-        liveResult.failures,
-      );
-      const usable = resolved && !resolved.stale ? resolved : null;
-      return {
-        month: usable?.month || month,
-        dayLast: parseNum(front.Last),
-        // With the live night leg, the settlement it pairs
-        // against is the previous day's (its base); the report
-        // day settlement is shown only for the report night leg.
-        daySettle: usable?.base ?? daySettle,
-        nightLast: usable?.last ?? null,
-        nightPct:
-          usable?.changePct != null ? round2(usable.changePct) : null,
-        nightSource: usable?.source ?? null,
-        nightLabel: usable?.label ?? null,
-        nightQuoteTime: usable?.quoteTime ?? null,
-        nightNote: usable?.fallbackNote ?? null,
-      };
-    }
+  // 日報/AI view of the one shared market snapshot — the same TX/CDF
+  // legs 作戰室/方法1/開盤前預估 read. A stale night keeps its value
+  // with nightStale + the reason (display parity with 作戰室）;
+  // scoring consumers gate on nightUsable.
+  const market = await loadSharedMarketSnapshot();
+  const leg = (shared: SharedFuturesLeg): FuturesLeg | null => {
+    if (!shared.day && !shared.night) return null;
+    const night = shared.night;
     return {
-      month,
-      dayLast: parseNum(front.Last),
-      daySettle,
-      nightLast: reportNight?.last ?? null,
+      month: night?.month || shared.month,
+      dayLast: shared.day?.last ?? null,
+      // 對照結算： the settlement the night change pairs against
+      // (previous trading day's day settlement) when a night leg
+      // exists, else the report day settlement.
+      daySettle:
+        shared.contract === "TX"
+          ? (night?.base ?? shared.day?.settle ?? shared.day?.last ?? null)
+          : (shared.day?.settle ?? shared.day?.last ?? null),
+      nightLast: night?.last ?? null,
       nightPct:
-        reportNight?.changePct != null
-          ? round2(reportNight.changePct)
-          : null,
-      nightSource: reportNight?.source ?? null,
-      nightLabel: reportNight?.label ?? null,
-      nightQuoteTime: null,
-      nightNote: null,
+        night?.changePct != null ? round2(night.changePct) : null,
+      nightSource: night?.source ?? null,
+      nightLabel: night?.label ?? null,
+      nightQuoteTime: night?.quoteTime ?? null,
+      nightNote: shared.nightNote,
+      nightStale: night?.stale ?? false,
+      nightUsable: shared.nightUsable,
+      nightEndDate: night?.endDate ?? null,
+      snapshotAt: market.snapshotAt,
     };
   };
-  // TX = 臺股期貨 (the night-session signal); CDF = 台積電期貨
-  // (TAIFEX single-stock futures code for 2330, verified against the
-  // 2026-11-27 payload: CDF 202612 day last 2175 vs TSMC close 2180).
-  return { tx: leg("TX"), tsmc: leg("CDF") };
+  return { tx: leg(market.tx), tsmc: leg(market.tsmc) };
 }
 
 const reportPredictionOut = z.object({
@@ -24915,6 +25435,13 @@ const dailyReportOut = z.object({
         source: z.string().nullable().optional(),
         label: z.string().nullable().optional(),
         quoteTime: z.string().nullable().optional(),
+        // Why the night leg is a fallback or missing (stale /
+        // source failure), stated on the tile instead of a bare
+        // 無資料. Optional for reports stored before 2026-12-24.
+        note: z.string().nullable().optional(),
+        // Shared-snapshot stale flag: the value is the previous
+        // completed night, shown labelled, never scored.
+        stale: z.boolean().optional(),
       })
       .nullable(),
     tsmcFut: z
@@ -24924,8 +25451,14 @@ const dailyReportOut = z.object({
         daySettle: z.number().nullable(),
         nightLast: z.number().nullable(),
         nightPct: z.number().nullable(),
+        nightLabel: z.string().nullable().optional(),
+        nightNote: z.string().nullable().optional(),
+        nightStale: z.boolean().optional(),
       })
       .nullable(),
+    // The shared market snapshot this report's market section was
+    // frozen from (same copy 作戰室/方法1 read at generation time).
+    snapshotAt: z.string().nullable().optional(),
     // International indices' latest sessions at generation time
     // (US majors overnight + KOSPI / Nikkei 225). Optional: reports
     // stored before this field existed simply omit it.
@@ -25037,7 +25570,10 @@ function dirText(direction: string): string {
 }
 
 function monthLabel(month: string): string {
-  return month.length === 6 ? `${month.slice(0, 4)}/${month.slice(4)}` : month;
+  // Yahoo WTX& carries no contract month — 近一， never blank.
+  return month.length === 6
+    ? `${month.slice(0, 4)}/${month.slice(4)}`
+    : month || "近一";
 }
 
 let reportInFlight = false;
@@ -25052,7 +25588,12 @@ async function buildDailyReport(
   ctx: Ctx,
 ): Promise<{ date: string; generatedAt: Date }> {
   const db = ctx.db<typeof schema>();
-  const history = await fetchIndexHistory();
+  // One shared market snapshot for the whole report market
+  // section （指數/期貨/國際）; 方法1 preview below reads the same
+  // stored copy, so the report can never freeze a different night
+  // than the panel showed at generation time.
+  const marketSnapshot = await loadSharedMarketSnapshot();
+  const history = marketSnapshot.indexHistory;
   const last = history[history.length - 1];
   if (!last || history.length < 30) {
     throw new Error("大盤歷史資料不足，日報未產生。");
@@ -25062,7 +25603,7 @@ async function buildDailyReport(
     prev != null ? round2(last.close - prev.close) : null;
 
   const reportGpParams = (await loadMethodParams(ctx)).gp;
-  const [preview, futures, rotation, newsRaw, gpRows, methodRows, dayRows, intlData] =
+  const [preview, futures, rotation, newsRaw, gpRows, methodRows, dayRows] =
     await Promise.all([
       computePredictionPreview(reportGpParams).catch(() => null),
       fetchTaifexFutures().catch(() => ({ tx: null, tsmc: null })),
@@ -25077,8 +25618,8 @@ async function buildDailyReport(
         .from(schema.methodPredictions)
         .orderBy(desc(schema.methodPredictions.date)),
       db.select().from(schema.days).orderBy(desc(schema.days.date)),
-      fetchIntlIndices().catch(() => [] as IntlIndexData[]),
     ]);
+  const intlData = marketSnapshot.intl;
 
   // Report date: the session this morning's report is written for —
   // the newest locked prediction target when one exists, otherwise
@@ -25342,6 +25883,8 @@ async function buildDailyReport(
           source: futures.tx.nightSource,
           label: futures.tx.nightLabel,
           quoteTime: futures.tx.nightQuoteTime,
+          note: futures.tx.nightNote,
+          stale: futures.tx.nightStale,
         }
       : null,
     tsmcFut: futures.tsmc
@@ -25351,8 +25894,12 @@ async function buildDailyReport(
           daySettle: futures.tsmc.daySettle,
           nightLast: futures.tsmc.nightLast,
           nightPct: futures.tsmc.nightPct,
+          nightLabel: futures.tsmc.nightLabel,
+          nightNote: futures.tsmc.nightNote,
+          nightStale: futures.tsmc.nightStale,
         }
       : null,
+    snapshotAt: marketSnapshot.snapshotAt,
     // Display-only indices (費城半導體) are not stored in the
     // report snapshot: the user asked for card display only, and
     // the report's one-line group summary counts its rows.
@@ -25440,7 +25987,7 @@ async function buildDailyReport(
 2. summary：300 到 600 字的市場總結，只寫解讀，不重述數字：依序談夜盤／台積電期貨指向、美股隔夜與日韓指數指向、各方法對今日的看法與共識或分歧、昨日驗收結果、板塊輪動亮點、持股新聞情緒、今日開盤前的觀察重點。收盤點數、漲跌幅、機率、情緒分數等具體數字已在日報下方各節完整列出，總結裡不要再抄寫這些數字，只引用方向與結論（例如「夜盤偏多」「各法共識偏漲」「昨日全數命中」）。上述每個主題各成一段，段與段之間以換行分隔，不要把所有主題擠在同一段。只能使用下列數據，不得編造任何數字或事件，不得給買賣建議。
 3. news：逐條評斷持股相關公告的情緒（positive／neutral／negative）、分數（-100 最負面到 +100 最正面）與一句理由；index 對應下方新聞編號。沒有新聞時回傳空陣列。
 
-市場總覽：加權指數 ${market.asOfDate} 收盤 ${last.close.toLocaleString("en-US")}（${last.changePct >= 0 ? "+" : ""}${last.changePct.toFixed(2)}%）；台指期夜盤 ${market.txNight ? `${monthLabel(market.txNight.month)} 收 ${market.txNight.last ?? "—"}，較前一交易日日盤結算 ${market.txNight.pct != null ? `${market.txNight.pct >= 0 ? "+" : ""}${market.txNight.pct.toFixed(2)}%` : "—"}` : "未取得"}；台積電期貨 ${market.tsmcFut ? `${monthLabel(market.tsmcFut.month)} 日盤收 ${market.tsmcFut.dayLast ?? "—"}、夜盤 ${market.tsmcFut.nightLast ?? "—"}（${market.tsmcFut.nightPct != null ? `${market.tsmcFut.nightPct >= 0 ? "+" : ""}${market.tsmcFut.nightPct.toFixed(2)}%` : "—"}）` : "未取得"}；國際指數 ${market.intl && market.intl.length > 0 ? market.intl.map((i) => `${i.name} ${i.changePct >= 0 ? "+" : ""}${i.changePct.toFixed(2)}%（${i.date}）`).join("、") : "未取得"}。
+市場總覽：加權指數 ${market.asOfDate} 收盤 ${last.close.toLocaleString("en-US")}（${last.changePct >= 0 ? "+" : ""}${last.changePct.toFixed(2)}%）；台指期夜盤 ${market.txNight?.last != null ? `${monthLabel(market.txNight.month)} 收 ${market.txNight.last}，較前一交易日日盤結算 ${market.txNight.pct != null ? `${market.txNight.pct >= 0 ? "+" : ""}${market.txNight.pct.toFixed(2)}%` : "—"}${market.txNight.label ? `（${market.txNight.label}）` : ""}${market.txNight.stale ? "（上一完成節夜盤，最新一節未取得，不計入判讀）" : ""}` : `未取得${market.txNight?.note ? `（${market.txNight.note}）` : ""}`}；台積電期貨 ${market.tsmcFut ? `${monthLabel(market.tsmcFut.month)} 日盤收 ${market.tsmcFut.dayLast ?? "—"}、夜盤 ${market.tsmcFut.nightLast ?? "—"}（${market.tsmcFut.nightPct != null ? `${market.tsmcFut.nightPct >= 0 ? "+" : ""}${market.tsmcFut.nightPct.toFixed(2)}%` : "—"}）` : "未取得"}；國際指數 ${market.intl && market.intl.length > 0 ? market.intl.map((i) => `${i.name} ${i.changePct >= 0 ? "+" : ""}${i.changePct.toFixed(2)}%（${i.date}）`).join("、") : "未取得"}。
 今日各方法預測（目標日 ${reportDate}）：
 ${predLines}
 昨日驗收：
@@ -29865,6 +30412,15 @@ async function doWarmMarketData(
     return {
       ok: listed.ok && otc.ok,
       message: `上市 ${listed.rows.length} 檔・櫃買 ${otc.rows.length} 檔`,
+    };
+  });
+  // Rebuild the one shared market snapshot last, so every module
+  // opened after the warm reads the warmed copy.
+  await runBatchStep(steps, "sharedmarket", "共用市場快照", async () => {
+    const m = await loadSharedMarketSnapshot({ force: true });
+    return {
+      ok: m.indexHistory.length > 0 || m.tx.night != null,
+      message: `快照 ${m.snapshotAt}・指數基準日 ${m.indexAsOf ?? "—"}・夜盤 ${m.tx.night?.label ?? "未取得"}`,
     };
   });
 
@@ -42490,7 +43046,7 @@ async function loadConsensus(ctx: Ctx): Promise<ConsensusOut> {
     db.select().from(schema.days),
     db.select().from(schema.weeklyPredictions),
   ]);
-  const history = await fetchIndexHistory().catch(() => [] as IndexDay[]);
+  const history = (await loadSharedMarketSnapshot().catch(() => null))?.indexHistory ?? [];
 
   // Unified daily lock rows for the six voting tracks.
   type LockRow = {
@@ -45555,8 +46111,11 @@ async function computeAiMarketRegime(ctx: Ctx): Promise<{
 }> {
   const evidence: string[] = [];
   const parts: Array<{ score: number; weight: number }> = [];
+  // One shared market snapshot for 趨勢/美股/費半/夜盤 legs; 廣度
+  // stays the whole-market closing snapshot (loadMarket, dated).
+  const shared = await loadSharedMarketSnapshot();
   try {
-    const history = await fetchIndexHistory();
+    const history = shared.indexHistory;
     const closes = history.map((d) => d.close);
     const last = history[history.length - 1];
     if (last && closes.length >= 60) {
@@ -45608,7 +46167,7 @@ async function computeAiMarketRegime(ctx: Ctx): Promise<{
     evidence.push("全市場快照讀取失敗，廣度分項未計入");
   }
   try {
-    const intl = await fetchIntlIndices();
+    const intl = shared.intl;
     const latestOf = (key: string) => {
       const d = intl.find((i) => i.def.key === key);
       const day = d?.days[d.days.length - 1];
@@ -45644,7 +46203,7 @@ async function computeAiMarketRegime(ctx: Ctx): Promise<{
   }
   try {
     const futures = await fetchTaifexFutures();
-    if (futures.tx?.nightPct != null) {
+    if (futures.tx?.nightUsable && futures.tx.nightPct != null) {
       parts.push({
         score: clamp(50 + futures.tx.nightPct * 15, 0, 100),
         weight: 20,
@@ -45653,7 +46212,9 @@ async function computeAiMarketRegime(ctx: Ctx): Promise<{
         `台指期夜盤 ${futures.tx.nightLast ?? "—"}，較前一交易日日盤結算 ${aiFmtPct(futures.tx.nightPct, 2)}（${futures.tx.nightSource ?? "夜盤行情"}${futures.tx.nightLabel ? `，${futures.tx.nightLabel}` : ""}${futures.tx.nightQuoteTime ? `，報價時間 ${futures.tx.nightQuoteTime} 台北` : ""}）`,
       );
     } else {
-      evidence.push("台指期夜盤資料不足，該分項未計入");
+      evidence.push(
+        `台指期夜盤資料不足或過期，該分項未計入${futures.tx?.nightNote ? `（${futures.tx.nightNote}）` : ""}`,
+      );
     }
   } catch {
     evidence.push("台指期資料抓取失敗，夜盤分項未計入");
@@ -45780,7 +46341,8 @@ async function computeAiSignals(
   opts: { force?: boolean } = {},
 ): Promise<AiSignalsOut> {
   const state = await loadAiModelState(ctx);
-  const cacheKey = `${state.version}|${JSON.stringify(state.weights)}|${state.upThreshold}|${state.downThreshold}|${state.rangeK}|${state.confidenceCap}`;
+  const shared = await loadSharedMarketSnapshot();
+  const cacheKey = `${state.version}|${JSON.stringify(state.weights)}|${state.upThreshold}|${state.downThreshold}|${state.rangeK}|${state.confidenceCap}|${sharedMarketStateKey(shared)}`;
   if (
     !opts.force &&
     aiSignalsCache &&
@@ -46195,7 +46757,7 @@ async function writeAiPredictionLedger(
   let baseDateLabel = signals.asOf;
   if (signals.asOf >= now.today) {
     try {
-      const history = await fetchIndexHistory();
+      const history = (await loadSharedMarketSnapshot()).indexHistory;
       const lastCompleted = [...history]
         .reverse()
         .find((d) => d.date < now.today);
@@ -47018,8 +47580,8 @@ async function generateAiJudgment(
       await Promise.all([
         computeAiSignals(ctx),
         latestQuoteBySymbol(ctx),
-        fetchIntlIndices().catch(() => [] as IntlIndexData[]),
-        fetchUsdTwd(),
+        loadSharedMarketSnapshot().then((m) => m.intl),
+        loadSharedMarketSnapshot().then((m) => m.usdTwd),
         fetchTaifexFutures().catch(() => ({ tx: null, tsmc: null })),
         fetchWatchlistNews(),
         loadAiLedgerStats(ctx),
@@ -47084,10 +47646,10 @@ async function generateAiJudgment(
       label: "台指期夜盤",
       value: futures.tx?.nightLast ?? null,
       changePct: futures.tx?.nightPct ?? null,
-      date: today,
+      date: futures.tx?.nightEndDate ?? today,
       source: futures.tx?.nightSource ?? "夜盤行情（Yahoo 台灣站／期交所）",
       note: futures.tx
-        ? `近月 ${futures.tx.month}，較前一交易日日盤結算 ${aiFmtPct(futures.tx.nightPct, 2)}${futures.tx.nightLabel ? `，${futures.tx.nightLabel}` : ""}${futures.tx.nightQuoteTime ? `，報價時間 ${futures.tx.nightQuoteTime} 台北` : ""}`
+        ? `近月 ${futures.tx.month || "近一"}，較前一交易日日盤結算 ${aiFmtPct(futures.tx.nightPct, 2)}${futures.tx.nightLabel ? `，${futures.tx.nightLabel}` : ""}${futures.tx.nightQuoteTime ? `，報價時間 ${futures.tx.nightQuoteTime} 台北` : ""}${futures.tx.nightNote ? `；${futures.tx.nightNote}` : ""}`
         : "查不到（夜盤來源未回傳）",
     });
 
@@ -47537,7 +48099,13 @@ const warRoomResponse = z.object({
     // the night leg's actual interval is in nightSession.
     dataDate: z.string().nullable(),
     fetchedAt: z.string(),
+    // Shared market snapshot time this panel read.
+    snapshotAt: z.string(),
     source: z.string(),
+    // Why the day leg is not today's session (TAIFEX daily
+    // report not yet published for today / non-trading day);
+    // null when dataDate is today (Taipei).
+    dayNote: z.string().nullable(),
     day: warSessionOut.nullable(),
     night: warSessionOut.nullable(),
     // Night-session identity + freshness (2026-12-16 fix): actual
@@ -47684,10 +48252,13 @@ type WarRoomOut = z.infer<typeof warRoomResponse>;
 // nightSettled for comparison. The report date and fetch time
 // ride along so the page can state both.
 async function fetchTxPanel(): Promise<WarRoomOut["panel"]> {
-  const fetchedAt = new Date().toISOString();
+  // 作戰室 view of the one shared market snapshot — the same TX
+  // day/night/settled legs 日報/方法1/開盤前預估/AI read, with the
+  // snapshot time as fetchedAt so every module can be compared.
+  const market = await loadSharedMarketSnapshot();
+  const tx = market.tx;
+  const fetchedAt = market.snapshotAt;
   const reportSource = "期交所 DailyMarketReportFut（臺股期貨 TX）";
-  const liveResult = await fetchTxNightLiveDetailed();
-  const liveNight = liveResult.session;
   const nightLeg = (
     night: TxNightSession | null,
   ): z.infer<typeof warSessionOut> | null =>
@@ -47698,7 +48269,12 @@ async function fetchTxPanel(): Promise<WarRoomOut["panel"]> {
           low: night.low,
           last: night.last,
           volume: night.volume,
-          settle: null,
+          // The night （盤後） session has no settlement price of
+          // its own; the settle cell carries the comparison
+          // settlement — the previous trading day's day-session
+          // settlement the change pairs against — labelled
+          // 對照結算 on the page instead of a blank 結算價.
+          settle: night.base,
           change: night.change != null ? round2(night.change) : null,
           changePct:
             night.changePct != null ? round2(night.changePct) : null,
@@ -47737,191 +48313,121 @@ async function fetchTxPanel(): Promise<WarRoomOut["panel"]> {
           source: settled.source,
         }
       : null;
-  try {
-    const rows = await loadTaifexReportRows();
-    const tx = rows.filter(
-      (r) =>
-        r.Contract === "TX" &&
-        !String(r["ContractMonth(Week)"] ?? "").includes("/"),
-    );
-    let front: Record<string, string> | undefined;
-    let frontVol = -1;
-    for (const r of tx) {
-      if (r.TradingSession !== "一般") continue;
-      const v = parseNum(r.Volume) ?? 0;
-      if (v > frontVol) {
-        frontVol = v;
-        front = r;
-      }
-    }
-    if (!front) throw new Error("期交所回傳無 TX 一般交易時段資料");
-    const month = front["ContractMonth(Week)"] ?? "";
-    const nightRow = tx.find(
-      (r) => r.TradingSession === "盤後" && r["ContractMonth(Week)"] === month,
-    );
-    const rawDate = front.Date ?? "";
-    const dataDate =
-      rawDate.length === 8
-        ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}`
-        : rawDate || null;
-    const dayChange = parseNum(front.Change);
-    const dayLast = parseNum(front.Last);
-    const dayBase =
-      dayLast != null && dayChange != null ? dayLast - dayChange : null;
-    const reportNight = txNightFromReportRow(
-      nightRow,
-      month,
-      dataDate ?? "",
-    );
-    const night = resolveTxNight(
-      reportNight,
-      liveNight,
-      liveResult.failures,
-    );
+  if (tx.day) {
+    const night = tx.night;
     return {
       ok: true,
       error: null,
-      contractMonth: night?.month || month || null,
-      dataDate,
+      contractMonth: night?.month || tx.month || null,
+      dataDate: tx.reportDate,
       fetchedAt,
+      snapshotAt: market.snapshotAt,
       source:
-        night && night.source !== reportNight?.source
+        night && night.source !== tx.nightSettled?.source
           ? `日盤：${reportSource}・夜盤：${night.source}`
           : reportSource,
+      // The daily report lags the day close by hours; state that
+      // plainly so the day leg does not read as silently old data.
+      dayNote:
+        tx.reportDate && tx.reportDate < taipeiNowParts().today
+          ? `日盤為期交所每日行情最新公布的 ${tx.reportDate} 一般時段；${taipeiNowParts().today} 日盤每日行情尚未公布（或非交易日），夜盤為即時行情`
+          : null,
       day: {
-        open: parseNum(front.Open),
-        high: parseNum(front.High),
-        low: parseNum(front.Low),
-        last: dayLast,
-        volume: parseNum(front.Volume),
-        settle: parseNum(front.SettlementPrice),
-        change: dayChange != null ? round2(dayChange) : null,
-        changePct:
-          dayChange != null && dayBase != null && dayBase > 0
-            ? round2((dayChange / dayBase) * 100)
-            : null,
+        open: tx.day.open,
+        high: tx.day.high,
+        low: tx.day.low,
+        last: tx.day.last,
+        volume: tx.day.volume,
+        settle: tx.day.settle,
+        change: tx.day.change,
+        changePct: tx.day.changePct,
         changeBase: "較前一交易日結算價",
       },
       night: nightLeg(night),
       nightSession: nightSessionOf(night),
-      nightSettled: nightSettledOf(reportNight),
+      nightSettled: nightSettledOf(tx.nightSettled),
       fallbackIndex: null,
     };
-  } catch (err) {
-    // Daily report unreachable. A live night quote still stands on
-    // its own (day leg honestly empty); only when both fail does
-    // the panel report failure with the Yahoo cash-index
-    // reference, clearly labelled as not the futures.
-    if (liveNight) {
-      return {
-        ok: true,
-        error: `期交所每日行情抓取失敗（${err instanceof Error ? err.message : String(err)}），日盤與已結算夜盤對照未取得；夜盤為即時行情（${liveNight.source}）`,
-        contractMonth: liveNight.month || null,
-        dataDate: null,
-        fetchedAt,
-        source: `夜盤：${liveNight.source}（日盤每日行情未取得）`,
-        day: null,
-        night: nightLeg(liveNight),
-        nightSession: nightSessionOf(liveNight),
-        nightSettled: null,
-        fallbackIndex: null,
-      };
-    }
-    let fallbackIndex: WarRoomOut["panel"]["fallbackIndex"] = null;
-    try {
-      const { bars } = await ensureYahooDailyBars(
-        "^TWII",
-        "Asia/Taipei",
-        isoAddDays(taipeiNowParts().today, -14),
-      );
-      const last = bars[bars.length - 1];
-      const prev = bars[bars.length - 2];
-      if (last) {
-        fallbackIndex = {
-          value: last.close,
-          changePct:
-            prev && prev.close > 0
-              ? round2(((last.close - prev.close) / prev.close) * 100)
-              : null,
-          date: last.date,
-          source: "Yahoo Finance ^TWII（加權指數參考，非台指期）",
-        };
-      }
-    } catch {
-      fallbackIndex = null;
-    }
+  }
+  // Daily report unreachable. A live night quote still stands on
+  // its own (day leg honestly empty); only when both fail does
+  // the panel report failure with the Yahoo cash-index reference,
+  // clearly labelled as not the futures.
+  if (tx.night) {
     return {
-      ok: false,
-      error: `台指期資料抓取失敗（期交所每日行情：${err instanceof Error ? err.message : String(err)}${liveResult.failures.length > 0 ? `；即時夜盤：${liveResult.failures.join("；")}` : ""}）`,
-      contractMonth: null,
+      ok: true,
+      error: `期交所每日行情抓取失敗（${tx.reportError ?? "未回應"}），日盤與已結算夜盤對照未取得；夜盤為即時行情（${tx.night.source}）`,
+      contractMonth: tx.night.month || null,
       dataDate: null,
       fetchedAt,
-      source: reportSource,
+      snapshotAt: market.snapshotAt,
+      source: `夜盤：${tx.night.source}（日盤每日行情未取得）`,
+      dayNote: "日盤每日行情未取得，僅顯示即時夜盤",
       day: null,
-      night: null,
-      nightSession: null,
+      night: nightLeg(tx.night),
+      nightSession: nightSessionOf(tx.night),
       nightSettled: null,
-      fallbackIndex,
+      fallbackIndex: null,
     };
   }
+  let fallbackIndex: WarRoomOut["panel"]["fallbackIndex"] = null;
+  try {
+    const { bars } = await ensureYahooDailyBars(
+      "^TWII",
+      "Asia/Taipei",
+      isoAddDays(taipeiNowParts().today, -14),
+    );
+    const last = bars[bars.length - 1];
+    const prev = bars[bars.length - 2];
+    if (last) {
+      fallbackIndex = {
+        value: last.close,
+        changePct:
+          prev && prev.close > 0
+            ? round2(((last.close - prev.close) / prev.close) * 100)
+            : null,
+        date: last.date,
+        source: "Yahoo Finance ^TWII（加權指數參考，非台指期）",
+      };
+    }
+  } catch {
+    fallbackIndex = null;
+  }
+  return {
+    ok: false,
+    error: `台指期資料抓取失敗（期交所每日行情：${tx.reportError ?? "未回應"}${tx.nightNote ? `；${tx.nightNote}` : ""}）`,
+    contractMonth: null,
+    dataDate: null,
+    fetchedAt,
+    snapshotAt: market.snapshotAt,
+    source: reportSource,
+    dayNote: null,
+    day: null,
+    night: null,
+    nightSession: null,
+    nightSettled: null,
+    fallbackIndex,
+  };
 }
 
-// 三大法人拆分 from the same BFI82U table 方法1 reads (foreign +
-// trust there; here foreign / trust / dealer split out, dealer =
-// 自行買賣 + 避險）. Amounts in 億元； date from the payload.
+// 三大法人拆分 from the shared market snapshot (one BFI82U parse
+// for 方法1籌碼 and the war-room 籌碼面； amounts in 億元， rounded
+// at this display layer as before).
 async function fetchInstitutionalSplit(): Promise<{
   date: string | null;
   foreignYi: number | null;
   trustYi: number | null;
   dealerYi: number | null;
 }> {
-  const payload = await loadBfi82u();
-  let foreign = 0;
-  let trust = 0;
-  let dealer = 0;
-  let seenForeign = false;
-  let seenTrust = false;
-  let seenDealer = false;
-  for (const r of payload.data ?? []) {
-    const name = r[0] ?? "";
-    const net = parseNum(r[3]);
-    if (net == null) continue;
-    if (name.includes("外資")) {
-      foreign += net;
-      seenForeign = true;
-    } else if (name.includes("投信")) {
-      trust += net;
-      seenTrust = true;
-    } else if (name.includes("自營商")) {
-      dealer += net;
-      seenDealer = true;
-    }
-  }
-  const raw = payload.date ?? "";
+  const market = await loadSharedMarketSnapshot();
+  const roundYi = (v: number | null) => (v == null ? null : round2(v));
   return {
-    date:
-      raw.length === 8
-        ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`
-        : raw || null,
-    foreignYi: seenForeign ? round2(foreign / 1e8) : null,
-    trustYi: seenTrust ? round2(trust / 1e8) : null,
-    dealerYi: seenDealer ? round2(dealer / 1e8) : null,
+    date: market.chips.date,
+    foreignYi: roundYi(market.chips.foreignYi),
+    trustYi: roundYi(market.chips.trustYi),
+    dealerYi: roundYi(market.chips.dealerYi),
   };
 }
-
-// --- 第 2 批 helpers: 關鍵價位雷達 / 今日操作劇本 / 最終交易策略 ---
-// Radar levels are index points from sources the Space already
-// uses: classic pivot ladder from the prior completed session's
-// official TAIEX OHLC (TWSE MI_5MINS_HIST via index_history),
-// Dow key levels (FMTQIK), 轉折通道 bounds (sim_channel_state)
-// and Dow MA5/10/60. txPrice = level + TX basis (TX last minus
-// index reference, both labelled with their dates) so the user
-// can place orders against the futures quote. Intraday bars are
-// Yahoo ^TWII 1-minute (the Space's existing 1-minute channel,
-// delayed — labelled with data time and fetch time), aggregated
-// to 15-minute trend bars and 5-minute signal bars. Strategy
-// plans are deterministic rules over the composite band and the
-// nearest radar levels — no new forecast model.
 
 type WarMinute = { minutes: number; time: string; price: number };
 
@@ -48052,17 +48558,32 @@ function warFmt(n: number | null | undefined): string {
 // 5-minute cache + in-flight dedupe: the cold aggregation waits on
 // computeAiSignals (factor bundle + news sentiment), so repeat
 // opens and the client's 2-minute refetch must not re-run it.
-let warRoomCache: { at: number; value: WarRoomOut } | null = null;
+let warRoomCache: {
+  at: number;
+  stateKey: string;
+  value: WarRoomOut;
+} | null = null;
 let warRoomInFlight: Promise<WarRoomOut> | null = null;
 
 async function loadWarRoom(ctx: Ctx): Promise<WarRoomOut> {
-  if (warRoomCache && Date.now() - warRoomCache.at < 5 * 60 * 1000) {
+  // 5-minute result cache, invalidated by market-state change
+  // (new night session / stale flip / new intl or index session)
+  // so the dimensions never sit on yesterday's state beside a
+  // fresh panel. The panel itself always reads the shared
+  // snapshot via getWarRoomPanel.
+  const market = await loadSharedMarketSnapshot();
+  const stateKey = sharedMarketStateKey(market);
+  if (
+    warRoomCache &&
+    warRoomCache.stateKey === stateKey &&
+    Date.now() - warRoomCache.at < 5 * 60 * 1000
+  ) {
     return warRoomCache.value;
   }
   if (warRoomInFlight) return warRoomInFlight;
   warRoomInFlight = loadWarRoomUncached(ctx)
     .then((value) => {
-      warRoomCache = { at: Date.now(), value };
+      warRoomCache = { at: Date.now(), stateKey, value };
       return value;
     })
     .finally(() => {
@@ -49358,6 +49879,29 @@ async function fetchMisTaiexQuote(): Promise<{
   latest: number | null;
   time: string | null;
 } | null> {
+  // Shared quote store first: the t00 row 今日頁/AI磁磚 read
+  // (quote_snapshots + 昨收基準校驗）, so 市場頁分時 and 今日頁 can
+  // never show different index quotes. Direct MIS only when the
+  // stored row is missing or not today's session.
+  const ctx = storeCtx();
+  if (ctx) {
+    try {
+      const stored = (await latestQuoteBySymbol(ctx)).get("t00");
+      if (stored && stored.tradeDate === taipeiNowParts().today) {
+        return {
+          date: stored.tradeDate,
+          open: stored.open,
+          high: stored.high,
+          low: stored.low,
+          prevClose: stored.prevClose,
+          latest: stored.latest,
+          time: stored.tradeTime ? stored.tradeTime.slice(0, 5) : null,
+        };
+      }
+    } catch {
+      // Fall through to the direct MIS read.
+    }
+  }
   try {
     const { value: data } = await cachedDownload(
       "mis-taiex-quote:latest",
@@ -52249,6 +52793,94 @@ const RawActions = {
           twAsOf: weeklyByScope.get("tw_stocks")?.asOf || null,
           usAsOf: weeklyByScope.get("us_stocks")?.asOf || null,
         },
+        sharedMarket: await (async () => {
+          const row = await dlGet("shared-market:latest");
+          const snap = dlParse<SharedMarketSnapshot>(row);
+          return {
+            snapshotAt: snap?.snapshotAt ?? null,
+            indexAsOf: snap?.indexAsOf ?? null,
+            txNightLabel: snap?.tx?.night?.label ?? null,
+            txNightStale: snap?.tx?.night?.stale ?? null,
+          };
+        })(),
+      };
+    },
+  }),
+
+  getSharedMarketSnapshot: defineAction({
+    description:
+      "Returns the one shared market snapshot every module reads （加權指數最新收盤、台指期/台積電期貨日夜盤與對照結算、三大法人/融資/P-C籌碼、國際指數最新收盤、美元兌台幣，含快照時間、夜盤節次/過期判定與可用門檻）: 日報、作戰室、方法1、開盤前預估、AI研判與國際指數卡 all derive from this same stored copy (60-second window), so their figures cannot disagree. Pass force:true to rebuild it now (forced intl tail + live night legs). Read-only apart from the snapshot store.",
+    request: z.object({ force: z.boolean().optional() }),
+    response: sharedMarketResponse,
+    async handler(
+      _ctx,
+      args,
+    ): Promise<z.infer<typeof sharedMarketResponse>> {
+      const m = await loadSharedMarketSnapshot({
+        force: args.force ?? false,
+      });
+      const lastIndex = m.indexHistory[m.indexHistory.length - 1];
+      const legOut = (leg: SharedFuturesLeg) => ({
+        month: leg.night?.month || leg.month,
+        reportDate: leg.reportDate,
+        dayLast: leg.day?.last ?? null,
+        daySettle: leg.day?.settle ?? null,
+        nightLast: leg.night?.last ?? null,
+        nightChangePct:
+          leg.night?.changePct != null
+            ? round2(leg.night.changePct)
+            : null,
+        nightLabel: leg.night?.label ?? null,
+        nightStale: leg.night?.stale ?? null,
+      });
+      return {
+        snapshotAt: m.snapshotAt,
+        fingerprint: m.fingerprint,
+        indexAsOf: m.indexAsOf,
+        indexClose: lastIndex?.close ?? null,
+        indexChangePct: lastIndex?.changePct ?? null,
+        tx: {
+          ...legOut(m.tx),
+          nightBase: m.tx.night?.base ?? null,
+          nightUsable: m.tx.nightUsable,
+          nightSource: m.tx.night?.source ?? null,
+          nightQuoteTime: m.tx.night?.quoteTime ?? null,
+          nightNote: m.tx.nightNote,
+          settledLabel: m.tx.nightSettled?.label ?? null,
+          settledLast: m.tx.nightSettled?.last ?? null,
+        },
+        tsmc: legOut(m.tsmc),
+        chips: {
+          date: m.chips.date,
+          foreignYi:
+            m.chips.foreignYi != null ? round2(m.chips.foreignYi) : null,
+          trustYi:
+            m.chips.trustYi != null ? round2(m.chips.trustYi) : null,
+          dealerYi:
+            m.chips.dealerYi != null ? round2(m.chips.dealerYi) : null,
+          foreignTrustYi:
+            m.chips.foreignTrustYi != null
+              ? round2(m.chips.foreignTrustYi)
+              : null,
+          marginDeltaLots: m.chips.marginDeltaLots,
+          putCallOiRatio: m.chips.putCallOiRatio,
+        },
+        intl: m.intl.flatMap((d) => {
+          const day = d.days[d.days.length - 1];
+          return day
+            ? [
+                {
+                  key: d.def.key,
+                  name: d.def.name,
+                  date: day.date,
+                  close: day.close,
+                  changePct: day.changePct,
+                },
+              ]
+            : [];
+        }),
+        usdTwd: m.usdTwd,
+        errors: m.errors,
       };
     },
   }),
@@ -53974,7 +54606,7 @@ const RawActions = {
       args,
     ): Promise<z.infer<typeof lockPredictionResponse>> {
       const db = ctx.db<typeof schema>();
-      const history = await fetchIndexHistory();
+      const history = (await loadSharedMarketSnapshot()).indexHistory;
       const last = history[history.length - 1];
       if (!last || history.length < 30) {
         return {
@@ -54220,7 +54852,7 @@ const RawActions = {
       args,
     ): Promise<z.infer<typeof lockMethodsResponse>> {
       const db = ctx.db<typeof schema>();
-      const history = await fetchIndexHistory();
+      const history = (await loadSharedMarketSnapshot()).indexHistory;
       const last = history[history.length - 1];
       if (!last || history.length < 40) {
         return {
@@ -61572,7 +62204,7 @@ const RawActions = {
               ) {
                 continue;
               }
-              const hist = await fetchIndexHistory();
+              const hist = (await loadSharedMarketSnapshot()).indexHistory;
               const lastSession = hist[hist.length - 1]?.date ?? null;
               const isFirstSession =
                 lastSession == null || lastSession.slice(0, 7) !== ym;
@@ -61660,7 +62292,7 @@ const RawActions = {
                 }
               }
             } else if (tpl.key === "gp_model") {
-              const hist = await fetchIndexHistory();
+              const hist = (await loadSharedMarketSnapshot()).indexHistory;
               if (hist.length < 30) continue;
               const prob = techProbability(hist, hist.length - 1);
               const probTxt = `技術子模型上漲機率 ${prob.toFixed(1)}%`;

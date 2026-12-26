@@ -749,7 +749,7 @@ function ReportBody({
       <section className="card report-anchor" id="report-market" aria-label="市場總覽">
         <h3>市場總覽</h3>
         <p className="sub">
-          台指期夜盤為日報產生當下的即時夜盤（Yahoo 台灣站優先、期交所備援，來源與報價時間標於格內），台積電期貨為期交所最新一期每日行情；加權指數收盤、漲跌與成交值以今日頁為準
+          台指期夜盤為日報產生當下的共用市場快照（與作戰室／方法1／開盤前預估同一份；Yahoo 台灣站優先、期交所備援，來源與報價時間標於格內），台積電期貨為期交所最新一期每日行情；加權指數收盤、漲跌與成交值以今日頁為準{m.snapshotAt ? `・快照時間 ${m.snapshotAt.slice(0, 16).replace("T", " ")} UTC` : ""}
         </p>
         <div className="tiles" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
           <div className="tile">
@@ -764,10 +764,18 @@ function ReportBody({
                   <span className={`num ${chgCls(m.txNight.pct)}`}>
                     {fmtPct(m.txNight.pct)}
                   </span>
+                  {m.txNight.settle != null
+                    ? `（對照結算價 ${fmtPrice(m.txNight.settle)}）`
+                    : ""}
                   {m.txNight.label ? `・${m.txNight.label}` : ""}
                   {m.txNight.source ? `・${m.txNight.source}` : ""}
                   {m.txNight.quoteTime
                     ? `・報價時間 ${m.txNight.quoteTime}（台北）`
+                    : ""}
+                  {m.txNight.stale ? "・過期（上一完成節，不計入判讀）" : ""}
+                  {m.txNight.note ? `・${m.txNight.note}` : ""}
+                  {m.txNight.last == null && !m.txNight.note
+                    ? "・夜盤資料未取得（此份日報產生當下即時來源與期交所盤後列皆無最新一節）"
                     : ""}
                 </>
               ) : (
@@ -798,6 +806,9 @@ function ReportBody({
                   <span className={`num ${chgCls(m.tsmcFut.nightPct)}`}>
                     {fmtPct(m.tsmcFut.nightPct)}
                   </span>
+                  {m.tsmcFut.nightLabel ? `・${m.tsmcFut.nightLabel}` : ""}
+                  {m.tsmcFut.nightStale ? "・過期（上一完成節）" : ""}
+                  {m.tsmcFut.nightNote ? `・${m.tsmcFut.nightNote}` : ""}
                 </>
               ) : (
                 "期交所資料未取得"

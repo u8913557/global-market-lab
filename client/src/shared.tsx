@@ -1194,14 +1194,14 @@ export function IntlIndicesCard({
   const live = useQuery({
     queryKey: ["usMarket"],
     queryFn: () => api.getUsMarket({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: 60 * 1000,
     // Keep the previous indices on screen during a refetch; the new
     // payload swaps in when it lands instead of blanking the card.
     placeholderData: keepPreviousData,
-    // Keep an open page current: JP/KR sessions run while the user
-    // may be looking at the card, so refetch every 15 minutes (the
-    // 更新行情 button also invalidates this query).
-    refetchInterval: 15 * 60 * 1000,
+    // Shared-snapshot consumer: same 2-minute cadence as the
+    // war-room panel / pre-open card (the 更新行情 button also
+    // invalidates this query).
+    refetchInterval: 120 * 1000,
     enabled: snapshot == null,
   });
   const indices: IntlRow[] =
@@ -1427,9 +1427,11 @@ export function PreOpenEstimateCard() {
   const query = useQuery({
     queryKey: ["preOpenEstimate"],
     queryFn: () => api.getPreOpenEstimate({}),
-    staleTime: 5 * 60 * 1000,
+    // Same cadence as the war-room panel: both read the one
+    // shared market snapshot, so their night legs stay in step.
+    staleTime: 60 * 1000,
     placeholderData: keepPreviousData,
-    refetchInterval: 15 * 60 * 1000,
+    refetchInterval: 120 * 1000,
   });
   const refresh = useMutation({
     mutationFn: () => api.getPreOpenEstimate({ force: true }),
@@ -1548,9 +1550,9 @@ export function PreOpenEstimateCard() {
             判斷方式：台指夜盤權重加倍，納斯達克、道瓊、VIX
             變化各計一票。共 5 票：台指夜盤漲跌計 2
             票，納斯達克、道瓊、VIX 各計 1
-            票；VIX 上升為偏空票（恐慌升溫）、下降為偏多票。最後更新{" "}
-            {fmtTaipeiDateTime(data.updatedAt)}
-            （台北時間），每個交易日開盤前自動更新。此卡為獨立的輕量開盤指標，不進入八法方法
+            票；VIX 上升為偏空票（恐慌升溫）、下降為偏多票。共用市場快照{" "}
+            {fmtTaipeiDateTime(data.snapshotAt ?? data.updatedAt)}
+            （台北時間，與作戰室／日報／方法1同一份），每個交易日開盤前自動更新。此卡為獨立的輕量開盤指標，不進入八法方法
             1–8 的訊號計算。
           </p>
         </>

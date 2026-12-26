@@ -329,6 +329,10 @@ function TodayPage({
   // 持股相關公告：預設只顯示最新 7 筆，其餘收合（配息季／法說會旺季
   // 同日多筆時清單不會無限拉長）；展開狀態只影響顯示，資料不變。
   const [newsOpen, setNewsOpen] = useState(false);
+  // Dateline freshness: the summary line (quote source/stale badge +
+  // 全市場 close) always shows; the six per-section timestamps fold
+  // behind a toggle so the first screen reaches the market figures.
+  const [freshnessOpen, setFreshnessOpen] = useState(false);
   const shownNews = newsOpen ? news : news.slice(0, 7);
 
   const market = ledger?.market ?? null;
@@ -654,21 +658,37 @@ function TodayPage({
           {dataStatus?.market.tradeDate
             ? `${fmtMd(dataStatus.market.tradeDate)} 收盤（${fmtFetchedAt(dataStatus?.market.fetchedAt)}）`
             : "待更新"}
-          ・行事曆 {fmtFetchedAt(dataStatus?.calendar.updatedAt)}・國際{" "}
-          {fmtFetchedAt(dataStatus?.intl.fetchedAt)}・歷史{" "}
-          {dataStatus?.history.sessions
-            ? `${dataStatus.history.sessions} 日（最新 ${dataStatus.history.latestDate ? fmtMd(dataStatus.history.latestDate) : "—"}）`
-            : "尚無"}
-          ・看板{" "}
-          {dataStatus?.boards.computedAt
-            ? fmtFetchedAt(dataStatus.boards.computedAt)
-            : "尚無"}
-          ・週期望值{" "}
-          {dataStatus?.weekly.computedAt
-            ? fmtFetchedAt(dataStatus.weekly.computedAt)
-            : "尚無"}
           ・<span className="up">紅漲</span>／<span className="down">綠跌</span>
         </span>
+        <button
+          type="button"
+          className="fresh-toggle"
+          aria-expanded={freshnessOpen}
+          onClick={() => setFreshnessOpen((o) => !o)}
+        >
+          {freshnessOpen ? "收合資料時間明細" : "資料時間明細"}
+        </button>
+        {freshnessOpen && (
+          <span className="fresh-detail">
+            行事曆 {fmtFetchedAt(dataStatus?.calendar.updatedAt)}・國際{" "}
+            {fmtFetchedAt(dataStatus?.intl.fetchedAt)}・歷史{" "}
+            {dataStatus?.history.sessions
+              ? `${dataStatus.history.sessions} 日（最新 ${dataStatus.history.latestDate ? fmtMd(dataStatus.history.latestDate) : "—"}）`
+              : "尚無"}
+            ・看板{" "}
+            {dataStatus?.boards.computedAt
+              ? fmtFetchedAt(dataStatus.boards.computedAt)
+              : "尚無"}
+            ・共用市場快照{" "}
+            {dataStatus?.sharedMarket.snapshotAt
+              ? `${fmtFetchedAt(dataStatus.sharedMarket.snapshotAt)}${dataStatus.sharedMarket.txNightStale ? "（夜盤過期）" : ""}`
+              : "尚無"}
+            ・週期望值{" "}
+            {dataStatus?.weekly.computedAt
+              ? fmtFetchedAt(dataStatus.weekly.computedAt)
+              : "尚無"}
+          </span>
+        )}
       </p>
 
       {/* 問一問 — natural-language Q&A over the Space's own data */}
@@ -2081,7 +2101,10 @@ export function App() {
     queryKey: ["prediction-preview"],
     queryFn: () => api.getPredictionPreview({}),
     enabled: !publicDemo && (page === "today" || page === "scores"),
-    staleTime: 5 * 60 * 1000,
+    // Shared-snapshot consumer: same cadence as 作戰室 panel /
+    // 開盤前預估 so 方法1夜盤 never lags the panel by minutes.
+    staleTime: 60 * 1000,
+    refetchInterval: 120 * 1000,
     placeholderData: keepPreviousData,
   });
   const dataStatus = useQuery({

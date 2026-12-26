@@ -104,13 +104,24 @@ function defaultSession(): "day" | "night" {
   return hour >= 15 || hour < 5 ? "night" : "day";
 }
 
-function SessionStats({ leg }: { leg: Session }) {
+function SessionStats({
+  leg,
+  session,
+}: {
+  leg: Session;
+  session: "day" | "night";
+}) {
   const cells: Array<[string, string]> = [
     ["開盤", leg.open != null ? fmtPrice(leg.open) : "—"],
     ["最高", leg.high != null ? fmtPrice(leg.high) : "—"],
     ["最低", leg.low != null ? fmtPrice(leg.low) : "—"],
     ["最後成交", leg.last != null ? fmtPrice(leg.last) : "—"],
-    ["結算價", leg.settle != null ? fmtPrice(leg.settle) : "—"],
+    // 夜盤（盤後）本身無結算價；settle 是漲跌對照的前一交易日
+    // 日盤結算價，標籤明示，不留空白格。
+    [
+      session === "night" ? "對照結算（前一交易日日盤）" : "結算價",
+      leg.settle != null ? fmtPrice(leg.settle) : "—",
+    ],
     ["成交量（口）", leg.volume != null ? fmtInt(leg.volume) : "—"],
   ];
   return (
@@ -208,7 +219,7 @@ function PanelTab({
         </span>
       </div>
       <p className="sub" style={{ marginTop: 6 }}>
-        來源：{panel.source}・抓取時間 {fmtFetchedAt(panel.fetchedAt)}
+        來源：{panel.source}・共用市場快照 {fmtFetchedAt(panel.snapshotAt ?? panel.fetchedAt)}（與日報／方法1／開盤前預估同一份）
         （台北時間）。日盤為期交所每日行情彙整；夜盤即時優先
         Yahoo 台灣站台指期近一（WTX&），抓不到改期交所 MIS
         盤後行情，再抓不到才用 DailyMarketReportFut
@@ -217,6 +228,11 @@ function PanelTab({
       {panel.error && (
         <p style={{ fontSize: 13.5, lineHeight: 1.8, color: "var(--dim)" }}>
           {panel.error}
+        </p>
+      )}
+      {panel.dayNote && (
+        <p style={{ fontSize: 13.5, lineHeight: 1.8, margin: "2px 0 0", color: "var(--dim)" }}>
+          {panel.dayNote}
         </p>
       )}
       {panel.nightSession && (
@@ -267,7 +283,7 @@ function PanelTab({
               ・{leg.changeBase}
             </span>
           </div>
-          <SessionStats leg={leg} />
+          <SessionStats leg={leg} session={session} />
         </>
       ) : (
         <p style={{ fontSize: 14.5, lineHeight: 1.8 }}>
