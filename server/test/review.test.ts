@@ -235,3 +235,6 @@ test("exclude older prices from totals",()=>{const day=valuationDay(["2025-01-03
 
 import {judgeQuoteFreshness,taipeiClockOf} from "../src/shared/quote-session";
 test("post close anchor accepts final print",()=>expect(judgeQuoteFreshness({tradeDate:"2025-01-03",tradeTime:"13:30"},taipeiClockOf(Date.parse("2025-01-03T15:00:00+08:00"))).stale).toBe(false));
+
+import {paidBy} from "../src/shared/receipts";
+test("manual pending overrides date",()=>{expect(paidBy({payDate:"2025-01-01",confirmed:false},"2025-01-02")).toBe(false);expect(paidBy({payDate:"2025-01-01"},"2025-01-02")).toBe(true)});

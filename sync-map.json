@@ -2479,6 +2479,12 @@
       "selfHosted": "server/src/portfolio-totals.ts",
       "category": "shared",
       "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": "server/src/shared/receipts.ts",
+      "selfHosted": "server/src/shared/receipts.ts",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
     }
   ]
 }

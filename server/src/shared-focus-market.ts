@@ -100,6 +100,7 @@ const dividendBreakdownItem = z.object({
 });
 
 const dividendRecordOut = z.object({
+  confirmed:z.boolean().nullable().optional(),
   id: z.number(),
   symbol: z.string(),
   account: z.string(),
@@ -200,7 +201,8 @@ export async function loadDividendReceipts(
     .select()
     .from(schema.dividendRecords)
     .orderBy(desc(schema.dividendRecords.payDate), desc(schema.dividendRecords.id));
-  const records = rows.map(dividendRowOut);
+  const status=ctx.personal.receiptStatus?.();
+  const records = rows.map(r=>({...dividendRowOut(r),confirmed:status?.get(r.id)??null}));
   const byAccountMap = new Map<
     string,
     { account: string; count: number; totalNet: number; totalGross: number }

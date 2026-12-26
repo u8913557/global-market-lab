@@ -43,6 +43,7 @@ export class DividendSyncConflict extends Error {
 
 export function personalSync(db: Database) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS receipt_status (id INTEGER PRIMARY KEY REFERENCES dividend_records(id) ON DELETE CASCADE, confirmed INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS synced_holdings (
       account TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
       shares INTEGER NOT NULL, average_cost REAL NOT NULL, through_id INTEGER NOT NULL,
@@ -247,5 +248,9 @@ export function personalSync(db: Database) {
     return { holdingFees: true, holdings: holdings(tradeRows).values, dividends: dividendRows.all() };
   });
 
-  return { snapshot, positionSnapshot, checkpointThrough, checkpointRows, write, updates };
+  const receiptStatus=()=>new Map(db.query<{id:number;confirmed:number},[]>("SELECT * FROM receipt_status").all().map(r=>[r.id,!!r.confirmed]));
+  const confirmReceipt=(id:number,confirmed:boolean,today:string)=>db.query(
+    "INSERT OR REPLACE INTO receipt_status SELECT id, ? FROM dividend_records WHERE id=? AND (pay_date<=? OR ?=0)"
+  ).run(Number(confirmed),id,today,Number(confirmed)).changes;
+  return { receiptStatus,confirmReceipt,snapshot, positionSnapshot, checkpointThrough, checkpointRows, write, updates };
 }

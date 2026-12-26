@@ -1,3 +1,4 @@
+import {taipeiTodayIso} from "./shared/taipei-date";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -64,6 +65,12 @@ const server = Bun.serve({
       });
     }
 
+    if(pathname==="/ops/receipt"){
+      if(req.method!=="POST"||req.headers.get("x-gml")!=="1"||req.headers.get("sec-fetch-site")!=="same-origin")return error("Forbidden",403);
+      const data=z.object({id:z.number().int().positive(),confirmed:z.boolean()}).safeParse(await req.json().catch(()=>null));
+      if(!data.success||!sync.confirmReceipt(data.data.id,data.data.confirmed,taipeiTodayIso()))return error("Invalid receipt",400);
+      return Response.json({ok:true});
+    }
     if (pathname === "/sync/android") return error("Update Android to the holdings and dividends sync version", 410);
     if (pathname === "/sync/personal") {
       if (!credentials) return error("Configure APP_PASSWORD to enable Android sync", 403);

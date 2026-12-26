@@ -1,3 +1,4 @@
+import {paidBy} from "./shared/receipts";
 import { heldCodes as activeCodes } from "./services/universe";
 import {
   daily,
@@ -1348,8 +1349,8 @@ async function askDividendFacts(
       (!accountFilter || r.account === accountFilter) &&
       (year == null || r.payDate.startsWith(`${year}-`)),
   );
-  const paid = scoped.filter((r) => r.payDate <= today);
-  const pending = scoped.filter((r) => r.payDate > today);
+  const paid = scoped.filter((r) => paidBy(r,today));
+  const pending = scoped.filter((r) => !paidBy(r,today));
   const paidNet = paid.reduce((s, r) => s + r.netAmount, 0);
   const paidGross = paid.reduce((s, r) => s + r.grossAmount, 0);
   const pendingNet = pending.reduce((s, r) => s + r.netAmount, 0);
@@ -1387,7 +1388,7 @@ async function askDividendFacts(
     }
     for (const r of scoped.slice(0, 8)) {
       facts.push(
-        `${r.symbol} ${r.name}${r.account ? `（${r.account}）` : ""}：除息日 ${r.exDate}、發放日 ${r.payDate}${r.payDate > today ? "（待入帳）" : ""}，每單位 ${askFmtPrice(r.perUnit)} 元 × ${askFmtInt(r.units)} 單位，分配 NT$${askFmtInt(r.grossAmount)}，實收 NT$${askFmtInt(r.netAmount)}。`,
+        `${r.symbol} ${r.name}${r.account ? `（${r.account}）` : ""}：除息日 ${r.exDate}、發放日 ${r.payDate}${!paidBy(r,today) ? "（待入帳）" : ""}，每單位 ${askFmtPrice(r.perUnit)} 元 × ${askFmtInt(r.units)} 單位，分配 NT$${askFmtInt(r.grossAmount)}，實收 NT$${askFmtInt(r.netAmount)}。`,
       );
     }
     if (scoped.length > 8) {
