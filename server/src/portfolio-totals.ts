@@ -1,6 +1,10 @@
-import {type Ctx,z} from "./runtime";
-import {valuationDay,sameSession} from "./shared/valuation";
-import {latestQuoteBySymbol,personalAccountBases,round2} from "./shared-market-runtime";
+import { type Ctx, z } from "./runtime";
+import { valuationDay, sameSession } from "./shared/valuation";
+import {
+  latestQuoteBySymbol,
+  personalAccountBases,
+  round2,
+} from "./shared-market-runtime";
 // Totals only, for the 日報 page's 晨間筆記「持股異動」segment: the
 // morning-briefing rule is 總市值 + 未實現損益 with no individual
 // holdings listed, so this loader never returns per-stock rows.
@@ -41,22 +45,30 @@ export const holdingsTotalsResponse = z.object({
 export type HoldingsTotalsOut = z.infer<typeof holdingsTotalsResponse>;
 
 export async function loadHoldingsTotals(ctx: Ctx): Promise<HoldingsTotalsOut> {
-  const quotes=await latestQuoteBySymbol(ctx);
-  const positions=ctx.personal.positionSnapshot();
-  const day=valuationDay([...quotes.values()].filter(q=>q.symbol!=="o00").map(q=>q.tradeDate));
-  const quoteDate=day||null;
-  const accounts=personalAccountBases(ctx).map(({account})=>{
-    let holdingCount=0,quotedCount=0,totalMarketValue=0,fullCost=0,quotedCost=0;
-    for(const pos of positions){
-      if(pos.account!==account||pos.shares<=0) continue;
+  const quotes = await latestQuoteBySymbol(ctx);
+  const positions = ctx.personal.positionSnapshot();
+  const day = valuationDay(
+    [...quotes.values()]
+      .filter((q) => q.symbol !== "o00")
+      .map((q) => q.tradeDate),
+  );
+  const quoteDate = day || null;
+  const accounts = personalAccountBases(ctx).map(({ account }) => {
+    let holdingCount = 0,
+      quotedCount = 0,
+      totalMarketValue = 0,
+      fullCost = 0,
+      quotedCost = 0;
+    for (const pos of positions) {
+      if (pos.account !== account || pos.shares <= 0) continue;
       holdingCount++;
-      const cost=pos.shares*pos.averageCost;
-      fullCost+=cost;
-      const q=quotes.get(pos.code);
-      if(q?.latest==null||!sameSession(q.tradeDate,day)) continue;
+      const cost = pos.shares * pos.averageCost;
+      fullCost += cost;
+      const q = quotes.get(pos.code);
+      if (q?.latest == null || !sameSession(q.tradeDate, day)) continue;
       quotedCount++;
-      totalMarketValue+=pos.shares*q.latest;
-      quotedCost+=cost;
+      totalMarketValue += pos.shares * q.latest;
+      quotedCost += cost;
     }
     const allQuoted = holdingCount > 0 && quotedCount === holdingCount;
     // Unified missing-quote semantics (P1): totals null while any
@@ -80,7 +92,9 @@ export async function loadHoldingsTotals(ctx: Ctx): Promise<HoldingsTotalsOut> {
   });
   // Combined total only when EVERY account is fully quoted;
   // otherwise null with the partial quoted sum disclosed.
-  const allComplete = accounts.some(a=>a.holdingCount>0) && accounts.every(a=>!a.holdingCount||a.totalMarketValue!=null);
+  const allComplete =
+    accounts.some((a) => a.holdingCount > 0) &&
+    accounts.every((a) => !a.holdingCount || a.totalMarketValue != null);
   const combinedMv = allComplete
     ? round2(accounts.reduce((s, a) => s + (a.totalMarketValue ?? 0), 0))
     : null;
