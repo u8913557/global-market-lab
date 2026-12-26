@@ -238,3 +238,13 @@ test("post close anchor accepts final print",()=>expect(judgeQuoteFreshness({tra
 
 import {paidBy} from "../src/shared/receipts";
 test("manual pending overrides date",()=>{expect(paidBy({payDate:"2025-01-01",confirmed:false},"2025-01-02")).toBe(false);expect(paidBy({payDate:"2025-01-01"},"2025-01-02")).toBe(true)});
+
+import {operations} from "../src/operations";
+test("operations require same origin and persist schedule",async()=>{
+ const {sqlite}=fixture(),op=operations(sqlite,true);
+ const url="http://localhost/ops/interval";
+ expect((await op.handle(new Request(url))).status).toBe(403);
+ await op.handle(new Request(url,{method:"POST",headers:{"x-gml":"1","sec-fetch-site":"same-origin"},body:"15"}));
+ expect(operations(sqlite,true).interval()).toBe(15);
+ sqlite.close();
+});

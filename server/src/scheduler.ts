@@ -38,7 +38,7 @@ function maintainCalendar(db: Database) {
   setInterval(refresh, 6 * 3600000).unref();
 }
 
-export function startScheduler(invoke: Invoke, sqlite: Database) {
+export function startScheduler(invoke: Invoke, sqlite: Database, ops?:ReturnType<typeof import("./operations").operations>) {
   maintainCalendar(sqlite);
   const morning = createMorningScheduler(invoke, sqlite);
   const tickMorning = () => morning().catch((err: unknown) =>
@@ -46,10 +46,11 @@ export function startScheduler(invoke: Invoke, sqlite: Database) {
   new Cron("*/5 7-8 * * 1-5", { timezone: "Asia/Taipei", protect: true }, tickMorning);
   void tickMorning();
   function schedule(expression: string, jobs: Job[]) {
-    new Cron(expression, { timezone: "Asia/Taipei", protect: true }, async () => {
+    const timer=new Cron(expression, { timezone: "Asia/Taipei", protect: true }, async () => {
       for (const [name, args] of jobs) {
         try {
           if (["lockPrediction","lockMethodPredictions","generateAiJudgment","runSimCheckpoint","checkPriceAlerts"].includes(name) && !isSession(new Date(Date.now()+28800000).toISOString().slice(0,10))) continue;
+          if(name==="refreshQuote" && ops && (!ops.interval() || new Date().getUTCMinutes()%ops.interval()))continue;
           const body = await invoke(name, args);
           if (body.ok === false) console.warn("Scheduled action returned no result:", name);
         } catch (error) {
@@ -57,6 +58,7 @@ export function startScheduler(invoke: Invoke, sqlite: Database) {
         }
       }
     });
+    for(const [name] of jobs)ops?.next.set(name,()=>timer.nextRun());
   }
 
   schedule("*/5 9-13 * * 1-5", [["refreshQuote", {}]]);

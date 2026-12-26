@@ -1,3 +1,4 @@
+import {operations} from "./operations";
 import {taipeiTodayIso} from "./shared/taipei-date";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -26,6 +27,7 @@ const user = process.env.APP_USERNAME || "admin";
 const password = process.env.APP_PASSWORD;
 const digest = (value: string) => createHash("sha256").update(value).digest();
 const credentials = password ? digest("Basic " + Buffer.from(user + ":" + password).toString("base64")) : null;
+const ops=operations(sqlite,!!credentials);
 const input = z.object({ action: z.string(), args: z.unknown().optional() });
 
 function error(message: string, status: number) {
@@ -71,6 +73,7 @@ const server = Bun.serve({
       if(!data.success||!sync.confirmReceipt(data.data.id,data.data.confirmed,taipeiTodayIso()))return error("Invalid receipt",400);
       return Response.json({ok:true});
     }
+    if(pathname.startsWith("/ops/")){try{return await ops.handle(req)}catch{return error("Operation failed",400)}}
     if (pathname === "/sync/android") return error("Update Android to the holdings and dividends sync version", 410);
     if (pathname === "/sync/personal") {
       if (!credentials) return error("Configure APP_PASSWORD to enable Android sync", 403);
@@ -87,6 +90,7 @@ const server = Bun.serve({
       try {
         const result = sync.write.immediate(update.data);
         if (!result) return error("Holding or dividend changed since last sync; refresh before retrying", 409);
+        ops.success("Android");
         return Response.json(result, { headers: { "Cache-Control": "no-store" } });
       } catch (err) {
         if (err instanceof DividendSyncConflict) {
@@ -138,8 +142,11 @@ const server = Bun.serve({
 });
 
 if (process.env.ENABLE_SCHEDULER !== "0") startScheduler(async (name, args) => {
+  try {
   const result = await execute(name, args);
+  if(result.problem || (result.data as {ok?:boolean})?.ok===false)ops.failure(name,"無有效結果");else ops.success(name);
   if (result.problem) throw new Error(result.problem);
   return result.data as { ok?: boolean; date?: string; targetDate?: string };
-}, sqlite);
+  } catch(e){ops.failure(name,"執行失敗");throw e}
+}, sqlite,ops);
 console.log("Global Market Lab listening on port", server.port);

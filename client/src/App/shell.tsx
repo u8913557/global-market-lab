@@ -1,3 +1,4 @@
+import {Operations} from "../operations";
 // App/shell — P3 自 App.tsx 拆出（原檔改為 barrel，
 // import 路徑不變）；本檔內容為原檔逐字搬移，行為不變。
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -702,6 +703,7 @@ export function App() {
       )}
 
       <main>
+        {!publicDemo && <Operations/>}
         <Suspense
           fallback={
             <div className="wrap">

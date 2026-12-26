@@ -2485,6 +2485,18 @@
       "selfHosted": "server/src/shared/receipts.ts",
       "category": "shared",
       "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/operations.ts",
+      "category": "selfhost-only",
+      "note": "自架平台功能，不回同步"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/operations.tsx",
+      "category": "selfhost-only",
+      "note": "自架平台功能，不回同步"
     }
   ]
 }
