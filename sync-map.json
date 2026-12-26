@@ -9,23 +9,31 @@
       "branch": "main",
       "headBeforeP1": "7ed6472e",
       "headAfterP1": "70bff496",
-      "note": "P1 最終 HEAD 70bff496（私人 repo main）；headBeforeP1 7ed6472e 為 P1 前凍結點"
+      "note": "P1 最終 HEAD 70bff496（私人 repo main）；2026-12-26 migration 重編 Space 端套用 sync-map 備份 HEAD be2d1fd0；本 sync-map 備註/凍結點更新 commit 在其後",
+      "headAfterMigrationRealign": "be2d1fd0"
     },
     "selfHosted": {
       "repo": "u8913557/global-market-lab",
       "branch": "self-hosted",
       "headAtAlignment": "ad47917d",
-      "note": "P1 最終 HEAD 8aaaf4ce（self-hosted）；headAtAlignment ad47917d 為 CI typecheck 完成點。2026-12-26 一致性修正 c135–c141 逐筆 snapshot push 至 a43f1e2e（headAfterAlignmentFixes）；本 sync-map 更新 commit 在其後，freeze 記錄至該修正最終 code HEAD 為止",
+      "note": "P1 最終 HEAD 8aaaf4ce（self-hosted）；一致性修正至 a43f1e2e；2026-12-26 migration 重編 rename commit 814ef2f2 已由 Codex 推上（CI/typecheck/32 測試/Docker 全過）；本 sync-map 備註/凍結點更新 commit 在其後",
       "headAfterP1": "8aaaf4ce",
-      "headAfterAlignmentFixes": "a43f1e2e"
+      "headAfterAlignmentFixes": "a43f1e2e",
+      "headAfterMigrationRealign": "814ef2f2"
     },
     "branches": "global-market-lab 只剩 self-hosted / android / gh-pages；main 已消失、不再作為同步目標",
     "ciTypecheck": "已完成（self-hosted-checks workflow 含 bun run typecheck；workflow 檔勿由 snapshot push 覆蓋）",
     "migrations": {
       "space": "至 0065",
       "selfHosted": "至 0067（0001–0065 與 Space 同號，0066/0067 自架專屬尾號）",
-      "note": "2026-12-26 重編對齊：0001–0065 同號同名，0021/0065 內容分歧標 divergent 絕不互覆；自架舊 DB 須重建後套用。自架 rename commit 待 Codex 推上後本 map 才生效於遠端"
-    }
+      "note": "2026-12-26 重編對齊已完成：0001–0065 同號同名，0021/0065 內容分歧標 divergent 絕不互覆，journal 各自獨立（65 vs 67 條）；自架 rename commit 814ef2f2 已推上、舊 DB 已重建還原驗證通過。下次新增 migration 前雙方先協調編號，避免與自架 0066/0067 衝突"
+    },
+    "jointTodos": [
+      "sync-map 備註與凍結點已更新至自架 814ef2f2 / Space 私人備份 be2d1fd0（本更新 commit 在其後）",
+      "0021、0065、journal 保持 divergent 各自獨立，禁止整檔互相覆蓋",
+      "新增 migration 前雙方先協調編號，避免與自架 0066/0067 衝突",
+      "持續隔離私人資料與平台專屬功能，私人資料絕不進公開樹"
+    ]
   },
   "actions": {
     "shared": [
@@ -1610,7 +1618,7 @@
       "space": "sync-map.json",
       "selfHosted": "sync-map.json",
       "category": "shared",
-      "note": "本對照表；兩邊各一份、內容應一致（366 entries、含 actions 段）"
+      "note": "本對照表；兩邊各一份、內容逐字一致（321 entries、含 actions 段）"
     },
     {
       "space": "scripts/sync-check.py",
