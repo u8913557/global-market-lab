@@ -5,7 +5,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { publicDemo } from "../public-mode";
-import { PublicHoldings, PublicSectors, PublicSimulation } from "../public-pages";
+import {sections} from "./navigation";
 import { PAGES } from "../data";
 import type { PageKey } from "../data";
 import { isTwMarketOpen, useFavorites } from "../shared";
@@ -637,18 +637,10 @@ export function App() {
   const topRefreshing =
     refreshing || (isCalendarPage && refreshCalendarMut.isPending);
 
-  const sections:{key:PageKey;label:string;items:PageKey[]}[]=[
-    {key:"today",label:"今日",items:["today","calendar","report"]},
-    {key:"holdings",label:"資產",items:["holdings","watchlist"]},
-    {key:"market",label:"市場",items:["market"]},
-    {key:"scores",label:"研究",items:["scores","ai","warroom"]},
-    {key:"sim",label:"策略",items:["sim","backtest"]},
-  ];
+
   const section=sections.find(s=>s.items.includes(page));
-  const active=publicDemo?page:section?.key;
-  const navigation = publicDemo
-    ? PAGES.filter(({ key }) => key === "today" || key === "holdings" || key === "market" || key === "sim")
-    : sections;
+  const active=section?.key;
+  const navigation=sections;
 
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
@@ -692,12 +684,6 @@ export function App() {
           </div>)}
         </div>
       </header>
-
-      {publicDemo && (
-        <aside className="wrap" style={{ paddingBottom: 0 }}>
-          <p className="disclaimer">公開展示版・指數與類股使用證交所及櫃買中心收盤快照，持股、股息與模擬帳本使用虛構示範資料。</p>
-        </aside>
-      )}
 
       {refreshError && (
         <div className="wrap" style={{ paddingTop: 10, paddingBottom: 0 }}>
@@ -747,7 +733,7 @@ export function App() {
             }}
           />
         )}
-        {page === "holdings" && (publicDemo ? <PublicHoldings /> : (
+        {page === "holdings" && (
           <HoldingsPage
             ledger={ledger.data}
             refreshing={refreshing}
@@ -755,7 +741,7 @@ export function App() {
             nowMs={nowTick}
             onGoDetail={goWatchlistDetail}
           />
-        ))}
+        )}
 
         {!publicDemo && page === "watchlist" && (
           <WatchlistPage
@@ -793,7 +779,7 @@ export function App() {
             }
           />
         )}
-        {page === "market" && (publicDemo ? <div className="wrap"><PublicSectors /></div> : (
+        {page === "market" && (
           <MarketPage
             ledger={ledger.data}
             favs={favs}
@@ -807,7 +793,7 @@ export function App() {
             guideOpenPending={pendingBoardGuideOpen}
             onGuideOpenConsumed={() => setPendingBoardGuideOpen(false)}
           />
-        ))}
+        )}
 
         {!publicDemo && page === "calendar" && (
           <CalendarPage
@@ -864,7 +850,7 @@ export function App() {
             onOpenChannelConsumed={() => setPendingBacktestChannel(false)}
           />
         )}
-        {page === "sim" && (publicDemo ? <PublicSimulation /> : <SimTradingPage ledger={ledger.data} />)}
+        {page === "sim" && <SimTradingPage ledger={ledger.data} />}
         </Suspense>
       </main>
 

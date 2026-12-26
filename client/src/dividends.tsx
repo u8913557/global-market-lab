@@ -1,3 +1,4 @@
+import { publicDemo } from "./public-mode";
 import {platform} from "./platform";
 import {paidBy} from "../../server/src/shared/receipts";
 import { usePortfolio } from "./use-portfolio";
@@ -164,7 +165,7 @@ function DividendDetail({
         </p>
       )}
       <div style={{ marginTop: 8 }}>
-        {confirmingDelete ? (
+        {publicDemo ? null : confirmingDelete ? (
           <>
             <span style={{ fontSize: 13, marginRight: 8 }}>
               確定刪除這筆紀錄？
@@ -326,6 +327,7 @@ export function DividendRecordsCard() {
         <button
           type="button"
           className="refresh-btn"
+          hidden={publicDemo} disabled={publicDemo}
           aria-expanded={formOpen}
           onClick={() => setFormOpen((v) => !v)}
         >
@@ -333,7 +335,7 @@ export function DividendRecordsCard() {
         </button>
       </div>
 
-      {formOpen && (
+      {!publicDemo && formOpen && (
         <form
           onSubmit={(e) => {
             e.preventDefault();

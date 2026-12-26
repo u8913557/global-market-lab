@@ -1,3 +1,5 @@
+declare const __PUBLIC_DEMO__: boolean;
+import { publicDemo } from "./public-mode";
 import { ACCOUNT_1_LABEL, ACCOUNT_1_SHORT, ACCOUNT_2_LABEL, ACCOUNT_2_SHORT } from "./account-labels";
 // 持股健檢 card (added 2026-12-12, user request 「先做持股健檢」).
 // Three fact blocks over the two broker accounts combined, on
@@ -30,7 +32,11 @@ export type HealthRow = {
 // Category by tracked index / asset class (user-specified
 // grouping, 2026-12-12). A holding outside the map (manual-trade
 // additions) lands in 其他類 so the shares still sum to 100%.
-const CATEGORIES: Array<{ label: string; codes: string[] }> = [
+const CATEGORIES: Array<{ label: string; codes: string[] }> = typeof __PUBLIC_DEMO__ !== "undefined" && __PUBLIC_DEMO__ ? [
+  { label: "台灣50", codes: ["0050"] },
+  { label: "高股息", codes: ["0056", "00878"] },
+  { label: "個股", codes: ["2330"] },
+] : [
   { label: "台灣50", codes: ["0050", "006208"] },
   { label: "高股息", codes: ["0056", "00878", "00919", "00918"] },
   { label: "半導體", codes: ["00891", "00927"] },
@@ -39,7 +45,7 @@ const CATEGORIES: Array<{ label: string; codes: string[] }> = [
   { label: "個股", codes: ["1101", "2884"] },
 ];
 
-const SAME_INDEX_PAIRS: Array<{ a: string; b: string; index: string }> = [
+const SAME_INDEX_PAIRS: Array<{ a: string; b: string; index: string }> = typeof __PUBLIC_DEMO__ !== "undefined" && __PUBLIC_DEMO__ ? [] : [
   { a: "0050", b: "006208", index: "FTSE 台灣50 指數" },
   { a: "00662", b: "009800", index: "NASDAQ-100 指數" },
 ];
@@ -417,6 +423,7 @@ export function HoldingsHealthCard({
       {/* 第三塊：ETF 重疊與有效曝險 */}
       <h3 className="hc-h">
         ETF 重疊與有效曝險
+        {!publicDemo&&<>
         <button
           type="button"
           className="hc-refresh"
@@ -438,7 +445,7 @@ export function HoldingsHealthCard({
           }}
         >
           全部重抓
-        </button>
+        </button></>}
       </h3>
       {refreshMsg && <p className="hc-note">{refreshMsg}</p>}
       {constQ.isLoading ? (

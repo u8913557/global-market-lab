@@ -1,3 +1,4 @@
+import { publicDemo } from "./public-mode";
 import {Rebalance} from "./rebalance";
 import {Income} from "./income";
 import { valuationDay,sameSession } from "../../server/src/shared/valuation";
@@ -215,7 +216,7 @@ function useAccountHoldings(
       return {
         code,
         name: pos.name || snap?.name || code,
-        cat: snap?.cat ?? "手動新增",
+        cat: publicDemo ? (code==="2330"?"個股":code==="0050"?"市值型 ETF":"高股息 ETF") : snap?.cat ?? "手動新增",
         close: q?.latest ?? null,
         chg: mv==null ? null : q?.changePct ?? null,
         quoteDate: q?.tradeDate ?? "",
@@ -1132,6 +1133,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
         <span className="mode-badge real">持有・自行記錄</span>
         <InfoTip text="你自己輸入的買進／賣出交易——寫入交易紀錄並即時調整上方持股總覽：買進增加股數並重算加權平均成本，賣出按當時平均成本扣股數；依帳戶分開計算。平均成本已含手續費（與券商持有成本同口徑），不再另外加計；買進手續費折入平均成本，賣出手續費從收入扣除，留白為零。股息入帳請用「股息」組股息入帳紀錄卡內的新增表單。" />
       </h2>
+      {!publicDemo&&<>
       <div className="seg segwrap compact" role="group" aria-label="買賣別">
         <button
           type="button"
@@ -1230,6 +1232,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
       >
         {tradeMut.isPending ? "記錄中…" : "記錄這筆交易"}
       </button>
+      </>}
       <button
         type="button"
         aria-expanded={tradesListOpen}
@@ -1302,7 +1305,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
                 <td className="num">{fmtInt(t.amount + (t.side === "buy" ? 1 : -1) * t.feeCents / 100)}</td>
                 <td className="num">{t.realizedPnl == null ? "—" : fmtSigned(t.realizedPnl)}</td>
                 <td>
-                  {confirmDelId === t.id ? (
+                  {publicDemo ? "唯讀" : confirmDelId === t.id ? (
                     <>
                       <button
                         type="button"
@@ -1365,12 +1368,14 @@ const HOLDINGS_GROUPS = [
 type HoldingsGroupKey = (typeof HOLDINGS_GROUPS)[number]["key"];
 
 export function HoldingsPage({
+  demoQuotes,
   ledger,
   refreshing,
   quoteFetchedAt,
   nowMs,
   onGoDetail,
 }: {
+  demoQuotes?: Quote[];
   ledger: Ledger | undefined;
   /** True while a manual quote refresh is in flight: values stay on
    *  screen under a dim, exactly as the section behaved on Today. */
@@ -1383,9 +1388,9 @@ export function HoldingsPage({
 }) {
   const quotesBySymbol = useMemo(() => {
     const map = new Map<string, Quote>();
-    for (const q of ledger?.quotes ?? []) map.set(q.symbol, q);
+    for (const q of demoQuotes ?? ledger?.quotes ?? []) map.set(q.symbol, q);
     return map;
-  }, [ledger]);
+  }, [ledger,demoQuotes]);
 
   // Selected functional group (see HOLDINGS_GROUPS). Starts on
   // the first group every time the page opens; switching only
@@ -1584,7 +1589,7 @@ export function HoldingsPage({
             : { transition: "opacity .2s" }
         }
       >
-      <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} health={ledger?.quoteHealth ?? null} />
+      {publicDemo?<p className="sub">唯讀示範帳本・持股、配息、報價與 ETF 權重皆為合成資料。試算不會送出交易。</p>:      <QuoteBar quoteFetchedAt={quoteFetchedAt} nowMs={nowMs} health={ledger?.quoteHealth ?? null} />}
       {/* Real portfolio — the user's own brokerage holdings,
           two accounts in one card on the 持股 page (moved off the
           Today page 2026-12-03), each with its own block and

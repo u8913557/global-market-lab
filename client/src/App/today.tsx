@@ -5,7 +5,7 @@ import { ACCOUNT_1_LABEL, ACCOUNT_1_SHORT, ACCOUNT_2_LABEL, ACCOUNT_2_SHORT } fr
 import { lazy, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api } from "../api";
-import { usePublicSnapshot } from "../public-pages";
+import { usePublicSnapshot } from "../public-snapshot";
 import type { ApiResponse } from "../api";
 import { GroupBar, InfoTip, IntlIndicesCard, PageLink, PreOpenEstimateCard, MethodCallHead, chgCls, fmtInt, fmtMd, fmtPct, fmtPrice, quoteHealthLabel } from "../shared";
 import type { MarketGroupKey } from "../market";

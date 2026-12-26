@@ -2545,6 +2545,36 @@
       "selfHosted": "client/src/selfhost.ts",
       "category": "selfhost-only",
       "note": "自架平台功能，不回同步"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/public-fixture.ts",
+      "category": "selfhost-only",
+      "note": "自架平台功能，不回同步"
+    },
+    {
+      "space": "client/src/App/navigation.ts",
+      "selfHosted": "client/src/App/navigation.ts",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/public-main.tsx",
+      "category": "selfhost-only",
+      "note": "自架平台功能，不回同步"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/public-snapshot.ts",
+      "category": "selfhost-only",
+      "note": "自架平台功能，不回同步"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/public-demo.test.ts",
+      "category": "selfhost-only",
+      "note": "自架平台功能，不回同步"
     }
   ]
 }

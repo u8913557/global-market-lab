@@ -70,7 +70,7 @@ if (publicDemo) {
   await Bun.write(`${outdir}/index.html`, html
     .replace('href="/theme.css"', 'href="./theme.css"')
     .replace('src="/main.js"', 'src="./main.js"')
-    .replace("<title>", `<meta http-equiv="Content-Security-Policy" content="connect-src 'self'; form-action 'none'; object-src 'none'; base-uri 'none'" /><title>`));
+    .replace("<title>", `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; form-action 'none'; object-src 'none'; base-uri 'none'" /><title>`));
 } else {
   await cp("client/index.html", `${outdir}/index.html`);
 }
@@ -80,7 +80,7 @@ const css = Bun.spawnSync([
 if (css.exitCode !== 0) process.exit(css.exitCode);
 
 const result = await Bun.build({
-  entrypoints: [publicDemo?"client/src/main.tsx":"client/src/selfhost.ts"],
+  entrypoints: [publicDemo?"client/src/public-main.tsx":"client/src/selfhost.ts"],
   outdir,
   target: "browser",
   splitting: true,

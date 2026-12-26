@@ -1,3 +1,4 @@
+declare const __PUBLIC_DEMO__: boolean;
 // Static editorial content + the embedded 2026-11-27 holdings
 // snapshot rows (SNAPSHOT_HOLDINGS: watchlist membership/order;
 // live values from getLedger quotes replace prices per stock).
@@ -10,7 +11,7 @@ export type SnapHolding = {
   cat: string;
 };
 
-export const SNAPSHOT_HOLDINGS: SnapHolding[] = [
+export const SNAPSHOT_HOLDINGS: SnapHolding[] = typeof __PUBLIC_DEMO__ !== "undefined" && __PUBLIC_DEMO__ ? [] : [
   { code: "0050", name: "元大台灣50", close: 92.4, chg: -0.48, cat: "市值型 ETF" },
   { code: "0056", name: "元大高股息", close: 46.97, chg: -1.09, cat: "高股息 ETF" },
   { code: "006208", name: "富邦台50", close: 208.0, chg: -0.36, cat: "市值型 ETF" },
@@ -94,7 +95,7 @@ export const MANTRA_NOTES: Record<string, string> = {};
 // page and the strategy pages' symbol scopes. `cat` is the
 // watchlist page's category label for
 // stocks that have no SNAPSHOT_HOLDINGS row.
-export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = [
+export const WATCHLIST: Array<{ code: string; name: string; cat?: string }> = typeof __PUBLIC_DEMO__ !== "undefined" && __PUBLIC_DEMO__ ? [] : [
   ...CLIENT_HOLDING_ORDER.map((code) => {
     const e = WATCHLIST_ENTRIES.find((x) => x.symbol === code);
     return { code, name: e?.clientName ?? e?.name ?? code };
