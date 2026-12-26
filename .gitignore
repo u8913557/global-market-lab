@@ -9,3 +9,9 @@ client/src/fields.generated.ts
 *.tsbuildinfo*
 
 /client/pages-dist/
+
+# Local snapshots and browser exports
+**/*.sqlite*
+**/*.db*
+**/portfolio*.xml
+**/portfolio*.csv

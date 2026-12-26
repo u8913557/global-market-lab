@@ -9,3 +9,9 @@ data
 client/dist
 server/dist
 client/src/fields.generated.ts
+
+# Local snapshots and browser exports
+**/*.sqlite*
+**/*.db*
+**/portfolio*.xml
+**/portfolio*.csv
