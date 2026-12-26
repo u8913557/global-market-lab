@@ -303,3 +303,12 @@ test("ETF look-through excludes snapshots beyond requested day",async()=>{
  expect(result.etfs.find(e=>e.etfCode==="0050")?.dataDate).toBe("2025-01-10");
  sqlite.close();
 });
+
+import {plan} from "../src/shared/rebalance";
+test("preview buys only underweight shares without spending more than budget",()=>{
+ const rows=[{code:"A",mv:800,shares:8},{code:"B",mv:200,shares:2}];
+ const p=plan(rows,{A:50,B:50},250);
+ expect(p?.orders.map(o=>o.qty)).toEqual([0,2]);expect(p?.cash).toBe(50);
+ expect(plan(rows,{A:30,B:50},250)).toBeNull();
+ expect(plan(rows,{A:50,B:50},-1)).toBeNull();
+});

@@ -1,3 +1,4 @@
+import {Rebalance} from "./rebalance";
 import {Income} from "./income";
 import { valuationDay,sameSession } from "../../server/src/shared/valuation";
 // 持股 page — split out of pages-personal.tsx (refactor item 19,
@@ -1947,6 +1948,7 @@ export function HoldingsPage({
       {/* 持股健檢 — concentration, category mix and ETF overlap
           over both accounts combined, on the overview's own
           market values (contribRows), so totals reconcile. */}
+      {contribMissing===0&&contribRows.length>0?<Rebalance rows={contribRows}/>:<p>需有持股及完整同日報價才能試算配置。</p>}
       <HoldingsHealthCard
         rows={contribRows}
         missingCount={contribMissing}

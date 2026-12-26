@@ -2521,6 +2521,18 @@
       "selfHosted": "client/src/income.tsx",
       "category": "shared",
       "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": "server/src/shared/rebalance.ts",
+      "selfHosted": "server/src/shared/rebalance.ts",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": "client/src/rebalance.tsx",
+      "selfHosted": "client/src/rebalance.tsx",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
     }
   ]
 }
