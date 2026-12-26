@@ -1,3 +1,4 @@
+import { newer, mergeSeries, cacheLifetime } from "./snapshot-cache";
 import { nextSessionDate, isSession, canLock } from "./trading-calendar";
 // Actions for 我的台股 Live — one page, two independent tracks:
 //
@@ -11540,7 +11541,7 @@ async function loadMiMargnLatest(): Promise<Array<Record<string, string>>> {
 // gates differ; the DATA-PLAN inventory lists each one.
 // ---------------------------------------------------------------------------
 
-const SHARED_MARKET_TTL_MS = 60 * 1000;
+const SHARED_MARKET_TTL_MS = cacheLifetime(false);
 
 type SharedFuturesDay = {
   open: number | null;
@@ -11933,7 +11934,27 @@ async function buildSharedMarketSnapshot(
   return { ...base, fingerprint: sharedMarketFingerprint(base) };
 }
 
-let sharedMarketCache: { at: number; value: SharedMarketSnapshot } | null =
+function mergeSnapshot(old: SharedMarketSnapshot, fresh: SharedMarketSnapshot) {
+  const legs = (a:SharedFuturesLeg,b:SharedFuturesLeg) => {
+    const day = newer(a.day ? a : null,b.day ? b : null,x=>x.reportDate) ?? b;
+    return {...b, reportDate:day.reportDate, day:day.day, month:day.month,
+      night:newer(a.night,b.night,n=>n.startDate),
+      nightSettled:newer(a.nightSettled,b.nightSettled,n=>n.startDate)};
+  };
+  const index = fresh.indexHistory.length && (fresh.indexAsOf ?? "") >= (old.indexAsOf ?? "") ? fresh : old;
+  const chips = newer(old.chips,fresh.chips,c=>c.date) ?? fresh.chips;
+  const pc = newer(old.chips,fresh.chips.putCallOiRatio == null ? null : fresh.chips,c=>c.putCallDate) ?? fresh.chips;
+  const merged = {...chips,putCallDate:pc.putCallDate,putCallOiRatio:pc.putCallOiRatio};
+  if (fresh.chips.date && fresh.chips.date === old.chips.date) {
+    for (const k of ["foreignYi","trustYi","dealerYi","foreignTrustYi","marginDeltaLots"] as const)
+      merged[k] ??= old.chips[k];
+  }
+  return refreshSnapshotJudgement({...fresh,indexHistory:index.indexHistory,indexAsOf:index.indexAsOf,
+    intl:mergeSeries(old.intl,fresh.intl),tx:legs(old.tx,fresh.tx),tsmc:legs(old.tsmc,fresh.tsmc),
+    chips:merged,usdTwd:newer(old.usdTwd,fresh.usdTwd,r=>r.date)});
+}
+
+let sharedMarketCache: { at: number; ttl: number; value: SharedMarketSnapshot } | null =
   null;
 let sharedMarketInFlight: Promise<SharedMarketSnapshot> | null = null;
 
@@ -11949,24 +11970,25 @@ async function loadSharedMarketSnapshot(
   if (
     !force &&
     sharedMarketCache &&
-    Date.now() - sharedMarketCache.at < SHARED_MARKET_TTL_MS
+    Date.now() - sharedMarketCache.at < sharedMarketCache.ttl
   ) {
     return refreshSnapshotJudgement(sharedMarketCache.value);
   }
+  const row = await dlGet("shared-market:latest");
+  const stored = dlParse<SharedMarketSnapshot>(row);
   if (!force) {
-    const row = await dlGet("shared-market:latest");
     if (dlIsFresh(row)) {
-      const stored = dlParse<SharedMarketSnapshot>(row);
       if (
         stored &&
         typeof stored.snapshotAt === "string" &&
         Array.isArray(stored.indexHistory) &&
         Array.isArray(stored.intl) &&
-        stored.tx &&
+        stored.tx && stored.tsmc &&
         stored.chips
       ) {
         sharedMarketCache = {
           at: row?.fetchedAt.getTime() ?? Date.now(),
+          ttl: row?.expiresAt ? row.expiresAt.getTime() - row.fetchedAt.getTime() : SHARED_MARKET_TTL_MS,
           value: stored,
         };
         return refreshSnapshotJudgement(stored);
@@ -11974,22 +11996,30 @@ async function loadSharedMarketSnapshot(
     }
   }
   if (sharedMarketInFlight) return sharedMarketInFlight;
+  const previous = sharedMarketCache?.value ?? (stored?.tx && stored.tsmc && stored.chips && Array.isArray(stored.intl) && Array.isArray(stored.indexHistory) ? stored : null);
   sharedMarketInFlight = buildSharedMarketSnapshot(force)
-    .then(async (snapshot) => {
-      sharedMarketCache = { at: Date.now(), value: snapshot };
-      const degraded =
-        snapshot.indexHistory.length === 0 &&
-        snapshot.intl.length === 0 &&
-        snapshot.tx.night == null;
+    .then(async (fresh) => {
+      const degraded = !fresh.indexHistory.length || !fresh.intl.length || fresh.errors.length > 0;
+      const ttl = cacheLifetime(degraded);
+      if (previous && !fresh.indexHistory.length && !fresh.intl.length && !fresh.tx.night && !fresh.tx.day && !fresh.tsmc.night && !fresh.tsmc.day && !fresh.usdTwd && !fresh.chips.date) {
+        sharedMarketCache = {at:Date.now(), ttl, value:previous};
+        return refreshSnapshotJudgement(previous);
+      }
+      const snapshot = previous ? mergeSnapshot(previous,fresh) : fresh;
+      sharedMarketCache = { at: Date.now(), ttl, value: snapshot };
       await dlPut(
         "shared-market:latest",
         "shared_market",
         snapshot,
         "共用市場快照（證交所／期交所／Yahoo）",
         snapshot.indexAsOf,
-        degraded ? 10 * 1000 : SHARED_MARKET_TTL_MS,
+        ttl,
       );
       return snapshot;
+    }).catch(error => {
+      if (!previous) throw error;
+      sharedMarketCache = {at:Date.now(), ttl:cacheLifetime(true), value:previous};
+      return refreshSnapshotJudgement(previous);
     })
     .finally(() => {
       sharedMarketInFlight = null;
