@@ -1,79 +1,4 @@
-import { clamp, type IndexDay, tzNowParts } from "./shared-model-params";
-import {
-  etfCardsInflight,
-  etfClosesForDate,
-  etfDividendHistory,
-  insertChunked,
-  isoAddDays,
-  isoDiffDays,
-  isoWeekday,
-  mapPool,
-  marketTableData,
-  prevWeekdayIso,
-  twseSleep,
-  type DailyBarInsert,
-  type EtfCards,
-  type EtfClosesSnap,
-  weeklyKd,
-} from "./shared-etf-history";
 import { type Ctx, z } from "./runtime";
-import {
-  INTL_CACHE_MS,
-  TW_SIGNAL_MARKET,
-  TW_SIGNAL_STOCKS,
-  TW_SUFFIX_CACHE,
-  TtlSlotCache,
-  assembleSignalStocks,
-  cacheGet,
-  cacheSet,
-  computeSignalLightsFor,
-  loadLatestStoredSignalStocks,
-  loadSignalRuleState,
-  signalRuleLabel,
-  signalRuleStateOutOf,
-  twSuffixOrder,
-  type SignalLightStockResult,
-  type SignalLightsOut,
-  type SignalRuleState,
-  type UsYearBar,
-  tzDateIso,
-} from "./shared-international";
-import { fetchLongBars, fetchYearBars } from "./market-daily-bars";
-import {
-  HOLDING_SYMBOLS,
-  NAME_BY_SYMBOL,
-  OTC_SYMBOLS,
-  STARTING_CASH,
-  STOCK_DAY_MONTH_MIN_SESSIONS,
-  STOCK_DAY_URL,
-  TPEX_DAY_REFERER,
-  TPEX_DAY_URL,
-  TPEX_MARGIN_REFERER,
-  TPEX_MARGIN_URL,
-  WATCHLIST_STOCKS,
-  cachedDownload,
-  dlGet,
-  dlIsFresh,
-  dlParse,
-  dlPut,
-  doRefreshMarket,
-  fetchJson,
-  latestQuoteBySymbol,
-  loadIntradaySession,
-  loadMarket,
-  parseNum,
-  quoteOut,
-  round2,
-  routeTwData,
-  sleepMs,
-  storeIntradaySession,
-  taipeiEpochSec,
-  taipeiNowParts,
-  tradeTimeMinutes,
-  type IntradayPointRow,
-  type MarketPayload,
-  type RoutedTwData,
-} from "./shared-market-runtime";
 import {
   RADAR_MEMBER_CODES,
   RADAR_SESSIONS,
@@ -95,7 +20,6 @@ import {
   loadRadarDays,
   radarInflight,
   rocSlashOf,
-  rocSlashToIso,
   saveBoardSnapshot,
   saveRadarDay,
   stockProbability,
@@ -114,9 +38,51 @@ import {
   yearCache,
   yearRowOut,
 } from "./shared-market-boards";
+import {
+  HOLDING_SYMBOLS,
+  NAME_BY_SYMBOL,
+  OTC_SYMBOLS,
+  STARTING_CASH,
+  TPEX_MARGIN_REFERER,
+  TPEX_MARGIN_URL,
+  WATCHLIST_STOCKS,
+  cachedDownload,
+  dlGet,
+  dlIsFresh,
+  dlParse,
+  dlPut,
+  doRefreshMarket,
+  fetchJson,
+  latestQuoteBySymbol,
+  loadIntradaySession,
+  loadMarket,
+  parseNum,
+  quoteOut,
+  round2,
+  sleepMs,
+  storeIntradaySession,
+  taipeiEpochSec,
+  taipeiNowParts,
+  tradeTimeMinutes,
+  type IntradayPointRow,
+  type MarketPayload,
+} from "./shared-market-runtime";
+import {
+  etfCardsInflight,
+  etfClosesForDate,
+  etfDividendHistory,
+  isoAddDays,
+  isoDiffDays,
+  mapPool,
+  marketTableData,
+  prevWeekdayIso,
+  type EtfCards,
+  type EtfClosesSnap,
+  weeklyKd,
+} from "./shared-etf-history";
 import { storeCtx } from "./action-context";
 import * as schema from "./schema";
-import { and, asc, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import {
   loadMiMargnLatest,
   loadSharedMarketSnapshot,
@@ -136,15 +102,11 @@ import {
   fetchBwibbu,
   fetchIndustryMap,
   focusBarOut,
-  focusBarsCache,
-  focusBarsInflight,
   focusInstCache,
   focusMarginCache,
   hv20Of,
-  loadConfirmedShortMonths,
   loadStockDayMonthStats,
   meanOf,
-  monthIsComplete,
   pctBack,
   percentileScores,
   sectorCache,
@@ -159,34 +121,21 @@ import {
   type RawFactorRow,
   type SectorRotation,
   type SectorRow,
-  type StockDayMonthResult,
   type StockDayMonthStat,
   tzHm,
-  withStockDaySlot,
 } from "./shared-focus-market";
-import {
-  fetchMisEtfNav,
-  loadStoredDailyBars,
-  storeFetchedDailyBars,
-  type MisEtfNavRow,
-} from "./shared-fundamentals";
+import { fetchListedFocusBars, fetchStockDayMonth } from "./market-listed-bars";
+import { cacheGet, cacheSet, type UsYearBar, tzDateIso } from "./shared-international";
 import {
   computeIndicatorSeries,
   smaArray,
   techVotes,
   type IndicatorSet,
 } from "./shared-prediction-engine";
-import {
-  SR_VOL_THRESHOLDS,
-  barsFromRows,
-  computeDrawdowns,
-  scanSrVol,
-  type StrategyId,
-  type StrategyParams,
-} from "./engine";
+import { SR_VOL_THRESHOLDS, barsFromRows, computeDrawdowns, scanSrVol } from "./engine";
 import { ensureMopsAnnouncements, loadMopsAnnouncements } from "./market-announcements";
+import { clamp, type IndexDay } from "./shared-model-params";
 import {
-  LISTED_HISTORY_NOTE,
   SIM_OPEN_DATE,
   SIM_TEMPLATE_ACCOUNTS,
   adjustRowsForActions,
@@ -194,12 +143,8 @@ import {
   fetchIndexOhlcWindow,
   getCorporateActions,
   loadDividendRecords,
-  loadStoredStrategyBars,
-  otcStrategyBarsCache,
   type BarRow,
-  type StrategyBarsResult,
 } from "./shared-backtest-model";
-import { labels as methodNames } from "./strategy-registry";
 import {
   CHANNEL_00631L_SPLIT_DATE,
   CHANNEL_00631L_SPLIT_RATIO,
@@ -224,6 +169,7 @@ import {
   type InstBoardsOut,
   upsertSimSnapshot,
 } from "./shared-simulation-engine";
+import { fetchMisEtfNav, type MisEtfNavRow } from "./shared-fundamentals";
 import { ETF_CATEGORIES, classifyEtf, dividendCadence } from "./etf-categories";
 import {
   AI_FACTOR_KEYS,
@@ -239,301 +185,8 @@ import {
   type AiSignalRow,
   type AiSignalsOut,
 } from "./shared-ai-judgments";
-
-/** The latest completed session date expected right now in a
- *  market timezone: today on a weekday once the close has
- *  passed, otherwise the previous weekday. Holidays are not
- *  known here — on a holiday after the close this expects
- *  today, the stored lights (last session) do not cover it,
- *  and the read path falls through to the live computation,
- *  which discovers the holiday from the bars themselves. */
-export function expectedLatestSessionDate(
-  tz: "America/New_York" | "Asia/Taipei",
-  closeMinutes: number,
-): string {
-  const now = tzNowParts(tz);
-  const wd = isoWeekday(now.date);
-  if (wd >= 1 && wd <= 5 && now.minutes >= closeMinutes) return now.date;
-  return prevWeekdayIso(now.date);
-}
-
-/** Assemble one market's 燈號 response stocks from the live
- *  computation, substituting the latest stored light wherever
- *  the live round came back stale/insufficient or lags the
- *  stored session (see loadLatestStoredSignalStocks). Fresh
- *  live results are stored if missing, exactly as before. */
-/** Stored-first read (added 2026-12-13, 燈號資料出不來修復）:
- *  燈號 is computed once after each close and does not change
- *  that day, so when the stored rows already cover every pool
- *  symbol through the latest completed session, serve them
- *  directly instead of refetching a year of daily bars for the
- *  whole pool — that cold fetch (33 × 14 STOCK_DAY month
- *  reports) is what left the column blank/timing out on page
- *  open. Returns null when coverage is incomplete or behind
- *  the expected session (post-close before the daily writer,
- *  holidays, writer failure): the caller then computes live,
- *  exactly as before, and stores what it computes. */
-export async function storedSignalStocksIfCurrent(
-  ctx: Ctx,
-  market: string,
-  symbols: string[],
-  maxAgeDays: number,
-  tz: "America/New_York" | "Asia/Taipei",
-  closeMinutes: number,
-): Promise<SignalLightsOut["stocks"] | null> {
-  const stored = await loadLatestStoredSignalStocks(
-    ctx,
-    market,
-    maxAgeDays,
-    tz,
-  );
-  const expected = expectedLatestSessionDate(tz, closeMinutes);
-  const stocks: SignalLightsOut["stocks"] = [];
-  for (const symbol of symbols) {
-    const entry = stored.get(symbol);
-    if (!entry || !entry.date || entry.date < expected) return null;
-    stocks.push(entry);
-  }
-  return stocks;
-}
-
-/** Yahoo daily OHLCV bars for one Taiwan ticker — the Yahoo leg
- *  of the daily routing (fetchTwYearBarsRouted's fallback, which
- *  also serves TPEx names straight through routeTwData's
- *  unavailableReason short-circuit). `range` picks the window:
- *  "1y" is the shared 1-year bar-store (fetchYearBars), "3y" the
- *  diagnostic long-history window (fetchLongBars); `tz` is the
- *  session timezone the bars are dated in (Asia/Taipei for every
- *  Taiwan caller). Suffixes are probed in twSuffixOrder and the
- *  first suffix returning a non-empty series wins and is
- *  remembered in TW_SUFFIX_CACHE; a suffix that throws or comes
- *  back empty falls through to the next, and when neither yields
- *  bars the result is [] (the daily path's long-standing failure
- *  semantics — no source yields [], never a throw). Daily shape
- *  only: the 1-minute intraday series has a different shape and
- *  its own helper (fetchYahooTwMinutes) — the two never share a
- *  parser. */
-async function fetchYahooTwBars(
-  symbol: string,
-  range: "1y" | "3y",
-  tz: "America/New_York" | "Asia/Taipei",
-): Promise<UsYearBar[]> {
-  for (const suffix of twSuffixOrder(symbol)) {
-    try {
-      const bars =
-        range === "3y"
-          ? await fetchLongBars(`${symbol}${suffix}`, tz)
-          : await fetchYearBars(`${symbol}${suffix}`, tz);
-      if (bars.length > 0) {
-        TW_SUFFIX_CACHE.set(symbol, suffix);
-        return bars;
-      }
-    } catch {
-      // try the next suffix
-    }
-  }
-  return [];
-}
-
-/** Daily OHLCV bars for one Taiwan ticker over the past year,
- *  TWSE-first (data-source policy, user 2026-12-12: 台股資料證交所
- *  有就優先用證交所，其次 Yahoo Finance). Listed names read the
- *  official TWSE STOCK_DAY monthly reports (~14 months, the same
- *  fetchListedFocusBars the focus page K-line already uses —
- *  official 成交股數 volume, which is more complete than Yahoo's:
- *  verified 2026-12-12, 2330 on 2026-12-11 TWSE 39,832,879 shares
- *  vs Yahoo 32,852,446, OHLC identical). TPEx names have no public
- *  per-stock OHLC endpoint (see loadFocusDetail), so they keep
- *  Yahoo .TWO; a listed name whose STOCK_DAY fetch comes back
- *  empty (exchange outage) also falls back to Yahoo rather than
- *  reporting no data. Consumers （台股燈號／型態掃描／支撐壓力量能
- *  掃描／燈號回放／持股總市值歷史回填） and their formulas are
- *  unchanged — only the bar source moved. Session dates are
- *  Asia/Taipei. Failure semantics unchanged: no source yields []. */
-export async function fetchTwYearBarsRouted(
-  symbol: string,
-  long = false,
-  ctx?: Ctx,
-): Promise<RoutedTwData<UsYearBar[]>> {
-  const isOtc = OTC_SYMBOLS.has(symbol);
-  return routeTwData<UsYearBar[]>({
-    primary: {
-      source: "twse",
-      label: "證交所 STOCK_DAY",
-      run: async () => {
-        const focusBars = await fetchListedFocusBars(
-          symbol,
-          taipeiNowParts().today,
-          ctx,
-          // Long (diagnostic 3-year) window: 42 monthly reports
-          // cover 3 calendar years plus the indicator warmup.
-          long ? 42 : 14,
-          // 1-year path (2026-12-13 燈號出不來修復）: stored
-          // STOCK_DAY bars may serve only when they already
-          // cover the latest completed session — the 燈號/掃描
-          // consumers must never compute on a lagging series
-          // when a live fetch would see the new close. The long
-          // diagnostic path keeps its stored-months discipline.
-          long
-            ? undefined
-            : expectedLatestSessionDate("Asia/Taipei", 13 * 60 + 30),
-        );
-        const bars: UsYearBar[] = [];
-        for (const b of focusBars) {
-          if (b.open == null || b.high == null || b.low == null) continue;
-          bars.push({
-            date: b.date,
-            open: b.open,
-            high: b.high,
-            low: b.low,
-            close: b.close,
-            volume: b.volumeShares ?? null,
-          });
-        }
-        return bars;
-      },
-    },
-    // A year of sessions is ~240 bars; a handful means the
-    // STOCK_DAY months mostly failed — route to Yahoo instead of
-    // feeding indicators a stub series. The long diagnostic
-    // window expects ~800 bars; under a year of them means the
-    // monthly reports mostly failed (a genuinely young listing
-    // falls back to Yahoo, which carries the same short history).
-    accept: (bars) => {
-      if (!long) return bars.length >= 60;
-      if (bars.length < 240) return false;
-      // Interior-hole guard: a month between the first and last
-      // bar months holding almost no sessions means STOCK_DAY
-      // reports mostly failed — route to Yahoo instead of
-      // replaying over a series with a silent gap. (Months
-      // before a young listing's first bar are not interior.)
-      const perMonth = new Map<string, number>();
-      for (const b of bars) {
-        const ym = b.date.slice(0, 7);
-        perMonth.set(ym, (perMonth.get(ym) ?? 0) + 1);
-      }
-      const firstYm = bars[0]?.date.slice(0, 7) ?? "";
-      const lastYm = bars[bars.length - 1]?.date.slice(0, 7) ?? "";
-      for (const [ym, n] of perMonth) {
-        if (ym > firstYm && ym < lastYm && n < 5) return false;
-      }
-      // A wholly missing interior month leaves no entry at all.
-      const cursor = new Date(`${firstYm}-01T00:00:00Z`);
-      while (cursor.toISOString().slice(0, 7) < lastYm) {
-        cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-        const ym = cursor.toISOString().slice(0, 7);
-        if (ym < lastYm && !perMonth.has(ym)) return false;
-      }
-      return true;
-    },
-    unavailableReason: isOtc
-      ? "上櫃個股無公開逐日 OHLC 來源（櫃買盤後報表亦可能擋雲端主機）"
-      : undefined,
-    fallback: {
-      source: "yahoo",
-      label: "Yahoo Finance 日線",
-      run: () =>
-        fetchYahooTwBars(symbol, long ? "3y" : "1y", "Asia/Taipei"),
-    },
-  });
-}
-
-export async function fetchTwYearBars(
-  symbol: string,
-  ctx?: Ctx,
-): Promise<UsYearBar[]> {
-  try {
-    return (await fetchTwYearBarsRouted(symbol, false, ctx)).value;
-  } catch {
-    return [];
-  }
-}
-
-/** Trim the intraday bar and judge staleness for one Taiwan
- *  ticker's bars (13:30 Asia/Taipei close; 14-day freshness bound
- *  sized for the Lunar New Year closure — see the Phase 3 note). */
-export function completedTwBars(bars: UsYearBar[]): {
-  bars: UsYearBar[];
-  stale: boolean;
-} {
-  const now = taipeiNowParts();
-  let usable = bars;
-  const last = bars[bars.length - 1];
-  if (last && last.date === now.today && now.minutes < 13 * 60 + 30) {
-    usable = bars.slice(0, -1);
-  }
-  const lastUsable = usable[usable.length - 1];
-  if (!lastUsable) return { bars: usable, stale: true };
-  const ageDays =
-    (new Date(`${now.today}T00:00:00Z`).getTime() -
-      new Date(`${lastUsable.date}T00:00:00Z`).getTime()) /
-    86_400_000;
-  return { bars: usable, stale: ageDays > 14 };
-}
-
-export async function computeTwSignalLights(
-  ruleState: SignalRuleState,
-  ctx?: Ctx,
-): Promise<SignalLightStockResult[]> {
-  return computeSignalLightsFor(
-    ruleState,
-    TW_SIGNAL_STOCKS,
-    (symbol) => fetchTwYearBars(symbol, ctx),
-    completedTwBars,
-  );
-}
-
-export const twSignalLightsCache = new TtlSlotCache<SignalLightsOut>(INTL_CACHE_MS);
-
-export async function buildTwSignalLights(ctx: Ctx): Promise<SignalLightsOut> {
-  const ruleState = await loadSignalRuleState(ctx, TW_SIGNAL_MARKET);
-  const cacheKey = `${ruleState.activeRule}|${ruleState.effectiveFrom ?? ""}${ruleState.loadError ? "|load-error" : ""}`;
-  const cachedLights = twSignalLightsCache.get(cacheKey);
-  if (cachedLights) return cachedLights;
-  const storedFirst = await storedSignalStocksIfCurrent(
-    ctx,
-    TW_SIGNAL_MARKET,
-    TW_SIGNAL_STOCKS.map((s) => s.symbol),
-    14,
-    "Asia/Taipei",
-    13 * 60 + 30,
-  );
-  if (storedFirst) {
-    const asOf = storedFirst.reduce<string | null>(
-      (m, s) => (s.date && (m == null || s.date > m) ? s.date : m),
-      null,
-    );
-    return {
-      ok: true,
-      message: `台股燈號（${signalRuleLabel(ruleState.activeRule)}；已存燈號，基準日 ${asOf ?? ""}，每日台股收盤後更新）`,
-      asOf,
-      ruleState: signalRuleStateOutOf(ruleState),
-      stocks: storedFirst,
-    };
-  }
-  const computed = await computeTwSignalLights(ruleState, ctx);
-  const { stocks, asOf, fallbackCount } = await assembleSignalStocks(
-    ctx,
-    TW_SIGNAL_MARKET,
-    computed,
-    14,
-    "Asia/Taipei",
-    ruleState.loadError == null,
-  );
-  const value: SignalLightsOut = {
-    ok: stocks.some((s) => s.light !== "insufficient"),
-    message: `台股燈號試算完成（${signalRuleLabel(ruleState.activeRule)}${ruleState.pending ? `；v2 已判定採用，自 ${ruleState.effectiveFrom} 起生效` : ""}）${ruleState.loadError ? "；規則狀態查詢失敗，生效規則未知，本次試算未寫入歷史" : ""}${fallbackCount > 0 ? `；即時日線暫時無法取得，${fallbackCount} 檔顯示已存燈號（基準日見各檔）` : ""}`,
-    asOf,
-    ruleState: signalRuleStateOutOf(ruleState),
-    stocks,
-  };
-  // A fallback round is not cached: the next read retries the
-  // live fetch instead of pinning stored lights for 10 minutes.
-  if (value.ok && fallbackCount === 0 && ruleState.loadError == null) {
-    twSignalLightsCache.set(value, cacheKey);
-  }
-  return value;
-}
+import { fetchTwYearBarsRouted } from "./market-taiwan-bars";
+import { completedTwBars } from "./market-signal-analysis";
 
 // ---------------------------------------------------------------------------
 // 支撐壓力與波動提醒 (support / resistance + volatility scan,
@@ -1257,371 +910,6 @@ export const focusDetailResponse = z.object({
 });
 
 export type FocusDetail = z.infer<typeof focusDetailResponse>;
-
-/** Fetch one STOCK_DAY month (yyyymm) with `retries` extra attempts
- *  (default 1, 400ms apart — the retry all three callers used, now
- *  also Phase A's), parse its bars, and store them when a ctx is
- *  given: store "full" insertChunked with every STOCK_DAY field
- *  (backfills), store "focus" via storeFetchedDailyBars' subset
- *  (the diagnostic path, best-effort as before), store "none" /
- *  no ctx parses only. A past month whose official reply is
- *  stat === "OK" with fewer than STOCK_DAY_MONTH_MIN_SESSIONS rows
- *  is marked confirmed-short so completeness checks stop
- *  refetching it; a failed/non-OK reply never marks, the current
- *  (still partial) month never marks, and neither does a reply
- *  whose rows do not all belong to the requested month. */
-export async function fetchStockDayMonth(
-  symbol: string,
-  month: string,
-  opts?: {
-    ctx?: Ctx;
-    retries?: number;
-    timeoutMs?: number;
-    /** Route through the 12-wide STOCK_DAY semaphore. Phase A
-     *  passes false: it is sequential and paces itself with
-     *  twseSleep(1200), exactly as before. */
-    useSlot?: boolean;
-    store?: "full" | "focus" | "none";
-  },
-): Promise<StockDayMonthResult> {
-  const ctx = opts?.ctx;
-  const retries = opts?.retries ?? 1;
-  const timeoutMs = opts?.timeoutMs ?? 20000;
-  const store = ctx ? (opts?.store ?? "full") : "none";
-  let lastError: unknown = null;
-  let statOkSeen = false;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      const fetchMonth = () =>
-        fetchJson(STOCK_DAY_URL(month, symbol), timeoutMs);
-      const data = (await (opts?.useSlot === false
-        ? fetchMonth()
-        : withStockDaySlot(fetchMonth))) as {
-        stat?: string;
-        data?: string[][];
-      };
-      if (data.stat !== "OK" || !data.data) {
-        if (attempt < retries) {
-          await twseSleep(400);
-          continue;
-        }
-        return {
-          ok: false,
-          statOk: false,
-          errorKind: "stat",
-          errorMessage: null,
-          stat: data.stat ?? null,
-          rawCount: data.data?.length ?? 0,
-          bars: [],
-          inserted: 0,
-          confirmedShort: false,
-        };
-      }
-      statOkSeen = true;
-      const bars: FocusBar[] = [];
-      const inserts: DailyBarInsert[] = [];
-      let allRowsInMonth = true;
-      for (const r of data.data) {
-        const iso = r[0] ? rocSlashToIso(r[0]) : "";
-        if (!iso.startsWith(`${month.slice(0, 4)}-${month.slice(4, 6)}-`)) {
-          allRowsInMonth = false;
-        }
-        const close = parseNum(r[6]);
-        if (!iso || close == null || close <= 0) continue;
-        const shares = parseNum(r[1]);
-        bars.push({
-          date: iso,
-          open: parseNum(r[3]),
-          high: parseNum(r[4]),
-          low: parseNum(r[5]),
-          close,
-          changePct: null,
-          volumeLots: shares != null ? Math.round(shares / 1000) : null,
-          volumeShares: shares,
-        });
-        inserts.push({
-          date: iso,
-          code: symbol,
-          name: NAME_BY_SYMBOL.get(symbol) ?? symbol,
-          volumeShares: shares,
-          value: parseNum(r[2]),
-          open: parseNum(r[3]),
-          high: parseNum(r[4]),
-          low: parseNum(r[5]),
-          close,
-          changePoints: parseNum((r[7] ?? "").trim()),
-          trades: parseNum(r[8]),
-          source: "STOCK_DAY",
-        });
-      }
-      let inserted = 0;
-      if (ctx && store === "full") {
-        inserted = await insertChunked(ctx, schema.twseDailyBars, inserts);
-      } else if (ctx && store === "focus" && bars.length > 0) {
-        await storeFetchedDailyBars(ctx, symbol, bars);
-      }
-      // Confirmed-short marking: only a complete official reply
-      // (stat OK, every row in the requested month) for a month
-      // that has already ended, and only when the bars were
-      // actually stored here — a parse-only fetch must not mark a
-      // month complete while its bars live nowhere.
-      let confirmedShort = false;
-      const currentMonth = taipeiNowParts().today.slice(0, 7).replace("-", "");
-      if (
-        ctx &&
-        store !== "none" &&
-        data.data.length < STOCK_DAY_MONTH_MIN_SESSIONS &&
-        month < currentMonth &&
-        allRowsInMonth
-      ) {
-        try {
-          const db = ctx.db<typeof schema>();
-          await db
-            .insert(schema.twseStockDayShortMonths)
-            .values({
-              code: symbol,
-              yearMonth: month,
-              rowCount: data.data.length,
-              fetchedAt: new Date(),
-            })
-            .onConflictDoUpdate({
-              target: [
-                schema.twseStockDayShortMonths.code,
-                schema.twseStockDayShortMonths.yearMonth,
-              ],
-              set: { rowCount: data.data.length, fetchedAt: new Date() },
-            });
-          confirmedShort = true;
-        } catch {
-          // Best-effort marker; the bars are stored regardless and
-          // an unmarked short month simply refetches next time.
-        }
-      }
-      return {
-        ok: true,
-        statOk: true,
-        errorKind: null,
-        errorMessage: null,
-        stat: data.stat,
-        rawCount: data.data.length,
-        bars,
-        inserted,
-        confirmedShort,
-      };
-    } catch (err) {
-      lastError = err;
-      if (attempt < retries) {
-        await twseSleep(400);
-        continue;
-      }
-    }
-  }
-  return {
-    ok: false,
-    statOk: statOkSeen,
-    errorKind: "thrown",
-    errorMessage:
-      lastError instanceof Error ? lastError.message : String(lastError),
-    stat: null,
-    rawCount: 0,
-    bars: [],
-    inserted: 0,
-    confirmedShort: false,
-  };
-}
-
-/** In-flight dedupe (added 2026-12-13, 燈號資料出不來修復）: the
- *  watchlist page fires the 燈號 / 型態掃描 / 支撐壓力 queries
- *  together and each used to start its own 33 × 14 STOCK_DAY
- *  month fetches on a cold cache — ~1,400 requests queueing on
- *  the 12-wide semaphore, slow enough to time the actions out
- *  and blank every 燈號/標注 cell. Concurrent callers for the
- *  same (symbol, latest session, window) now share one fetch,
- *  like fetchYearBars already did for Yahoo. A shared round may
- *  skip one caller's store-as-fetched side effect; the next
- *  unshared fetch stores as usual. */
-export async function fetchListedFocusBars(
-  symbol: string,
-  latestIso: string,
-  ctx?: Ctx,
-  monthsBack = 14,
-  storedMinLastDate?: string,
-): Promise<FocusBar[]> {
-  const key = `${symbol}:${latestIso}:${monthsBack}:${storedMinLastDate ?? ""}`;
-  const inflight = focusBarsInflight.get(key);
-  if (inflight) return inflight;
-  const promise = fetchListedFocusBarsInner(
-    symbol,
-    latestIso,
-    ctx,
-    monthsBack,
-    storedMinLastDate,
-  )
-    .finally(() => {
-      focusBarsInflight.delete(key);
-    });
-  focusBarsInflight.set(key, promise);
-  return promise;
-}
-
-async function fetchListedFocusBarsInner(
-  symbol: string,
-  latestIso: string,
-  ctx?: Ctx,
-  monthsBack = 14,
-  storedMinLastDate?: string,
-): Promise<FocusBar[]> {
-  const key = `${symbol}:${latestIso}:${monthsBack}`;
-  const hit = cacheGet(focusBarsCache, key);
-  if (
-    hit &&
-    Date.now() - hit.at < 30 * 60 * 1000 &&
-    // A caller with a freshness floor never takes a cached
-    // series that ends before it (the focus path may cache a
-    // one-session-lagging stored series after the close).
-    (!storedMinLastDate ||
-      (hit.bars[hit.bars.length - 1]?.date ?? "") >= storedMinLastDate)
-  ) {
-    return hit.bars;
-  }
-  // Offline-first (2026-12-12 user request): when the local
-  // twse_daily_bars store already covers this code through the
-  // latest completed session, serve it without touching TWSE.
-  if (ctx && monthsBack <= 14) {
-    const stored = await loadStoredDailyBars(
-      ctx,
-      symbol,
-      latestIso,
-      storedMinLastDate,
-    );
-    if (stored && stored.length > 0) {
-      cacheSet(focusBarsCache, key, { at: Date.now(), bars: stored }, 500);
-      return stored;
-    }
-  }
-  const months: string[] = [];
-  {
-    const d = new Date(`${latestIso}T00:00:00`);
-    for (let i = 0; i < monthsBack; i++) {
-      months.push(
-        `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}`,
-      );
-      d.setMonth(d.getMonth() - 1);
-    }
-  }
-  const byDate = new Map<string, FocusBar>();
-  // Long diagnostic window (42 months, added 2026-12-13): a cold
-  // fetch is ~42 STOCK_DAY reports per listed stock (~1,200 for
-  // the watchlist), so stored months are never refetched — the
-  // same 已存不重抓 discipline as the history backfill. The rows
-  // read back are the identical STOCK_DAY official bars (stored
-  // by earlier fetches / the backfill), so the source is
-  // unchanged; only missing months and the current month (for
-  // freshness) go live, and each fetched month is stored as soon
-  // as it lands, so an interrupted first run still makes
-  // progress. A stored past month counts as complete only when
-  // it holds >= STOCK_DAY_MONTH_MIN_SESSIONS sessions AND was
-  // fetched after that month ended (a month stored mid-way, e.g.
-  // by the focus page, is refetched once it becomes a past
-  // month) — or when it is marked confirmed-short, the official
-  // reply itself having proved it genuinely has fewer sessions
-  // (fetchStockDayMonth / monthIsComplete, refactor item 21).
-  let monthsToFetch = months;
-  const storeAsFetched = ctx != null && monthsBack > 14;
-  if (storeAsFetched && ctx) {
-    try {
-      const oldestMonth = months[months.length - 1] ?? "";
-      const fromIso = `${oldestMonth.slice(0, 4)}-${oldestMonth.slice(4, 6)}-01`;
-      const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.twseDailyBars)
-        .where(
-          and(
-            eq(schema.twseDailyBars.code, symbol),
-            gte(schema.twseDailyBars.date, fromIso),
-          ),
-        )
-        .orderBy(asc(schema.twseDailyBars.date));
-      const monthStats = new Map<string, StockDayMonthStat>();
-      for (const r of rows) {
-        byDate.set(r.date, {
-          date: r.date,
-          open: r.open,
-          high: r.high,
-          low: r.low,
-          close: r.close,
-          changePct: null,
-          volumeLots:
-            r.volumeShares != null ? Math.round(r.volumeShares / 1000) : null,
-          volumeShares: r.volumeShares,
-        });
-        const ym = r.date.slice(0, 7).replace("-", "");
-        const stat =
-          monthStats.get(`${symbol}:${ym}`) ??
-          { n: 0, fetchedMs: 0, confirmedShort: false };
-        stat.n += 1;
-        stat.fetchedMs = Math.max(stat.fetchedMs, r.fetchedAt.getTime());
-        monthStats.set(`${symbol}:${ym}`, stat);
-      }
-      for (const key of await loadConfirmedShortMonths(ctx, [symbol])) {
-        const stat =
-          monthStats.get(key) ?? { n: 0, fetchedMs: 0, confirmedShort: false };
-        stat.confirmedShort = true;
-        monthStats.set(key, stat);
-      }
-      const currentMonth = months[0] ?? "";
-      monthsToFetch = [];
-      for (const month of months) {
-        if (
-          month === currentMonth ||
-          !(await monthIsComplete(ctx, symbol, month, {
-            requireFetchedAfterMonthEnd: true,
-            stats: monthStats,
-          }))
-        ) {
-          monthsToFetch.push(month);
-        }
-      }
-    } catch {
-      // Store unreadable: fall back to fetching every month live.
-      byDate.clear();
-      monthsToFetch = months;
-    }
-  }
-  await Promise.all(
-    monthsToFetch.map(async (month) => {
-      // One retry per month (inside fetchStockDayMonth): a
-      // whole-watchlist burst can drop individual months to TWSE
-      // throttling, and a silently shortened series would distort
-      // MA60/dd60 inputs. A month that still fails just shortens
-      // the series, as before.
-      const result = await fetchStockDayMonth(symbol, month, {
-        ctx,
-        retries: 1,
-        timeoutMs: 15000,
-        useSlot: true,
-        store: storeAsFetched ? "focus" : "none",
-      });
-      for (const bar of result.bars) byDate.set(bar.date, bar);
-    }),
-  );
-  const bars = [...byDate.values()].sort((a, b) =>
-    a.date.localeCompare(b.date),
-  );
-  // Never cache an empty result: a transient TWSE outage would
-  // otherwise pin "no bars" for 30 minutes (and block the Yahoo
-  // fallback verdict in fetchTwYearBars from recovering).
-  if (bars.length > 0) {
-    cacheSet(focusBarsCache, key, { at: Date.now(), bars }, 500);
-  }
-  // Keep what was fetched: the store grows toward full offline
-  // coverage and stored sessions are never refetched by backfill.
-  if (ctx && !storeAsFetched && bars.length > 0) {
-    void storeFetchedDailyBars(ctx, symbol, bars);
-  }
-  return bars;
-}
 
 export async function focusInstDays(
   market: "listed" | "otc",
@@ -3175,418 +2463,6 @@ export function dirText(direction: string): string {
       : direction === "flat"
         ? "持平"
         : "—";
-}
-
-// ---------------------------------------------------------------------------
-// 策略回測 (strategy backtest, phase 1 of the vectorbt-style research
-// engine) — runStrategyBacktest runs one strategy template over one
-// symbol through the core engine in server/src/engine.ts: indicator
-// factory columns -> entry/exit boolean columns -> portfolio
-// simulation from signals -> performance stats vs the buy-and-hold
-// benchmark. Read-only: it writes no rows and touches no existing
-// track (mantra simulation, the five prediction methods, the paper
-// ledger, daily records, schedules all untouched).
-//
-// Data (the site's existing, verified pipelines only):
-//   - 加權指數 (symbol "t00"): TWSE 發行量加權股價指數歷史資料
-//     (MI_5MINS_HIST monthly OHLC tables, 1999-01-05 -> now, the
-//     same source the mantra backtest uses). Months are cached in
-//     the index_history table — past months are immutable and never
-//     refetched; only the current month refreshes — fetched in
-//     WAF-safe batches of 8 with a gentle retry pass, exactly like
-//     fetchIndexOhlcHistory, and stored per batch so a long first
-//     fill resumes instead of restarting.
-//   - Listed watchlist stocks: TWSE STOCK_DAY monthly reports —
-//     the backfilled twse_daily_bars store (2023-01-01 -> now;
-//     0050 back to 2017-01, see backfillRebalanceHistory) supplies
-//     the requested window plus 400 days of warmup, and the focus
-//     page's fetchListedFocusBars (~14 months, offline-first)
-//     overlays the tail for freshness. (Until 2026-12-14 only the
-//     recent window loaded, so long-period listed/basket runs
-//     silently converged to ~15 months.)
-//   - The three OTC bond ETFs: TPEx daily quote tables DO carry
-//     open/high/low (fields 4-6, verified 2026-11-30 against the
-//     115/11/27 payload), so real OHLC bars are assembled per session
-//     over the same ~66-session window buildHistory covers.
-//     00679B additionally has Yahoo Finance daily bars backfilled
-//     into twse_daily_bars from its 2017-01-17 listing
-//     (backfillRebalanceHistory, 2026-12-14) merged under the TPEx
-//     recent overlay, so the 再平衡 basket (0050 60% / 00679B 40%)
-//     genuinely spans 近 1 / 3 / 5 年； 近 10 / 20 年 still converge
-//     because 00679B only listed in 2017.
-// Signals are computed on closes (with pre-window warmup bars) and
-// executed at the next session's open; the run window starts flat.
-// ---------------------------------------------------------------------------
-
-export const STRATEGY_LABELS: Record<StrategyId, string> = {
-  ma_cross: "雙均線交叉",
-  rsi: "RSI 超買超賣",
-  macd: "MACD 趨勢",
-  bbands: methodNames.bbands,
-  buyhold: "買進持有",
-  dca: "定期定額",
-  momentum: "動能",
-  mean_rev: "均值回歸",
-  rotation: "ETF 輪動",
-  rebalance: "再平衡",
-  dividend: "股息再投入",
-  gp_model: methodNames.gp + "（交易版）",
-};
-
-export const STRATEGY_PARAM_LABELS: Record<
-  StrategyId,
-  Array<{ key: keyof StrategyParams; label: string }>
-> = {
-  ma_cross: [
-    { key: "fastPeriod", label: "快速均線期間（SMA・日）" },
-    { key: "slowPeriod", label: "慢速均線期間（SMA・日）" },
-  ],
-  rsi: [
-    { key: "rsiPeriod", label: "RSI 期間（日）" },
-    { key: "rsiEntry", label: "進場門檻（RSI 下穿）" },
-    { key: "rsiExit", label: "出場門檻（RSI 上穿）" },
-  ],
-  macd: [
-    { key: "macdFast", label: "快線期間（EMA・日）" },
-    { key: "macdSlow", label: "慢線期間（EMA・日）" },
-    { key: "macdSignal", label: "訊號線期間（EMA・日）" },
-  ],
-  bbands: [
-    { key: "bbPeriod", label: "布林帶期間（SMA・日）" },
-    { key: "bbMult", label: "標準差倍數（σ）" },
-  ],
-  buyhold: [],
-  dca: [{ key: "dcaAmount", label: "每次買進金額（元）" }],
-  momentum: [{ key: "momentumPeriod", label: "動能回看期間（日）" }],
-  mean_rev: [
-    { key: "mrPeriod", label: "均線期間（SMA・日）" },
-    { key: "mrThreshold", label: "進場偏離門檻（%）" },
-  ],
-  rotation: [{ key: "rotationPeriod", label: "輪動回看期間（日）" }],
-  rebalance: [],
-  dividend: [],
-  gp_model: [
-    { key: "gpEntry", label: "進場門檻（上漲機率 ≥ %）" },
-    { key: "gpExit", label: "出場門檻（上漲機率 ≤ %）" },
-  ],
-};
-
-/** One TPEx whole-market day table, stored (2026-12-23 入庫）:
- *  bars for every OTC watchlist symbol land in twse_daily_bars
- *  (source TPEX_DAY) and a per-date marker records the table was
- *  fetched — final for past dates (holidays included), 30-minute
- *  recheck for today. Returns the parsed rows, or null when the
- *  table is already stored / unavailable. */
-async function ensureTpexDayTable(
-  iso: string,
-): Promise<Array<Record<string, string>> | null> {
-  const marker = await dlGet(`tpex-day:${iso}`);
-  if (dlIsFresh(marker)) return null;
-  const data = (await fetchJson(TPEX_DAY_URL(rocSlashOf(iso)), 25000, {
-    Referer: TPEX_DAY_REFERER,
-  })) as { tables?: Array<{ data?: string[][] }> };
-  const rawRows = data.tables?.[0]?.data ?? [];
-  const ctx = storeCtx();
-  if (ctx && rawRows.length > 0) {
-    const inserts: DailyBarInsert[] = [];
-    for (const r of rawRows) {
-      const code = (r[0] ?? "").trim();
-      if (!OTC_SYMBOLS.has(code)) continue;
-      const close = parseNum(r[2]);
-      if (close == null || close <= 0) continue;
-      inserts.push({
-        date: iso,
-        code,
-        name: (r[1] ?? "").trim() || (NAME_BY_SYMBOL.get(code) ?? code),
-        open: parseNum(r[4]),
-        high: parseNum(r[5]),
-        low: parseNum(r[6]),
-        close,
-        changePoints: parseNum(r[3]),
-        volumeShares: parseNum(r[8]),
-        value: null,
-        trades: null,
-        source: "TPEX_DAY",
-      });
-    }
-    if (inserts.length > 0) {
-      await insertChunked(ctx, schema.twseDailyBars, inserts).catch(
-        () => 0,
-      );
-    }
-  }
-  await dlPut(
-    `tpex-day:${iso}`,
-    "tpex_day",
-    { rows: rawRows.length },
-    "櫃買中心每日收盤行情",
-    iso,
-    iso < taipeiNowParts().today ? null : 30 * 60 * 1000,
-  );
-  return rawRows.map((r) => ({
-    code: (r[0] ?? "").trim(),
-    close: r[2] ?? "",
-    open: r[4] ?? "",
-    high: r[5] ?? "",
-    low: r[6] ?? "",
-    volumeShares: r[8] ?? "",
-  }));
-}
-
-async function loadStoredOtcBars(
-  symbol: string,
-  latestIso: string,
-): Promise<Map<string, FocusBar>> {
-  const byDate = new Map<string, FocusBar>();
-  const ctx = storeCtx();
-  if (!ctx) return byDate;
-  try {
-    const db = ctx.db<typeof schema>();
-    const rows = await db
-      .select()
-      .from(schema.twseDailyBars)
-      .where(
-        and(
-          eq(schema.twseDailyBars.code, symbol),
-          lte(schema.twseDailyBars.date, latestIso),
-          gte(schema.twseDailyBars.date, isoAddDays(latestIso, -220)),
-        ),
-      )
-      .orderBy(desc(schema.twseDailyBars.date))
-      .limit(90);
-    for (const r of rows) {
-      byDate.set(r.date, {
-        date: r.date,
-        open: r.open,
-        high: r.high,
-        low: r.low,
-        close: r.close,
-        changePct: null,
-        volumeLots: null,
-        volumeShares: r.volumeShares,
-      });
-    }
-  } catch {
-    // Store unreadable: the scan below fetches as before.
-  }
-  return byDate;
-}
-
-export async function fetchOtcStrategyBars(
-  symbol: string,
-  latestIso: string,
-): Promise<FocusBar[]> {
-  const key = `${symbol}:${latestIso.slice(0, 7)}`;
-  const hit = otcStrategyBarsCache.get(key);
-  if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.bars;
-  // Stored bars first; walk back downloading only dates with no
-  // stored bar and no final day-table marker (2026-12-23 入庫）.
-  const byDate = await loadStoredOtcBars(symbol, latestIso);
-  const cursor = new Date(`${latestIso}T00:00:00`);
-  let scanned = 0;
-  while (byDate.size < 66 && scanned < 150) {
-    const batch: string[] = [];
-    while (batch.length < 6 && scanned < 150) {
-      const iso = toIsoLocal(cursor);
-      const dow = cursor.getDay();
-      cursor.setDate(cursor.getDate() - 1);
-      scanned += 1;
-      if (dow === 0 || dow === 6) continue;
-      if (byDate.has(iso)) continue;
-      batch.push(iso);
-    }
-    if (batch.length === 0) break;
-    await Promise.all(
-      batch.map(async (iso) => {
-        try {
-          const rows = await ensureTpexDayTable(iso);
-          if (!rows) {
-            // Already stored (or final-empty): re-read this date.
-            const stored = await loadStoredOtcBars(symbol, iso);
-            const bar = stored.get(iso);
-            if (bar) byDate.set(iso, bar);
-            return;
-          }
-          const row = rows.find((r) => r.code === symbol);
-          if (!row) return;
-          const close = parseNum(row.close);
-          if (close == null || close <= 0) return;
-          byDate.set(iso, {
-            date: iso,
-            open: parseNum(row.open),
-            high: parseNum(row.high),
-            low: parseNum(row.low),
-            close,
-            changePct: null,
-            volumeLots: null,
-            volumeShares: parseNum(row.volumeShares),
-          });
-        } catch {
-          // one missing session just shortens the series
-        }
-      }),
-    );
-  }
-  const bars = [...byDate.values()]
-    .sort((a, b) => a.date.localeCompare(b.date))
-    .slice(-66);
-  otcStrategyBarsCache.set(key, { at: Date.now(), bars });
-  return bars;
-}
-
-export async function loadStrategyBars(
-  ctx: Ctx,
-  symbol: string,
-  fromIso: string,
-  toIso: string,
-  adjustMode: "full" | "splitOnly" | "none" = "full",
-): Promise<StrategyBarsResult> {
-  const finish = async (
-    result: StrategyBarsResult,
-  ): Promise<StrategyBarsResult> => {
-    if (result.isIndex || adjustMode === "none") return result;
-    const actions = await getCorporateActions(ctx, symbol);
-    // Only actions already effective inside the data span restate
-    // prices: the calendar also carries FUTURE ex-dividend forecasts
-    // (e.g. 2330's 2026-12-10), and shifting every earlier price for
-    // a dividend that has not gone ex yet would misstate the traded
-    // prices. Future actions still appear in the action list.
-    const lastDate = result.rows[result.rows.length - 1]?.date ?? "";
-    const effective = actions.filter((a) => a.actionDate <= lastDate);
-    if (effective.length === 0) return result;
-    return {
-      ...result,
-      rows: adjustRowsForActions(
-        result.rows,
-        effective,
-        adjustMode === "full",
-      ),
-    };
-  };
-  if (symbol === "t00") {
-    // 400 extra days of warmup so a 250-period slow MA is already
-    // defined when the run window opens.
-    const days = await fetchIndexOhlcWindow(ctx, isoAddDays(fromIso, -400), toIso);
-    return {
-      // The index history carries no volume column: layer-2 volume
-      // models do not apply to the index (fixed-bps slippage only).
-      rows: days.map((d) => ({ ...d, volume: null })),
-      isIndex: true,
-      name: "加權指數",
-      historyNote:
-        "加權指數逐日 OHLC：證交所發行量加權股價指數歷史資料（MI_5MINS_HIST 月表），1999 年起",
-    };
-  }
-  const name = NAME_BY_SYMBOL.get(symbol) ?? symbol;
-  const marketSnap = await loadMarket(ctx);
-  const quotes = await latestQuoteBySymbol(ctx);
-  const quote = quotes.get(symbol) ?? null;
-  const latestIso =
-    marketSnap?.tradeDate || quote?.tradeDate || taipeiNowParts().today;
-  if (OTC_SYMBOLS.has(symbol)) {
-    // Stored long history first (00679B: Yahoo Finance daily bars
-    // backfilled from its 2017-01-17 listing into twse_daily_bars
-    // by backfillRebalanceHistory), with the TPEx ~66-session scan
-    // overlaying the tail for freshness — the same merge the
-    // listed path does. OTC symbols with nothing stored behave
-    // exactly as before (TPEx scan only). When the store already
-    // covers the latest completed session the slow TPEx scan is
-    // skipped, like the listed offline-first read.
-    const stored = await loadStoredStrategyBars(
-      ctx,
-      symbol,
-      isoAddDays(fromIso, -400),
-      toIso,
-    );
-    const byDate = new Map<string, StrategyBarsResult["rows"][number]>();
-    for (const r of stored) byDate.set(r.date, r);
-    const storedLast = stored[stored.length - 1]?.date ?? "";
-    if (storedLast < latestIso) {
-      const recent = await fetchOtcStrategyBars(symbol, latestIso);
-      for (const b of recent) {
-        if (b.close <= 0 || b.date > toIso) continue;
-        byDate.set(b.date, {
-          date: b.date,
-          open: b.open ?? b.close,
-          high: b.high ?? b.close,
-          low: b.low ?? b.close,
-          close: b.close,
-          volume: b.volumeShares ?? null,
-        });
-      }
-    }
-    let historyNote =
-      "櫃買個股逐日 OHLC：櫃買中心每日收盤行情（近 66 個交易日）";
-    if (stored.length > 0) {
-      let spanFrom = stored[0]?.date ?? "";
-      try {
-        const db = ctx.db<typeof schema>();
-        const agg = await db
-          .select({
-            from: sql<string | null>`min(${schema.twseDailyBars.date})`,
-          })
-          .from(schema.twseDailyBars)
-          .where(eq(schema.twseDailyBars.code, symbol));
-        spanFrom = agg[0]?.from ?? spanFrom;
-      } catch {
-        // Keep the loaded window's first date as the label.
-      }
-      historyNote = `櫃買個股逐日 OHLC：本站已回補日線自 ${spanFrom} 起（${symbol === "00679B" ? "Yahoo Finance 日線，2017-01-17 掛牌起" : "已存日線"}），近期以櫃買中心每日收盤行情補齊`;
-    }
-    return finish({
-      rows: [...byDate.values()].sort((a, b) =>
-        a.date.localeCompare(b.date),
-      ),
-      isIndex: false,
-      name,
-      historyNote,
-    });
-  }
-  // Listed bars must cover the REQUESTED window (plus the same
-  // 400-day warmup the index path loads), not just the recent
-  // window the focus page needs. The backfilled store
-  // (twse_daily_bars, STOCK_DAY rows back to 2023-01-01) supplies
-  // the long span; the recent-bars path (fetchListedFocusBars,
-  // ~14 months, offline-first) overlays the tail so a store that
-  // lags the latest completed session never shortens a run that
-  // ends today. Before this merge the listed path ignored
-  // fromIso/toIso entirely and every long-period basket run
-  // converged to the stored recent window (latest session minus
-  // 460 days — e.g. ETF rotation 3/5/10/20 年 and 完整歷史 all
-  // archived the identical 2025-09-08 → 2026-12-11 window).
-  const stored = await loadStoredStrategyBars(
-    ctx,
-    symbol,
-    isoAddDays(fromIso, -400),
-    toIso,
-  );
-  const byDate = new Map<string, StrategyBarsResult["rows"][number]>();
-  for (const r of stored) byDate.set(r.date, r);
-  // The recent overlay always runs (it is offline-first: a fresh
-  // store answers from the same table, a stale one fetches the
-  // last ~14 STOCK_DAY months live and stores them), so tail
-  // freshness and any recent stored gap behave as they did before
-  // the long-span merge.
-  const recent = await fetchListedFocusBars(symbol, latestIso, ctx);
-  for (const b of recent) {
-    if (b.close <= 0 || b.date > toIso) continue;
-    byDate.set(b.date, {
-      date: b.date,
-      open: b.open ?? b.close,
-      high: b.high ?? b.close,
-      low: b.low ?? b.close,
-      close: b.close,
-      volume:
-        b.volumeShares ??
-        (b.volumeLots != null ? b.volumeLots * 1000 : null),
-    });
-  }
-  return finish({
-    rows: [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
-    isIndex: false,
-    name,
-    historyNote: LISTED_HISTORY_NOTE,
-  });
 }
 
 /** Idempotent seeding of the 模擬交易 layer: the comparison

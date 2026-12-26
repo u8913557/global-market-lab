@@ -111,7 +111,7 @@ import {
   latestQuoteBySymbol,
   taipeiNowParts,
 } from "./shared-market-runtime";
-import { STRATEGY_LABELS, loadStrategyBars } from "./market-common";
+import { STRATEGY_LABELS, loadStrategyBars } from "./market-strategy-bars";
 import {
   ensureCorporateActions,
   getCorporateActions,

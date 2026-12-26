@@ -25,14 +25,10 @@ import {
   type SignalRuleState,
   type UsYearBar,
 } from "./shared-international";
-import {
-  completedTwBars,
-  fetchTwYearBars,
-  fetchTwYearBarsRouted,
-  srLevelOut,
-  twSignalLightsCache,
-} from "./market-common";
+import { completedTwBars, twSignalLightsCache } from "./market-signal-analysis";
+import { fetchTwYearBars, fetchTwYearBarsRouted } from "./market-taiwan-bars";
 import { fetchUsLongBars, fetchUsYearBars } from "./market-daily-bars";
+import { srLevelOut } from "./market-common";
 import * as schema from "./schema";
 import {
   and,

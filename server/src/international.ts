@@ -4,7 +4,7 @@ import {
 } from "./runtime";
 import { fetchUsYearBars, fetchYearBars } from "./market-daily-bars";
 import { loadSharedMarketSnapshot } from "./market-market-snapshot";
-import { storedSignalStocksIfCurrent } from "./market-common";
+import { storedSignalStocksIfCurrent } from "./market-signal-sessions";
 import {
   round2,
 } from "./shared-market-runtime";

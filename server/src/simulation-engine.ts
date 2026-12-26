@@ -15,14 +15,10 @@ import {
   z,
 } from "./runtime";
 import * as schema from "./schema";
-import {
-  ensureSimSeed,
-  fetchStockDayCloses,
-  fetchTwYearBars,
-  loadChannelSignal,
-  loadStrategyBars,
-} from "./market-common";
+import { ensureSimSeed, fetchStockDayCloses, loadChannelSignal } from "./market-common";
+import { fetchTwYearBars } from "./market-taiwan-bars";
 import { loadPortfolio } from "./market-portfolio-archive";
+import { loadStrategyBars } from "./market-strategy-bars";
 import {
   CHANNEL_KEY,
   CHANNEL_VOTE_START,
