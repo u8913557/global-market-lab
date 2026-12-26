@@ -140,3 +140,14 @@ test("weekly estimates stay separate from daily probabilities",()=>{
   expect(w.probability).toBeNull();
   expect(w.basis).toContain("1.20%");
 });
+
+import {withStore,storeCtx} from "../src/action-context";
+test("overlapping async actions never see another request context",async()=>{
+  const a=fixture(), b=fixture();
+  await Promise.all([a,b].map(({ctx})=>withStore(ctx,async()=>{
+    await Promise.resolve();
+    expect(storeCtx()).toBe(ctx);
+  })));
+  expect(storeCtx()).toBeNull();
+  a.sqlite.close();b.sqlite.close();
+});

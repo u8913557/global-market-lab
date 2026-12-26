@@ -509,27 +509,7 @@ function parseNum(value: string | undefined | null): number | null {
 // served from the DB inside its freshness window and only the
 // missing/new tail is downloaded.
 //
-// Many deep fetch helpers never received ctx (threading it through
-// every call chain of this file would be invasive; node:async_hooks
-// is not importable in action code), so each action handler is
-// wrapped once (wrapActionsWithStoreCtx at the bottom) and the
-// current Ctx is kept in a module slot for the handler's duration.
-// Concurrent actions may interleave and see each other's slot —
-// harmless here because the ambient ctx is used ONLY for public
-// market-data cache reads/writes against this artifact's own DB,
-// never for viewer/owner checks or user-owned records, and every
-// cache write is best-effort (a view-only ctx that cannot write
-// degrades to the old fetch-live behaviour).
-// ---------------------------------------------------------------------------
-
-let ambientStoreCtx: Ctx | null = null;
-
-/** The current action's ctx, for market-data cache helpers. Null
- *  outside an action (module init) — helpers then skip the DB and
- *  behave like the old memory-only paths. */
-function storeCtx(): Ctx | null {
-  return ambientStoreCtx;
-}
+import { withStore, storeCtx } from "./action-context";
 
 type DownloadCacheRow = {
   key: string;
@@ -64943,15 +64923,7 @@ function wrapActionsWithStoreCtx<T extends Record<string, unknown>>(
     wrapped[name] = {
       ...(def as Record<string, unknown>),
       handler: async (ctx: Ctx, args: unknown) => {
-        const run = async () => {
-          const prev = ambientStoreCtx;
-          ambientStoreCtx = ctx;
-          try {
-            return await d.handler(ctx, args);
-          } finally {
-            ambientStoreCtx = prev;
-          }
-        };
+        const run = () => withStore(ctx, () => d.handler(ctx,args));
         // Self-hosted: simulation writers serialize (see
         // withSimulationWrite); every other action runs as before.
         return SIM_WRITE_ACTIONS.has(name) ? withSimulationWrite(run) : run();
