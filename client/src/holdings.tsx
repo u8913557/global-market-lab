@@ -1047,6 +1047,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   const [tName, setTName] = useState("");
   const [tSide, setTSide] = useState<"buy" | "sell">("buy");
   const [tShares, setTShares] = useState("");
+  const [fee, setFee] = useState("");
   const [tPrice, setTPrice] = useState("");
   const [tDate, setTDate] = useState(today);
   const [tNote, setTNote] = useState("");
@@ -1064,10 +1065,13 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
         side: tSide,
         shares: Number(tShares),
         price: Number(tPrice),
+        feeCents: Math.round(Number(fee) * 100),
         note: tNote.trim() ? tNote.trim() : null,
       }),
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ["real-trades"] });
+      if (!r.ok) return setTError(r.message);
+      setFee("");
       setTMsg(r.message);
       setTError("");
       setTSymbol("");
@@ -1091,6 +1095,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(tDate)) return setTError("請選擇交易日期。");
     if (!(Number(tShares) > 0) || !Number.isInteger(Number(tShares)))
       return setTError("「股數」請填正整數。");
+    if (fee && !/^\d+(?:\.\d{1,2})?$/.test(fee)) return setTError("手續費請填非負金額，最多兩位小數。");
     if (!(Number(tPrice) > 0)) return setTError("「價格」需大於 0。");
     setTError("");
     setTMsg("");
@@ -1120,7 +1125,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
       <h2>
         買進／賣出交易{" "}
         <span className="mode-badge real">持有・自行記錄</span>
-        <InfoTip text="你自己輸入的買進／賣出交易——寫入交易紀錄並即時調整上方持股總覽：買進增加股數並重算加權平均成本，賣出按當時平均成本扣股數；調整疊加在券商截圖部位之上、依帳戶分開套用。手續費未計入，金額＝股數 × 價格。股息入帳請用「股息」組股息入帳紀錄卡內的快速新增或完整表單。" />
+        <InfoTip text="你自己輸入的買進／賣出交易——寫入交易紀錄並即時調整上方持股總覽：買進增加股數並重算加權平均成本，賣出按當時平均成本扣股數；依帳戶分開計算。買進手續費計入成本，賣出手續費從收入扣除，留白為零。股息入帳請用「股息」組股息入帳紀錄卡內的快速新增或完整表單。" />
       </h2>
       <div className="seg segwrap compact" role="group" aria-label="買賣別">
         <button
@@ -1178,6 +1183,10 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
           />
         </label>
         <label className="mf-field">
+          <span>手續費（元）</span>
+          <input inputMode="decimal" placeholder="0" value={fee} onChange={e => setFee(e.target.value)} />
+        </label>
+        <label className="mf-field">
           <span>日期</span>
           <input
             {...FIELDS.addRealTrade.date}
@@ -1198,7 +1207,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
       <p className="mf-computed">
         交易金額 NT$
         {fmtInt(round2((Number(tShares) || 0) * (Number(tPrice) || 0)))}
-        （手續費未計）
+        ・{tSide === "buy" ? "應付" : "應收"} {fmtInt(round2(Number(tShares) * Number(tPrice)) + (tSide === "buy" ? 1 : -1) * (Number(fee) || 0))} 元
       </p>
       {tError && (
         <p className="sub" style={{ color: "var(--down)" }}>
@@ -1261,7 +1270,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
               <th>買賣</th>
               <th>股數</th>
               <th>價格</th>
-              <th>金額</th>
+              <th>金額</th><th>手續費</th><th>應收付</th><th>已實現損益</th>
               <th></th>
             </tr>
           </thead>
@@ -1282,6 +1291,9 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
                 <td className="num">{fmtInt(t.shares)}</td>
                 <td className="num">{fmtPrice(t.price)}</td>
                 <td className="num">{fmtInt(t.amount)}</td>
+                <td className="num">{t.feeCents / 100}</td>
+                <td className="num">{fmtInt(t.amount + (t.side === "buy" ? 1 : -1) * t.feeCents / 100)}</td>
+                <td className="num">{t.realizedPnl == null ? "—" : fmtSigned(t.realizedPnl)}</td>
                 <td>
                   {confirmDelId === t.id ? (
                     <>
@@ -1619,7 +1631,7 @@ export function HoldingsPage({
               <div className="lab">帳號一總成本（元）</div>
               <div className="big">{fmtInt(twFullCost)}</div>
               <div className="note">
-                {holdings.length} 檔・各檔股數 × 各自平均成本逐檔加總
+                {holdings.length} 檔・含剩餘買進手續費
               </div>
             </div>
             <div>
@@ -1668,7 +1680,7 @@ export function HoldingsPage({
               <div className="lab">帳號二總成本（元）</div>
               <div className="val num">{fmtInt(kgiFullCost)}</div>
               <div className="note">
-                {kgiHoldings.length} 檔・各檔股數 × 各自平均成本逐檔加總
+                {kgiHoldings.length} 檔・含剩餘買進手續費
               </div>
             </div>
           </div>

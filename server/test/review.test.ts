@@ -25,3 +25,15 @@ test("a synced position is available even without a web trade", async () => {
   expect(data.trades).toHaveLength(0);
   sqlite.close();
 });
+
+test("remaining fees released on sale; omitted fee stays zero", async () => {
+  const { ctx, personal, sqlite } = fixture();
+  const a = Actions.addRealTrade;
+  const trade = { account: holding.account, symbol: holding.code, name: "Fixture", date: "2025-01-02", price: 10, shares: 100, note: null };
+  for (const row of [{side:"buy",feeCents:200},{side:"sell",shares:50,price:11,feeCents:100},{side:"buy",shares:10}]) {
+    expect((await a.handler(ctx, a.request.parse({...trade,...row}))).ok).toBe(true);
+  }
+  expect(personal.positionSnapshot()[0]).toMatchObject({shares:60,averageCost:10,buyFeeCents:100});
+  expect(sqlite.query("SELECT realized_pnl FROM real_trades WHERE side='sell'").get()).toEqual({realized_pnl:48});
+  sqlite.close();
+});
