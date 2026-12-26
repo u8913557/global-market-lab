@@ -69,9 +69,10 @@ export function HoldingsHealthCard({
   const [showOthers, setShowOthers] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
 
+  const [asOf,setAsOf]=useState("");
   const constQ = useQuery({
-    queryKey: qk.etfConstituents(),
-    queryFn: () => api.getEtfConstituents({}),
+    queryKey: [...qk.etfConstituents(),asOf],
+    queryFn: () => api.getEtfConstituents(asOf?{asOf}:{}),
     staleTime: STALE.daily,
   });
   const refresh = useMutation({
@@ -242,7 +243,7 @@ export function HoldingsHealthCard({
     }
     // Direct stock holdings are their own effective exposure.
     for (const r of sorted) {
-      if (!etfs.some((e) => e.etfCode === r.code)) {
+      if (!r.code.startsWith("00") && !etfs.some((e) => e.etfCode === r.code)) {
         add(r.code, r.name, r.share, "直接持有");
       }
     }
@@ -256,6 +257,11 @@ export function HoldingsHealthCard({
       .map((x) => ({ ...x, name: pickName(x.names, x.code) }))
       .sort((a, b) => b.effShare - a.effShare);
   }, [withData, sorted, shareByCode, etfs]);
+  const sectors=new Map<string,number>();
+  for(const x of effective){
+    const key=constQ.data?.industries?.[x.code]||"未分類";
+    sectors.set(key,(sectors.get(key)??0)+x.effShare);
+  }
   const topEffective = effective.slice(0, 10);
   const tsmc = effective.find((x) => x.code === "2330");
 
@@ -403,6 +409,11 @@ export function HoldingsHealthCard({
         依追蹤指數／資產分類，價格日期 {dateLabel(priceDate)}；橫條以最大類別為滿格。
       </p>
 
+      <h3 className="hc-h">穿透後產業曝險</h3>
+      <label>成分截止日　<input type="date" value={asOf} onChange={e=>setAsOf(e.target.value)}/></label>
+      <button className="refresh-btn" onClick={()=>setAsOf("")}>最新</button>
+      <p className="hc-note">以目前持股市值套用截止日前最近一期成分，依月營收產業歸類。缺成分不推估，並非歷史持股。{missingCount?"部分持股缺價，僅以有報價部位為分母。":""}</p>
+      {[...sectors].sort((a,b)=>b[1]-a[1]).map(([key,v])=><p key={key}>{key}　{pct1(v)}　<progress max="100" value={v}/></p>)}
       {/* 第三塊：ETF 重疊與有效曝險 */}
       <h3 className="hc-h">
         ETF 重疊與有效曝險

@@ -294,3 +294,12 @@ test("year return excludes external cash and offsets reinvested dividends",()=>{
  expect(measure([{date:"2025-01-01",total:100},{date:"2025-02-01",total:180}],[{date:"2025-02-01",amount:-100}])?.drawdown).toBeCloseTo(-.2);
  expect(measure([],[])).toBeNull();
 });
+
+test("ETF look-through excludes snapshots beyond requested day",async()=>{
+ const {ctx,sqlite}=fixture();
+ for(const date of ["2025-01-10","2025-02-10"])sqlite.query("INSERT INTO etf_constituents(etf_code,constituent_code,weight,data_date,fetched_at) VALUES ('0050','1234',25,?,0)").run(date);
+ const a=Actions.getEtfConstituents;
+ const result=await a.handler(ctx,a.request.parse({asOf:"2025-01-31"}));
+ expect(result.etfs.find(e=>e.etfCode==="0050")?.dataDate).toBe("2025-01-10");
+ sqlite.close();
+});

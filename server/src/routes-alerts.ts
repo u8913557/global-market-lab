@@ -9,7 +9,7 @@ import {
   asc,
   desc,
   eq,
-  inArray,
+  inArray,lte,
   sql,
 } from "drizzle-orm";
 import {
@@ -64,8 +64,9 @@ export const routesAlerts = {
   getEtfConstituents: defineAction({
     description:
       "Returns the newest stored constituent snapshot for each of the 14 held ETFs (issuer, actual source — the issuer's official site, or CMoney 持股明細 for 00878/00687B/00918 when the official site was unreachable — data date, fetch time, and constituent code/name/weight % rows from etf_constituents) for the 持股健檢 overlap analysis; ETFs with no stored snapshot return an empty list and a null data date.",
-    request: z.object({}),
+    request: z.object({asOf:z.iso.date().optional()}),
     response: z.object({
+      industries:z.record(z.string(),z.string()),
       etfs: z.array(
         z.object({
           etfCode: z.string(),
@@ -83,7 +84,7 @@ export const routesAlerts = {
         }),
       ),
     }),
-    async handler(ctx) {
+    async handler(ctx,args) {
       const db = ctx.db<typeof schema>();
       // Only each ETF's newest snapshot is returned, so resolve
       // the latest dataDate per ETF in SQL (MAX grouped by ETF)
@@ -97,10 +98,10 @@ export const routesAlerts = {
         })
         .from(schema.etfConstituents)
         .where(
-          inArray(
+          and(args.asOf?lte(schema.etfConstituents.dataDate,args.asOf):undefined,inArray(
             schema.etfConstituents.etfCode,
             ETF_ISSUERS.map(({ etfCode }) => etfCode),
-          ),
+          )),
         )
         .groupBy(schema.etfConstituents.etfCode);
       const latestDate = new Map<string, string>();
@@ -128,7 +129,11 @@ export const routesAlerts = {
           }),
         )
       ).flat();
+      const rev=schema.twseRevenueMonthly;
+      const industryRows=await db.select({code:rev.code,industry:rev.industry,latest:sql<string>`max(${rev.yearMonth})`})
+        .from(rev).where(args.asOf?lte(rev.yearMonth,args.asOf.slice(0,7)):undefined).groupBy(rev.code);
       return {
+        industries:Object.fromEntries(industryRows.map(r=>[r.code,r.industry])),
         etfs: ETF_ISSUERS.map(({ etfCode, issuer }) => {
           const dataDate = latestDate.get(etfCode) ?? null;
           const mine =
