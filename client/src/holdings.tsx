@@ -1381,6 +1381,7 @@ export function HoldingsPage({
   // the first group every time the page opens; switching only
   // changes which blocks render — data comes from the same
   // actions/cache, fetched when a group is first opened.
+  const [scope,setScope]=useState("合併");
   const [group, setGroup] = useState<HoldingsGroupKey>("detail");
   const groupBarRef = useRef<HTMLElement | null>(null);
   const alignToBar = useGroupScroll(groupBarRef);
@@ -1701,6 +1702,21 @@ export function HoldingsPage({
       {group === "detail" && (
       <section className="card" aria-label="逐檔明細">
         <h2>逐檔明細</h2>
+        <div className="seg segwrap compact" role="group" aria-label="帳戶">
+          {["合併",ACCOUNT_1_LABEL,ACCOUNT_2_LABEL].map(n=><button key={n} type="button" className={scope===n?"on":""} aria-pressed={scope===n} onClick={()=>setScope(n)}>{n}</button>)}
+        </div>
+        <p>報價日 {day||"尚未取得"}　{contribMissing?contribMissing+" 個部位缺同日價格，暫停合計":"同日估值"}</p>
+        {tradesQ.isError?<p role="alert">無法載入持股，請重新整理。</p>:tradesQ.isPending?<p>載入持股中…</p>:!(holdings.length+account2Holdings.length)?<button className="refresh-btn" onClick={()=>selectGroup("trades")}>尚無持股，記錄第一筆交易</button>:null}
+        {scope==="合併"&&<>
+          <p>成本 {fmtInt(twFullCost+account2FullCost)}　市值 {contribMissing||!contribRows.length?"—":fmtInt((totalMV??0)+(account2TotalMV??0))}　未實現 {contribMissing||!contribRows.length?"—":fmtSigned((totalPnl??0)+(account2TotalPnl??0))}</p>
+          <div style={{overflowX:"auto"}}><table><thead><tr>{["代號","名稱","股數","均價","市值","未實現"].map(n=><th key={n}>{n}</th>)}</tr></thead><tbody>
+          {[...new Set([...holdings,...account2Holdings].map(h=>h.code))].map(code=>{
+            const legs=[...holdings,...account2Holdings].filter(h=>h.code===code);
+            const r=contribMap.get(code),qty=legs.reduce((a,h)=>a+h.shares,0);
+            return <tr key={code}><td><button className="refresh-btn" onClick={()=>onGoDetail(code)}>{code}</button></td><td>{legs[0]?.name}</td><td>{fmtInt(qty)}</td><td>{(legs.reduce((a,h)=>a+h.cost,0)/qty).toFixed(2)}</td><td>{r?fmtInt(r.mv):"—"}</td><td>{r?fmtSigned(r.pnl):"—"}</td></tr>
+          })}
+          </tbody></table></div></>}
+        {scope===ACCOUNT_1_LABEL&&<>
         <h3 style={{ marginTop: 12 }}>
           帳號一（主帳戶）・{holdings.length} 檔
         </h3>
@@ -1810,6 +1826,8 @@ export function HoldingsPage({
           }
         />
 
+        </>}
+        {scope===ACCOUNT_2_LABEL&&<>
         {/* 帳號二 — the second broker account, its own block
             inside the same overview card. Shares / average costs
             from the user's 2026-12-01 screenshot; market value
@@ -1899,6 +1917,7 @@ export function HoldingsPage({
             }
           />
         </div>
+        </>}
       </section>
       )}
 
