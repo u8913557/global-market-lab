@@ -1,68 +1,110 @@
-# Global Market Lab
+# Global Market Lab｜我的台股
 
-Global Market Lab 是一套以台股為核心的市場觀察與策略研究工具。專案納入美股、日股與韓股等海外指數作為行情參考及部分預測模型的輸入。個股分析、回測及交易規則目前以台灣市場為主。
+用 Docker 自架的台股投資儀表板。你可以合併查看兩個帳戶的持股、追蹤股息再投入，或用歷史行情回測策略，再用模擬帳戶觀察後續表現。交易與股息保存在自架主機的 SQLite 資料庫，AI 預設關閉。
 
-## 介面預覽
+[開啟公開展示](https://u8913557.github.io/global-market-lab/) · [Docker 快速開始](#docker-快速開始) · [Android 同步](#android-持股與股息同步) · [備份與還原](#備份與還原) · [下載版本](https://github.com/u8913557/global-market-lab/releases)
 
-![Docker 自架版今日頁的大盤總覽，包含加權指數、漲跌、成交值、櫃買指數、漲跌家數及週線表現](docs/dashboard-preview.png)
+![今日頁的大盤總覽，包含加權指數、漲跌、成交值、櫃買指數、漲跌家數及週線表現](docs/dashboard-preview.png)
 
-## GitHub Pages 公開展示
+**公開展示**提供今日、持股、市場與模擬交易的唯讀預覽。GitHub Actions 在台灣交易日收盤後更新公開行情快照，帳戶與帳本使用示範資料。要登錄自己的交易、執行回測或同步手機，請使用自架版。
 
-[開啟公開展示](https://u8913557.github.io/global-market-lab/)可瀏覽沿用自架版 React 介面的今日、持股、板塊及模擬交易頁。GitHub Actions 在台灣交易日收盤後驗證證交所及櫃買中心的公開行情。持股、股息與模擬帳本為唯讀示範資料。交易登錄、日報、回測、運行模擬策略及 Android 同步由自架伺服器提供。
+## 從哪裡開始
 
-## 功能
-
-| 功能 | 內容 |
+| 導覽 | 可以做什麼 |
 | --- | --- |
-| 市場觀察 | 台股與 ETF 行情、個股追蹤、排行、產業板塊、國際指數與市場行事曆。 |
-| 大盤預測 | 比較技術指標投票、ARIMAX、AI 序列預測、週期望值與 HHT 等方法。追蹤鎖定預測、輸入快照與事後驗證結果。 |
-| 策略回測 | 支援買入持有、定期定額、股息再投入、輪動與再平衡，並提供策略比較、參數掃描及滾動樣本外驗證（walk-forward）。引擎模擬手續費、交易稅、滑價及台股成交限制。 |
-| 交易與持股紀錄 | 提供模擬交易帳本，以及手動登錄實際交易與股息的介面。 |
-| 市場日報 | 彙整市場資料與預測結果，並透過託管平台的 AI 整合產生日報。 |
+| 今日 | 自訂卡片順序與顯示項目，查看大盤、國際指數、持股公告、行事曆與日報。 |
+| 資產 | 合併或分帳查看持股，登記買賣與股息，追蹤年度目標、再投入及含息績效，管理觀察名單。 |
+| 市場 | 查看個股與 ETF 行情、排行、類股輪動及成分股重疊。 |
+| 研究 | 查看各方法的鎖定預測與事後成績，使用 AI 研判與作戰室。 |
+| 策略 | 比較策略、掃描參數、執行滾動樣本外驗證，或在模擬帳戶重新開局並保留歷史交易。 |
 
-## 程式結構
+個股、ETF 與交易規則以台灣市場為主。美股、日股、韓股等海外指數用於行情參考及部分模型輸入。行情來源包含證交所、櫃買中心、期交所及 Yahoo Finance。頁面會先顯示已下載的行情，請留意各欄位的報價日期。
 
-| 路徑 | 用途 |
-| --- | --- |
-| `client/src/` | React 與 TypeScript 前端，使用 TanStack Query 管理資料請求、Recharts 繪製圖表。 |
-| `server/src/actions.ts` | 行情擷取、預測、帳本、回測與排程使用的伺服器動作。 |
-| `server/src/engine.ts` | 技術指標、台股成交模擬、策略回測及績效統計。 |
-| `server/src/schema.ts`、`drizzle/` | Drizzle 資料表定義、SQL 遷移及公開公司行動種子資料。 |
-| `server/src/serve.ts`、`server/src/scheduler.ts` | 自架 HTTP 入口、SQLite 初始化與台北時區排程。 |
+## Docker 快速開始
 
-## 執行環境
-
-自架版使用 Bun 提供 HTTP 與 SQLite 服務，沿用原專案的行情、預測及回測運算。排程在 Bun 程序內執行，AI 推論可連接相容的外部服務。
-
-行情來源依功能包含台灣證券交易所、櫃買中心、台灣期貨交易所與 Yahoo Finance。部分畫面在即時資料尚未載入時會顯示標有日期的靜態行情。公開儲存庫未附託管環境的執行期資料庫。
-
-## Docker 自架
-
-
-在專案目錄執行：
+安裝 Git 與支援 Compose 的 Docker 後，執行下列指令。
 
 ```sh
+git clone --branch self-hosted https://github.com/u8913557/global-market-lab.git
+cd global-market-lab
 docker compose up -d --build
 docker compose ps
 ```
 
-開啟 [http://localhost:3000](http://localhost:3000)。容器第一次啟動時會建立 SQLite 資料庫並執行 Drizzle 遷移。SQLite 檔案存在 `market-data` Docker 磁碟區，重啟或重建容器會保留資料。這個版本從空的執行期資料庫開始，既有 Muse 帳本和預測記錄需要另行匯入。
+開啟 [http://localhost:3000](http://localhost:3000)。第一次啟動會建立 SQLite 資料庫並執行遷移，初始帳本為空。第一次抓取行情可能需要一些時間，可用 `docker compose logs -f app` 查看進度。
+
+預設只允許本機連線。若要從手機連入，請先設定密碼並配置 HTTPS。兩個券商帳戶共用一份帳本，沒有分開的登入權限。
 
 ### 設定
 
-可將 `.env.example` 複製為 `.env` 並填入所需設定。
+將 [`.env.example`](.env.example) 複製為 `.env`，按需要修改。套用設定時執行 `docker compose up -d`。請勿將 `.env`、資料庫或匯出檔提交到 Git。
 
 | 變數 | 用途 |
 | --- | --- |
-| `APP_PORT` | 主機連接埠，預設 `3000`。 |
-| `APP_BIND` | 主機監聽位址，預設 `127.0.0.1`。同機 HTTPS 反向代理可維持此預設。 |
-| `APP_USERNAME`、`APP_PASSWORD` | 設定密碼後啟用 HTTP Basic Auth，預設帳號為 `admin`。帳本為單一共用資料庫，請先設定密碼並使用 HTTPS 反向代理，再開放遠端使用。 |
-| `AI_PROVIDER`、`AI_MODEL` | 選擇下方的 AI 供應商及模型。AI 預設停用。 |
-| `ENABLE_SCHEDULER` | 預設啟用台北時區排程，包括行情更新、預測鎖定、日報、模擬交易檢查及每週參數優化。設為 `0` 可停用。 |
+| `APP_BIND`、`APP_PORT` | 預設為 `127.0.0.1` 和 `3000`。同機 HTTPS 反向代理可沿用此設定。 |
+| `APP_USERNAME`、`APP_PASSWORD` | 預設帳號為 `admin`，設定密碼後啟用 HTTP Basic Auth。Android 同步需要密碼。 |
+| `ACCOUNT_1_LABEL`、`ACCOUNT_2_LABEL` | 自訂兩個券商帳戶的名稱，預設為帳號一、帳號二。 |
+| `ENABLE_SCHEDULER` | 預設啟用台北時區排程，包含行情更新、預測鎖定、日報及模擬交易檢查。設為 `0` 停用。 |
+| `AUTO_BACKUP` | 預設啟用每日資料庫快照，設為 `0` 停用。此設定獨立於行情排程。 |
+| `APP_VERSION` | 維護頁顯示的部署標籤，預設為 `local`。 |
+| `AI_PROVIDER`、`AI_MODEL` | 選擇 [AI 供應商](#ai-供應商) 與模型。基本帳本操作無需 AI。 |
 
-行情及歷史資料由容器直接向外部資料來源擷取。查看啟動或排程紀錄可執行 `docker compose logs -f app`。使用 `docker compose down` 停止服務。備份資料時先停止服務，再備份 `market-data` 磁碟區，確保 SQLite 資料檔與 WAL 檔一致。
+### 更新既有部署
 
-### AI 供應商
+先在「系統設定與維護」建立並下載備份。使用標準 Compose 配置時，請在原專案目錄執行以下指令，沿用原本的 `.env` 與 `market-data` 磁碟區。
+
+```sh
+git switch self-hosted
+git pull --ff-only origin self-hosted
+docker compose up -d --build
+docker compose ps
+```
+
+若使用 Codex 橋接服務，請將啟動指令換成 `docker compose --profile codex up -d --build`。停止服務可用 `docker compose down`。**請勿加上 `-v`，以免刪除資料磁碟區。**
+
+## 持股與股息
+
+在「資產 → 持股」依需求選擇子頁。
+
+| 子頁 | 操作與計算方式 |
+| --- | --- |
+| 明細 | 切換合併、帳號一或帳號二。同一標的按股數加權計算合併均價。缺少同日價格時仍可查閱舊價，完整總市值及損益顯示為「—」。 |
+| 交易 | 記錄買賣。手續費留白按零元計，買進費用計入成本，賣出費用從收入扣除。既有含費均價不重複加費。 |
+| 股息 | 從「入帳紀錄 → ＋ 新增一筆入帳紀錄」輸入配息。可展開通知書明細，覆寫分配金額與實收。預設按發放日認列，改為待確認後需人工確認實收。 |
+| 績效 | 查看年度目標、每月與去年同期比較、近 12 個月實收、自有淨投入、含息損益及股息再投入率。 |
+| 走勢 | 查看兩個帳戶及合併後的歷史市值與未實現損益。 |
+| 分析 | 查閱 ETF 重疊、前十大有效曝險與產業分布，設定目標比例，用新增資金或可用股息試算買進股數。試算不會寫入交易。 |
+
+**股息再投入**　買進時選擇「自有資金」「股息」或「混合」。兩個帳戶共用可用股息餘額。系統會檢查交易當日及後續已登記的資金用途，避免重複支用。已用於買進的股息不能直接刪除。
+
+**績效解讀**　有同步結存而缺少完整交易歷史時，部分績效指標會留空。時間加權報酬（TWR）與最大回撤以完整報價日及日末現金流估算。年化報酬（XIRR）以數值法求根，現金流多次變號時可能有多個解。同期基準採 0050 價格報酬，未含股息。
+
+**歷史成分**　指定截止日後，系統將當期可取得的 ETF 成分權重套用在目前持股市值上。這項比較無法還原當時實際持有的部位。
+
+## Android 持股與股息同步
+
+1. 自架端設定 `APP_PASSWORD`，並準備手機能連線且信任的 HTTPS 網址。
+2. 從 [GitHub Releases](https://github.com/u8913557/global-market-lab/releases) 選擇 Android APK，依 [Android 版說明](https://github.com/u8913557/global-market-lab/tree/android) 安裝。
+3. 在 App「同步」頁輸入自架網址、帳號和密碼，按「同步持股與股息」。
+
+雙向同步範圍限於**持股與股息**。持股按帳戶及代號區分，手機接收的是部位結存。交易的資金來源與股息人工確認狀態留在自架資料庫。行情、排程、回測、日報及模擬交易由兩端各自管理。
+
+## 備份與還原
+
+以 localhost 或同源 HTTPS 開啟「系統設定與維護」。這裡可以查看排程紀錄、調整盤中更新頻率，並下載備份或匯出持股、交易與股息。
+
+| 資料 | 保存方式 |
+| --- | --- |
+| SQLite 快照 | 位於資料庫旁的 `backups/`。預設每小時檢查一次，距上次自動快照滿一天才建立。自動保留 7 份，手動及還原前快照各保留 3 份。 |
+| CSV、Excel XML | 供查閱及分析，不可用來完整還原資料庫。 |
+| 部署設定 | `.env` 與 Codex 登入狀態不包含在 SQLite 快照中，請分開保管。 |
+| 瀏覽器偏好 | 今日卡片、年度目標與配置比例保存在瀏覽器，清除網站資料會重設。 |
+
+還原前先停止手機同步與其他視窗寫入。選擇伺服器上的快照，按「預覽還原」核對版本和筆數，再確認覆蓋。系統會檢查資料表結構、遷移紀錄及完整性，並在還原前建立回復快照。還原保留本機維護設定。
+
+**快照含私人資料。** 請定期下載到另一個受保護的儲存裝置，以免磁碟損壞時連同原始資料一起遺失。
+
+## AI 供應商
 
 在 `.env` 選擇一種接入方式。日報摘要、新聞情緒與 AI 序列預測共用同一個供應商。停用或推論失敗時，日報仍可保留市場及預測資料。啟用雲端供應商時，這些功能的推論輸入會送到所選服務。只想在自己的主機上處理推論時，請選擇受控的本機模型端點。
 
@@ -78,7 +120,7 @@ docker compose ps
 
 原有未指定 `AI_PROVIDER` 的設定仍可使用。相容模式會讀取舊的 `AI_API_KEY`。使用新版設定時，請把金鑰填入對應供應商的變數。 [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Claude Messages](https://platform.claude.com/docs/en/api/messages/create) · [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) · [Ollama](https://docs.ollama.com/api/openai-compatibility) · [Docker Desktop 網路](https://docs.docker.com/desktop/features/networking/networking-how-tos/)
 
-#### Codex 訂閱登入
+### Codex 訂閱登入
 
 在 `.env` 設 `AI_PROVIDER=codex`，並將 `CODEX_BRIDGE_TOKEN` 設為至少 32 字元的隨機秘密。這是容器間使用的密鑰，與 ChatGPT 登入分開。橋接服務只有 Docker 網路能存取，登入狀態由官方 CLI 存在獨立的 `codex-auth` 磁碟區。橋接容器沒有掛載帳本資料庫。
 
@@ -93,27 +135,24 @@ docker compose exec app bun server/src/ai-check.ts
 
 OpenAI、Claude 或 Local LLM 改好 `.env` 後，執行 `docker compose up -d --build` 即可切換。可用 `docker compose exec app bun server/src/ai-check.ts` 測試接入。測試只傳送一段固定的測試字串。
 
-## Android 持股與股息同步
+## 開發與程式結構
 
-更新 self-hosted 後，用 HTTPS 提供服務並設定 `APP_PASSWORD`。在原生 App 的「同步」頁輸入伺服器 HTTPS 網址、`APP_USERNAME`（預設 `admin`）和密碼，點「同步持股與股息」。持股以帳戶和代號區分，網頁的實際交易會更新可同步持股。持股的同步變更會記錄當下股數及均價，後續交易再依序加計。股息新增與刪除會反映在兩端。
+自架版使用 Bun、React、TypeScript、Drizzle 與 SQLite。開發時可在專案根目錄執行以下指令。
 
-如果本機自訂版本以 `REAL_HOLDINGS_1` 或 `REAL_HOLDINGS_2` 保存期初持股，先在網頁「持股」按「將既有期初持股加入手機同步」。該操作保留伺服器已同步的部位。行情、排程、回測、日報及模擬交易各自留在裝置上。舊版 Android 全庫快照端點已停止寫入，請更新 APK。
+```sh
+bun install --frozen-lockfile
+bun run typecheck
+bun test server/test
+bun run build:client
+```
 
-[Android 安裝與使用說明](https://github.com/u8913557/global-market-lab/tree/android)
-
-## 資產與本機維護
-
-- 從「資產 → 持股」切換合併或單一帳戶。合併均價依股數加權。報價日期不一致時保留逐筆舊價，缺少同日價格時不顯示完整總市值。舊持股成本沿用含費均價，新買進才將本次手續費納入成本。
-- 「股息 → 入帳紀錄」使用單一表單，分配金額和實收允許依通知書覆寫。原有資料依發放日認列，在明細改成待確認後須手動確認。買進可指定自有資金、股息或混合。可用股息由兩帳戶共用，已支用的款項會限制刪除。資金分配和人工確認狀態留在自架資料庫，Android 仍只同步持股與股息。
-- 「績效」顯示實收、再投入、同月比較與年度目標。已有同步結存但缺交易歷史時，系統不計算全期本金與年化報酬。時間加權報酬與回撤以完整報價日、日末資金流估計，基準為同期間 0050 價格變化。年化報酬用數值求根，現金流多次變號時可能有多個解。
-- 「分析」以今天的配置套用歷史 ETF 成分，並提供只用新增資金買入的整股試算。試算不寫入交易。年度目標、配置比例與今日卡片偏好只記在本機瀏覽器，同一瀏覽器設定檔會共用，清除網站資料會重設。
-- 以 localhost 或同源 HTTPS 開啟「系統設定與維護」。帳戶名稱及 AI 設定沿用部署環境，畫面只顯示設定狀態，不會呼叫 AI。版本標籤由 APP_VERSION 指定。暫停盤中行情不影響其他排程或手動更新。盤中行情失敗會在一分鐘後重試一次。
-
-### 備份與還原
-
-SQLite 快照在資料庫旁的 backups 目錄，預設每小時檢查，距上次自動快照至少一天才建立。AUTO_BACKUP=0 關閉自動備份。自動保留七份，手動及還原前快照各保留三份。快照含私人資料，不包含部署用環境變數。請預留磁碟空間，定期下載到受保護的其他儲存裝置，同一磁碟區的副本無法防止磁碟損毀。網頁匯出的 CSV 與 Excel XML 僅供查閱。
-
-還原前請停止手機同步及其他視窗的寫入，選伺服器上的快照預覽。資料表結構、遷移紀錄和完整性通過檢查，再確認覆蓋。還原前會建立 rollback 快照，操作失敗時交易會回滾。還原不覆寫 local_ops 設定、環境變數或瀏覽器偏好。請勿在未受信任的網路上開放免登入服務。
+| 路徑 | 用途 |
+| --- | --- |
+| `client/src/` | React 與 TypeScript 前端，使用 TanStack Query 管理資料請求、Recharts 繪製圖表。 |
+| `server/src/actions.ts` | 行情擷取、預測、帳本、回測與排程使用的伺服器動作。 |
+| `server/src/engine.ts` | 技術指標、台股成交模擬、策略回測及績效統計。 |
+| `server/src/schema.ts`、`drizzle/` | Drizzle 資料表定義、SQL 遷移及公開公司行動種子資料。 |
+| `server/src/serve.ts`、`server/src/scheduler.ts` | 自架 HTTP 入口、SQLite 初始化與台北時區排程。 |
 
 ### 與 Space 同步
 
