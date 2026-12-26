@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { Glob } from "bun";
+import { existsSync } from "node:fs";
 
 test("published source contains no account samples or personal seed actions", async () => {
   // Personal broker / family labels must never reach the public
@@ -25,21 +26,37 @@ test("published source contains no account samples or personal seed actions", as
     const content = await Bun.file(path).text();
     if (forbidden.some(pattern => pattern.test(content))) bad.push(path);
   };
-  // Source trees plus the published docs / scripts / CI text files:
-  // personal labels must not leak through prose or automation either.
+  // Every published text file: source trees, tests (this guard file
+  // included -- its fragment assembly above keeps it from matching
+  // itself), docs / scripts / CI, the client and server top levels,
+  // and the repository root. Personal labels must not leak through
+  // prose, configuration or automation either. The root "*" glob
+  // covers extensionless files such as Dockerfile and bun.lock but
+  // not dotfiles, so the published dotfiles are listed explicitly;
+  // a local untracked .env is never scanned.
+  const text = "{ts,tsx,css,html,json,md,txt,sql}";
   const scans: [string, string][] = [
-    ["server/src", "**/*.{ts,tsx,sql}"],
-    ["client/src", "**/*.{ts,tsx,sql}"],
-    ["drizzle", "**/*.{ts,tsx,sql}"],
+    [".", "*"],
+    ["server/src", `**/*.${text}`],
+    ["server", `*.${text}`],
+    ["server/test", `**/*.${text}`],
+    ["client/src", `**/*.${text}`],
+    ["client", `*.${text}`],
+    ["drizzle", `**/*.${text}`],
     ["docs", "**/*.{md,yml,yaml,py,txt,json,sh,ts,tsx,sql}"],
     ["scripts", "**/*.{md,yml,yaml,py,txt,json,sh,ts,tsx,sql}"],
     [".github", "**/*.{md,yml,yaml,py,txt,json,sh,ts,tsx,sql}"],
   ];
+  // The Docker build stage copies only a subset of the tree, so a
+  // missing root is skipped there; a full checkout (CI) scans all.
   for (const [root, glob] of scans) {
+    if (!existsSync(root)) continue;
     for await (const file of new Glob(glob).scan(root)) {
-      await check(root + "/" + file);
+      await check(root === "." ? file : root + "/" + file);
     }
   }
-  await check("README.md");
+  for (const file of [".dockerignore", ".env.example", ".gitignore"]) {
+    if (existsSync(file)) await check(file);
+  }
   expect(bad).toEqual([]);
 });
