@@ -1926,7 +1926,9 @@ export async function fetchMisItemsBatched(ordered: string[]): Promise<{
   responded: boolean;
 }> {
   const channelOf = (symbol: string): string =>
-    symbol === "o00" || OTC_SYMBOLS.has(symbol)
+    !NAME_BY_SYMBOL.has(symbol) && /^[0-9][0-9A-Z]{3,9}$/.test(symbol) && !OTC_SYMBOLS.has(symbol)
+      ? `tse_${symbol}.tw|otc_${symbol}.tw`
+      : symbol === "o00" || OTC_SYMBOLS.has(symbol)
       ? `otc_${symbol}.tw`
       : `tse_${symbol}.tw`;
   const batches: string[][] = [];
@@ -2078,7 +2080,8 @@ export async function fetchYahooQuotes(
         if (attempt > 0) await sleepMs(600);
         const startedAt = Date.now();
         try {
-          const payload = (await fetchJson(url, 8000)) as {
+          const lookup = attempt===1 && symbol!=="t00" && !NAME_BY_SYMBOL.has(symbol) && !OTC_SYMBOLS.has(symbol)?url.replace(".TW?",".TWO?"):url;
+          const payload = (await fetchJson(lookup, 8000)) as {
             chart?: {
               result?: Array<{
                 meta?: {
