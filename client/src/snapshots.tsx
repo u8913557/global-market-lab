@@ -26,6 +26,7 @@ type MethodFilter =
 export type ScoreMethod = NonNullable<ApiRequest<typeof api, "getPredictionSnapshots">["method"]>;
 export { labels as SCORE_METHOD_LABELS } from "../../server/src/strategy-registry";
 import { labels as SCORE_METHOD_LABELS } from "../../server/src/strategy-registry";
+import { STALE, qk } from "./query-keys";
 
 function kindText(row: SnapshotRow): string {
   if (row.method === "weekly") {
@@ -320,9 +321,9 @@ function PayloadView({ payload }: { payload: Record<string, unknown> }) {
 
 function SnapshotDetail({ id }: { id: number }) {
   const q = useQuery({
-    queryKey: ["prediction-snapshot", id],
+    queryKey: qk.predictionSnapshot(id),
     queryFn: () => api.getPredictionSnapshot({ id }),
-    staleTime: 10 * 60 * 1000,
+    staleTime: STALE.daily,
   });
   if (q.isPending) return <p className="sub">快照載入中…</p>;
   if (q.isError || !q.data.snapshot) {
@@ -379,10 +380,10 @@ export function SnapshotsSection({
   // method's snapshots; 全部方法 (null) shows every method.
   const method = methodFilter;
   const q = useQuery({
-    queryKey: ["prediction-snapshots", method],
+    queryKey: qk.predictionSnapshots(method),
     queryFn: () =>
       api.getPredictionSnapshots({ method, limit: 60 }),
-    staleTime: 60 * 1000,
+    staleTime: STALE.realtime,
   });
   const rows = q.data?.snapshots ?? [];
   return (

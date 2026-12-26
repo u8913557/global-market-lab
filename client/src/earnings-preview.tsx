@@ -20,6 +20,7 @@ import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { fmtYiFixed2Yuan } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type Preview = ApiResponse<typeof api, "getEarningsPreview">;
 
@@ -289,9 +290,9 @@ export function EarningsPreviewSection({
 }) {
   const isEtf = symbol.startsWith("00");
   const query = useQuery({
-    queryKey: ["earnings-preview", symbol],
+    queryKey: qk.earningsPreview(symbol),
     queryFn: () => api.getEarningsPreview({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: !isEtf,
   });
 

@@ -18,6 +18,7 @@ import { api, type ApiResponse } from "./api";
 import { DividendRecordsCard } from "./dividends";
 import { WeightPie, groupedSlices, type PieSlice } from "./etf-detail";
 import { GroupBar, InfoTip, fmtInt, fmtSigned } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type Cashflow = ApiResponse<typeof api, "getDividendCashflow">;
 type CashView = Cashflow["views"]["combined"];
@@ -573,9 +574,9 @@ export function DividendGroupSection() {
   // split the same figures by account.
   const [account, setAccount] = useState<AccountKey>("combined");
   const q = useQuery({
-    queryKey: ["dividend-cashflow"],
+    queryKey: qk.dividendCashflow(),
     queryFn: () => api.getDividendCashflow({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: tab !== "records",
   });
   const data = q.data;

@@ -4,12 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { usePortfolio } from "./use-portfolio";
 import {
+MethodCallHead,
 PageLink,
-ProbBar,
 VotesTable,
 arrow,
 chgCls,
-dirLabel,
 fmtInt,
 fmtMd,
 fmtPct,
@@ -31,6 +30,7 @@ import { ThesisCard } from "./thesis";
 import { actionFields } from "./action-fields";
 import type { Actions } from "../../server/src/actions";
 import { DIRECTION_DOWN_THRESHOLD, DIRECTION_UP_THRESHOLD } from "../../server/src/shared/constants";
+import { STALE, qk } from "./query-keys";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -96,9 +96,9 @@ function KeyLevelRow({
 function TwseExtrasCard({ symbol }: { symbol: string }) {
   const isEtf = symbol.startsWith("00");
   const query = useQuery({
-    queryKey: ["focus-twse-extras", symbol],
+    queryKey: qk.focusTwseExtras(symbol),
     queryFn: () => api.getFocusTwseExtras({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const d = query.data;
   const signedLots = (v: number | null): string =>
@@ -281,7 +281,7 @@ export function FocusDetail({
   const queryClient = useQueryClient();
 
   const detail = useQuery({
-    queryKey: ["focus-detail", symbol],
+    queryKey: qk.focusDetail(symbol),
     queryFn: () => api.getFocusDetail({ symbol }),
   });
   const d = detail.data;
@@ -292,14 +292,14 @@ export function FocusDetail({
   // drawn onto the candles by TechChart; nothing is recomputed or
   // re-judged here.
   const patternScanQ = useQuery({
-    queryKey: ["patternScan"],
+    queryKey: qk.patternScan(),
     queryFn: () => api.getPatternScan({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const srVolScanQ = useQuery({
-    queryKey: ["srVolScan"],
+    queryKey: qk.srVolScan(),
     queryFn: () => api.getSrVolScan({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const chartAnnotations = useMemo<ChartAnnotation[]>(() => {
     const out: ChartAnnotation[] = [];
@@ -362,7 +362,7 @@ export function FocusDetail({
         return;
       }
       setTargetError("");
-      queryClient.invalidateQueries({ queryKey: ["focus-detail", symbol] });
+      queryClient.invalidateQueries({ queryKey: qk.focusDetail(symbol) });
     },
   });
 
@@ -846,13 +846,10 @@ export function FocusDetail({
                 </p>
                 {d.model ? (
                   <>
-                    <div
-                      className={`pred-dir ${modelDir === "up" ? "up" : modelDir === "down" ? "down" : ""}`}
-                    >
-                      {dirLabel(modelDir)}
-                      ・上漲機率 {d.model.probability.toFixed(1)}%
-                    </div>
-                    <ProbBar probability={d.model.probability} direction={modelDir} />
+                    <MethodCallHead
+                      direction={modelDir}
+                      probability={d.model.probability}
+                    />
                     <p className="sub" style={{ marginTop: 6 }}>
                       以近 {d.model.sessionsUsed} 個交易日全市場收盤資料計算・
                       連漲 {d.model.streakUp} 日／連跌 {d.model.streakDown} 日

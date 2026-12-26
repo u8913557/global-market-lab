@@ -9,6 +9,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { OutcomeTag, chgCls, dirLabel, fmtPct } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type Consensus = ApiResponse<typeof api, "getConsensusAnalysis">;
 type Vote = Consensus["timeline"][number]["votes"][number];
@@ -66,9 +67,9 @@ function consensusText(
 
 export function ConsensusSection() {
   const q = useQuery({
-    queryKey: ["consensus-analysis"],
+    queryKey: qk.consensusAnalysis(),
     queryFn: () => api.getConsensusAnalysis({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const data = q.data;
 

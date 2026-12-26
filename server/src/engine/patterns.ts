@@ -118,7 +118,7 @@ export function pivotIndices(
   return out;
 }
 
-function fmtLots(v: number): string {
+function fmtLotsRounded(v: number): string {
   return Math.round(v / 1000).toLocaleString("en-US");
 }
 
@@ -300,7 +300,7 @@ export function scanPatterns(bars: Bars): PatternScanResult {
           kind: "volume_surge",
           category: "volume",
           date,
-          note: `成交量 ${fmtLots(vol)} 張，為 20 日均量 ${fmtLots(avg)} 張的 ${fmtN(vol / avg, 1)} 倍（≥2 倍）`,
+          note: `成交量 ${fmtLotsRounded(vol)} 張，為 20 日均量 ${fmtLotsRounded(avg)} 張的 ${fmtN(vol / avg, 1)} 倍（≥2 倍）`,
           detail: { volume: vol, avgVolume: avg, ratio: vol / avg },
         });
       } else if (c > prevClose && vol < avg) {
@@ -308,7 +308,7 @@ export function scanPatterns(bars: Bars): PatternScanResult {
           kind: "up_shrink",
           category: "volume",
           date,
-          note: `收盤上漲 ${fmtPctN(chg)}（${fmtN(prevClose)} → ${fmtN(c)}），成交量 ${fmtLots(vol)} 張，低於 20 日均量 ${fmtLots(avg)} 張`,
+          note: `收盤上漲 ${fmtPctN(chg)}（${fmtN(prevClose)} → ${fmtN(c)}），成交量 ${fmtLotsRounded(vol)} 張，低於 20 日均量 ${fmtLotsRounded(avg)} 張`,
           detail: { volume: vol, avgVolume: avg, changePct: chg },
         });
       } else if (c < prevClose && vol > avg) {
@@ -316,7 +316,7 @@ export function scanPatterns(bars: Bars): PatternScanResult {
           kind: "down_expand",
           category: "volume",
           date,
-          note: `收盤下跌 ${fmtPctN(chg)}（${fmtN(prevClose)} → ${fmtN(c)}），成交量 ${fmtLots(vol)} 張，高於 20 日均量 ${fmtLots(avg)} 張`,
+          note: `收盤下跌 ${fmtPctN(chg)}（${fmtN(prevClose)} → ${fmtN(c)}），成交量 ${fmtLotsRounded(vol)} 張，高於 20 日均量 ${fmtLotsRounded(avg)} 張`,
           detail: { volume: vol, avgVolume: avg, changePct: chg },
         });
       }

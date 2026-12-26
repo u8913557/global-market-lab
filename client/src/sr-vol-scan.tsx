@@ -15,6 +15,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { SCAN_KINDS } from "./scan-kinds";
+import { STALE, qk } from "./query-keys";
 
 type SrVolScan = ApiResponse<typeof api, "getSrVolScan">;
 type Thresholds = SrVolScan["thresholds"];
@@ -80,9 +81,9 @@ const VOL_KINDS = [
  *  fetches — same query key, so React Query shares one fetch. */
 export function SrVolDefsDisclosure() {
   const scanQ = useQuery({
-    queryKey: ["srVolScan"],
+    queryKey: qk.srVolScan(),
     queryFn: () => api.getSrVolScan({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
   });

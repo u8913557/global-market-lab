@@ -38,7 +38,8 @@ const DIR_CLASS: Record<string, string> = {
   flat: "flat",
 };
 
-function fmtSignedPct(v: number): string {
+// 與 shared fmtSignedPct 同名異義已改名：零不帶正號（shared 版零為 +0.00%）。
+function fmtSignedPctZeroUnsigned(v: number): string {
   return `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(2)}%`;
 }
 
@@ -148,7 +149,7 @@ function ConsensusAnswer({ block }: { block: ConsensusBlock }) {
                 {block.weekly.rows
                   .map(
                     (r) =>
-                      `近 ${r.windowDays} 日窗口${DIR_TEXT[r.direction] ?? r.direction}（期望週漲幅 ${fmtSignedPct(r.expectedPct)}）`,
+                      `近 ${r.windowDays} 日窗口${DIR_TEXT[r.direction] ?? r.direction}（期望週漲幅 ${fmtSignedPctZeroUnsigned(r.expectedPct)}）`,
                   )
                   .join("；")}
                 。

@@ -2247,6 +2247,204 @@
       "selfHosted": "drizzle/meta/_journal.json",
       "category": "divergent",
       "note": "journal 條目數分歧（Space 65、自架 67 含專屬尾號），不可互覆"
+    },
+    {
+      "space": "client/src/App/helpers.tsx",
+      "selfHosted": "client/src/App/helpers.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/App/search.tsx",
+      "selfHosted": "client/src/App/search.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/App/shell.tsx",
+      "selfHosted": "client/src/App/shell.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/App/today.tsx",
+      "selfHosted": "client/src/App/today.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-boards/content.tsx",
+      "selfHosted": "client/src/pages-boards/content.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-boards/facts-twse.tsx",
+      "selfHosted": "client/src/pages-boards/facts-twse.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-boards/facts-us.tsx",
+      "selfHosted": "client/src/pages-boards/facts-us.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-boards/facts.tsx",
+      "selfHosted": "client/src/pages-boards/facts.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-boards/guide.tsx",
+      "selfHosted": "client/src/pages-boards/guide.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-boards/quotes-etf.tsx",
+      "selfHosted": "client/src/pages-boards/quotes-etf.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-boards/strength.tsx",
+      "selfHosted": "client/src/pages-boards/strength.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-scores/foundation.tsx",
+      "selfHosted": "client/src/pages-scores/foundation.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-scores/lock-shared.tsx",
+      "selfHosted": "client/src/pages-scores/lock-shared.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-scores/mantra-ledger.tsx",
+      "selfHosted": "client/src/pages-scores/mantra-ledger.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-scores/methods-a.tsx",
+      "selfHosted": "client/src/pages-scores/methods-a.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-scores/methods-b.tsx",
+      "selfHosted": "client/src/pages-scores/methods-b.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-scores/model-mantra.tsx",
+      "selfHosted": "client/src/pages-scores/model-mantra.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-scores/page.tsx",
+      "selfHosted": "client/src/pages-scores/page.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/pages-scores/params.tsx",
+      "selfHosted": "client/src/pages-scores/params.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/persist.ts",
+      "selfHosted": "client/src/persist.ts",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/query-keys.ts",
+      "selfHosted": "client/src/query-keys.ts",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/shared/format.tsx",
+      "selfHosted": "client/src/shared/format.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/shared/holdings.tsx",
+      "selfHosted": "client/src/shared/holdings.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/shared/intl.tsx",
+      "selfHosted": "client/src/shared/intl.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/shared/prediction.tsx",
+      "selfHosted": "client/src/shared/prediction.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/shared/snapshot.tsx",
+      "selfHosted": "client/src/shared/snapshot.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/shared/ui.tsx",
+      "selfHosted": "client/src/shared/ui.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/strategy-shared/catalog.tsx",
+      "selfHosted": "client/src/strategy-shared/catalog.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/strategy-shared/charts.tsx",
+      "selfHosted": "client/src/strategy-shared/charts.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/strategy-shared/controls.tsx",
+      "selfHosted": "client/src/strategy-shared/controls.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/strategy-shared/grid-settings.tsx",
+      "selfHosted": "client/src/strategy-shared/grid-settings.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "client/src/strategy-shared/reward-orders.tsx",
+      "selfHosted": "client/src/strategy-shared/reward-orders.tsx",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "docs/error-semantics.md",
+      "selfHosted": "docs/error-semantics.md",
+      "category": "shared",
+      "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
     }
   ]
 }

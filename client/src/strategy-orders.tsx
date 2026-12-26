@@ -9,6 +9,7 @@ STRATEGY_GROUPS,
 ORDER_STATUS_LABEL,
 ORDER_REASON_LABEL
 } from "./strategy-shared";
+import { STALE, qk } from "./query-keys";
 
 // ---------------------------------------------------------------------------
 // Page shell — 單一回測 / 網格搜尋 / Walk-Forward tabs. All tabs stay
@@ -19,9 +20,9 @@ ORDER_REASON_LABEL
 
 export function StrategyScheduleCard({ embedded = false }: { embedded?: boolean }) {
   const q = useQuery({
-    queryKey: ["strategySchedule"],
+    queryKey: qk.strategySchedule(),
     queryFn: () => api.getStrategySchedule({}),
-    staleTime: 5 * 60_000,
+    staleTime: STALE.intraday,
   });
   const d = q.data;
   const body = (
@@ -144,7 +145,7 @@ export function OrderBookTab({
   if (from) args.from = from;
   if (to) args.to = to;
   const q = useQuery({
-    queryKey: ["strategyOrders", effectiveStrategy, symbol, status, from, to],
+    queryKey: qk.strategyOrders(effectiveStrategy, symbol, status, from, to),
     queryFn: () => api.getStrategyOrders(args),
   });
   const d = q.data;
@@ -325,7 +326,7 @@ export function PositionsTab({
   lockedStrategy?: string | null;
 }) {
   const q = useQuery({
-    queryKey: ["strategyPositions"],
+    queryKey: qk.strategyPositions(),
     queryFn: () => api.getStrategyPositions({}),
   });
   const d = q.data;

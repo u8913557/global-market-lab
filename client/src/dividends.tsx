@@ -21,6 +21,7 @@ import { fmtInt, fmtPrice, InfoTip } from "./shared";
 import { BROKER_ACCOUNTS } from "./data";
 import { dividendAmount, round2 } from "../../server/src/shared/math";
 import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
+import { STALE, qk } from "./query-keys";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -200,9 +201,9 @@ function DividendDetail({
 export function DividendRecordsCard() {
   const queryClient = useQueryClient();
   const q = useQuery({
-    queryKey: ["dividend-records"],
+    queryKey: qk.dividendRecords(),
     queryFn: () => api.getDividendRecords({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const records = q.data?.records ?? [];
   const today = todayTaipei();
@@ -220,7 +221,7 @@ export function DividendRecordsCard() {
   const [formError, setFormError] = useState("");
 
   const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: ["dividend-records"] });
+    queryClient.invalidateQueries({ queryKey: qk.dividendRecords() });
 
   const addMut = useMutation({
     mutationFn: async (args: Parameters<typeof api.addDividendRecord>[0]) =>

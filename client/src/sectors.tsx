@@ -10,6 +10,7 @@ fmtPrice,
 fmtSigned,
 fmtYiSigned1,
 } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type Rotation = ApiResponse<typeof api, "getSectorRotation">;
 type SectorRow = Rotation["sectors"][number];
@@ -621,9 +622,9 @@ function TwSectorsContent({
   setFlowParty: (v: FlowParty) => void;
 }) {
   const query = useQuery({
-    queryKey: ["sector-rotation"],
+    queryKey: qk.sectorRotation(),
     queryFn: () => api.getSectorRotation({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const data = query.data;
   const rows = useMemo(() => {
@@ -943,9 +944,9 @@ function UsSectorsContent({
   setFilter: (v: Category | "all") => void;
 }) {
   const query = useQuery({
-    queryKey: ["us-sectors"],
+    queryKey: qk.usSectors(),
     queryFn: () => api.getUsSectors({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const data = query.data;
   const rows = useMemo(() => {

@@ -48,6 +48,7 @@ useGroupScroll,
 import { fmtWan, fmtWanSigned } from "./strategy-shared";
 import { round2 } from "../../server/src/shared/math";
 import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
+import { STALE, qk } from "./query-keys";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -311,9 +312,9 @@ function useHoldingsDailySeries(trades: RealTrade[]) {
   const symbols = useMemo(() => [...new Set([...(bases ?? []).map(b => b.code), ...trades.map(t => t.symbol)])], [bases, trades]);
   const histQ = useQuery({
     enabled: symbols.length > 0,
-    queryKey: ["holdings-value-history", symbols.join(",")],
+    queryKey: qk.holdingsValueHistory(symbols.join(",")),
     queryFn: () => api.getHoldingsValueHistory({ symbols }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
   });
@@ -426,7 +427,7 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
   const isPnl = metric === "pnl";
   const metricLabel = isPnl ? "未實現損益" : "總市值";
   const valueOf = (p: ValuePoint) => (isPnl ? p.total - p.cost : p.total);
-  const fmtVal = (v: number) => (isPnl ? fmtSigned(v) : fmtInt(v));
+  const fmtMetricValue = (v: number) => (isPnl ? fmtSigned(v) : fmtInt(v));
 
   let chart: ReactNode = null;
   if (histQ.isPending) {
@@ -446,7 +447,7 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
     chart = (
       <p className="sub" style={{ margin: 0 }}>
         {viewLabel}目前只有 1 個紀錄日（{only?.date}，{metricLabel}{" "}
-        {fmtVal(only != null ? valueOf(only) : 0)} 元），累積到 2
+        {fmtMetricValue(only != null ? valueOf(only) : 0)} 元），累積到 2
         個交易日後就會畫出走勢線。
       </p>
     );
@@ -536,7 +537,7 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
           viewBox={`0 0 ${w} ${h}`}
           style={{ width: "100%", height: "auto", display: "block" }}
           role="img"
-          aria-label={`${viewLabel}${metricLabel}走勢：${first?.date ?? ""} ${fmtVal(firstVal)} 元至 ${last?.date ?? ""} ${fmtVal(lastVal)} 元`}
+          aria-label={`${viewLabel}${metricLabel}走勢：${first?.date ?? ""} ${fmtMetricValue(firstVal)} 元至 ${last?.date ?? ""} ${fmtMetricValue(lastVal)} 元`}
         >
           {isPnl ? (
             pnlSegs.map((s, si) => (
@@ -648,7 +649,7 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
             fill="var(--text)"
             textAnchor="end"
           >
-            {fmtVal(lastVal)}
+            {fmtMetricValue(lastVal)}
           </text>
           <text x={padL} y={h - 22} fontSize={11} fill="var(--dim)">
             {first?.date}
@@ -704,10 +705,10 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
               {first?.date} → {last?.date}・共 {points.length} 個紀錄日
             </span>
             <span>
-              {first?.date} {metricLabel} {fmtVal(firstVal)}
+              {first?.date} {metricLabel} {fmtMetricValue(firstVal)}
             </span>
             <span>
-              → {last?.date} {metricLabel} {fmtVal(lastVal)}
+              → {last?.date} {metricLabel} {fmtMetricValue(lastVal)}
             </span>
             <span>
               區間變化{" "}
@@ -1053,7 +1054,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
         note: tNote.trim() ? tNote.trim() : null,
       }),
     onSuccess: (r) => {
-      queryClient.invalidateQueries({ queryKey: ["real-trades"] });
+      queryClient.invalidateQueries({ queryKey: qk.realTrades() });
       if (!r.ok) return setTError(r.message);
       setFee("");
       setTMsg(r.message);
@@ -1069,7 +1070,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
   const delMut = useMutation({
     mutationFn: async (id: number) => await api.deleteRealTrade({ id }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["real-trades"] });
+      queryClient.invalidateQueries({ queryKey: qk.realTrades() });
       setConfirmDelId(null);
     },
     onError: () => setConfirmDelId(null),
@@ -1390,9 +1391,9 @@ export function HoldingsPage({
   // fetch. The forecast depends only on the stock's price history,
   // so the same code shows the same call in both accounts.
   const weeklyQ = useQuery({
-    queryKey: ["stockWeeklyExpectations"],
+    queryKey: qk.stockWeeklyExpectations(),
     queryFn: () => api.getStockWeeklyExpectations({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     // 下週預測 lives in the 明細 group (the default), so this runs
     // on open as before and pauses while another group shows.

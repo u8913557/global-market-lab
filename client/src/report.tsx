@@ -21,6 +21,7 @@ fmtPrice,
 fmtSigned,
 type IntlRow,
 } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type ReportsData = ApiResponse<typeof api, "getDailyReports">;
 type Report = NonNullable<ReportsData["selected"]>;
@@ -199,7 +200,7 @@ export function LatestReportLink({
   onGoReport: () => void;
 }) {
   const query = useQuery({
-    queryKey: ["daily-reports", "latest"],
+    queryKey: qk.dailyReports("latest"),
     queryFn: () => api.getDailyReports({}),
   });
   const latest = query.data?.selected ?? null;
@@ -355,19 +356,19 @@ function MorningNotes({
   onGoGroup: (key: ReportGroupKey) => void;
 }) {
   const holdingsQ = useQuery({
-    queryKey: ["holdings-totals"],
+    queryKey: qk.holdingsTotals(),
     queryFn: () => api.getHoldingsTotals({}),
-    staleTime: 60 * 1000,
+    staleTime: STALE.realtime,
   });
   const calendarQ = useQuery({
-    queryKey: ["calendar"],
+    queryKey: qk.calendar(),
     queryFn: () => api.getCalendar({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const consensusQ = useQuery({
-    queryKey: ["consensus-analysis"],
+    queryKey: qk.consensusAnalysis(),
     queryFn: () => api.getConsensusAnalysis({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
 
   const m = report.market;
@@ -1220,7 +1221,7 @@ export function ReportPage({
   };
   const [genError, setGenError] = useState("");
   const query = useQuery({
-    queryKey: ["daily-reports", selectedDate ?? "latest"],
+    queryKey: qk.dailyReports(selectedDate ?? "latest"),
     queryFn: () => api.getDailyReports({ date: selectedDate }),
     // Keep the current report (and its group) on screen while a
     // history date loads instead of collapsing to the loading card.
@@ -1231,7 +1232,7 @@ export function ReportPage({
     onSuccess: (res) => {
       setGenError("");
       if (res.ok && res.date) setSelectedDate(res.date);
-      queryClient.invalidateQueries({ queryKey: ["daily-reports"] });
+      queryClient.invalidateQueries({ queryKey: qk.dailyReports() });
     },
     onError: (err) => {
       setGenError(

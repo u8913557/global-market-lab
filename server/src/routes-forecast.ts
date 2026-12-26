@@ -629,7 +629,7 @@ export const routesForecast = {
       const locked = await countLockedDays(ctx);
       const now = new Date();
       const results: z.infer<typeof optimizeResultOut>[] = [];
-      const fmtRate = (v: number | null) => (v == null ? "—" : `${v}%`);
+      const fmtRateRaw = (v: number | null) => (v == null ? "—" : `${v}%`);
       for (const method of METHOD_KEYS) {
         const label = METHOD_PARAM_DEFS[method].label;
         const current = all[method];
@@ -667,9 +667,9 @@ export const routesForecast = {
             note = `walk-forward 驗證段的方向樣本不足（候補 ${search.validCandTotal} 筆），本次不調整。`;
           } else if (search.validCandRate <= search.validCurrRate) {
             status = "nochange";
-            note = `walk-forward 驗證未通過：候補參數在驗證段二元命中率 ${fmtRate(search.validCandRate)}（${search.validCandTotal} 筆）未優於現行 ${fmtRate(search.validCurrRate)}（${search.validCurrTotal} 筆），維持現行參數（選參段候補 ${fmtRate(search.selectRate)}；${search.detail}）。`;
+            note = `walk-forward 驗證未通過：候補參數在驗證段二元命中率 ${fmtRateRaw(search.validCandRate)}（${search.validCandTotal} 筆）未優於現行 ${fmtRateRaw(search.validCurrRate)}（${search.validCurrTotal} 筆），維持現行參數（選參段候補 ${fmtRateRaw(search.selectRate)}；${search.detail}）。`;
           } else {
-            const evidence = `walk-forward 驗證通過：選參段候補二元命中率 ${fmtRate(search.selectRate)}；驗證段候補 ${fmtRate(search.validCandRate)}（${search.validCandTotal} 筆）優於現行 ${fmtRate(search.validCurrRate)}（${search.validCurrTotal} 筆）；${search.detail}。`;
+            const evidence = `walk-forward 驗證通過：選參段候補二元命中率 ${fmtRateRaw(search.selectRate)}；驗證段候補 ${fmtRateRaw(search.validCandRate)}（${search.validCandTotal} 筆）優於現行 ${fmtRateRaw(search.validCurrRate)}（${search.validCurrTotal} 筆）；${search.detail}。`;
             const move = paramMoveSize(method, current, search.candidate);
             const sameParams =
               paramsFingerprint(current) ===

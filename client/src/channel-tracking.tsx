@@ -24,6 +24,11 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtInt, fmtPct, fmtPrice, fmtSigned } from "./shared";
 import { PriceChart } from "./strategy-shared";
+import { qk } from "./query-keys";
+import {
+  CHANNEL_TARGET_BEARISH,
+  CHANNEL_TARGET_BULLISH,
+} from "../../server/src/shared/constants";
 
 type Tracking = ApiResponse<typeof api, "getChannelTracking">;
 type Segment = Tracking["segments"][number];
@@ -75,7 +80,7 @@ function boundDistText(reference: number, bound: number): string {
 
 function useChannelTracking() {
   return useQuery({
-    queryKey: ["channelTracking"],
+    queryKey: qk.channelTracking(),
     queryFn: () => api.getChannelTracking({}),
     refetchInterval: 120 * 1000,
   });
@@ -221,7 +226,9 @@ export function ChannelLiveTab({
                     <tr key={v.k}>
                       <td className="num">{v.k}</td>
                       <td>
-                        {v.target >= 1 ? "偏多 1.5 倍" : "偏空 0.5 倍"}
+                        {v.target >= 1
+                          ? `偏多 ${CHANNEL_TARGET_BULLISH} 倍`
+                          : `偏空 ${CHANNEL_TARGET_BEARISH} 倍`}
                       </td>
                       <td className="r num">
                         {fmtIdx(v.lower)}／{fmtIdx(v.mid)}／{fmtIdx(v.upper)}
@@ -614,7 +621,7 @@ export function ChannelSegmentsTab() {
   // segment switches to 長期K線 so the zoom lands on the daily chart.
   const [interval, setInterval] = useState<ChartInterval>("30");
   const intradayQ = useQuery({
-    queryKey: ["channelIntraday"],
+    queryKey: qk.channelIntraday(),
     queryFn: () => api.getChannelIntraday({}),
     enabled: interval !== "long",
     refetchInterval: 120 * 1000,
@@ -968,7 +975,7 @@ export function ChannelSegmentsTab() {
                       (sg) =>
                         `${sg.signalDate} 切換至 ${sg.targetMultiple.toFixed(1)} 倍`,
                     )
-                    .join("；")}（▲ 切至 1.5 倍、▼ 切至 0.5 倍，標在訊號日收盤）。`
+                    .join("；")}（▲ 切至 ${CHANNEL_TARGET_BULLISH} 倍、▼ 切至 ${CHANNEL_TARGET_BEARISH} 倍，標在訊號日收盤）。`
                 : `本窗內無訊號切換點${latestSwitch ? `（最近切換 ${latestSwitch.signalDate} 至 ${latestSwitch.targetMultiple.toFixed(1)} 倍，在窗外）` : ""}；歷史切換點在長期K線。`}
             </p>
             <IntradayChart
@@ -987,8 +994,9 @@ export function ChannelSegmentsTab() {
         )}
         <p className="sub" style={{ margin: "10px 0 0" }}>
           口徑：ATR 14 天；2026-12-21 收盤訊號起五 k
-          投票（k=1.5／2／2.5／3／4，≥3 票偏多 1.5 倍、≤2 票偏空 0.5
-          倍），之前為單一 k=3；收盤後算訊號、次一交易日收盤調整、
+          投票（k=1.5／2／2.5／3／4，
+          {`≥3 票偏多 ${CHANNEL_TARGET_BULLISH} 倍、≤2 票偏空 ${CHANNEL_TARGET_BEARISH} 倍`}
+          ），之前為單一 k=3；收盤後算訊號、次一交易日收盤調整、
           再平衡滑價 5 bps。圖上通道為 k=3 參考通道。
           資料來源：證交所 MI_5MINS_HIST（指數日線）、STOCK_DAY（0050／00631L
           收盤）、MIS（盤中推估價）、Yahoo Finance ^TWII 1 分鐘線（短區間

@@ -4,6 +4,7 @@ import { api, type ApiResponse } from "./api";
 import { chgCls, fmtMd, fmtPct } from "./shared";
 import { actionFields } from "./action-fields";
 import type { Actions } from "../../server/src/actions";
+import { STALE, qk } from "./query-keys";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -169,28 +170,28 @@ export function ThesisCard({
   const metrics = isEtf ? ETF_METRICS : STOCK_METRICS;
 
   const query = useQuery({
-    queryKey: ["focus-thesis", symbol],
+    queryKey: qk.focusThesis(symbol),
     queryFn: () => api.getFocusThesis({ symbol }),
-    staleTime: 60 * 1000,
+    staleTime: STALE.realtime,
   });
   // Linked metrics reuse the cards above (same query keys, shared
   // cache — nothing recomputed or refetched twice).
   const extrasQ = useQuery({
-    queryKey: ["focus-twse-extras", symbol],
+    queryKey: qk.focusTwseExtras(symbol),
     queryFn: () => api.getFocusTwseExtras({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: !isEtf,
   });
   const fundQ = useQuery({
-    queryKey: ["focus-fundamentals", symbol],
+    queryKey: qk.focusFundamentals(symbol),
     queryFn: () => api.getFocusFundamentals({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: !isEtf,
   });
   const peerQ = useQuery({
-    queryKey: ["focus-peer-comparison", symbol],
+    queryKey: qk.focusPeerComparison(symbol),
     queryFn: () => api.getFocusPeerComparison({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: !isEtf,
   });
 
@@ -222,7 +223,7 @@ export function ThesisCard({
   }, [d?.today, updateDate]);
 
   const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: ["focus-thesis", symbol] });
+    queryClient.invalidateQueries({ queryKey: qk.focusThesis(symbol) });
 
   const saveMut = useMutation({
     mutationFn: async (f: ThesisForm) =>

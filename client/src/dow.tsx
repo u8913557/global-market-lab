@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 // 道氏理論 page (added 2026-12-14, user request: 「說明跟工具都要」).
 // Top half is the tool: getDowTheory reads the TAIEX's swing structure
@@ -393,9 +394,9 @@ function DowExplanation() {
 export function DowSection() {
   const [range, setRange] = useState<RangeKey>("2y");
   const query = useQuery({
-    queryKey: ["dow-theory"],
+    queryKey: qk.dowTheory(),
     queryFn: () => api.getDowTheory({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const data = query.data;
 

@@ -2,6 +2,7 @@ import {
   type Ctx,
   z,
 } from "./runtime";
+import { CHANNEL_TARGET_BULLISH } from "./shared/constants";
 import {
   type WarDimension,
   type WarSignal,
@@ -800,10 +801,10 @@ async function loadWarRoomUncached(ctx: Ctx): Promise<WarRoomOut> {
     techSignals.push({
       label: "轉折通道方向",
       weight: 15,
-      score: target == null ? null : target >= 1.5 ? 60 : -60,
+      score: target == null ? null : target >= CHANNEL_TARGET_BULLISH ? 60 : -60,
       value:
         target != null
-          ? `${signalDate ?? ""} 收盤訊號（${ruleText}）目標 ${target} 倍（${target >= 1.5 ? "偏多" : "偏空，仍做多半倉"}；方向換算 ±60）`
+          ? `${signalDate ?? ""} 收盤訊號（${ruleText}）目標 ${target} 倍（${target >= CHANNEL_TARGET_BULLISH ? "偏多" : "偏空，仍做多半倉"}；方向換算 ±60）`
           : "尚無轉折通道訊號狀態",
       source: "模擬交易轉折通道帳（ATR14、五 k 投票，2026-12-21 起；收盤後算）",
       date: signalDate,

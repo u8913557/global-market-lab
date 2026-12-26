@@ -80,6 +80,11 @@
 // template); default landing group stays 回測工具.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { qk } from "./query-keys";
+import {
+  DIRECTION_DOWN_THRESHOLD,
+  DIRECTION_UP_THRESHOLD,
+} from "../../server/src/shared/constants";
 import {
 DEFAULT_SHARED_SETTINGS,
 RewardExplainerCard,
@@ -363,8 +368,8 @@ function ParamGuideCard({ tab }: { tab: BacktestTab }) {
             <>
               雙均線交叉（快 <b>10</b>／慢 <b>50</b> 日）、MACD 趨勢（快{" "}
               <b>12</b>／慢 <b>26</b>／訊號 <b>9</b> 日）、動能（回看{" "}
-              <b>20</b> 日）、方法 1 大盤預測模型（進場機率 ≥<b>55%</b>
-              ／出場 ≤<b>45%</b>）。期間越短反應越快、交易越頻繁；越長越遲鈍、訊號越少。
+              <b>20</b> 日）、方法 1 大盤預測模型（進場機率 ≥<b>{DIRECTION_UP_THRESHOLD}%</b>
+              ／出場 ≤<b>{DIRECTION_DOWN_THRESHOLD}%</b>）。期間越短反應越快、交易越頻繁；越長越遲鈍、訊號越少。
             </>,
           ],
           [
@@ -687,9 +692,9 @@ export function BacktestPage({
   const switchTab = (t: BacktestTab) => {
     setTabByGroup((m) => ({ ...m, [group]: t }));
     markVisited(t);
-    if (t === "orders") void queryClient.invalidateQueries({ queryKey: ["strategyOrders"] });
-    if (t === "positions") void queryClient.invalidateQueries({ queryKey: ["strategyPositions"] });
-    if (t === "archive") void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+    if (t === "orders") void queryClient.invalidateQueries({ queryKey: qk.strategyOrders() });
+    if (t === "positions") void queryClient.invalidateQueries({ queryKey: qk.strategyPositions() });
+    if (t === "archive") void queryClient.invalidateQueries({ queryKey: qk.backtestArchive() });
   };
   const selectGroup = (g: BacktestGroup) => {
     setGroup(g);
@@ -702,9 +707,9 @@ export function BacktestPage({
     const t = tabByGroup[g] ?? tabs[0];
     if (t) {
       markVisited(t);
-      if (t === "orders") void queryClient.invalidateQueries({ queryKey: ["strategyOrders"] });
-      if (t === "positions") void queryClient.invalidateQueries({ queryKey: ["strategyPositions"] });
-      if (t === "archive") void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+      if (t === "orders") void queryClient.invalidateQueries({ queryKey: qk.strategyOrders() });
+      if (t === "positions") void queryClient.invalidateQueries({ queryKey: qk.strategyPositions() });
+      if (t === "archive") void queryClient.invalidateQueries({ queryKey: qk.backtestArchive() });
     }
   };
   // 回測比較 matrix one-tap runs execute in place inside
@@ -714,7 +719,7 @@ export function BacktestPage({
   const openArchive = () => {
     setGroup("archive");
     markVisited("archive");
-    void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+    void queryClient.invalidateQueries({ queryKey: qk.backtestArchive() });
     alignToToolbar();
   };
   const goSingle = () => {

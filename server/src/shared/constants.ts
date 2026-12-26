@@ -32,3 +32,16 @@ export const TW_SESSION_CLOSE_GRACE_MIN = 13 * 60 + 35;
 /** 台指期夜盤窗（台北時間分鐘）：15:00 開、次日 05:00 收。 */
 export const TAIFEX_NIGHT_START_MIN = 15 * 60;
 export const TAIFEX_NIGHT_END_MIN = 5 * 60;
+
+/** 轉折通道目標倍數：偏多 1.5 倍（0050/00631L 各半）、偏空
+ *  0.5 倍（0050/現金各半）。訊號狀態機、五 k 投票目標與
+ *  兩端文案共用；歷史敘述（某日鎖定為偏空 0.5 倍、融資版
+ *  假設等）是史實紀錄，不引用本常數。 */
+export const CHANNEL_TARGET_BULLISH = 1.5;
+export const CHANNEL_TARGET_BEARISH = 0.5;
+
+/** 長歷史回測命中率判讀門檻：≥55 偏有效、≤45 偏無效。
+ *  與方向門檻同值但語意不同（一個是機率、一個是命中率），
+ *  分開命名、不互相綁定（P2 定版）。 */
+export const HIT_RATE_EFFECTIVE_THRESHOLD = 55;
+export const HIT_RATE_INEFFECTIVE_THRESHOLD = 45;

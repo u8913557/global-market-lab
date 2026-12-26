@@ -4,6 +4,7 @@ import { api, type ApiResponse } from "./api";
 import { arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
 import { TW_SESSION_CLOSE_MIN, TW_SESSION_OPEN_MIN } from "../../server/src/shared/constants";
 import { taipeiDateOffset } from "../../server/src/shared/taipei-date";
+import { qk } from "./query-keys";
 
 // 當日分時走勢 (added 2026-12-11): Yahoo Finance 1-minute bars for
 // the focused Taiwan stock, fetched through getFocusIntraday and
@@ -236,7 +237,7 @@ function IntradayChart({ data }: { data: Intraday }) {
 
 export function IntradayCard({ symbol }: { symbol: string }) {
   const q = useQuery({
-    queryKey: ["focus-intraday", symbol],
+    queryKey: qk.focusIntraday(symbol),
     queryFn: () => api.getFocusIntraday({ symbol }),
     refetchInterval: 60 * 1000,
   });
@@ -321,7 +322,8 @@ export function IntradayCard({ symbol }: { symbol: string }) {
 // apps, 10+ lots round to whole lots, while under 10 lots the
 // exact decimals stay (1 share = 0.001 lot) so a sparse minute
 // never rounds down to a fake 0. The card's footnote says so.
-function fmtLots(shares: number): string {
+// 股數→張數（<10 張保留小數）；與 opening-list 的帶號張數不同。
+function fmtLotsFromShares(shares: number): string {
   const lots = shares / 1000;
   if (lots >= 10) return fmtInt(lots);
   return lots.toLocaleString("en-US", {
@@ -378,8 +380,8 @@ export function TradeDetailCard({ symbol }: { symbol: string }) {
   const q = useQuery({
     queryKey:
       mode === "live"
-        ? ["focus-intraday", symbol]
-        : ["focus-intraday", symbol, histDate],
+        ? qk.focusIntraday(symbol)
+        : qk.focusIntraday(symbol, histDate),
     queryFn: () =>
       mode === "live"
         ? api.getFocusIntraday({ symbol })
@@ -487,7 +489,7 @@ export function TradeDetailCard({ symbol }: { symbol: string }) {
                 </td>
                 <td className="r num">
                   {p.volume != null && p.volume > 0
-                    ? `${isUs ? fmtInt(p.volume) : fmtLots(p.volume)} ${unit}`
+                    ? `${isUs ? fmtInt(p.volume) : fmtLotsFromShares(p.volume)} ${unit}`
                     : "—"}
                 </td>
               </tr>
@@ -549,7 +551,7 @@ export function OrderBookCard({ symbol }: { symbol: string }) {
   const [mode, setMode] = useState<"live" | "history">("live");
   const [histDate, setHistDate] = useState<string>("");
   const q = useQuery({
-    queryKey: ["focus-order-book", symbol, mode, histDate],
+    queryKey: qk.focusOrderBook(symbol, mode, histDate),
     queryFn: () =>
       api.getFocusOrderBook({
         symbol,

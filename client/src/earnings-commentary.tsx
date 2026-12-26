@@ -18,6 +18,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { STALE, qk } from "./query-keys";
 
 type Card = ApiResponse<typeof api, "getEarningsCommentary">;
 type Commentary = NonNullable<Card["latest"]>;
@@ -87,9 +88,9 @@ export function EarningsCommentaryCard({ symbol }: { symbol: string }) {
   const [showThesisPrompt, setShowThesisPrompt] = useState(false);
 
   const query = useQuery({
-    queryKey: ["focus-earnings-commentary", symbol],
+    queryKey: qk.focusEarningsCommentary(symbol),
     queryFn: () => api.getEarningsCommentary({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: !isEtf,
   });
 
@@ -115,11 +116,11 @@ export function EarningsCommentaryCard({ symbol }: { symbol: string }) {
       );
       setShowThesisPrompt(res.thesisPrompt);
       queryClient.invalidateQueries({
-        queryKey: ["focus-earnings-commentary", symbol],
+        queryKey: qk.focusEarningsCommentary(symbol),
       });
       if (res.refreshPeer) {
         queryClient.invalidateQueries({
-          queryKey: ["focus-peer-comparison", symbol],
+          queryKey: qk.focusPeerComparison(symbol),
         });
       }
     },

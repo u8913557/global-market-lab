@@ -3,10 +3,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   CHANNEL_SLIPPAGE_BPS,
+  CHANNEL_TARGET_BEARISH,
+  CHANNEL_TARGET_BULLISH,
   DEFAULT_FEE_DISCOUNT,
   DEFAULT_SLIPPAGE_BPS,
   DIRECTION_DOWN_THRESHOLD,
   DIRECTION_UP_THRESHOLD,
+  HIT_RATE_EFFECTIVE_THRESHOLD,
+  HIT_RATE_INEFFECTIVE_THRESHOLD,
   TAIFEX_NIGHT_END_MIN,
   TAIFEX_NIGHT_START_MIN,
   TW_SESSION_CLOSE_GRACE_MIN,
@@ -47,6 +51,13 @@ describe("shared constants", () => {
     expect(TW_SESSION_CLOSE_GRACE_MIN).toBe(815);
     expect(TAIFEX_NIGHT_START_MIN).toBe(900);
     expect(TAIFEX_NIGHT_END_MIN).toBe(300);
+    // P3: channel targets / hit-rate thresholds (same values as
+    // the literals they replaced; hit-rate is a distinct semantic
+    // from the direction thresholds despite the same numbers).
+    expect(CHANNEL_TARGET_BULLISH).toBe(1.5);
+    expect(CHANNEL_TARGET_BEARISH).toBe(0.5);
+    expect(HIT_RATE_EFFECTIVE_THRESHOLD).toBe(55);
+    expect(HIT_RATE_INEFFECTIVE_THRESHOLD).toBe(45);
   });
 });
 

@@ -17,6 +17,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtPct } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type RadarData = ApiResponse<typeof api, "getInstRadar">;
 type Sector = RadarData["sectors"][number];
@@ -58,7 +59,8 @@ function symlog(v: number): number {
   return Math.sign(v) * Math.log10(1 + Math.abs(v));
 }
 
-function fmtYi(v: number, digits = 1): string {
+// 輸入已是億元、只加正負號不帶單位；與 shared fmtYi（元→億換算）不同。
+function fmtYiSignedBare(v: number, digits = 1): string {
   const sign = v > 0 ? "+" : v < 0 ? "−" : "";
   return `${sign}${Math.abs(v).toFixed(digits)}`;
 }
@@ -124,14 +126,14 @@ const TICK_Y_CANDIDATES = [5, 25, 100, 500];
 export function InstRadarContent() {
   const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ["inst-radar"],
+    queryKey: qk.instRadar(),
     queryFn: () => api.getInstRadar({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const update = useMutation({
     mutationFn: () => api.updateInstRadar({}),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["inst-radar"] });
+      void queryClient.invalidateQueries({ queryKey: qk.instRadar() });
     },
   });
 
@@ -530,7 +532,7 @@ export function InstRadarContent() {
                   className="radar-bubble"
                   role="button"
                   tabIndex={0}
-                  aria-label={`${s.sector.name}，${QUADRANTS[quadrantOf(p.x, p.y)].label}，近5日 ${fmtYi(p.x)} 億，加速 ${fmtYi(p.y)} 億每日，點看明細`}
+                  aria-label={`${s.sector.name}，${QUADRANTS[quadrantOf(p.x, p.y)].label}，近5日 ${fmtYiSignedBare(p.x)} 億，加速 ${fmtYiSignedBare(p.y)} 億每日，點看明細`}
                   onClick={() => openDetail(s.sector.id)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -609,7 +611,7 @@ export function InstRadarContent() {
             <div className="radar-dim">近5日買超最多</div>
             {topBuy ? (
               <div className="up radar-extreme-value">
-                {topBuy.s.sector.name} {fmtYi(topBuy.p.x)} 億
+                {topBuy.s.sector.name} {fmtYiSignedBare(topBuy.p.x)} 億
               </div>
             ) : (
               <div className="radar-extreme-value">—</div>
@@ -619,11 +621,11 @@ export function InstRadarContent() {
             <div className="radar-dim">近5日賣超最多</div>
             {topSell && topSell.p.x < 0 ? (
               <div className="down radar-extreme-value">
-                {topSell.s.sector.name} {fmtYi(topSell.p.x)} 億
+                {topSell.s.sector.name} {fmtYiSignedBare(topSell.p.x)} 億
               </div>
             ) : (
               <div className="radar-extreme-value">
-                {topSell ? `${topSell.s.sector.name} ${fmtYi(topSell.p.x)} 億` : "—"}
+                {topSell ? `${topSell.s.sector.name} ${fmtYiSignedBare(topSell.p.x)} 億` : "—"}
               </div>
             )}
           </div>
@@ -668,7 +670,7 @@ export function InstRadarContent() {
             <div>
               <div className="radar-dim">近5日淨買超</div>
               <div className={`${yiCls(detailPoint.x)} radar-stat-value`}>
-                {fmtYi(detailPoint.x)} 億
+                {fmtYiSignedBare(detailPoint.x)} 億
               </div>
             </div>
             <div>
@@ -676,19 +678,19 @@ export function InstRadarContent() {
               <div
                 className={`${yiCls(detail.daily[idx] ?? 0)} radar-stat-value`}
               >
-                {fmtYi(detail.daily[idx] ?? 0)} 億
+                {fmtYiSignedBare(detail.daily[idx] ?? 0)} 億
               </div>
             </div>
             <div>
               <div className="radar-dim">加速（億/日）</div>
               <div className={`${yiCls(detailPoint.y)} radar-stat-value`}>
-                {fmtYi(detailPoint.y)}
+                {fmtYiSignedBare(detailPoint.y)}
               </div>
             </div>
             <div>
               <div className="radar-dim">前20日平均（億/日）</div>
               <div className="radar-stat-value">
-                {fmtYi(detailPoint.x / 5 - detailPoint.y)}
+                {fmtYiSignedBare(detailPoint.x / 5 - detailPoint.y)}
               </div>
             </div>
           </div>
@@ -708,7 +710,7 @@ export function InstRadarContent() {
               return (
                 <div key={label} className="radar-party-cell">
                   <span className="radar-dim">{label}近5日</span>
-                  <strong className={yiCls(v5)}>{fmtYi(v5)} 億</strong>
+                  <strong className={yiCls(v5)}>{fmtYiSignedBare(v5)} 億</strong>
                 </div>
               );
             })}
@@ -751,10 +753,10 @@ export function InstRadarContent() {
                       </span>
                     </td>
                     <td className={seen > 0 ? yiCls(sum5) : "flat"}>
-                      {seen > 0 ? fmtYi(sum5, 2) : "—"}
+                      {seen > 0 ? fmtYiSignedBare(sum5, 2) : "—"}
                     </td>
                     <td className={today != null ? yiCls(today) : "flat"}>
-                      {today != null ? fmtYi(today, 2) : "—"}
+                      {today != null ? fmtYiSignedBare(today, 2) : "—"}
                     </td>
                     <td>{stock?.close != null ? stock.close : "—"}</td>
                     <td className={chgCls(stock?.changePct)}>
@@ -809,11 +811,11 @@ export function InstRadarContent() {
                   <td style={{ color: QUADRANTS[quad].color, fontWeight: 700 }}>
                     {QUADRANTS[quad].label}
                   </td>
-                  <td className={yiCls(p.x)}>{fmtYi(p.x)}</td>
+                  <td className={yiCls(p.x)}>{fmtYiSignedBare(p.x)}</td>
                   <td className={yiCls(s.daily[idx] ?? 0)}>
-                    {fmtYi(s.daily[idx] ?? 0)}
+                    {fmtYiSignedBare(s.daily[idx] ?? 0)}
                   </td>
-                  <td className={yiCls(p.y)}>{fmtYi(p.y)}</td>
+                  <td className={yiCls(p.y)}>{fmtYiSignedBare(p.y)}</td>
                 </tr>
               ))}
             </tbody>

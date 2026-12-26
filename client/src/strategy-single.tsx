@@ -50,6 +50,7 @@ GRID_DEFAULT_SPECS,
 FIELDS,
 type Backtest,
 } from "./strategy-shared";
+import { qk } from "./query-keys";
 
 export function SingleBacktest({
   applied,
@@ -89,7 +90,7 @@ export function SingleBacktest({
     onSuccess: (data) => {
       setFormError("");
       if (data.archiveId != null) {
-        void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+        void queryClient.invalidateQueries({ queryKey: qk.backtestArchive() });
       }
     },
     // A failed re-run must not silently keep the previous numbers

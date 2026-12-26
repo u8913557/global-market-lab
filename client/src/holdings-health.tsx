@@ -18,6 +18,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { InfoTip, fmtInt } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 export type HealthRow = {
   code: string;
@@ -69,15 +70,15 @@ export function HoldingsHealthCard({
   const [refreshMsg, setRefreshMsg] = useState<string | null>(null);
 
   const constQ = useQuery({
-    queryKey: ["etf-constituents"],
+    queryKey: qk.etfConstituents(),
     queryFn: () => api.getEtfConstituents({}),
-    staleTime: 10 * 60 * 1000,
+    staleTime: STALE.daily,
   });
   const refresh = useMutation({
     mutationFn: (force: boolean) => api.refreshEtfConstituents({ force }),
     onSuccess: (r) => {
       setRefreshMsg(r.message);
-      void queryClient.invalidateQueries({ queryKey: ["etf-constituents"] });
+      void queryClient.invalidateQueries({ queryKey: qk.etfConstituents() });
     },
     onError: () => {
       setRefreshMsg("成分股更新失敗，稍後再試一次。");

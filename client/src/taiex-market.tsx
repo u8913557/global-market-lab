@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
 import { TW_SESSION_CLOSE_MIN, TW_SESSION_OPEN_MIN } from "../../server/src/shared/constants";
+import { STALE, qk } from "./query-keys";
 
 // 市場頁「大盤」組 (added 2026-12-21, user request after comparing
 // with 存股 App max's 市場 page): 加權分時主圖 + 大盤 W/M 型態回放
@@ -333,7 +334,7 @@ function TaiexIntradayChart({ data }: { data: Intraday }) {
 
 function IntradaySection() {
   const q = useQuery({
-    queryKey: ["taiex-intraday"],
+    queryKey: qk.taiexIntraday(),
     queryFn: () => api.getTaiexIntraday({}),
     refetchInterval: 60 * 1000,
   });
@@ -772,9 +773,9 @@ type TaiexTab = "intraday" | "pattern" | "replay";
 export function TaiexMarketContent() {
   const [tab, setTab] = useState<TaiexTab>("intraday");
   const replayQ = useQuery({
-    queryKey: ["taiex-wm-replay"],
+    queryKey: qk.taiexWmReplay(),
     queryFn: () => api.getTaiexWmReplay({}),
-    staleTime: 30 * 60 * 1000,
+    staleTime: STALE.static,
   });
   const replay = replayQ.data;
   // The 型態 tab exists only when at least one direction passed the

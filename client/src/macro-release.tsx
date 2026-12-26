@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "./action-fields";
 import { api } from "./api";
 import type { Actions } from "../../server/src/actions";
+import { qk } from "./query-keys";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -35,7 +36,7 @@ const INDICATORS: {
   },
 ];
 
-function fmtVal(v: number): string {
+function fmtMacroPct(v: number): string {
   return `${v.toFixed(1)}%`;
 }
 
@@ -64,7 +65,7 @@ function IndicatorRow({
     onSuccess: () => {
       setDraft(null);
       setError(null);
-      queryClient.invalidateQueries({ queryKey: ["macro-release"] });
+      queryClient.invalidateQueries({ queryKey: qk.macroRelease() });
     },
     onError: (e) => {
       setError(e instanceof Error ? e.message : "儲存失敗，請再試一次");
@@ -110,14 +111,14 @@ function IndicatorRow({
         <span>
           前值{" "}
           <strong className="num" style={{ fontSize: 18 }}>
-            {fmtVal(indicator.prior)}
+            {fmtMacroPct(indicator.prior)}
           </strong>
         </span>
         <span>
           實際值{" "}
           {actual != null ? (
             <strong className="num" style={{ fontSize: 18 }}>
-              {fmtVal(actual)}
+              {fmtMacroPct(actual)}
             </strong>
           ) : (
             <span style={{ color: "var(--dim)" }}>待公布</span>
@@ -185,7 +186,7 @@ function IndicatorRow({
 
 export function MacroReleaseCard() {
   const query = useQuery({
-    queryKey: ["macro-release"],
+    queryKey: qk.macroRelease(),
     queryFn: () => api.getMacroReleaseActuals({}),
   });
 

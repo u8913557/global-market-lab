@@ -9,7 +9,11 @@ import { and, eq, gte } from "drizzle-orm";
 import { isoAddDays } from "../shared-etf-history";
 import { storeCtx } from "../action-context";
 import { taipeiNowParts } from "../shared-market-runtime";
-import { TW_SESSION_CLOSE_MIN } from "../shared/constants";
+import {
+  CHANNEL_TARGET_BEARISH,
+  CHANNEL_TARGET_BULLISH,
+  TW_SESSION_CLOSE_MIN,
+} from "../shared/constants";
 import { cacheGet, cacheSet } from "../shared-international";
 import { fetchStockDayMonth } from "../market-listed-bars";
 import { loadStockDayMonthStats, stockDayMonthIsComplete } from "../shared-focus-market";
@@ -237,17 +241,20 @@ function computeChannelSignal(
         const newMid = Math.exp((Math.log(m.upper) + Math.log(m.lower)) / 2);
         if (m.mid != null && newMid !== m.mid) {
           m.mode = "in";
-          m.target = newMid > m.mid ? 1.5 : 0.5;
+          m.target =
+            newMid > m.mid
+              ? CHANNEL_TARGET_BULLISH
+              : CHANNEL_TARGET_BEARISH;
         }
         m.mid = newMid;
       }
       if (m.upper != null && m.lower != null && m.mid != null) {
         if (r.close > m.upper && m.mode !== "upbreak") {
           m.mode = "upbreak";
-          m.target = 1.5;
+          m.target = CHANNEL_TARGET_BULLISH;
         } else if (r.close < m.lower && m.mode !== "downbreak") {
           m.mode = "downbreak";
-          m.target = 0.5;
+          m.target = CHANNEL_TARGET_BEARISH;
         }
       }
     }

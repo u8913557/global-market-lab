@@ -47,6 +47,7 @@ fmtPct,
 fmtPrice,
 useGroupScroll,
 } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type Quote = Ledger["quotes"][number];
@@ -707,12 +708,12 @@ export function WatchlistPage({
   // the Taiwan quotes above. Refetches every 15 minutes while the
   // page is open, like the international-indices card.
   const usQuery = useQuery({
-    queryKey: ["usWatchlist"],
+    queryKey: qk.usWatchlist(),
     queryFn: () => api.getUsWatchlist({}),
     // 美股摘要 group only: fetched when that group is first
     // opened, then reused from cache (same key as before).
     enabled: group === "us",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
   });
@@ -726,12 +727,12 @@ export function WatchlistPage({
   // closes) for the 下週預測 column. Same query key as the 持股
   // page, so the two pages share one fetch.
   const weeklyQ = useQuery({
-    queryKey: ["stockWeeklyExpectations"],
+    queryKey: qk.stockWeeklyExpectations(),
     queryFn: () => api.getStockWeeklyExpectations({}),
     // 台股摘要 group (the default): runs on open as before and
     // pauses while the 美股摘要 group shows.
     enabled: group === "tw",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     // Same convergence as the 持股 page's query (shared key): the
     // server scan fills in across calls, so refetch while any
@@ -757,10 +758,10 @@ export function WatchlistPage({
   // Yahoo Finance daily closes (getUsWeeklyExpectations) — the
   // 美股觀察 table's 下週預測 column.
   const usWeeklyQ = useQuery({
-    queryKey: ["usWeeklyExpectations"],
+    queryKey: qk.usWeeklyExpectations(),
     queryFn: () => api.getUsWeeklyExpectations({}),
     enabled: group === "us",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
   });
@@ -775,10 +776,10 @@ export function WatchlistPage({
   // Its own query, like the US quotes; the expanded symbol shows
   // the per-condition pass/fail detail.
   const signalQ = useQuery({
-    queryKey: ["signalLights"],
+    queryKey: qk.signalLights(),
     queryFn: () => api.getSignalLights({}),
     enabled: group === "us",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
   });
@@ -793,10 +794,10 @@ export function WatchlistPage({
   // getSignalLightHistory over signal_lights — per-stock daily
   // lights, flips and coverage gaps shown in the expanded detail.
   const usHistoryQ = useQuery({
-    queryKey: ["signalLightHistory", "US"],
+    queryKey: qk.signalLightHistory("US"),
     queryFn: () => api.getSignalLightHistory({ market: "US" }),
     enabled: group === "us",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
   });
   const usHistoryBySymbol = useMemo(() => {
@@ -823,10 +824,10 @@ export function WatchlistPage({
   // query and its own expansion state — the TW rows never share
   // entries with the US block above.
   const twSignalQ = useQuery({
-    queryKey: ["twSignalLights"],
+    queryKey: qk.twSignalLights(),
     queryFn: () => api.getTwSignalLights({}),
     enabled: group === "tw",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
   });
@@ -839,10 +840,10 @@ export function WatchlistPage({
 
   // Taiwan stored 燈號 history — same read-only query, market TW.
   const twHistoryQ = useQuery({
-    queryKey: ["signalLightHistory", "TW"],
+    queryKey: qk.signalLightHistory("TW"),
     queryFn: () => api.getSignalLightHistory({ market: "TW" }),
     enabled: group === "tw",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
   });
   const twHistoryBySymbol = useMemo(() => {
@@ -873,18 +874,18 @@ export function WatchlistPage({
   // removed 2026-12-11): this column and the focus chart are
   // their only surfaces.
   const patternScanQ = useQuery({
-    queryKey: ["patternScan"],
+    queryKey: qk.patternScan(),
     queryFn: () => api.getPatternScan({}),
     enabled: group === "tw",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
   });
   const srVolScanQ = useQuery({
-    queryKey: ["srVolScan"],
+    queryKey: qk.srVolScan(),
     queryFn: () => api.getSrVolScan({}),
     enabled: group === "tw",
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
     refetchInterval: 15 * 60 * 1000,
   });

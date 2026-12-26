@@ -21,6 +21,7 @@ import { api, type ApiResponse } from "./api";
 const FIELDS = actionFields<typeof Actions>();
 import { WATCHLIST } from "./data";
 import { ScrollHint, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type Signals = ApiResponse<typeof api, "getAiSignals">;
 type SignalRow = Signals["rows"][number];
@@ -218,14 +219,14 @@ function SignalsTab() {
   );
   const [msg, setMsg] = useState("");
   const q = useQuery({
-    queryKey: ["ai-signals"],
+    queryKey: qk.aiSignals(),
     queryFn: () => api.getAiSignals({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const refresh = useMutation({
     mutationFn: () => api.getAiSignals({ force: true }),
     onSuccess: (data) => {
-      queryClient.setQueryData(["ai-signals"], data);
+      queryClient.setQueryData(qk.aiSignals(), data);
       setMsg(data.message);
     },
     onError: (e) => setMsg(`重新計算失敗：${e.message}`),
@@ -335,11 +336,11 @@ function AlertsTab() {
   const [label, setLabel] = useState("");
   const [refSymbol, setRefSymbol] = useState("2330");
   const q = useQuery({
-    queryKey: ["price-alerts"],
+    queryKey: qk.priceAlerts(),
     queryFn: () => api.getPriceAlerts({}),
   });
   const invalidate = () =>
-    queryClient.invalidateQueries({ queryKey: ["price-alerts"] });
+    queryClient.invalidateQueries({ queryKey: qk.priceAlerts() });
   const check = useMutation({
     mutationFn: () => api.checkPriceAlerts({ force: true, notify: true }),
     onSuccess: (d) => {
@@ -683,15 +684,15 @@ function JudgmentTab() {
   const [phase, setPhase] = useState<Phase>("pre");
   const [msg, setMsg] = useState("");
   const q = useQuery({
-    queryKey: ["ai-judgments", phase],
+    queryKey: qk.aiJudgments(phase),
     queryFn: () => api.getAiJudgments({ phase }),
   });
   const generate = useMutation({
     mutationFn: () => api.generateAiJudgment({ phase, notify: false }),
     onSuccess: (d) => {
       setMsg(d.message);
-      queryClient.invalidateQueries({ queryKey: ["ai-judgments"] });
-      queryClient.invalidateQueries({ queryKey: ["ai-ledger"] });
+      queryClient.invalidateQueries({ queryKey: qk.aiJudgments() });
+      queryClient.invalidateQueries({ queryKey: qk.aiLedger() });
     },
     onError: (e) => setMsg(`研判產生失敗：${e.message}`),
   });
@@ -699,7 +700,7 @@ function JudgmentTab() {
     mutationFn: (enabled: boolean) => api.setAiJudgmentNotify({ enabled }),
     onSuccess: (d) => {
       setMsg(d.message);
-      queryClient.invalidateQueries({ queryKey: ["ai-judgments"] });
+      queryClient.invalidateQueries({ queryKey: qk.aiJudgments() });
     },
     onError: (e) => setMsg(`通知設定失敗：${e.message}`),
   });
@@ -908,14 +909,14 @@ function LedgerTab() {
   const queryClient = useQueryClient();
   const [msg, setMsg] = useState("");
   const q = useQuery({
-    queryKey: ["ai-ledger"],
+    queryKey: qk.aiLedger(),
     queryFn: () => api.getAiLedger({}),
   });
   const grade = useMutation({
     mutationFn: () => api.gradeAiPredictions({}),
     onSuccess: (d) => {
       setMsg(d.message);
-      queryClient.invalidateQueries({ queryKey: ["ai-ledger"] });
+      queryClient.invalidateQueries({ queryKey: qk.aiLedger() });
     },
     onError: (e) => setMsg(`評分失敗：${e.message}`),
   });
@@ -924,8 +925,8 @@ function LedgerTab() {
       api.decideAiProposal(args),
     onSuccess: (d) => {
       setMsg(d.message);
-      queryClient.invalidateQueries({ queryKey: ["ai-ledger"] });
-      queryClient.invalidateQueries({ queryKey: ["ai-signals"] });
+      queryClient.invalidateQueries({ queryKey: qk.aiLedger() });
+      queryClient.invalidateQueries({ queryKey: qk.aiSignals() });
     },
     onError: (e) => setMsg(`提案處理失敗：${e.message}`),
   });
@@ -1147,23 +1148,6 @@ function LedgerTab() {
   );
 }
 
-function BrokerApiPlaceholder() {
-  return (
-    <section className="card" aria-label="券商 API（預留）">
-      <h2>券商 API（預留接口）</h2>
-      <p className="sub" style={{ marginBottom: 0 }}>
-        此區塊先預留位置，尚未串接任何券商，也不會收集帳號、密碼或憑證。
-        未來若串接，第一階段僅唯讀（持股／成交回報查詢），不自動下單；
-        任何下單都必須逐筆經你確認才送出。目前持股與成本維持現行設計（{ACCOUNT_1_SHORT}平均成本已含買進手續費、{ACCOUNT_2_SHORT}為截圖均價，皆不再另外加計），
-        行情與基本面資料來自證交所／櫃買中心官方 OpenAPI 與即時資訊。
-      </p>
-      <p style={{ fontSize: 13, color: "var(--dim)", margin: "8px 0 0" }}>
-        連線狀態：<span className="tag mid">未連線（佔位）</span>
-      </p>
-    </section>
-  );
-}
-
 export function AiPage() {
   const [tab, setTab] = useState<AiTab>("signals");
   return (
@@ -1199,7 +1183,6 @@ export function AiPage() {
       {tab === "alerts" && <AlertsTab />}
       {tab === "judgment" && <JudgmentTab />}
       {tab === "ledger" && <LedgerTab />}
-      <BrokerApiPlaceholder />
       <p className="disclaimer" style={{ marginTop: 16 }}>
         非投資建議：五因子跡象、每日研判與預測帳本是依公開資料（證交所／櫃買中心官方
         OpenAPI 與即時資訊、期交所、公開資訊觀測站、Yahoo Finance

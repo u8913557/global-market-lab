@@ -3,7 +3,12 @@ import { type Bars, finiteOr, finiteOrZero, forwardFillFinite } from "./foundati
 import { IndicatorFactory } from "./indicators";
 import { crossedAbove, crossedBelow } from "./market-rules";
 import { type SimTrade } from "./simulation";
-import { DIRECTION_DOWN_THRESHOLD, DIRECTION_UP_THRESHOLD } from "../shared/constants";
+import {
+  CHANNEL_TARGET_BEARISH,
+  CHANNEL_TARGET_BULLISH,
+  DIRECTION_DOWN_THRESHOLD,
+  DIRECTION_UP_THRESHOLD,
+} from "../shared/constants";
 import { round2, valuePosition } from "../shared/math";
 
 // ---------------------------------------------------------------------------
@@ -508,8 +513,8 @@ export function channelVoteTarget(
   const voteTarget =
     voterTargets.length === voterCount
       ? votes >= 3
-        ? 1.5
-        : 0.5
+        ? CHANNEL_TARGET_BULLISH
+        : CHANNEL_TARGET_BEARISH
       : referenceTarget;
   return { votes, voteTarget };
 }

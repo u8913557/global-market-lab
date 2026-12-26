@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtPct, fmtYiMax2 } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 // 同業比較卡 (added 2026-12-13): 觀察名單深入區、基本面三圖
 // 下方，只在選取台股普通股時載入（ETF 不掛載、美股沒有深入
@@ -196,9 +197,9 @@ function QuarterTable({
 export function PeerComparisonCard({ symbol }: { symbol: string }) {
   const isEtf = symbol.startsWith("00");
   const query = useQuery({
-    queryKey: ["focus-peer-comparison", symbol],
+    queryKey: qk.focusPeerComparison(symbol),
     queryFn: () => api.getFocusPeerComparison({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: !isEtf,
   });
   // ETF（0050、0056、00878、00919 等）沒有營運數據、本益比

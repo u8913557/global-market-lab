@@ -5,6 +5,7 @@ import { api, type ApiResponse } from "./api";
 import type { Actions } from "../../server/src/actions";
 import { chgCls, fmtInt, fmtPct, fmtPrice, fmtUsdValue } from "./shared";
 import { WATCHLIST } from "./data";
+import { qk } from "./query-keys";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -261,7 +262,7 @@ function UsFactorScreenerContent() {
   const [expanded, setExpanded] = useState<string>("");
 
   const query = useQuery({
-    queryKey: ["us-factor-screener", JSON.stringify(weights)],
+    queryKey: qk.usFactorScreener(JSON.stringify(weights)),
     queryFn: () => api.getUsFactorScreener({ weights }),
   });
   const data = query.data;
@@ -436,7 +437,7 @@ export function FactorScreenerContent() {
   const [expanded, setExpanded] = useState<string>("");
 
   const query = useQuery({
-    queryKey: ["factor-screener", JSON.stringify(weights)],
+    queryKey: qk.factorScreener(JSON.stringify(weights)),
     queryFn: () => api.getFactorScreener({ weights }),
     enabled: market === "tw",
   });

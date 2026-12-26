@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtInt, fmtPct, fmtPp, fmtPrice, fmtSigned, fmtYiMax1, footnote } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 // ETF 專屬區塊 (added 2026-12-14, user request: ETF 深入區不放
 // 月營收／基本面空卡，改放 ETF 才有的七個區塊 — 成分股明細、
@@ -261,9 +262,9 @@ export function groupedSlices(rows: PieSlice[], maxSlices: number, otherLabel: s
 export function EtfDetailCards({ symbol }: { symbol: string }) {
   const isEtf = symbol.startsWith("00");
   const query = useQuery({
-    queryKey: ["focus-etf-detail", symbol],
+    queryKey: qk.focusEtfDetail(symbol),
     queryFn: () => api.getFocusEtfDetail({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: isEtf,
   });
   const d = query.data;

@@ -14,6 +14,7 @@ ImpactFrameworkSection,
 type ImpactRelation,
 } from "./impact-framework";
 import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
+import { qk } from "./query-keys";
 
 type CalEvent = ApiResponse<typeof api, "getCalendar">["events"][number];
 
@@ -225,7 +226,7 @@ export function CalendarPage({
     alignToBar();
   };
   const query = useQuery({
-    queryKey: ["calendar"],
+    queryKey: qk.calendar(),
     queryFn: () => api.getCalendar({}),
   });
   const refreshedOnce = useRef(false);

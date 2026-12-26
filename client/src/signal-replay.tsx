@@ -42,6 +42,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtInt, fmtPct, InfoTip } from "./shared";
 import { US_WATCHLIST, WATCHLIST } from "./data";
+import { STALE, qk } from "./query-keys";
 
 type Replay = ApiResponse<typeof api, "runSignalLightReplay">;
 type Segment = Replay["totals"]["scores"];
@@ -355,9 +356,9 @@ function SignalReplayPanel({
   // verdict does not vanish with the page; running again archives
   // a fresh run and replaces it.
   const latestQ = useQuery({
-    queryKey: ["signalReplayLatest"],
+    queryKey: qk.signalReplayLatest(),
     queryFn: () => api.getLatestSignalReplayRuns({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const stored: Replay | null =
     (tw
@@ -374,7 +375,7 @@ function SignalReplayPanel({
         : await api.runSignalLightReplay({ windowYears }),
     onSuccess: () => {
       void queryClient.invalidateQueries({
-        queryKey: ["signalReplayLatest"],
+        queryKey: qk.signalReplayLatest(),
       });
     },
   });
@@ -829,9 +830,9 @@ export function SignalReplaySummaryCard({
   onGoFull: () => void;
 }) {
   const latestQ = useQuery({
-    queryKey: ["signalReplayLatest"],
+    queryKey: qk.signalReplayLatest(),
     queryFn: () => api.getLatestSignalReplayRuns({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const rows: Array<{ label: string; run: Replay | null }> = [
     { label: "台股", run: latestQ.data?.tw ?? null },

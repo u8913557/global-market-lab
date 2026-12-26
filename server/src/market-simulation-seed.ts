@@ -1,4 +1,5 @@
 import { type Ctx } from "./runtime";
+import { CHANNEL_TARGET_BEARISH } from "./shared/constants";
 import * as schema from "./schema";
 import { SIM_OPEN_DATE, SIM_TEMPLATE_ACCOUNTS } from "./shared-backtest-model";
 import { eq } from "drizzle-orm";
@@ -132,7 +133,7 @@ export async function ensureSimSeed(
             if (signal) {
               await saveChannelState(ctx, acc.era, signal, {
                 lastProcessedDate: openDate,
-                appliedTarget: 0.5,
+                appliedTarget: CHANNEL_TARGET_BEARISH,
               });
             }
           }

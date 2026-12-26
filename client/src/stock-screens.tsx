@@ -13,6 +13,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
+import { STALE, qk } from "./query-keys";
 
 const ThesisCard = lazy(() =>
   import("./thesis").then((m) => ({ default: m.ThesisCard })),
@@ -131,8 +132,8 @@ function CandidateRow({
         return;
       }
       setError("");
-      void queryClient.invalidateQueries({ queryKey: ["stock-screens"] });
-      void queryClient.invalidateQueries({ queryKey: ["watchlist-additions"] });
+      void queryClient.invalidateQueries({ queryKey: qk.stockScreens() });
+      void queryClient.invalidateQueries({ queryKey: qk.watchlistAdditions() });
       onAdded(res.code, res.name, res.message);
     },
   });
@@ -501,14 +502,13 @@ export function StockScreensSection() {
     return () => clearTimeout(timer);
   }, [thresholdInputs]);
   const query = useQuery({
-    queryKey: [
-      "stock-screens",
+    queryKey: qk.stockScreens(
       appliedThresholds.maxPE,
       appliedThresholds.minYield,
       appliedThresholds.maxPB,
-    ],
+    ),
     queryFn: () => api.getStockScreens(appliedThresholds),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: (prev) => prev,
   });
   const [notice, setNotice] = useState<{
@@ -589,9 +589,9 @@ export function StockScreensSection() {
 export function WatchlistAdditionsSection() {
   const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ["watchlist-additions"],
+    queryKey: qk.watchlistAdditions(),
     queryFn: () => api.getWatchlistAdditions({}),
-    staleTime: 60 * 1000,
+    staleTime: STALE.realtime,
   });
   const [thesisCode, setThesisCode] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -602,8 +602,8 @@ export function WatchlistAdditionsSection() {
       setMessage(err instanceof Error ? err.message : "移出失敗，請再試一次。"),
     onSuccess: (res) => {
       setMessage(res.message);
-      void queryClient.invalidateQueries({ queryKey: ["watchlist-additions"] });
-      void queryClient.invalidateQueries({ queryKey: ["stock-screens"] });
+      void queryClient.invalidateQueries({ queryKey: qk.watchlistAdditions() });
+      void queryClient.invalidateQueries({ queryKey: qk.stockScreens() });
     },
   });
   const additions = query.data?.additions ?? [];

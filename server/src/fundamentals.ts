@@ -2540,7 +2540,7 @@ async function buildEarningsFacts(
 
   const fmtGm = (v: number) => `${v.toFixed(1)}%`;
   const fmtEps = (v: number) => `${v.toFixed(2)} 元`;
-  const fmtYi = (v: number) =>
+  const fmtRevenueYi = (v: number) =>
     `${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} 億元`;
   const fmtYoy = (v: number) =>
     `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}%`;
@@ -2662,16 +2662,16 @@ async function buildEarningsFacts(
 
   if (latestRev && rev.latestYearMonth) {
     const parts = [
-      `最新月營收 ${rev.latestYearMonth}：${latestRev.revenueYi != null ? fmtYi(latestRev.revenueYi) : "查不到"}，年增率 ${latestRev.yoyPct != null ? fmtYoy(latestRev.yoyPct) : "查不到"}（官方公布值）`,
+      `最新月營收 ${rev.latestYearMonth}：${latestRev.revenueYi != null ? fmtRevenueYi(latestRev.revenueYi) : "查不到"}，年增率 ${latestRev.yoyPct != null ? fmtYoy(latestRev.yoyPct) : "查不到"}（官方公布值）`,
     ];
     parts.push(
       prevRev?.revenueYi != null
-        ? `上月（${prevRev.year}-${String(prevRev.month).padStart(2, "0")}）${fmtYi(prevRev.revenueYi)}`
+        ? `上月（${prevRev.year}-${String(prevRev.month).padStart(2, "0")}）${fmtRevenueYi(prevRev.revenueYi)}`
         : "上月營收查不到（本站尚未存入）",
     );
     parts.push(
       yoyRev?.revenueYi != null
-        ? `去年同月（${yoyRev.year}-${String(yoyRev.month).padStart(2, "0")}）${fmtYi(yoyRev.revenueYi)}`
+        ? `去年同月（${yoyRev.year}-${String(yoyRev.month).padStart(2, "0")}）${fmtRevenueYi(yoyRev.revenueYi)}`
         : "去年同月營收查不到（本站尚未存入）",
     );
     facts.push(
@@ -2735,7 +2735,7 @@ async function buildEarningsFacts(
   }
   if (latestRev && rev.latestYearMonth) {
     changedParts.push(
-      `${rev.latestYearMonth} 月營收 ${latestRev.revenueYi != null ? fmtYi(latestRev.revenueYi) : "查不到"}、年增率 ${latestRev.yoyPct != null ? fmtYoy(latestRev.yoyPct) : "查不到"}`,
+      `${rev.latestYearMonth} 月營收 ${latestRev.revenueYi != null ? fmtRevenueYi(latestRev.revenueYi) : "查不到"}、年增率 ${latestRev.yoyPct != null ? fmtYoy(latestRev.yoyPct) : "查不到"}`,
     );
   }
   const draft = {

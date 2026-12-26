@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtPct, fmtYiTiered, footnote } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 // 基本面三圖 (added 2026-12-12, user request: 「三張基本面圖都做」
 // — 近三年月營收走勢圖、近三年毛利率走勢圖、近三年 EPS 走勢圖，
@@ -697,9 +698,9 @@ function EpsCard({ d }: { d: IncomeData }) {
 export function FundamentalsCards({ symbol }: { symbol: string }) {
   const isEtf = symbol.startsWith("00");
   const query = useQuery({
-    queryKey: ["focus-fundamentals", symbol],
+    queryKey: qk.focusFundamentals(symbol),
     queryFn: () => api.getFocusFundamentals({ symbol }),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     enabled: !isEtf,
   });
   const d = query.data;

@@ -38,6 +38,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChannelLiveTab } from "./channel-tracking";
 import { api, type ApiResponse } from "./api";
 import { ScrollHint, arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type WarRoom = ApiResponse<typeof api, "getWarRoom">;
 type Dimension = WarRoom["dimensions"][number];
@@ -70,7 +71,8 @@ function fmtSignedScore(v: number | null | undefined): string {
   return `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(0)}`;
 }
 
-function fmtFetchedAt(iso: string): string {
+// 到秒；App 版到分鐘（fmtFetchedAtMinute），兩者勿混用。
+function fmtFetchedAtSecond(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "待更新";
   const parts = new Intl.DateTimeFormat("zh-TW", {
@@ -219,7 +221,7 @@ function PanelTab({
         </span>
       </div>
       <p className="sub" style={{ marginTop: 6 }}>
-        來源：{panel.source}・共用市場快照 {fmtFetchedAt(panel.snapshotAt ?? panel.fetchedAt)}（與日報／方法1／開盤前預估同一份）
+        來源：{panel.source}・共用市場快照 {fmtFetchedAtSecond(panel.snapshotAt ?? panel.fetchedAt)}（與日報／方法1／開盤前預估同一份）
         （台北時間）。日盤為期交所每日行情彙整；夜盤即時優先
         Yahoo 台灣站台指期近一（WTX&），抓不到改期交所 MIS
         盤後行情，再抓不到才用 DailyMarketReportFut
@@ -641,7 +643,7 @@ function RadarTab({ data }: { data: WarRoom }) {
         參考價：{radar.referenceLabel}・{fmtPrice(ref)} 點。樞軸 R1–R3／S1–S3
         以 {radar.pivotBasisDate ?? "前一完成交易日"} 官方高低收計算（P＝(高＋低＋收)/3，R1＝2P−低、S1＝2P−高，餘類推）；其餘為
         Space 既有關鍵價（道氏前高前低與 52 週、轉折通道上下緣、均線）。{radar.basisLabel}。抓取時間{" "}
-        {fmtFetchedAt(radar.fetchedAt)}（台北時間）。
+        {fmtFetchedAtSecond(radar.fetchedAt)}（台北時間）。
       </p>
       <p style={{ fontSize: 14.5, lineHeight: 1.8 }}>{radar.summary}</p>
       <div style={{ display: "grid", gap: 0, marginTop: 8 }}>
@@ -792,7 +794,7 @@ function ScriptTab({ data }: { data: WarRoom }) {
     <section className="card" aria-label="今日操作劇本">
       <h2>今日操作劇本（15 分判斷勢・5 分找訊號）</h2>
       <p className="sub">
-        來源：{intra.source}。抓取時間 {fmtFetchedAt(intra.fetchedAt)}
+        來源：{intra.source}。抓取時間 {fmtFetchedAtSecond(intra.fetchedAt)}
         （台北時間）。Yahoo 1 分鐘線為延遲行情，劇本價位請對照即時面板與你的看盤軟體再下單。
       </p>
       {!intra.ok ? (
@@ -1431,15 +1433,15 @@ export function WarRoomPage({
   // Panel is a fast read of its own so it never waits on the
   // three-dimension aggregation (cold AI-signals compute).
   const panelQuery = useQuery({
-    queryKey: ["war-room-panel"],
+    queryKey: qk.warRoomPanel(),
     queryFn: () => api.getWarRoomPanel({}),
-    staleTime: 60 * 1000,
+    staleTime: STALE.realtime,
     refetchInterval: 120 * 1000,
   });
   const query = useQuery({
-    queryKey: ["war-room"],
+    queryKey: qk.warRoom(),
     queryFn: () => api.getWarRoom({}),
-    staleTime: 60 * 1000,
+    staleTime: STALE.realtime,
     refetchInterval: 120 * 1000,
     // Prefetch while the panel is showing: the cold aggregation
     // waits on the AI-signals compute, so start it at page open
@@ -1519,7 +1521,7 @@ export function WarRoomPage({
           onClick={() =>
             tab === "channel"
               ? void queryClient.invalidateQueries({
-                  queryKey: ["channelTracking"],
+                  queryKey: qk.channelTracking(),
                 })
               : activeQuery.refetch()
           }

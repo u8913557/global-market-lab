@@ -42,12 +42,18 @@ import {
   fmtPct,
   fmtPrice,
 } from "./shared";
+import { STALE, qk } from "./query-keys";
+import {
+  BASKET_KEY,
+  readPersistedJson,
+  removePersisted,
+  writePersistedJson,
+} from "./persist";
 
 type EtfCardRow = ApiResponse<typeof api, "getEtfCards">["rows"][number];
 type OverlapData = ApiResponse<typeof api, "getEtfCompareOverlap">;
 
 const BASKET_MAX = 4;
-const BASKET_KEY = "etf-compare-basket-v1";
 
 const ACTIVE_WARNING =
   "主動式 ETF 高配息警示：配息可能含選擇權權利金或收益平準金，不等於穩健收益，請看總報酬而非只看配息率。";
@@ -67,16 +73,11 @@ function ActiveWarning({ codes }: { codes?: string[] }) {
 }
 
 function loadBasket(): string[] {
-  try {
-    const raw = localStorage.getItem(BASKET_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((c): c is string => typeof c === "string")
-      .slice(0, BASKET_MAX);
-  } catch {
-    return [];
-  }
+  const parsed: unknown = readPersistedJson(BASKET_KEY) ?? [];
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((c): c is string => typeof c === "string")
+    .slice(0, BASKET_MAX);
 }
 
 type SortKey = "volume" | "return" | "yield" | "change";
@@ -381,10 +382,10 @@ function EtfCompare({
   const [rangeKey, setRangeKey] = useState<RangeKey>("day");
   const codes = rows.map((r) => r.code);
   const overlap = useQuery({
-    queryKey: ["etf-compare-overlap", codes.join(",")],
+    queryKey: qk.etfCompareOverlap(codes.join(",")),
     queryFn: () => api.getEtfCompareOverlap({ codes }),
     enabled: codes.length >= 2,
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
   });
   const ov: OverlapData | undefined = overlap.data;
   const fundOf = (code: string) => ov?.funds.find((f) => f.code === code);
@@ -775,21 +776,14 @@ export function EtfCards({
         : prev.length >= BASKET_MAX
           ? prev
           : [...prev, code];
-      try {
-        localStorage.setItem(BASKET_KEY, JSON.stringify(next));
-      } catch {
-        // Basket still works for this session without storage.
-      }
+      // Basket still works for this session without storage.
+      writePersistedJson(BASKET_KEY, next);
       return next;
     });
   };
   const clearBasket = () => {
     setBasket([]);
-    try {
-      localStorage.removeItem(BASKET_KEY);
-    } catch {
-      // Ignore: in-memory basket is already cleared.
-    }
+    removePersisted(BASKET_KEY);
   };
   useEffect(() => {
     if (focusCode) {
@@ -803,9 +797,9 @@ export function EtfCards({
   }, [cat, q, sort, sortDesc]);
 
   const query = useQuery({
-    queryKey: ["etf-cards"],
+    queryKey: qk.etfCards(),
     queryFn: () => api.getEtfCards({}),
-    staleTime: 5 * 60 * 1000,
+    staleTime: STALE.intraday,
     placeholderData: keepPreviousData,
   });
   const data = query.data;

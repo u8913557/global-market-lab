@@ -23,6 +23,7 @@ import {
 } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { InfoTip, arrow, chgCls, fmtMd, fmtPct, fmtPrice } from "./shared";
+import { STALE, qk } from "./query-keys";
 
 type OpeningData = ApiResponse<typeof api, "getOpeningList">;
 type OpeningRow = OpeningData["rows"][number];
@@ -64,7 +65,8 @@ function matchesFilter(row: OpeningRow, filter: FilterKey): boolean {
   }
 }
 
-function fmtLots(v: number | null): string {
+// 已是張數、帶正負號、null 為 —；與 intraday 股數換算不同。
+function fmtSignedLots(v: number | null): string {
   if (v == null) return "—";
   const sign = v > 0 ? "+" : v < 0 ? "−" : "";
   return `${sign}${Math.abs(v).toLocaleString("en-US")}`;
@@ -294,11 +296,11 @@ function OpeningDetail({
               <>
                 {row.instDate ? `${fmtMd(row.instDate)} ` : ""}合計{" "}
                 <b className={chgCls(row.instTotalLots)}>
-                  {fmtLots(row.instTotalLots)} 張
+                  {fmtSignedLots(row.instTotalLots)} 張
                 </b>
-                （外資 {fmtLots(row.instForeignLots)}／投信{" "}
-                {fmtLots(row.instTrustLots)}／自營商{" "}
-                {fmtLots(row.instDealerLots)}）
+                （外資 {fmtSignedLots(row.instForeignLots)}／投信{" "}
+                {fmtSignedLots(row.instTrustLots)}／自營商{" "}
+                {fmtSignedLots(row.instDealerLots)}）
               </>
             ) : (
               (row.instNote ?? "法人資料未取得")
@@ -558,9 +560,9 @@ export function OpeningListSection({
   const [forcing, setForcing] = useState(false);
 
   const query = useQuery({
-    queryKey: ["openingList"],
+    queryKey: qk.openingList(),
     queryFn: () => api.getOpeningList({}),
-    staleTime: 30 * 1000,
+    staleTime: STALE.realtime,
     placeholderData: keepPreviousData,
     refetchInterval: (q) =>
       q.state.data?.marketOpen ? 60 * 1000 : 5 * 60 * 1000,
@@ -571,7 +573,7 @@ export function OpeningListSection({
     setForcing(true);
     try {
       const fresh = await api.getOpeningList({ force: true });
-      queryClient.setQueryData(["openingList"], fresh);
+      queryClient.setQueryData(qk.openingList(), fresh);
     } catch {
       void query.refetch();
     } finally {
@@ -580,9 +582,9 @@ export function OpeningListSection({
   };
 
   const replayQuery = useQuery({
-    queryKey: ["openingReplay"],
+    queryKey: qk.openingReplay(),
     queryFn: () => api.getOpeningReplay({}),
-    staleTime: 30 * 60 * 1000,
+    staleTime: STALE.static,
     placeholderData: keepPreviousData,
   });
   const replay = replayQuery.data;
@@ -591,7 +593,7 @@ export function OpeningListSection({
     setForcingReplay(true);
     try {
       const fresh = await api.getOpeningReplay({ force: true });
-      queryClient.setQueryData(["openingReplay"], fresh);
+      queryClient.setQueryData(qk.openingReplay(), fresh);
     } catch {
       void replayQuery.refetch();
     } finally {
@@ -784,7 +786,7 @@ export function OpeningListSection({
                       </span>
                       <span className="wl-stock-name">{row.name}</span>
                       <span className={`op-inst num ${chgCls(row.instTotalLots)}`}>
-                        法{fmtLots(row.instTotalLots)}
+                        法{fmtSignedLots(row.instTotalLots)}
                         {row.instTotalLots != null ? "張" : ""}
                         {row.instDate ? (
                           <span className="op-inst-date">・{fmtMd(row.instDate)}</span>

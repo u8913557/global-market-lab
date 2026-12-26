@@ -8,6 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtPct, InfoTip } from "./shared";
 import { ALL_SYMBOLS } from "./strategy-shared";
+import { STALE, qk } from "./query-keys";
 
 type Seasonality = ApiResponse<typeof api, "getSeasonality">;
 
@@ -33,9 +34,9 @@ export function SeasonalityTab() {
   const [symbol, setSymbol] = useState("t00");
   const [yearsBack, setYearsBack] = useState(0);
   const q = useQuery({
-    queryKey: ["seasonality", symbol, yearsBack],
+    queryKey: qk.seasonality(symbol, yearsBack),
     queryFn: () => api.getSeasonality({ symbol, yearsBack }),
-    staleTime: 30 * 60_000,
+    staleTime: STALE.static,
   });
   const d: Seasonality | undefined = q.data;
 

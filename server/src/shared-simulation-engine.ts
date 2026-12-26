@@ -2,6 +2,7 @@ import {
   type Ctx,
   z,
 } from "./runtime";
+import { CHANNEL_TARGET_BEARISH, CHANNEL_TARGET_BULLISH } from "./shared/constants";
 import * as schema from "./schema";
 import {
   SIM_NAME_BY_SYMBOL,
@@ -1030,7 +1031,7 @@ export function channelTriggers(
     out.push({
       condition: "收盤站上 k=3 參考通道上緣",
       price: Math.round(s.upper),
-      result: "向上突破，目標轉 1.5 倍",
+      result: `向上突破，目標轉 ${CHANNEL_TARGET_BULLISH} 倍`,
     });
     if (s.tracking === "down") {
       const confirmPrice = s.candidate * Math.exp(thr);
@@ -1042,20 +1043,20 @@ export function channelTriggers(
         price: Math.round(confirmPrice),
         result:
           newMid > s.mid
-            ? `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往上），目標轉 1.5 倍`
-            : `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往下），維持 0.5 倍`,
+            ? `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往上），目標轉 ${CHANNEL_TARGET_BULLISH} 倍`
+            : `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往下），維持 ${CHANNEL_TARGET_BEARISH} 倍`,
       });
     }
     out.push({
       condition: "收盤跌破 k=3 參考通道下緣",
       price: Math.round(s.lower),
-      result: "向下跌破，維持 0.5 倍",
+      result: `向下跌破，維持 ${CHANNEL_TARGET_BEARISH} 倍`,
     });
   } else {
     out.push({
       condition: "收盤跌破 k=3 參考通道下緣",
       price: Math.round(s.lower),
-      result: "向下跌破，目標轉 0.5 倍",
+      result: `向下跌破，目標轉 ${CHANNEL_TARGET_BEARISH} 倍`,
     });
     if (s.tracking === "up") {
       const confirmPrice = s.candidate * Math.exp(-thr);
@@ -1067,14 +1068,14 @@ export function channelTriggers(
         price: Math.round(confirmPrice),
         result:
           newMid < s.mid
-            ? `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往下），目標轉 0.5 倍`
-            : `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往上），維持 1.5 倍`,
+            ? `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往下），目標轉 ${CHANNEL_TARGET_BEARISH} 倍`
+            : `S 重畫為約 ${Math.round(newMid).toLocaleString("zh-TW")}（往上），維持 ${CHANNEL_TARGET_BULLISH} 倍`,
       });
     }
     out.push({
       condition: "收盤站上 k=3 參考通道上緣",
       price: Math.round(s.upper),
-      result: "向上突破，維持 1.5 倍",
+      result: `向上突破，維持 ${CHANNEL_TARGET_BULLISH} 倍`,
     });
   }
   return out;
@@ -1126,7 +1127,7 @@ function channelVoteTriggers(
       out.push({
         condition: `收盤站上觸發價（${ks(upFlips.slice(0, need))} 轉偏多，投票達 3/5）`,
         price: Math.round(flip.price),
-        result: "五 k 投票轉偏多，目標轉 1.5 倍",
+        result: `五 k 投票轉偏多，目標轉 ${CHANNEL_TARGET_BULLISH} 倍`,
       });
     }
     const nearestUp = upFlips[0];
@@ -1134,7 +1135,7 @@ function channelVoteTriggers(
       out.push({
         condition: `收盤站上觸發價（k=${nearestUp.k} 先轉偏多，投票升至 ${s.votes + 1}/5）`,
         price: Math.round(nearestUp.price),
-        result: "五 k 投票仍偏空，維持 0.5 倍",
+        result: `五 k 投票仍偏空，維持 ${CHANNEL_TARGET_BEARISH} 倍`,
       });
     }
     const nearestDown = downFlips[0];
@@ -1142,7 +1143,7 @@ function channelVoteTriggers(
       out.push({
         condition: `收盤跌破觸發價（k=${nearestDown.k} 轉偏空，投票降至 ${s.votes - 1}/5）`,
         price: Math.round(nearestDown.price),
-        result: "五 k 投票仍偏空，維持 0.5 倍",
+        result: `五 k 投票仍偏空，維持 ${CHANNEL_TARGET_BEARISH} 倍`,
       });
     }
   } else {
@@ -1152,7 +1153,7 @@ function channelVoteTriggers(
       out.push({
         condition: `收盤跌破觸發價（${ks(downFlips.slice(0, need))} 轉偏空，投票降至 2/5）`,
         price: Math.round(flip.price),
-        result: "五 k 投票轉偏空，目標轉 0.5 倍",
+        result: `五 k 投票轉偏空，目標轉 ${CHANNEL_TARGET_BEARISH} 倍`,
       });
     }
     const nearestDown = downFlips[0];
@@ -1160,7 +1161,7 @@ function channelVoteTriggers(
       out.push({
         condition: `收盤跌破觸發價（k=${nearestDown.k} 先轉偏空，投票降至 ${s.votes - 1}/5）`,
         price: Math.round(nearestDown.price),
-        result: "五 k 投票仍偏多，維持 1.5 倍",
+        result: `五 k 投票仍偏多，維持 ${CHANNEL_TARGET_BULLISH} 倍`,
       });
     }
     const nearestUp = upFlips[0];
@@ -1168,7 +1169,7 @@ function channelVoteTriggers(
       out.push({
         condition: `收盤站上觸發價（k=${nearestUp.k} 轉偏多，投票升至 ${s.votes + 1}/5）`,
         price: Math.round(nearestUp.price),
-        result: "五 k 投票仍偏多，維持 1.5 倍",
+        result: `五 k 投票仍偏多，維持 ${CHANNEL_TARGET_BULLISH} 倍`,
       });
     }
   }

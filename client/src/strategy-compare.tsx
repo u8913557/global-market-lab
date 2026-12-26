@@ -24,6 +24,7 @@ type SharedBacktestSettings,
 type AppliedParams,
 ResultStateCards,
 } from "./strategy-shared";
+import { qk } from "./query-keys";
 
 // ---------------------------------------------------------------------------
 // Strategy comparison tab （回測結果比較） — phase 4: every library
@@ -106,7 +107,7 @@ export function StrategyComparison({
     onSuccess: (data) => {
       setCmpError("");
       if (data.archivedCount > 0) {
-        void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+        void queryClient.invalidateQueries({ queryKey: qk.backtestArchive() });
       }
     },
     onError: (e) =>

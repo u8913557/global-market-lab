@@ -18,6 +18,7 @@ type RunArgs,
 type SharedBacktestSettings,
 type StrategyKey,
 } from "./strategy-shared";
+import { qk } from "./query-keys";
 
 // ---------------------------------------------------------------------------
 // 回測比較 (backtest archive, 2026-12-14): every explicitly-run
@@ -119,7 +120,7 @@ export function BacktestArchiveTab({
 }) {
   const queryClient = useQueryClient();
   const q = useQuery({
-    queryKey: ["backtestArchive"],
+    queryKey: qk.backtestArchive(),
     queryFn: () => api.getBacktestArchive({ limit: 500 }),
   });
   const rows = useMemo(() => q.data?.rows ?? [], [q.data]);
@@ -147,7 +148,7 @@ export function BacktestArchiveTab({
       setNotice(data.message);
       setSelected((prev) => prev.filter((id) => !ids.includes(id)));
       setConfirmDelete(null);
-      void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+      void queryClient.invalidateQueries({ queryKey: qk.backtestArchive() });
     },
     onError: (e) =>
       setNotice(e instanceof Error ? e.message : "刪除失敗，請稍後再試。"),
@@ -235,7 +236,7 @@ export function BacktestArchiveTab({
       } else {
         setRunNotice(data.archiveNote || "執行完成，但存檔未寫入。");
       }
-      void queryClient.invalidateQueries({ queryKey: ["backtestArchive"] });
+      void queryClient.invalidateQueries({ queryKey: qk.backtestArchive() });
     },
     onError: (e, vars) =>
       setRunNotice(

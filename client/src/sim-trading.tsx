@@ -48,6 +48,11 @@ paramDiffLines,
 useGroupScroll,
 } from "./shared";
 import { MantraLedgerDetail } from "./pages-scores";
+import { STALE, qk } from "./query-keys";
+import {
+  CHANNEL_TARGET_BEARISH,
+  CHANNEL_TARGET_BULLISH,
+} from "../../server/src/shared/constants";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 type SimData = ApiResponse<typeof api, "getSimAccounts">;
@@ -264,7 +269,7 @@ function SimParamsPanel({ account }: { account: SimAccount }) {
     onSuccess: (result) => {
       setMsg(result.message);
       setDraftText(null);
-      void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
+      void queryClient.invalidateQueries({ queryKey: qk.simAccounts() });
     },
     onError: (error) =>
       setMsg(error instanceof Error ? error.message : "儲存失敗，請稍後再試。"),
@@ -426,8 +431,8 @@ function RestartAccountButton({
     onSuccess: (r) => {
       setMsg(r.message);
       setConfirming(false);
-      void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
-      void queryClient.invalidateQueries({ queryKey: ["ledger"] });
+      void queryClient.invalidateQueries({ queryKey: qk.simAccounts() });
+      void queryClient.invalidateQueries({ queryKey: qk.ledger() });
     },
     onError: (error) =>
       setMsg(error instanceof Error ? error.message : "重新開局失敗，請稍後再試。"),
@@ -635,7 +640,11 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
               {channel.voters.map((v) => (
                 <tr key={v.k}>
                   <td className="num">k={v.k}</td>
-                  <td>{v.target >= 1 ? "偏多 1.5 倍" : "偏空 0.5 倍"}</td>
+                  <td>
+                    {v.target >= 1
+                      ? `偏多 ${CHANNEL_TARGET_BULLISH} 倍`
+                      : `偏空 ${CHANNEL_TARGET_BEARISH} 倍`}
+                  </td>
                   <td className="r num">
                     {fmtIdx(v.lower)}／{fmtIdx(v.mid)}／{fmtIdx(v.upper)}
                   </td>
@@ -862,8 +871,9 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
       <p className="kv" style={{ margin: "4px 0" }}>
         2026-12-21 使用者決定跟進柊豪，轉折通道改五 k
         投票版為正式版：同一條 ATR 14 天跑 k=1.5／2／2.5／3／4
-        五套獨立狀態機，≥3 票偏多 1.5 倍、≤2 票偏空 0.5
-        倍，自 2026-12-21 收盤訊號起生效（當日 3/5
+        五套獨立狀態機，
+        {`≥3 票偏多 ${CHANNEL_TARGET_BULLISH} 倍、≤2 票偏空 ${CHANNEL_TARGET_BEARISH} 倍`}
+        ，自 2026-12-21 收盤訊號起生效（當日 3/5
         票偏多，次一交易日收盤調整）；2026-12-18 以前的訊號、切換與帳本紀錄維持單一
         k=3、不重算。驗證依據（柊豪 2026-12-13 跑的五 k
         投票變體，經轉達）：2006 年起切換 85 次（k=3 版 55
@@ -926,8 +936,8 @@ function ChannelPanel({ channel }: { channel: SimChannel }) {
         </div>
       )}
       <p className="kv" style={{ margin: "4px 0" }}>
-        20 天診斷命中率 55.0%（柊豪回填）只當對帳診斷顯示，不當成敗判決；0.5
-        倍仍是做多半倉（50% 0050＋50% 現金），不是做空。
+        20 天診斷命中率 55.0%（柊豪回填）只當對帳診斷顯示，不當成敗判決；
+        {`${CHANNEL_TARGET_BEARISH} 倍仍是做多半倉`}（50% 0050＋50% 現金），不是做空。
       </p>
       {channel.switches.length > 0 && (
         <>
@@ -1185,9 +1195,9 @@ const SIM_GROUPS: Array<{ key: SimGroup; label: string }> = [
 export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
   const queryClient = useQueryClient();
   const sim = useQuery({
-    queryKey: ["sim-accounts"],
+    queryKey: qk.simAccounts(),
     queryFn: () => api.getSimAccounts({}),
-    staleTime: 60 * 1000,
+    staleTime: STALE.realtime,
   });
   const [view, setView] = useState<string>("all");
   const [notice, setNotice] = useState<string>("");
@@ -1209,7 +1219,7 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
     mutationFn: async () => await api.seedSimAccounts({}),
     onSuccess: (r) => {
       setNotice(r.message);
-      void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
+      void queryClient.invalidateQueries({ queryKey: qk.simAccounts() });
     },
     onError: (e) =>
       setNotice(
@@ -1224,8 +1234,8 @@ export function SimTradingPage({ ledger }: { ledger: Ledger | undefined }) {
           ? `${r.message} ${r.actions.join("；")}`
           : r.message,
       );
-      void queryClient.invalidateQueries({ queryKey: ["sim-accounts"] });
-      void queryClient.invalidateQueries({ queryKey: ["ledger"] });
+      void queryClient.invalidateQueries({ queryKey: qk.simAccounts() });
+      void queryClient.invalidateQueries({ queryKey: qk.ledger() });
     },
     onError: (e) =>
       setNotice(
