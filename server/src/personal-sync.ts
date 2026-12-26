@@ -158,7 +158,7 @@ export function personalSync(db: Database) {
       name: row.name,
       shares: row.shares,
       averageCost: row.averageCost,
-      through: row.through,
+      through: row.through, buyFeeCents: row.buyFeeCents,
     }));
   const write = db.transaction((body: z.infer<typeof updates>) => {
     const tradeRows = trades.all();

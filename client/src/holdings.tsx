@@ -65,7 +65,7 @@ type RealTrade = ApiResponse<typeof api, "getRealTrades">["trades"][number];
  *  the shared applyTrade (server/src/real-holdings.ts, the same
  *  helper the server's adjustPosition loops over), so the timeline
  *  figures always agree with the server's per-call adjustment. */
-type PositionState = { date: string; shares: number; cost: number };
+type PositionState = { fee: number; date: string; shares: number; cost: number };
 
 type AccountTimeline = {
   account: string;
@@ -77,17 +77,10 @@ type AccountTimeline = {
   statesBySymbol: Map<string, PositionState[]>;
 };
 
-const HOLDINGS_ACCOUNTS: Array<{
-  account: string;
-  base: Record<string, { shares: number; avgCost: number }>;
-}> = [
-  { account: "帳號一", base: REAL_HOLDINGS },
-  { account: "帳號二", base: REAL_HOLDINGS_KGI },
-];
-
-function buildPositionTimelines(trades: RealTrade[]): AccountTimeline[] {
-  return HOLDINGS_ACCOUNTS.map(({ account, base }) => {
-    const accountTrades = trades.filter((t) => t.account === account);
+function buildPositionTimelines(trades: RealTrade[], bases: Portfolio["bases"]): AccountTimeline[] {
+  return BROKER_ACCOUNTS.map(account => {
+    const base = Object.fromEntries(bases.filter(p => p.account === account).map(p => [p.code, p]));
+    const accountTrades = trades.filter(t => t.account === account && t.id > (base[t.symbol]?.through ?? 0));
     const symbols = [
       ...new Set([
         ...Object.keys(base),
@@ -100,16 +93,19 @@ function buildPositionTimelines(trades: RealTrade[]): AccountTimeline[] {
       const baseShares = basePos?.shares ?? 0;
       let state = {
         shares: baseShares,
-        cost: baseShares * (basePos?.avgCost ?? 0),
+        cost: baseShares * (basePos?.averageCost ?? 0),
       };
-      const states: PositionState[] = [{ date: "", ...state }];
+      let fee = basePos?.buyFeeCents ?? 0;
+      const states: PositionState[] = [{ date: "", ...state, fee }];
       const sorted = accountTrades
         .filter((t) => t.symbol === sym)
         .slice()
         .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
       for (const t of sorted) {
+        const prior = state.shares;
         state = applyTrade(state, t);
-        states.push({ date: t.date, ...state });
+        fee = t.side === "buy" ? fee + t.feeCents : prior ? Math.round(fee * state.shares / prior) : 0;
+        states.push({ date: t.date, fee, ...state });
       }
       statesBySymbol.set(sym, states);
     }
@@ -123,7 +119,7 @@ function stateToPosition(
   if (!state) return { shares: 0, avgCost: 0 };
   return {
     shares: state.shares,
-    avgCost: state.shares > 0 ? state.cost / state.shares : 0,
+    avgCost: state.shares > 0 ? (state.cost + state.fee / 100) / state.shares : 0,
   };
 }
 
@@ -315,15 +311,10 @@ type ValuePoint = { date: string; total: number; cost: number };
  *  accumulated account-by-account in the order the drawdown card
  *  originally summed them, so its figures are unchanged. */
 function useHoldingsDailySeries(trades: RealTrade[]) {
-  const symbols = useMemo(() => {
-    const set = new Set<string>([
-      ...Object.keys(REAL_HOLDINGS),
-      ...Object.keys(REAL_HOLDINGS_KGI),
-    ]);
-    for (const t of trades) set.add(t.symbol);
-    return [...set];
-  }, [trades]);
+  const bases = usePortfolio().data?.bases;
+  const symbols = useMemo(() => [...new Set([...(bases ?? []).map(b => b.code), ...trades.map(t => t.symbol)])], [bases, trades]);
   const histQ = useQuery({
+    enabled: symbols.length > 0,
     queryKey: ["holdings-value-history", symbols.join(",")],
     queryFn: () => api.getHoldingsValueHistory({ symbols }),
     staleTime: 5 * 60 * 1000,
@@ -331,8 +322,8 @@ function useHoldingsDailySeries(trades: RealTrade[]) {
     refetchInterval: 15 * 60 * 1000,
   });
   const timelines = useMemo(
-    () => buildPositionTimelines(trades),
-    [trades],
+    () => buildPositionTimelines(trades, bases ?? []),
+    [trades, bases],
   );
 
   const series = useMemo(() => {
@@ -739,7 +730,7 @@ function HoldingsValueChart({ trades }: { trades: RealTrade[] }) {
     <section className="card" aria-label="總市值走勢">
       <h2>
         總市值走勢{" "}
-        <InfoTip text="以系統保存的每日報價快照計算：每個交易日取當日最後一筆快照價格，乘上當日股數——券商截圖部位（帳號一 2026-11-18、帳號二 2026-12-01 的部位紀錄）疊加該日以前的手動買賣紀錄調整。快照開始之前的日期改用歷史收盤價（上市標的證交所 STOCK_DAY 官方收盤，上櫃標的 Yahoo Finance），股數以同一份部位紀錄回推計算，所以曲線能往前延伸到歷史收盤價涵蓋的最早日期（約一年）；那段是回推值，不是當日實際紀錄的市值。某日只要有一檔持股缺當日價格，該日就不列入，不補值、不推估；今日的點是當日最新一筆快照，盤中會隨行情變動。合併合計只計兩帳戶同日都有價格的日子。切換到未實現損益時，每個紀錄日的損益＝當日總市值 − 當日總成本，當日成本以當日各檔股數 × 當日平均成本（同樣的部位重建方式）逐檔加總，與持股總覽的未實現損益同一口徑；零線以上為賺、以下為虧，成本無法完整重建的日子同樣不列入、不補值。" />
+        <InfoTip text="以系統保存的每日報價快照計算：每個交易日取當日最後一筆快照價格，乘上當日股數——同步結存回推估算，僅疊加結存後至該日以前的手動買賣紀錄調整。快照開始之前的日期改用歷史收盤價（上市標的證交所 STOCK_DAY 官方收盤，上櫃標的 Yahoo Finance），股數以同一份部位紀錄回推計算，所以曲線能往前延伸到歷史收盤價涵蓋的最早日期（約一年）；那段是回推值，不是當日實際紀錄的市值。某日只要有一檔持股缺當日價格，該日就不列入，不補值、不推估；今日的點是當日最新一筆快照，盤中會隨行情變動。合併合計只計兩帳戶同日都有價格的日子。切換到未實現損益時，每個紀錄日的損益＝當日總市值 − 當日總成本，當日成本以當日各檔股數 × 當日平均成本（同樣的部位重建方式）逐檔加總，與持股總覽的未實現損益同一口徑；零線以上為賺、以下為虧，成本無法完整重建的日子同樣不列入、不補值。" />
       </h2>
       <div
         className="seg segwrap compact"

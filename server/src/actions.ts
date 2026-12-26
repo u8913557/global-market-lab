@@ -62661,6 +62661,7 @@ const RawActions = {
     request: z.object({}),
     response: z.object({
       ok: z.boolean(),
+      bases: z.array(z.object({ account: z.string(), code: z.string(), shares: z.number(), averageCost: z.number(), through: z.number(), buyFeeCents: z.number() })),
       positions: z.array(z.object({
         account: z.string(), code: z.string(), name: z.string(), shares: z.number(),
         averageCost: z.number(), buyFeeCents: z.number(), revision: z.string(), checkpoint: z.boolean(),
@@ -62705,6 +62706,7 @@ const RawActions = {
         .orderBy(desc(schema.realTrades.date), desc(schema.realTrades.id));
       return {
         ok: true,
+        bases: ctx.personal.checkpointRows(),
         positions: ctx.personal.positionSnapshot(),
         trades: rows.map((r) => ({
           ...r,

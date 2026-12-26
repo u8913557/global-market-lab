@@ -37,3 +37,11 @@ test("remaining fees released on sale; omitted fee stays zero", async () => {
   expect(sqlite.query("SELECT realized_pnl FROM real_trades WHERE side='sell'").get()).toEqual({realized_pnl:48});
   sqlite.close();
 });
+
+test("chart bases include trade watermark and remaining fee", async () => {
+  const {ctx,personal,sqlite}=fixture();
+  personal.write.immediate(personal.updates.parse({...batch,holdings:[{...holding,buyFeeCents:123}]}));
+  const a=Actions.getRealTrades;
+  expect(a.response.parse(await a.handler(ctx,{})).bases[0]).toMatchObject({through:0,buyFeeCents:123});
+  sqlite.close();
+});
