@@ -28,7 +28,6 @@ import {
   fetchJson,
   latestQuoteBySymbol,
   parseNum,
-  personalAccountBases,
   quoteOut,
   rocToIso,
   round2,
@@ -41,9 +40,6 @@ import {
   z,
 } from "./runtime";
 import * as schema from "./schema";
-import {
-  adjustPosition,
-} from "./real-holdings-logic";
 import {
   fetchEtfBasics,
 } from "./shared-market-boards";
@@ -311,53 +307,14 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
   // 兩者相加；self-hosted personal-sync bases, same口徑 as the
   // holdings overview) ---
   const tradeRows = await db.select().from(schema.realTrades);
-  const accountBases = personalAccountBases(ctx);
-  const baseAccount1 = accountBases[0]?.base ?? {};
-  const baseAccount2 = accountBases[1]?.base ?? {};
-  const symbolSet = new Set<string>([
-    ...Object.keys(baseAccount1),
-    ...Object.keys(baseAccount2),
-    ...tradeRows.map((t) => t.symbol),
-  ]);
-  const holdingsBase: Array<{
-    symbol: string;
-    name: string;
-    shares: number;
-    sharesAccount1: number;
-    sharesAccount2: number;
-  }> = [];
-  for (const symbol of symbolSet) {
-    const posAccount1 = adjustPosition(
-      baseAccount1[symbol] ?? { shares: 0, avgCost: 0 },
-      tradeRows.filter(
-        (t) =>
-          brokerAccountLabel(t.account) === ACCOUNT_1_LABEL &&
-          t.symbol === symbol &&
-          t.id > ctx.personal.checkpointThrough(ACCOUNT_1_LABEL, symbol),
-      ),
-    );
-    const posAccount2 = adjustPosition(
-      baseAccount2[symbol] ?? { shares: 0, avgCost: 0 },
-      tradeRows.filter(
-        (t) =>
-          brokerAccountLabel(t.account) === ACCOUNT_2_LABEL &&
-          t.symbol === symbol &&
-          t.id > ctx.personal.checkpointThrough(ACCOUNT_2_LABEL, symbol),
-      ),
-    );
-    const shares = posAccount1.shares + posAccount2.shares;
-    if (shares <= 0) continue;
-    holdingsBase.push({
-      symbol,
-      name:
-        NAME_BY_SYMBOL.get(symbol) ??
-        tradeRows.find((t) => t.symbol === symbol)?.name ??
-        symbol,
-      shares,
-      sharesAccount1: posAccount1.shares,
-      sharesAccount2: posAccount2.shares,
-    });
-  }
+  const positions=ctx.personal.positionSnapshot().filter(p=>p.shares>0);
+  const holdingsBase=[...new Set(positions.map(p=>p.code))].map(symbol=>{
+    const rows=positions.filter(p=>p.code===symbol);
+    const sharesAccount1=rows.find(p=>p.account===ACCOUNT_1_LABEL)?.shares??0;
+    const sharesAccount2=rows.find(p=>p.account===ACCOUNT_2_LABEL)?.shares??0;
+    return {symbol,name:NAME_BY_SYMBOL.get(symbol)??rows[0]?.name??symbol,
+      shares:sharesAccount1+sharesAccount2,sharesAccount1,sharesAccount2};
+  });
   holdingsBase.sort((a, b) => a.symbol.localeCompare(b.symbol));
   const symbols = holdingsBase.map((h) => h.symbol);
   const sharesBySymbol = new Map(holdingsBase.map((h) => [h.symbol, h.shares]));

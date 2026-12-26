@@ -200,11 +200,13 @@ export const STOCK_DAY_MONTH_MIN_SESSIONS = 10;
 
 export { OTC_SYMBOLS };
 
+type PositionsProvider = { personal: { positionSnapshot(): ReadonlyArray<{code:string;shares:number}> } };
+
 /** Runtime positions only. The simulation core must never imply ownership. */
-export function heldCodes(ctx: Pick<import("../runtime").Ctx,"personal">) {
+export function heldCodes(ctx: PositionsProvider) {
   return new Set(ctx.personal.positionSnapshot().filter(p=>p.shares>0).map(p=>p.code));
 }
 
-export function quoteCodes(ctx: Pick<import("../runtime").Ctx,"personal">) {
+export function quoteCodes(ctx: PositionsProvider) {
   return [...new Set([...WATCHLIST_SYMBOLS,...heldCodes(ctx)])];
 }
