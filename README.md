@@ -153,7 +153,3 @@ bun run build:client
 | `server/src/engine.ts` | 技術指標、台股成交模擬、策略回測及績效統計。 |
 | `server/src/schema.ts`、`drizzle/` | Drizzle 資料表定義、SQL 遷移及公開公司行動種子資料。 |
 | `server/src/serve.ts`、`server/src/scheduler.ts` | 自架 HTTP 入口、SQLite 初始化與台北時區排程。 |
-
-### 與 Space 同步
-
-同步前執行 `python scripts/sync-check.py check` 和 `python scripts/sync-check.py preflight`。依 sync-map.json 分類逐檔比對。共用的估值、配息、績效、再平衡和交易時段純函式在 server/src/shared。client/src/platform.ts 是選用介面，僅自架入口 selfhost.ts 載入維護功能。Space 端若要啟用再投入，需要提供對應的交易資金欄位、餘額校驗與原子寫入。不得覆蓋平台專用 runtime、私人種子與分歧的遷移檔。自架啟動時以冪等方式建立 receipt_status、reinvestments 和 local_ops，未異動共用 migration 編號。
