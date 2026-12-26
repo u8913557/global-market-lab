@@ -312,3 +312,6 @@ test("preview buys only underweight shares without spending more than budget",()
  expect(plan(rows,{A:30,B:50},250)).toBeNull();
  expect(plan(rows,{A:50,B:50},-1)).toBeNull();
 });
+
+import {eligibleShares} from "../src/shared/receipts";
+test("ex-date purchase is excluded and later sale preserves entitlement",()=>expect(eligibleShares(120,"2025-01-02",[{date:"2025-01-02",side:"buy",shares:30},{date:"2025-01-04",side:"sell",shares:10}])).toBe(100));

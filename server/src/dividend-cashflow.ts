@@ -1,3 +1,4 @@
+import {eligibleShares} from "./shared/receipts";
 import {sameSession,valuationDay} from "./shared/valuation";
 import {
   DIV_ACCOUNTS,
@@ -372,6 +373,14 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
         : base.shares;
   };
 
+  // Reverse post-checkpoint trades from ex-date onwards. Unknown checkpoint
+  // history remains an estimate, never a substitute for an actual receipt.
+  const eligible=(symbol:string,key:DivAccountKey,exDate:string)=>{
+    const rows=tradeRows.filter(t=>t.symbol===symbol && t.id>ctx.personal.checkpointThrough(brokerAccountLabel(t.account),symbol));
+    const qty=(account:string,k:DivAccountKey)=>eligibleShares(sharesFor(symbol,k),exDate,rows.filter(t=>brokerAccountLabel(t.account)===account));
+    return (key==="account2"?0:qty(ACCOUNT_1_LABEL,"account1"))+(key==="account1"?0:qty(ACCOUNT_2_LABEL,"account2"));
+  };
+
   const [quotes, basics] = await Promise.all([
     latestQuoteBySymbol(ctx).catch(
       () => new Map<string, z.infer<typeof quoteOut>>(),
@@ -662,7 +671,7 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
   for (const r of recordRows) {
     addLag(r.symbol, r.exDate, r.payDate);
     if (r.payDate < today) continue;
-    if (!sharesBySymbol.has(r.symbol)) continue;
+    if(!nameBySymbol.has(r.symbol))nameBySymbol.set(r.symbol,r.name);
     const d = draftFor(r.symbol, r.exDate);
     d.payDate = r.payDate;
     d.perUnit = r.perUnit;
@@ -725,7 +734,7 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
     sharesLabel: string,
   ): { shares: number; amount: number; basis: string } | null => {
     const perUnit = d.perUnit ?? 0;
-    const viewShares = sharesFor(d.symbol, account);
+    const viewShares = eligible(d.symbol, account,d.exDate);
     if (account === "account1" || account === "account2") {
       const notice = d.notices[account];
       if (notice) {
@@ -764,14 +773,14 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
     const single = account1Notice ?? account2Notice;
     if (single) {
       const otherShares = account1Notice
-        ? sharesFor(d.symbol, "account2")
-        : sharesFor(d.symbol, "account1");
+        ? eligible(d.symbol, "account2",d.exDate)
+        : eligible(d.symbol, "account1",d.exDate);
       if (otherShares > 0) {
         return {
           shares: single.units + otherShares,
           amount: round2(single.gross + perUnit * otherShares),
           basis:
-            "通知書分配金額＋另一帳戶已公告每單位配息 × 目前股數換算（稅前毛額）",
+            "通知書分配金額＋另一帳戶已公告每單位配息 × 除息前推算股數換算（稅前毛額）",
         };
       }
       return {
@@ -838,7 +847,7 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
           basis: `金額已公告、發放日待公告；${resolved.basis}；${lag.basis}`,
         });
       } else {
-        const shares = sharesFor(d.symbol, account);
+        const shares = eligible(d.symbol, account,d.exDate);
         if (shares <= 0) continue;
         const est = estimatePerUnit(d.symbol);
         const lag = lagFor(d.symbol);
@@ -951,6 +960,7 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
     const { key: account, label, sharesLabel } = def;
     const events = buildEvents(account, sharesLabel);
     const notes: string[] = [
+      "已公告配息按除息前的股數推算，若同步前交易不完整則以結存估計，通知書優先。",
       `金額皆為稅前毛額（每單位配息 × ${sharesLabel}），未扣所得稅、二代健保補充保費與匯費；實際入帳以收益分配通知書與銀行明細為準。`,
       "帳戶切換：帳號一／帳號二／合計，預設合計；月曆大字金額、明細、長條圖、倒數清單、占比圓餅、近 12 個月與近 3 年配息皆依所選帳戶股數計算，合計檢視以兩帳戶股數相加計算。",
       "已公告、已公告金額但發放日待公告、依歷史推估三者分開顯示與加總，推估不併入已公告的確定數字。依入帳（發放）月份歸月。",
