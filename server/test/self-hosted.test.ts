@@ -269,3 +269,25 @@ test("failed simulation buys and sells preserve the comparison account", async (
     expect(db.select().from(schema.simTrades).all()).toHaveLength(0);
   }
 });
+
+import { simulateDividendReinvest } from "../src/engine";
+
+test("dividend reinvestment shares bought on an ex-date earn no dividend that day", () => {
+  const dates = ["2025-01-02", "2025-01-03", "2025-01-06", "2025-01-07"];
+  const px = new Float64Array([10, 10, 10, 10]);
+  const bars = { dates, open: px, high: px, low: px, close: px };
+  const result = simulateDividendReinvest(
+    bars,
+    [
+      { date: "2025-01-03", amountPerShare: 1 },
+      { date: "2025-01-06", amountPerShare: 1 },
+    ],
+    { initCash: 10000, lotSize: 1000, feeRate: 0 },
+  );
+  // Day 2: 1,000 shares held from day 1 close earn NT$1,000, reinvested
+  // at day 3 open into 100 more shares. Day 3 is also an ex-date, but
+  // those 100 shares were not held at day 2 close, so day 3 pays on
+  // 1,000 shares only (not 1,100).
+  expect(result.events.map((e) => e.sharesHeld)).toEqual([1000, 1000]);
+  expect(result.totalDividends).toBe(2000);
+});
