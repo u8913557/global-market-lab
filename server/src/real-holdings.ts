@@ -6,14 +6,14 @@ export const REAL_HOLDINGS: Record<
   { shares: number; avgCost: number }
 > = {};
 
-export const REAL_HOLDINGS_KGI: Record<
+export const REAL_HOLDINGS_2: Record<
   string,
   { shares: number; avgCost: number }
 > = {};
 
 export const BROKER_ACCOUNTS = ["帳號一", "帳號二"] as const;
 
-export const REAL_TOTAL_COST_KGI = 0;
+export const REAL_TOTAL_COST_2 = 0;
 
 export const REAL_TOTAL_COST = 0;
 

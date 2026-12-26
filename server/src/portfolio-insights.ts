@@ -43,7 +43,7 @@ import {
 } from "./shared-market-runtime";
 import {
   REAL_HOLDINGS,
-  REAL_HOLDINGS_KGI,
+  REAL_HOLDINGS_2,
   adjustPosition,
 } from "./real-holdings";
 import {
@@ -1727,7 +1727,7 @@ async function askCalendarFacts(
   const heldCodes = new Set([
     ...ctx.personal.positionSnapshot().map((pos) => pos.code),
     ...Object.keys(REAL_HOLDINGS),
-    ...Object.keys(REAL_HOLDINGS_KGI),
+    ...Object.keys(REAL_HOLDINGS_2),
   ]);
   let events = calendar.events.filter((e) => {
     if (symbol && e.symbol !== symbol) return false;

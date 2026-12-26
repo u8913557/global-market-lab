@@ -4,7 +4,7 @@ import {
 } from "./runtime";
 import {
   REAL_HOLDINGS,
-  REAL_HOLDINGS_KGI,
+  REAL_HOLDINGS_2,
 } from "./real-holdings";
 import {
   storeCtx,
@@ -65,7 +65,7 @@ export function personalAccountBases(ctx: Ctx): Array<{
     base: Record<string, { shares: number; avgCost: number }>;
   }> = [
     { account: "帳號一", base: REAL_HOLDINGS },
-    { account: "帳號二", base: REAL_HOLDINGS_KGI },
+    { account: "帳號二", base: REAL_HOLDINGS_2 },
   ];
   return fallbacks.map(({ account, base }) => {
     const rows = checkpointRows.filter((r) => r.account === account);
