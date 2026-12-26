@@ -1,5 +1,4 @@
 import { usePortfolio } from "./use-portfolio";
-import { ACCOUNT_1_LABEL, ACCOUNT_2_LABEL } from "./account-labels";
 // 股息入帳紀錄 — the user's REAL dividend receipts, one row per
 // distribution notice (收益分配通知書) they hand over: holding,
 // ex-dividend date, payment date and the net amount actually
@@ -7,10 +6,6 @@ import { ACCOUNT_1_LABEL, ACCOUNT_2_LABEL } from "./account-labels";
 // Records); nothing here is estimated from holdings or from the
 // calendar's ex-dividend forecasts. A record whose payment date is
 // still ahead is labeled 待入帳 and kept out of the received total.
-// The card carries both entry forms: the quick-entry form at the
-// top (moved here from the holdings page's old combined
-// ManualInputCard 2026-12-09, following the self-hosted separation)
-// and the full notice-faithful form below the records list.
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -84,11 +79,12 @@ function DividendDetail({
   onCancelDelete: () => void;
   onConfirmDelete: () => void;
 }) {
-  const positions = usePortfolio().data?.positions.filter(p => p.code === r.symbol && p.shares > 0);
-  const heldMain = positions?.find(p => p.account === ACCOUNT_1_LABEL);
-  const heldAccount2 = positions?.find(p => p.account === ACCOUNT_2_LABEL);
-  const heldTotal = (heldMain?.shares ?? 0) + (heldAccount2?.shares ?? 0);
-  const unitsMismatch = heldTotal > 0 && heldTotal !== r.units;
+  const portfolio=usePortfolio().data;
+  const matches=(account:string)=>!r.account||account===r.account;
+  const known=portfolio && !portfolio.bases.some(b=>matches(b.account)&&b.code===r.symbol);
+  const heldTotal=portfolio?.trades.filter(t=>matches(t.account)&&t.symbol===r.symbol&&t.date<r.exDate)
+    .reduce((n,t)=>n+(t.side==="buy"?t.shares:-t.shares),0)??0;
+  const unitsMismatch=known && heldTotal>0 && heldTotal!==r.units;
   const deduction = r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
   return (
     <>
@@ -144,12 +140,7 @@ function DividendDetail({
       )}
       {unitsMismatch && (
         <p className="kv" style={{ margin: "6px 0 2px" }}>
-          注意：通知書上的持有單位為 {fmtInt(r.units)} 單位，與兩帳戶持股合計{" "}
-          {fmtInt(heldTotal)} 股（
-          {heldMain ? `帳號一 ${fmtInt(heldMain.shares)} 股` : ""}
-          {heldMain && heldAccount2 ? "＋" : ""}
-          {heldAccount2 ? `帳號二 ${fmtInt(heldAccount2.shares)} 股` : ""}
-          ）不同；本紀錄以通知書數字為準，持股紀錄未更動。
+          通知書 {fmtInt(r.units)} 單位，與{r.account||"兩帳戶"}除息日前交易推算的 {fmtInt(heldTotal)} 股不同。以通知書為準。
         </p>
       )}
       {r.note && (
@@ -226,7 +217,8 @@ export function DividendRecordsCard() {
   const addMut = useMutation({
     mutationFn: async (args: Parameters<typeof api.addDividendRecord>[0]) =>
       await api.addDividendRecord(args),
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if(!result.ok) return setFormError(result.message);
       invalidate();
       setForm(EMPTY_FORM);
       setBreakdown([]);
@@ -240,11 +232,13 @@ export function DividendRecordsCard() {
 
   const delMut = useMutation({
     mutationFn: async (id: number) => await api.deleteDividendRecord({ id }),
-    onSuccess: () => {
+    onSuccess: (result) => {
+      if(!result.ok) return window.alert(result.message);
       invalidate();
       setConfirmDeleteId(null);
     },
     onError: () => {
+      window.alert("刪除失敗，請稍後再試");
       setConfirmDeleteId(null);
     },
   });
@@ -252,6 +246,9 @@ export function DividendRecordsCard() {
   const set = (k: keyof typeof EMPTY_FORM) => (e: { target: { value: string } }) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
 
+
+  const gross=form.grossAmount || String(dividendAmount(Number(form.perUnit),Number(form.units)));
+  const net=form.netAmount || String(round2(Number(gross)-Number(form.taxWithheld)-Number(form.fee)-Number(form.nhiPremium)+Number(form.unclaimed)));
   function submitForm() {
     const num = (v: string) => Number(v);
     if (!form.symbol.trim()) return setFormError("請填代號（例如 00878）。");
@@ -259,15 +256,16 @@ export function DividendRecordsCard() {
       return setFormError("請選擇除息日。");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(form.payDate))
       return setFormError("請選擇發放日。");
+    if(form.payDate<form.exDate) return setFormError("發放日不能早於除息日");
     const numericFields: Array<[string, string]> = [
       ["持有單位", form.units],
       ["每單位分配金額", form.perUnit],
-      ["分配金額", form.grossAmount],
+      ["分配金額", gross],
       ["扣補繳稅額", form.taxWithheld],
       ["補充保費", form.nhiPremium],
       ["未領息", form.unclaimed],
       ["郵／匯費", form.fee],
-      ["實付金額", form.netAmount],
+      ["實付金額", net],
     ];
     for (const [label, v] of numericFields) {
       if (v.trim() === "" || !Number.isFinite(num(v)) || num(v) < 0)
@@ -292,89 +290,18 @@ export function DividendRecordsCard() {
       payDate: form.payDate,
       units: num(form.units),
       perUnit: num(form.perUnit),
-      grossAmount: num(form.grossAmount),
+      grossAmount: num(gross),
       taxWithheld: num(form.taxWithheld),
       nhiPremium: num(form.nhiPremium),
       unclaimed: num(form.unclaimed),
       fee: num(form.fee),
-      netAmount: num(form.netAmount),
+      netAmount: num(net),
       paymentMethod: form.paymentMethod.trim(),
       bankAccount: form.bankAccount.trim(),
       breakdown: bd,
       source: form.source.trim(),
       note: form.note.trim() ? form.note.trim() : null,
     });
-  }
-
-  // Quick-entry form: symbol / account / per-unit / units /
-  // ex-date / pay-date, with the gross and net amounts computed
-  // live from the optional deduction lines. Writes through the
-  // same addDividendRecord action as the full form below.
-  const [dSymbol, setDSymbol] = useState("");
-  const [dAccount, setDAccount] = useState<string>(ACCOUNT_1_LABEL);
-  const [dPerUnit, setDPerUnit] = useState("");
-  const [dUnits, setDUnits] = useState("");
-  const [dExDate, setDExDate] = useState("");
-  const [dPayDate, setDPayDate] = useState("");
-  const [dTax, setDTax] = useState("0");
-  const [dNhi, setDNhi] = useState("0");
-  const [dFee, setDFee] = useState("0");
-  const [dError, setDError] = useState("");
-  const [dMsg, setDMsg] = useState("");
-  const dGross = (Number(dUnits) || 0) * (Number(dPerUnit) || 0);
-  const dNet =
-    dGross - (Number(dTax) || 0) - (Number(dNhi) || 0) - (Number(dFee) || 0);
-  const quickMut = useMutation({
-    mutationFn: async () =>
-      await api.addDividendRecord({
-        symbol: dSymbol.trim(),
-        account: dAccount,
-        name: "",
-        currency: "台幣",
-        exDate: dExDate,
-        payDate: dPayDate,
-        units: Number(dUnits),
-        perUnit: Number(dPerUnit),
-        grossAmount: dividendAmount(Number(dPerUnit) || 0, Number(dUnits) || 0),
-        taxWithheld: Number(dTax) || 0,
-        nhiPremium: Number(dNhi) || 0,
-        unclaimed: 0,
-        fee: Number(dFee) || 0,
-        netAmount: round2(dNet),
-        paymentMethod: "",
-        bankAccount: "",
-        breakdown: [],
-        source: "持股頁手動輸入（快速）",
-        note: null,
-      }),
-    onSuccess: (r) => {
-      invalidate();
-      setDMsg(r.message);
-      setDError("");
-      setDSymbol("");
-      setDPerUnit("");
-      setDUnits("");
-      setDExDate("");
-      setDPayDate("");
-      setDTax("0");
-      setDNhi("0");
-      setDFee("0");
-    },
-    onError: () => setDError("新增失敗，請檢查各欄位內容後再試一次。"),
-  });
-  function submitQuick() {
-    if (!dSymbol.trim()) return setDError("請填代號（例如 00878）。");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dExDate)) return setDError("請選擇除息日。");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dPayDate))
-      return setDError("請選擇發放日。");
-    if (!(Number(dUnits) > 0)) return setDError("「股數」需大於 0。");
-    if (!(Number(dPerUnit) >= 0) || dPerUnit.trim() === "")
-      return setDError("「每單位配息」請填 0 以上的數字。");
-    if (dNet < 0)
-      return setDError("扣項（稅／保費／匯費）合計超過分配總額，實收為負，請檢查。");
-    setDError("");
-    setDMsg("");
-    quickMut.mutate();
   }
 
   return (
@@ -385,117 +312,292 @@ export function DividendRecordsCard() {
         <InfoTip text="每一筆都是實際收到的配息，金額照收益分配通知書逐項記錄：持有單位、每單位分配金額、分配金額、扣補繳稅額、補充保費、未領息、郵／匯費與實付金額，並附通知書的所得類別明細。紀錄依券商帳戶分開列（帳號一／帳號二，平均成本也分開記），但合計一律把兩個帳戶加在一起算。與行事曆的除息預告（預估／排定）不同，這裡只記真正入帳的數字；發放日還沒到的會標示「待入帳」，不計入已入帳合計。" />
       </h3>
 
-      <h3 style={{ marginTop: 16 }}>股息入帳・快速新增</h3>
-      <div className="mf-grid">
-        <label className="mf-field">
-          <span>代號</span>
-          <input
-            {...FIELDS.addDividendRecord.symbol}
-            value={dSymbol}
-            onChange={(e) => setDSymbol(e.target.value)}
-            placeholder="00878"
-          />
-        </label>
-        <label className="mf-field">
-          <span>帳戶（股息）</span>
-          <select
-            value={dAccount}
-            onChange={(e) => setDAccount(e.target.value)}
-            aria-label="帳戶（股息）"
-          >
-            {BROKER_ACCOUNTS.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="mf-field">
-          <span>每單位配息（元）</span>
-          <input
-            inputMode="decimal"
-            {...FIELDS.addDividendRecord.perUnit}
-            value={dPerUnit}
-            onChange={(e) => setDPerUnit(e.target.value)}
-          />
-        </label>
-        <label className="mf-field">
-          <span>股數（持有單位）</span>
-          <input
-            inputMode="numeric"
-            {...FIELDS.addDividendRecord.units}
-            value={dUnits}
-            onChange={(e) => setDUnits(e.target.value)}
-          />
-        </label>
-        <label className="mf-field">
-          <span>除息日</span>
-          <input
-            {...FIELDS.addDividendRecord.exDate}
-            type="date"
-            value={dExDate}
-            onChange={(e) => setDExDate(e.target.value)}
-          />
-        </label>
-        <label className="mf-field">
-          <span>發放日</span>
-          <input
-            {...FIELDS.addDividendRecord.payDate}
-            type="date"
-            value={dPayDate}
-            onChange={(e) => setDPayDate(e.target.value)}
-          />
-        </label>
-        <label className="mf-field">
-          <span>扣繳稅額（可 0）</span>
-          <input
-            inputMode="decimal"
-            {...FIELDS.addDividendRecord.taxWithheld}
-            value={dTax}
-            onChange={(e) => setDTax(e.target.value)}
-          />
-        </label>
-        <label className="mf-field">
-          <span>二代健保補充保費（可 0）</span>
-          <input
-            inputMode="decimal"
-            {...FIELDS.addDividendRecord.nhiPremium}
-            value={dNhi}
-            onChange={(e) => setDNhi(e.target.value)}
-          />
-        </label>
-        <label className="mf-field">
-          <span>匯費（可 0）</span>
-          <input
-            inputMode="decimal"
-            {...FIELDS.addDividendRecord.fee}
-            value={dFee}
-            onChange={(e) => setDFee(e.target.value)}
-          />
-        </label>
+      <div style={{ marginTop: 12 }}>
+        <button
+          type="button"
+          className="refresh-btn"
+          aria-expanded={formOpen}
+          onClick={() => setFormOpen((v) => !v)}
+        >
+          {formOpen ? "收合新增表單" : "＋ 新增一筆入帳紀錄"}
+        </button>
       </div>
-      <p className="mf-computed">
-        分配總額 NT${fmtInt(round2(dGross))}・實收 NT$
-        {fmtInt(round2(dNet))}
-      </p>
-      {dError && (
-        <p className="sub" style={{ color: "var(--down)" }}>
-          {dError}
-        </p>
-      )}
-      {dMsg && <p className="sub">{dMsg}</p>}
-      <button
-        type="button"
-        className="refresh-btn"
-        onClick={submitQuick}
-        disabled={quickMut.isPending}
-      >
-        {quickMut.isPending ? "新增中…" : "新增股息入帳"}
-      </button>
-      <p className="sub" style={{ marginTop: 8 }}>
-        通知書上的完整明細（所得類別等）請用下方「新增一筆入帳紀錄」的完整表單。
-      </p>
 
+      {formOpen && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitForm();
+          }}
+        >
+          <div className="strat-grid">
+            <label className="strat-field">
+              <span>代號（必填）</span>
+              <input
+                type="text"
+                {...FIELDS.addDividendRecord.symbol}
+                value={form.symbol}
+                onChange={set("symbol")}
+                placeholder="00878"
+              />
+            </label>
+            <label className="strat-field">
+              <span>券商帳戶</span>
+              <select
+                className="strat-select"
+                value={form.account}
+                onChange={set("account")}
+              >
+                <option value="">未註明</option>
+                {BROKER_ACCOUNTS.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="strat-field">
+              <span>名稱</span>
+              <input
+                type="text"
+                {...FIELDS.addDividendRecord.name}
+                value={form.name}
+                onChange={set("name")}
+                placeholder="永續高股息"
+              />
+            </label>
+            <label className="strat-field">
+              <span>除息日（必填）</span>
+              <input
+                {...FIELDS.addDividendRecord.exDate}
+                type="date"
+                value={form.exDate}
+                onChange={set("exDate")}
+              />
+            </label>
+            <label className="strat-field">
+              <span>發放日（必填）</span>
+              <input
+                {...FIELDS.addDividendRecord.payDate}
+                type="date"
+                value={form.payDate}
+                onChange={set("payDate")}
+              />
+            </label>
+            <label className="strat-field">
+              <span>持有單位（必填）</span>
+              <input
+                inputMode="decimal"
+                {...FIELDS.addDividendRecord.units}
+                value={form.units}
+                onChange={set("units")}
+                placeholder="0"
+              />
+            </label>
+            <label className="strat-field">
+              <span>每單位分配金額（必填）</span>
+              <input
+                inputMode="decimal"
+                {...FIELDS.addDividendRecord.perUnit}
+                value={form.perUnit}
+                onChange={set("perUnit")}
+                placeholder="1.25"
+              />
+            </label>
+            <label className="strat-field">
+              <span>郵／匯費</span>
+              <input
+                inputMode="decimal"
+                {...FIELDS.addDividendRecord.fee}
+                value={form.fee}
+                onChange={set("fee")}
+              />
+            </label>
+          </div>
+          <p>分配金額 {gross} 元・實收 {net} 元</p>
+          <details><summary>調整實收金額、稅費與通知書明細</summary>
+          <div className="strat-grid">
+            <label className="strat-field">
+              <span>分配金額（留白自算）</span>
+              <input inputMode="decimal"
+                value={form.grossAmount}
+                onChange={set("grossAmount")}
+                placeholder="0"
+              />
+            </label>
+            <label className="strat-field">
+              <span>扣補繳稅額</span>
+              <input
+                inputMode="decimal"
+                {...FIELDS.addDividendRecord.taxWithheld}
+                value={form.taxWithheld}
+                onChange={set("taxWithheld")}
+              />
+            </label>
+            <label className="strat-field">
+              <span>補充保費</span>
+              <input
+                inputMode="decimal"
+                {...FIELDS.addDividendRecord.nhiPremium}
+                value={form.nhiPremium}
+                onChange={set("nhiPremium")}
+              />
+            </label>
+            <label className="strat-field">
+              <span>未領息</span>
+              <input
+                inputMode="decimal"
+                {...FIELDS.addDividendRecord.unclaimed}
+                value={form.unclaimed}
+                onChange={set("unclaimed")}
+              />
+            </label>
+            <label className="strat-field">
+              <span>實付金額（留白自算）</span>
+              <input
+                inputMode="decimal"
+
+                value={form.netAmount}
+                onChange={set("netAmount")}
+                placeholder="0"
+              />
+            </label>
+            <label className="strat-field">
+              <span>給付方式</span>
+              <input
+                type="text"
+                {...FIELDS.addDividendRecord.paymentMethod}
+                value={form.paymentMethod}
+                onChange={set("paymentMethod")}
+                placeholder="匯款"
+              />
+            </label>
+            <label className="strat-field">
+              <span>入帳銀行－帳號</span>
+              <input
+                type="text"
+                className="wide"
+                {...FIELDS.addDividendRecord.bankAccount}
+                value={form.bankAccount}
+                onChange={set("bankAccount")}
+                placeholder="銀行名稱（選填）"
+              />
+            </label>
+            <label className="strat-field">
+              <span>來源</span>
+              <input
+                type="text"
+                className="wide"
+                {...FIELDS.addDividendRecord.source}
+                value={form.source}
+                onChange={set("source")}
+                placeholder="收益分配通知書"
+              />
+            </label>
+            <label className="strat-field">
+              <span>備註</span>
+              <input
+                type="text"
+                className="wide"
+                {...FIELDS.addDividendRecord.note}
+                value={form.note}
+                onChange={set("note")}
+              />
+            </label>
+          </div>
+
+          <p className="kv" style={{ margin: "12px 0 4px" }}>
+            <b>所得類別明細</b>（通知書有列才填，可留空）
+          </p>
+          {breakdown.map((row, i) => (
+            <div
+              key={i}
+              className="strat-grid"
+              style={{ marginTop: 6, alignItems: "flex-end" }}
+            >
+              <label className="strat-field">
+                <span>格式代號</span>
+                <input
+                  type="text"
+                  value={row.code}
+                  onChange={(e) =>
+                    setBreakdown((bd) =>
+                      bd.map((b, j) => (j === i ? { ...b, code: e.target.value } : b)),
+                    )
+                  }
+                  placeholder="54C"
+                />
+              </label>
+              <label className="strat-field">
+                <span>所得類別</span>
+                <input
+                  type="text"
+                  value={row.label}
+                  onChange={(e) =>
+                    setBreakdown((bd) =>
+                      bd.map((b, j) => (j === i ? { ...b, label: e.target.value } : b)),
+                    )
+                  }
+                  placeholder="境內股利所得"
+                />
+              </label>
+              <label className="strat-field">
+                <span>給付總額</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  value={row.amount}
+                  onChange={(e) =>
+                    setBreakdown((bd) =>
+                      bd.map((b, j) =>
+                        j === i ? { ...b, amount: e.target.value } : b,
+                      ),
+                    )
+                  }
+                  placeholder="0"
+                />
+              </label>
+              <button
+                type="button"
+                className="refresh-btn"
+                aria-label={`移除第 ${i + 1} 列所得類別`}
+                onClick={() =>
+                  setBreakdown((bd) => bd.filter((_, j) => j !== i))
+                }
+              >
+                移除
+              </button>
+            </div>
+          ))}
+          <div style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              className="refresh-btn"
+              onClick={() =>
+                setBreakdown((bd) => [...bd, { code: "", label: "", amount: "" }])
+              }
+            >
+              ＋ 加一列所得類別
+            </button>
+          </div>
+          </details>
+
+          {formError && (
+            <p style={{ color: "var(--up)", fontSize: 13, margin: "10px 0 0" }} role="alert">
+              {formError}
+            </p>
+          )}
+          <div style={{ marginTop: 12 }}>
+            <button
+              type="submit"
+              className="refresh-btn"
+              disabled={addMut.isPending}
+            >
+              {addMut.isPending ? "新增中…" : "新增入帳紀錄"}
+            </button>
+          </div>
+        </form>
+      )}
       <button
         type="button"
         aria-expanded={listOpen}
@@ -545,7 +647,7 @@ export function DividendRecordsCard() {
         </p>
       ) : records.length === 0 ? (
         <p className="sub">
-          尚無入帳紀錄。用上方快速新增，或用下方「新增一筆入帳紀錄」照通知書內容新增。
+          尚無入帳紀錄。用上方「新增一筆入帳紀錄」照通知書內容新增。
         </p>
       ) : (
         <>
@@ -741,289 +843,6 @@ export function DividendRecordsCard() {
         </>
       )}
 
-      <div style={{ marginTop: 12 }}>
-        <button
-          type="button"
-          className="refresh-btn"
-          aria-expanded={formOpen}
-          onClick={() => setFormOpen((v) => !v)}
-        >
-          {formOpen ? "收合新增表單" : "＋ 新增一筆入帳紀錄"}
-        </button>
-      </div>
-
-      {formOpen && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitForm();
-          }}
-        >
-          <div className="strat-grid">
-            <label className="strat-field">
-              <span>代號（必填）</span>
-              <input
-                type="text"
-                {...FIELDS.addDividendRecord.symbol}
-                value={form.symbol}
-                onChange={set("symbol")}
-                placeholder="00878"
-              />
-            </label>
-            <label className="strat-field">
-              <span>券商帳戶</span>
-              <select
-                className="strat-select"
-                value={form.account}
-                onChange={set("account")}
-              >
-                <option value="">未註明</option>
-                {BROKER_ACCOUNTS.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="strat-field">
-              <span>名稱</span>
-              <input
-                type="text"
-                {...FIELDS.addDividendRecord.name}
-                value={form.name}
-                onChange={set("name")}
-                placeholder="永續高股息"
-              />
-            </label>
-            <label className="strat-field">
-              <span>除息日（必填）</span>
-              <input
-                {...FIELDS.addDividendRecord.exDate}
-                type="date"
-                value={form.exDate}
-                onChange={set("exDate")}
-              />
-            </label>
-            <label className="strat-field">
-              <span>發放日（必填）</span>
-              <input
-                {...FIELDS.addDividendRecord.payDate}
-                type="date"
-                value={form.payDate}
-                onChange={set("payDate")}
-              />
-            </label>
-            <label className="strat-field">
-              <span>持有單位（必填）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.units}
-                value={form.units}
-                onChange={set("units")}
-                placeholder="0"
-              />
-            </label>
-            <label className="strat-field">
-              <span>每單位分配金額（必填）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.perUnit}
-                value={form.perUnit}
-                onChange={set("perUnit")}
-                placeholder="1.25"
-              />
-            </label>
-            <label className="strat-field">
-              <span>分配金額（必填）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.grossAmount}
-                value={form.grossAmount}
-                onChange={set("grossAmount")}
-                placeholder="0"
-              />
-            </label>
-            <label className="strat-field">
-              <span>扣補繳稅額</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.taxWithheld}
-                value={form.taxWithheld}
-                onChange={set("taxWithheld")}
-              />
-            </label>
-            <label className="strat-field">
-              <span>補充保費</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.nhiPremium}
-                value={form.nhiPremium}
-                onChange={set("nhiPremium")}
-              />
-            </label>
-            <label className="strat-field">
-              <span>未領息</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.unclaimed}
-                value={form.unclaimed}
-                onChange={set("unclaimed")}
-              />
-            </label>
-            <label className="strat-field">
-              <span>郵／匯費</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.fee}
-                value={form.fee}
-                onChange={set("fee")}
-              />
-            </label>
-            <label className="strat-field">
-              <span>實付金額（必填）</span>
-              <input
-                inputMode="decimal"
-                {...FIELDS.addDividendRecord.netAmount}
-                value={form.netAmount}
-                onChange={set("netAmount")}
-                placeholder="0"
-              />
-            </label>
-            <label className="strat-field">
-              <span>給付方式</span>
-              <input
-                type="text"
-                {...FIELDS.addDividendRecord.paymentMethod}
-                value={form.paymentMethod}
-                onChange={set("paymentMethod")}
-                placeholder="匯款"
-              />
-            </label>
-            <label className="strat-field">
-              <span>入帳銀行－帳號</span>
-              <input
-                type="text"
-                className="wide"
-                {...FIELDS.addDividendRecord.bankAccount}
-                value={form.bankAccount}
-                onChange={set("bankAccount")}
-                placeholder="銀行名稱（選填）"
-              />
-            </label>
-            <label className="strat-field">
-              <span>來源</span>
-              <input
-                type="text"
-                className="wide"
-                {...FIELDS.addDividendRecord.source}
-                value={form.source}
-                onChange={set("source")}
-                placeholder="收益分配通知書"
-              />
-            </label>
-            <label className="strat-field">
-              <span>備註</span>
-              <input
-                type="text"
-                className="wide"
-                {...FIELDS.addDividendRecord.note}
-                value={form.note}
-                onChange={set("note")}
-              />
-            </label>
-          </div>
-
-          <p className="kv" style={{ margin: "12px 0 4px" }}>
-            <b>所得類別明細</b>（通知書有列才填，可留空）
-          </p>
-          {breakdown.map((row, i) => (
-            <div
-              key={i}
-              className="strat-grid"
-              style={{ marginTop: 6, alignItems: "flex-end" }}
-            >
-              <label className="strat-field">
-                <span>格式代號</span>
-                <input
-                  type="text"
-                  value={row.code}
-                  onChange={(e) =>
-                    setBreakdown((bd) =>
-                      bd.map((b, j) => (j === i ? { ...b, code: e.target.value } : b)),
-                    )
-                  }
-                  placeholder="54C"
-                />
-              </label>
-              <label className="strat-field">
-                <span>所得類別</span>
-                <input
-                  type="text"
-                  value={row.label}
-                  onChange={(e) =>
-                    setBreakdown((bd) =>
-                      bd.map((b, j) => (j === i ? { ...b, label: e.target.value } : b)),
-                    )
-                  }
-                  placeholder="境內股利所得"
-                />
-              </label>
-              <label className="strat-field">
-                <span>給付總額</span>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  value={row.amount}
-                  onChange={(e) =>
-                    setBreakdown((bd) =>
-                      bd.map((b, j) =>
-                        j === i ? { ...b, amount: e.target.value } : b,
-                      ),
-                    )
-                  }
-                  placeholder="0"
-                />
-              </label>
-              <button
-                type="button"
-                className="refresh-btn"
-                aria-label={`移除第 ${i + 1} 列所得類別`}
-                onClick={() =>
-                  setBreakdown((bd) => bd.filter((_, j) => j !== i))
-                }
-              >
-                移除
-              </button>
-            </div>
-          ))}
-          <div style={{ marginTop: 8 }}>
-            <button
-              type="button"
-              className="refresh-btn"
-              onClick={() =>
-                setBreakdown((bd) => [...bd, { code: "", label: "", amount: "" }])
-              }
-            >
-              ＋ 加一列所得類別
-            </button>
-          </div>
-
-          {formError && (
-            <p style={{ color: "var(--up)", fontSize: 13, margin: "10px 0 0" }} role="alert">
-              {formError}
-            </p>
-          )}
-          <div style={{ marginTop: 12 }}>
-            <button
-              type="submit"
-              className="refresh-btn"
-              disabled={addMut.isPending}
-            >
-              {addMut.isPending ? "新增中…" : "新增入帳紀錄"}
-            </button>
-          </div>
-        </form>
-      )}
     </section>
   );
 }
