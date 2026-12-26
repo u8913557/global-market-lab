@@ -232,3 +232,6 @@ test("history accepts trade symbols up to ten chars",()=>{expect(Actions.getHold
 
 import {sameSession,valuationDay} from "../src/shared/valuation";
 test("exclude older prices from totals",()=>{const day=valuationDay(["2025-01-03","2025-01-02"]); expect(sameSession("2025-01-02",day)).toBe(false);expect(sameSession(day,day)).toBe(true)});
+
+import {judgeQuoteFreshness,taipeiClockOf} from "../src/shared/quote-session";
+test("post close anchor accepts final print",()=>expect(judgeQuoteFreshness({tradeDate:"2025-01-03",tradeTime:"13:30"},taipeiClockOf(Date.parse("2025-01-03T15:00:00+08:00"))).stale).toBe(false));

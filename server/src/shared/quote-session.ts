@@ -179,3 +179,9 @@ export function judgeQuoteFreshness(
     lagMinutes,
   };
 }
+
+export function tradeTimeMinutes(raw: string): number {
+  const m = /^(\d{1,2}):(\d{2})/.exec(raw.trim());
+  if (!m) return -1;
+  return Number(m[1]) * 60 + Number(m[2]);
+}

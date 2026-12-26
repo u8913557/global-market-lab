@@ -215,11 +215,7 @@ export function rocToIso(raw: string): string {
 // unparsable. Time-of-day comparisons go through this instead of
 // string comparison, which silently breaks if a source ever drops
 // zero-padding (e.g. "9:05" vs "13:30").
-export function tradeTimeMinutes(raw: string): number {
-  const m = /^(\d{1,2}):(\d{2})/.exec(raw.trim());
-  if (!m) return -1;
-  return Number(m[1]) * 60 + Number(m[2]);
-}
+import {tradeTimeMinutes} from "./shared/quote-session";
 
 export function parseNum(value: string | undefined | null): number | null {
   if (value == null) return null;
