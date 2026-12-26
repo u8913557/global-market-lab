@@ -5,6 +5,8 @@ RUN bun install --frozen-lockfile
 COPY tsconfig.base.json ./
 COPY client ./client
 COPY server ./server
+COPY drizzle ./drizzle
+RUN --network=none bun test --timeout 15000 server/test
 RUN bun run build:client && bun run typecheck
 
 FROM node:22-bookworm-slim AS codex-install
