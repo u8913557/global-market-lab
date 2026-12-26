@@ -1,0 +1,338 @@
+import {
+  defineAction,
+  type ActionsModule,
+  z,
+} from "./runtime";
+import {
+  dividendCashflowResponse,
+  type DivCashflowOut,
+} from "./shared-opening-replay";
+import {
+  loadDividendCashflow,
+} from "./dividend-cashflow";
+import {
+  dividendRecordsResponse,
+  loadDividendReceipts,
+  type DividendReceiptsOut,
+} from "./shared-focus-market";
+import {
+  dividendWriteResponse,
+} from "./focus-market";
+import * as schema from "./schema";
+import {
+  NAME_BY_SYMBOL,
+  brokerAccountLabel,
+  round2,
+} from "./shared-market-runtime";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  sql,
+} from "drizzle-orm";
+import {
+  loadHoldingsValueHistory,
+  type HoldingsValueHistoryOut,
+} from "./portfolio-insights";
+
+export const routesPortfolio = {
+
+
+  getDividendCashflow: defineAction({
+    description:
+      "Returns the 股息現金流 view over the user's real holdings in three account views computed in one response — combined （合計， the default), account1 （帳號一） and account2 （帳號二） — with every figure in a view (calendar month totals and detail rows, bar-chart totals, countdown list, market-value and dividend-contribution pie shares, trailing-12-month and last-3-years conversions) computed from that account's shares only: next-12-months dividend payment calendar grouped by payment month with announced amounts, announced-amount-but-payment-date-pending amounts, and history-based estimates kept in separate totals (never summed into a definite figure; unannounced slots labelled 待公告/推估), ex-dividend/payment countdown list, per-holding market-value share and trailing-12-month dividend contribution share, trailing-12-month actual per-unit distributions and payout rate, distribution frequency, last-3-calendar-years history (annual totals, single max/min/median, pre-listing years shown as 未成立 never 0), plus an advanced third-party block (MoneyDJ ETF Beta, Goodinfo fill-dividend attempt) that never overwrites official announced amounts. Official sources first (TWSE e添富配息清單/TWT48U/TWT49U, TPEx forecast, MOPS distribution announcements, user's notice records), Yahoo Finance only as labelled fallback for OTC bond ETFs and 2884 cash history; amounts are gross pre-tax. Read-only apart from public-data download caches.",
+    request: z.object({}),
+    response: dividendCashflowResponse,
+    async handler(ctx): Promise<DivCashflowOut> {
+      return loadDividendCashflow(ctx);
+    },
+  }),
+
+  getDividendRecords: defineAction({
+    description:
+      "Returns the user's real dividend receipt records (股息入帳紀錄): every distribution transcribed from a 收益分配通知書 the user supplied — symbol, broker account (帳號一 / 帳號二; blank when the notice does not name one), ex-dividend date, payment date, units held, per-unit amount, gross, deductions, and the net amount actually received — newest payment date first, plus net/gross totals COMBINED across both broker accounts and per-account subtotals. Read-only; never estimates amounts from holdings or calendar forecasts.",
+    request: z.object({}),
+    response: dividendRecordsResponse,
+    async handler(ctx): Promise<DividendReceiptsOut> {
+      return loadDividendReceipts(ctx);
+    },
+  }),
+
+  addDividendRecord: defineAction({
+    description:
+      "Adds one real dividend receipt record from a distribution notice the user transcribes on the Today page: symbol, ex-dividend and payment dates, units held, per-unit amount, gross amount, the notice's deduction lines (withholding tax, NHI supplementary premium, unclaimed add-back, remittance fee), the net amount actually paid, payment method, receiving bank account (as printed, masked), and the income-category breakdown. Amounts are stored exactly as entered — the server does not recompute them from holdings.",
+    request: z.object({
+      symbol: z.string().trim().min(1).max(10),
+      account: z.string().trim().max(20),
+      name: z.string().trim().max(40),
+      currency: z.string().trim().min(1).max(10),
+      exDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      payDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      units: z.number().positive().max(1000000000000),
+      perUnit: z.number().nonnegative().max(1000000),
+      grossAmount: z.number().nonnegative().max(1000000000000),
+      taxWithheld: z.number().nonnegative().max(1000000000000),
+      nhiPremium: z.number().nonnegative().max(1000000000000),
+      unclaimed: z.number().nonnegative().max(1000000000000),
+      fee: z.number().nonnegative().max(1000000000000),
+      netAmount: z.number().nonnegative().max(1000000000000),
+      paymentMethod: z.string().trim().max(20),
+      bankAccount: z.string().trim().max(60),
+      breakdown: z
+        .array(
+          z.object({
+            code: z.string().trim().max(10),
+            label: z.string().trim().max(40),
+            amount: z.number().max(1000000000000),
+          }),
+        )
+        .max(20),
+      source: z.string().trim().max(120),
+      note: z.string().trim().max(300).nullable(),
+    }),
+    response: dividendWriteResponse,
+    async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      // One record per (symbol, ex-date, pay-date, account): the
+      // unique index + onConflictDoNothing turns a duplicate entry
+      // into a no-op, and the empty RETURNING lets us say so
+      // instead of pretending the row was added.
+      const inserted = await db
+        .insert(schema.dividendRecords)
+        .values({
+          symbol: args.symbol,
+          account: args.account,
+          name: args.name || (NAME_BY_SYMBOL.get(args.symbol) ?? ""),
+          currency: args.currency,
+          exDate: args.exDate,
+          payDate: args.payDate,
+          units: args.units,
+          perUnit: args.perUnit,
+          grossAmount: args.grossAmount,
+          taxWithheld: args.taxWithheld,
+          nhiPremium: args.nhiPremium,
+          unclaimed: args.unclaimed,
+          fee: args.fee,
+          netAmount: args.netAmount,
+          paymentMethod: args.paymentMethod,
+          bankAccount: args.bankAccount,
+          breakdown: JSON.stringify(args.breakdown),
+          source: args.source,
+          note: args.note && args.note.length > 0 ? args.note : null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: schema.dividendRecords.id });
+      if (inserted.length === 0) {
+        return {
+          ok: false,
+          message: `相同股息入帳紀錄已存在（${args.symbol}，除息日 ${args.exDate}、發放日 ${args.payDate}${args.account ? `、帳戶 ${args.account}` : ""}），未重複新增。`,
+        };
+      }
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        message: `股息入帳紀錄已新增：${args.symbol} 實收 NT$${args.netAmount}`,
+      };
+    },
+  }),
+
+  deleteDividendRecord: defineAction({
+    description:
+      "Deletes one dividend receipt record by id (used when a record was entered by mistake). Returns ok=false when no such record exists.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: dividendWriteResponse,
+    async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select()
+        .from(schema.dividendRecords)
+        .where(eq(schema.dividendRecords.id, args.id))
+        .limit(1);
+      if (existing.length === 0) {
+        return { ok: false, message: "找不到這筆股息入帳紀錄，未刪除。" };
+      }
+      await db
+        .delete(schema.dividendRecords)
+        .where(eq(schema.dividendRecords.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true, message: "股息入帳紀錄已刪除。" };
+    },
+  }),
+
+  getRealTrades: defineAction({
+    description:
+      "Returns the user's manually entered real buy/sell trades (newest first) from the 持股 page form, plus the current personal positions snapshot (synced checkpoints with manual trades applied, per account). The holdings overview applies the trades on top of the synced-checkpoint positions per account.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      bases: z.array(z.object({ account: z.string(), code: z.string(), shares: z.number(), averageCost: z.number(), through: z.number(), buyFeeCents: z.number() })),
+      positions: z.array(z.object({
+        account: z.string(), code: z.string(), name: z.string(), shares: z.number(),
+        averageCost: z.number(), buyFeeCents: z.number(), revision: z.string(), checkpoint: z.boolean(),
+      })),
+      trades: z.array(
+        z.object({
+          id: z.number(),
+          date: z.string(),
+          account: z.string(),
+          symbol: z.string(),
+          name: z.string(),
+          side: z.enum(["buy", "sell"]),
+          shares: z.number(),
+          price: z.number(),
+          amount: z.number(),
+          feeCents: z.number(),
+          realizedPnl: z.number().nullable(),
+          note: z.string().nullable(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      // fee_cents / realized_pnl are self-hosted columns (migration
+      // 0023) the shared schema does not declare; read them raw.
+      const rows = await db
+        .select({
+          id: schema.realTrades.id,
+          date: schema.realTrades.date,
+          account: schema.realTrades.account,
+          symbol: schema.realTrades.symbol,
+          name: schema.realTrades.name,
+          side: schema.realTrades.side,
+          shares: schema.realTrades.shares,
+          price: schema.realTrades.price,
+          amount: schema.realTrades.amount,
+          feeCents: sql<number>`fee_cents`,
+          realizedPnl: sql<number | null>`realized_pnl`,
+          note: schema.realTrades.note,
+        })
+        .from(schema.realTrades)
+        .orderBy(desc(schema.realTrades.date), desc(schema.realTrades.id));
+      return {
+        ok: true,
+        bases: ctx.personal.checkpointRows(),
+        positions: ctx.personal.positionSnapshot(),
+        trades: rows.map((r) => ({
+          ...r,
+          account: brokerAccountLabel(r.account),
+        })),
+      };
+    },
+  }),
+
+  getHoldingsValueHistory: defineAction({
+    description:
+      "Returns the daily closing-price history behind the 持股 page's 總市值走勢 chart: for each trade date present in the stored TWSE MIS quote snapshots, the LAST snapshot price of that date for every requested symbol (the day's final recorded quote — the closest stored record to that day's close; for the current date it is the latest quote so far). Dates BEFORE a symbol's first snapshot date are filled with that symbol's historical daily closes (fetchTwYearBars: TWSE STOCK_DAY official closes for listed names, Yahoo Finance for TPEx names), so the series reaches back as far as the historical closes go; snapshot-window dates are never filled — a symbol with no snapshot on an in-window date stays absent from that date's closes, and nothing is interpolated or carried forward, so the client totals a day's market value only when every held symbol has a real recorded price that day.",
+    request: z.object({
+      symbols: z.array(z.string().regex(/^[0-9A-Z]{4,6}$/)).min(1).max(40),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      days: z.array(
+        z.object({
+          date: z.string(),
+          closes: z.record(z.string(), z.number()),
+        }),
+      ),
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<HoldingsValueHistoryOut> {
+      return loadHoldingsValueHistory(ctx, args.symbols);
+    },
+  }),
+
+  addRealTrade: defineAction({
+    description:
+      "Records one real buy/sell trade the user enters on the 持股 page (account, symbol, side, shares, price, date). The holdings overview applies it on top of the synced-checkpoint position for that account: buys add shares and re-weight the average cost, sells remove shares at the running average. A sell larger than the current personal position, or a trade dated before an existing later trade for the same account/symbol, is refused. This is the user's real money record — separate from the mantra paper ledger and the sim accounts.",
+    request: z.object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      account: z.string().trim().refine((value) => ["帳號一", "帳號二", "主要帳戶", "第二帳戶"].includes(value)),
+      symbol: z.string().trim().toUpperCase().regex(/^[0-9][0-9A-Z]{3,9}$/),
+      name: z.string().trim().max(40),
+      side: z.enum(["buy", "sell"]),
+      shares: z.number().int().positive().max(100000000),
+      price: z.number().positive().max(1000000),
+      feeCents: z.number().int().nonnegative().max(1e12).optional(),
+      note: z.string().trim().max(300).nullable(),
+    }),
+    response: dividendWriteResponse,
+    async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const account = brokerAccountLabel(args.account);
+      const amount = round2(args.shares * args.price);
+      const feeCents = args.feeCents ?? 0;
+      const error = db.transaction((tx) => {
+        const later = tx.select().from(schema.realTrades)
+          .where(and(eq(schema.realTrades.symbol, args.symbol), gt(schema.realTrades.date, args.date)))
+          .all().some((row) => brokerAccountLabel(row.account) === account);
+        if (later) return "這檔持股已有較晚的交易，請依成交日期順序記錄。";
+        const holding = ctx.personal.positionSnapshot()
+          .find((row) => row.account === account && row.code === args.symbol);
+        if (args.side === "sell" && (!holding || args.shares > holding.shares)) return "賣出股數超過目前持有股數。";
+        if (args.side === "sell" && feeCents > Math.round(amount * 100)) return "賣出手續費超過成交金額。";
+        const released = holding && args.side === "sell"
+          ? holding.buyFeeCents - Math.round(holding.buyFeeCents * ((holding.shares - args.shares) / holding.shares)) : 0;
+        const realizedPnl = args.side === "sell" && holding
+          ? round2(amount - feeCents / 100 - args.shares * holding.averageCost - released / 100) : null;
+        const inserted = tx.insert(schema.realTrades).values({
+          date: args.date,
+          account,
+          symbol: args.symbol,
+          name: args.name || (NAME_BY_SYMBOL.get(args.symbol) ?? ""),
+          side: args.side,
+          shares: args.shares,
+          price: args.price,
+          amount,
+          note: args.note && args.note.length > 0 ? args.note : null,
+        }).returning({ id: schema.realTrades.id }).get();
+        // fee_cents / realized_pnl are self-hosted columns
+        // (migration 0023) the shared schema does not declare.
+        tx.run(sql`UPDATE real_trades SET fee_cents = ${feeCents}, realized_pnl = ${realizedPnl} WHERE id = ${inserted.id}`);
+        return null;
+      }, { behavior: "immediate" });
+      if (error) return { ok: false, message: error };
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        message: `交易已記錄：${account} ${args.side === "buy" ? "買進" : "賣出"} ${args.symbol} ${args.shares} 股 @ ${args.price}`,
+      };
+    },
+  }),
+
+  deleteRealTrade: defineAction({
+    description:
+      "Deletes one manually entered real trade by id (used when a trade was entered by mistake). Refuses when the trade is already folded into a synced holdings checkpoint or a later trade for the same account/symbol exists. Returns ok=false when no such record exists.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: dividendWriteResponse,
+    async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select()
+        .from(schema.realTrades)
+        .where(eq(schema.realTrades.id, args.id))
+        .limit(1);
+      const trade = existing[0];
+      if (!trade) {
+        return { ok: false, message: "找不到這筆交易紀錄，未刪除。" };
+      }
+      const account = brokerAccountLabel(trade.account);
+      const later = db.select().from(schema.realTrades)
+        .where(and(eq(schema.realTrades.symbol, trade.symbol), gt(schema.realTrades.id, trade.id)))
+        .all().some((row) => brokerAccountLabel(row.account) === account);
+      if (trade.id <= ctx.personal.checkpointThrough(account, trade.symbol) || later) {
+        return { ok: false, message: "這筆交易已計入持股結存，或已有後續交易。請先移除後續交易。" };
+      }
+      await db
+        .delete(schema.realTrades)
+        .where(eq(schema.realTrades.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true, message: "交易紀錄已刪除。" };
+    },
+  }),
+} satisfies ActionsModule;
