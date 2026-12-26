@@ -191,3 +191,17 @@ test("overlapping async actions never see another request context",async()=>{
   expect(storeCtx()).toBeNull();
   a.sqlite.close();b.sqlite.close();
 });
+
+test("replacing a dividend in the same sync batch survives retries", () => {
+  const {personal, sqlite} = fixture();
+  const receipt = {key:crypto.randomUUID(), account:holding.account, symbol:holding.code, name:"Test",
+    exDate:"2025-01-02", payDate:"2025-01-15", units:10, perUnit:2, grossAmount:20, netAmount:20};
+  const put = (key:string, deletedDividends:number[]) => personal.write.immediate(personal.updates.parse({
+    holdings:[], dividends:[{...receipt,key}], deletedDividends,
+  }));
+  const old = put(receipt.key, [])!.dividends[0] as {id:number};
+  const key = crypto.randomUUID();
+  expect(put(key, [old.id])!.dividends).toHaveLength(1);
+  expect(put(key, [old.id])!.dividends).toHaveLength(1);
+  sqlite.close();
+});

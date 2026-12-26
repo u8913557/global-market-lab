@@ -229,6 +229,8 @@ export function personalSync(db: Database) {
       saveHolding.run(row.account, row.code, row.name, row.shares, row.averageCost, current.lastTrade, row.buyFeeCents);
       db.query("DELETE FROM holdings_fee_import_revision WHERE account=? AND code=?").run(row.account, row.code);
     }
+    // Apply removals before replacements. A later conflict rolls the entire batch back.
+    for (const rowId of body.deletedDividends) deleteDividend.run(rowId);
     for (const row of body.dividends) {
       if (!registerDividend.run(row.key).changes) continue;
       const legacyAccount = row.account === ACCOUNT_1_LABEL ? "主要帳戶" :
@@ -243,7 +245,6 @@ export function personalSync(db: Database) {
       saveDividend.run(row.symbol, row.account, row.name, row.exDate, row.payDate, row.units,
         row.perUnit, row.grossAmount, row.netAmount, now, now);
     }
-    for (const rowId of body.deletedDividends) deleteDividend.run(rowId);
     if (incoming.length || body.dividends.length || body.deletedDividends.length) {
       db.query("INSERT INTO personal_sync_log VALUES (?,?,?,?)").run(Date.now(), incoming.length, body.dividends.length, body.deletedDividends.length);
       db.exec("DELETE FROM personal_sync_log WHERE rowid <= (SELECT MAX(rowid) - 500 FROM personal_sync_log)");
