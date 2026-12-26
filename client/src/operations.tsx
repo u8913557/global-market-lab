@@ -27,6 +27,38 @@ export function Operations(){
       <details><summary>執行紀錄（台北時間）</summary><div style={{overflowX:"auto"}}>
       <table><thead><tr><th>工作</th><th>最近成功</th><th>最近失敗</th><th>下次排程</th></tr></thead>
       <tbody>{s.jobs.map(j=><tr key={j.name}><td>{j.name}</td><td>{date(j.success)}</td><td>{date(j.failure)} {j.detail}</td><td>{date(j.next)}</td></tr>)}</tbody></table></div></details>
+      <BackupPanel/>
     </>}
+  </details>
+}
+
+function BackupPanel(){
+  const [busy,setBusy]=useState(false);
+  const [msg,setMsg]=useState("");
+  const list=useQuery<string[]>({queryKey:["snapshots"],queryFn:async()=> (await ops("backup",{action:"list"})).json()});
+  async function run(action:string,name=""){
+    setBusy(true);setMsg("");
+    try{
+      const res=await ops("backup",{action,name});
+      if(action==="download"){
+        const el=document.createElement("a");
+        el.href=URL.createObjectURL(await res.blob());el.download=name;el.click();
+        setTimeout(()=>URL.revokeObjectURL(el.href),60000);
+      }else if(action==="preview"){
+        const p=await res.json() as Record<string,number>;
+        if(confirm("版本與完整性檢查通過（"+p.migrations+" 次遷移）。持股結存 "+p.checkpoints+"、交易 "+p.trades+"、股息 "+p.receipts+" 筆。請先停止其他裝置寫入。確定備份現況並用 "+name+" 覆蓋資料庫？")){
+          await ops("backup",{action:"restore",name});location.reload();
+        }
+      }else await list.refetch();
+    }catch{setMsg("未完成。請確認沒有背景作業、備份版本一致且磁碟空間足夠。")}
+    finally{setBusy(false)}
+  }
+  return <details><summary>本機 SQLite 備份與還原</summary>
+    <p>檔案含私人資料，請妥善保管。每日自動保留 7 份，手動與還原前各保留 3 份。還原不變更環境設定。</p>
+    <button className="refresh-btn" disabled={busy} onClick={()=>run("create")}>立即備份</button>
+    <p role="status">{list.isError?"無法讀取備份":msg}</p>
+    {list.data?.map(n=><p key={n}>{n.split("-")[0]}　{date(Number(n.split("-")[1]?.split(".")[0]))}　
+      <button className="refresh-btn" disabled={busy} onClick={()=>run("download",n)}>下載</button>
+      <button className="refresh-btn" disabled={busy} onClick={()=>run("preview",n)}>預覽還原</button></p>)}
   </details>
 }

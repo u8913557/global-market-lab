@@ -1,3 +1,4 @@
+import {backups} from "./backups";
 import {operations} from "./operations";
 import {taipeiTodayIso} from "./shared/taipei-date";
 import { mkdirSync } from "node:fs";
@@ -28,13 +29,19 @@ const password = process.env.APP_PASSWORD;
 const digest = (value: string) => createHash("sha256").update(value).digest();
 const credentials = password ? digest("Basic " + Buffer.from(user + ":" + password).toString("base64")) : null;
 const ops=operations(sqlite,!!credentials);
+let active=0;
+const snapshots=backups(sqlite,dirname(dbPath)+"/backups");
 const input = z.object({ action: z.string(), args: z.unknown().optional() });
 
 function error(message: string, status: number) {
   return Response.json({ error: message }, { status });
 }
 
-async function execute(name: keyof typeof Actions, args: unknown) {
+async function execute(...params:Parameters<typeof invoke>){
+  active++;
+  try{return await invoke(...params)}finally{active--}
+}
+async function invoke(name: keyof typeof Actions, args: unknown) {
   const action = Actions[name];
   const request = action.request.safeParse(args === undefined ? {} : args);
   if (!request.success) return { problem: z.prettifyError(request.error) };
@@ -72,6 +79,20 @@ const server = Bun.serve({
       const data=z.object({id:z.number().int().positive(),confirmed:z.boolean()}).safeParse(await req.json().catch(()=>null));
       if(!data.success||!sync.confirmReceipt(data.data.id,data.data.confirmed,taipeiTodayIso()))return error("Invalid receipt",400);
       return Response.json({ok:true});
+    }
+    if(pathname==="/ops/backup"){
+      if(req.method!=="POST" || req.headers.get("x-gml")!=="1" || req.headers.get("sec-fetch-site")!=="same-origin")return error("Forbidden",403);
+      try{
+        const {action,name}=z.object({action:z.enum(["list","create","download","preview","restore"]),name:z.string().default("")}).parse(await req.json());
+        if(action==="download")return new Response(Bun.file(snapshots.file(name)),{headers:{"Content-Disposition":"attachment; filename="+name,"Cache-Control":"no-store"}});
+        if(action==="preview")return Response.json(snapshots.inspect(name));
+        if(action==="restore"){
+          if(active)return error("Busy",409);
+          return Response.json({rollback:snapshots.restore(name)});
+        }
+        if(action==="create") snapshots.create("manual");
+        return Response.json(snapshots.list());
+      }catch{return error("Snapshot unavailable or incompatible",400)}
     }
     if(pathname.startsWith("/ops/")){try{return await ops.handle(req)}catch{return error("Operation failed",400)}}
     if (pathname === "/sync/android") return error("Update Android to the holdings and dividends sync version", 410);
@@ -150,3 +171,13 @@ if (process.env.ENABLE_SCHEDULER !== "0") startScheduler(async (name, args) => {
   } catch(e){ops.failure(name,"執行失敗");throw e}
 }, sqlite,ops);
 console.log("Global Market Lab listening on port", server.port);
+
+function rotate(){
+  try{
+    const last=snapshots.list().find(x=>x.startsWith("auto-"));
+    if(!last||Date.now()-Number(last.slice(5,18))>=86400000){
+      snapshots.create("auto");ops.success("SQLite");
+    }
+  }catch{ops.failure("SQLite","備份失敗")}
+}
+if(process.env.AUTO_BACKUP!=="0")setInterval(rotate,3600000).unref();
