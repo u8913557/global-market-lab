@@ -1168,7 +1168,7 @@ export function TodayPage({
             <section className="card" aria-label="持股相關公告">
               <h3>持股相關公告</h3>
               <p className="sub">
-                公開資訊觀測站重大訊息・16 檔持股相關（開啟時即時抓取）
+                公開資訊觀測站重大訊息・目前持股相關（開啟時即時抓取）
               </p>
               {news.length === 0 ? (
                 <p style={{ fontSize: 14 }}>

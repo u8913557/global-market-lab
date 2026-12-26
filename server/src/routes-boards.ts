@@ -245,7 +245,7 @@ export const routesBoards = {
         }),
       ),
     }),
-    async handler(): Promise<{
+    async handler(ctx): Promise<{
       ok: boolean;
       message: string;
       items: Array<{
@@ -257,7 +257,7 @@ export const routesBoards = {
       }>;
     }> {
       try {
-        const items = await fetchHoldingsNewsItems();
+        const items = await fetchHoldingsNewsItems(ctx);
         return { ok: true, message: "持股公告已取得", items: items.slice(0, 10) };
       } catch (err) {
         return {

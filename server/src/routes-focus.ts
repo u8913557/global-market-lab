@@ -1,3 +1,4 @@
+import { heldCodes } from "./services/universe";
 import {
   defineAction,
   type ActionsModule,
@@ -21,7 +22,6 @@ import {
   isNull,
 } from "drizzle-orm";
 import {
-  HOLDING_SYMBOLS,
   NAME_BY_SYMBOL,
   OTC_SYMBOLS,
   TW_SOURCE_LABEL,
@@ -206,7 +206,7 @@ export const routesFocus = {
           symbol: args.symbol,
           name: NAME_BY_SYMBOL.get(args.symbol) ?? args.symbol,
           market: OTC_SYMBOLS.has(args.symbol) ? "otc" : "listed",
-          isRealHolding: HOLDING_SYMBOLS.has(args.symbol),
+          isRealHolding: heldCodes(ctx).has(args.symbol),
           quote: null,
           bars: [],
           ohlc: false,

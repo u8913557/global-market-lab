@@ -295,7 +295,7 @@ export async function buildDailyReport(
       computePredictionPreview(reportGpParams).catch(() => null),
       fetchTaifexFutures().catch(() => ({ tx: null, tsmc: null })),
       computeSectorRotation(ctx).catch(() => null),
-      fetchHoldingsNewsItems().catch(() => [] as HoldingsNewsItem[]),
+      fetchHoldingsNewsItems(ctx).catch(() => [] as HoldingsNewsItem[]),
       db
         .select()
         .from(schema.marketPredictions)
@@ -646,7 +646,7 @@ ${predLines}
 ${verifyLines}
 板塊輪動（${sectors?.tradeDate ?? ""}）：${sectorText}
 口訣觀察：${mantra ? `${mantra.date} 收盤 ${mantra.changePct != null ? `${mantra.changePct >= 0 ? "+" : ""}${mantra.changePct.toFixed(2)}%` : "—"}；情境判斷：${mantra.matched}；收盤驗收：${mantra.verdict}` : "尚無每日紀錄"}
-持股相關公告（公開資訊觀測站重大訊息，16 檔持股）：
+持股相關公告（公開資訊觀測站重大訊息，目前持股）：
 ${newsText}`;
     const result = await ctx.inference.complete(prompt, {
       schema: reportInferenceSchema,

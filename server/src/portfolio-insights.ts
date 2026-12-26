@@ -1,3 +1,4 @@
+import { heldCodes } from "./services/universe";
 import {
   daily,
   labels as methodNames,
@@ -1741,7 +1742,7 @@ async function askCalendarFacts(
   const heldOnly =
     wantExdiv && !symbol && !/全市場|全部|所有/.test(question);
   const heldCodes = new Set([
-    ...ctx.personal.positionSnapshot().map((pos) => pos.code),
+    ...heldCodes(ctx),
     ...Object.keys(REAL_HOLDINGS),
     ...Object.keys(REAL_HOLDINGS_2),
   ]);

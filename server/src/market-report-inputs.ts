@@ -1,12 +1,15 @@
+import { heldCodes } from "./services/universe";
 import { type FuturesLeg, type HoldingsNewsItem } from "./shared-focus-market";
 import { loadMopsAnnouncements } from "./market-announcements";
-import { HOLDING_SYMBOLS, round2 } from "./shared-market-runtime";
+import { round2 } from "./shared-market-runtime";
 import { loadSharedMarketSnapshot, type SharedFuturesLeg } from "./market-market-snapshot";
 
-export async function fetchHoldingsNewsItems(): Promise<HoldingsNewsItem[]> {
+export async function fetchHoldingsNewsItems(ctx: import("./runtime").Ctx): Promise<HoldingsNewsItem[]> {
   // Stored MOPS announcements (see ensureMopsAnnouncements); the
   // caller slices to the newest 10 for the report.
-  const rows = await loadMopsAnnouncements([...HOLDING_SYMBOLS], {
+  const codes = [...heldCodes(ctx)];
+  if (!codes.length) return [];
+  const rows = await loadMopsAnnouncements(codes, {
     limit: 60,
   });
   return rows.map((r) => ({

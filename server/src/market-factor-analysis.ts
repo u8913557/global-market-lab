@@ -1,3 +1,4 @@
+import { heldCodes } from "./services/universe";
 import {
   atr14Of,
   factorBarsCache,
@@ -22,7 +23,6 @@ import { type Ctx } from "./runtime";
 import { isoAddDays } from "./shared-etf-history";
 import { ensureMopsAnnouncements, loadMopsAnnouncements } from "./market-announcements";
 import {
-  HOLDING_SYMBOLS,
   NAME_BY_SYMBOL,
   OTC_SYMBOLS,
   WATCHLIST_STOCKS,
@@ -239,6 +239,12 @@ async function scoreFactorSentiment(
 }
 
 export async function computeFactorBundle(ctx: Ctx): Promise<FactorBundle> {
+  const bundle = await marketFactors(ctx);
+  const held = heldCodes(ctx);
+  return {...bundle,rows:bundle.rows.map(row=>({...row,isRealHolding:held.has(row.symbol)}))};
+}
+
+async function marketFactors(ctx: Ctx): Promise<FactorBundle> {
   const quotes = await latestQuoteBySymbol(ctx);
   const marketSnap = await loadMarket(ctx);
   let latestIso = marketSnap?.tradeDate ?? "";
@@ -650,7 +656,7 @@ export async function computeFactorBundle(ctx: Ctx): Promise<FactorBundle> {
           symbol,
           name: stock.name,
           market,
-          isRealHolding: HOLDING_SYMBOLS.has(symbol),
+          isRealHolding: false,
           dataDate,
           close,
           sessions: n,

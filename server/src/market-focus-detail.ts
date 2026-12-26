@@ -1,6 +1,6 @@
+import { heldCodes } from "./services/universe";
 import { type Ctx, z } from "./runtime";
 import {
-  HOLDING_SYMBOLS,
   NAME_BY_SYMBOL,
   OTC_SYMBOLS,
   latestQuoteBySymbol,
@@ -210,7 +210,7 @@ export async function loadFocusDetail(
     symbol,
     name,
     market,
-    isRealHolding: HOLDING_SYMBOLS.has(symbol),
+    isRealHolding: heldCodes(ctx).has(symbol),
     quote,
     bars: [],
     ohlc: market === "listed",
