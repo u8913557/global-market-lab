@@ -28,8 +28,8 @@ import { HoldingsHealthCard } from "./holdings-health";
 import {
 BROKER_ACCOUNTS,
 SNAPSHOT_HOLDINGS,
-applyTrade,
 } from "./data";
+import { applyTrade } from "./real-holdings-logic";
 import { usePortfolio, type Portfolio } from "./use-portfolio";
 import {
 GroupBar,
@@ -64,7 +64,7 @@ type RealTrade = ApiResponse<typeof api, "getRealTrades">["trades"][number];
  *  state, dated "", applies before the first trade), found by
  *  binary search instead of re-filtering and re-sorting the trade
  *  list for every day × account × symbol. Each step goes through
- *  the shared applyTrade (server/src/real-holdings.ts, the same
+ *  the shared applyTrade (real-holdings-logic.ts, the same
  *  helper the server's adjustPosition loops over), so the timeline
  *  figures always agree with the server's per-call adjustment. */
 type PositionState = { date: string; shares: number; cost: number };

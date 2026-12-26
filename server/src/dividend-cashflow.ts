@@ -41,7 +41,7 @@ import {
 import * as schema from "./schema";
 import {
   adjustPosition,
-} from "./real-holdings";
+} from "./real-holdings-logic";
 import {
   fetchEtfBasics,
 } from "./shared-market-boards";

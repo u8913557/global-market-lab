@@ -14,7 +14,7 @@ import {
 } from "./shared-market-runtime";
 import {
   adjustPosition,
-} from "./real-holdings";
+} from "./real-holdings-logic";
 import {
   type UsYearBar,
 } from "./shared-international";

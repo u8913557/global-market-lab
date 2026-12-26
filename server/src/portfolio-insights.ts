@@ -45,8 +45,8 @@ import {
 import {
   REAL_HOLDINGS,
   REAL_HOLDINGS_2,
-  adjustPosition,
 } from "./real-holdings";
+import { adjustPosition } from "./real-holdings-logic";
 import {
   loadDividendReceipts,
 } from "./shared-focus-market";
