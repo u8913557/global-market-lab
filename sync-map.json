@@ -2455,6 +2455,12 @@
       "selfHosted": "docs/error-semantics.md",
       "category": "shared",
       "note": "P3 新增（query key 工廠/persist/大檔拆分/錯誤語意表），同名同路徑同步"
+    },
+    {
+      "space": "server/src/shared/valuation.ts",
+      "selfHosted": "server/src/shared/valuation.ts",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
     }
   ]
 }

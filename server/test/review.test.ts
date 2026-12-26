@@ -229,3 +229,6 @@ test("news and badges use active positions only",async()=>{
 });
 
 test("history accepts trade symbols up to ten chars",()=>{expect(Actions.getHoldingsValueHistory.request.safeParse({symbols:["123456789A"]}).success).toBe(true)});
+
+import {sameSession,valuationDay} from "../src/shared/valuation";
+test("exclude older prices from totals",()=>{const day=valuationDay(["2025-01-03","2025-01-02"]); expect(sameSession("2025-01-02",day)).toBe(false);expect(sameSession(day,day)).toBe(true)});

@@ -1,3 +1,4 @@
+import { valuationDay,sameSession } from "../../server/src/shared/valuation";
 // 持股 page — split out of pages-personal.tsx (refactor item 19,
 // 2026-12-15), logic verbatim: the real-holdings overview (both
 // broker accounts, same totals, same change sorting; rows click
@@ -195,6 +196,7 @@ function useAccountHoldings(
   opts: {
     quotesBySymbol: Map<string, Quote>;
     /** True when the index quote is live （即時價 vs 最新價 wording). */
+    day: string;
     live: boolean;
   },
 ): AccountHoldings {
@@ -206,14 +208,14 @@ function useAccountHoldings(
       const q = quotesBySymbol.get(code);
       const adj = { shares: pos.shares, avgCost: pos.averageCost };
       const cost = adj.shares * adj.avgCost; // averageCost already includes buy fees
-      const mv = q?.latest != null ? adj.shares * q.latest : null;
+      const mv = q?.latest != null && sameSession(q.tradeDate,opts.day) ? adj.shares * q.latest : null;
       const pnl = mv != null ? mv - cost : null;
       return {
         code,
         name: pos.name || snap?.name || code,
         cat: snap?.cat ?? "手動新增",
         close: q?.latest ?? null,
-        chg: q?.changePct ?? null,
+        chg: mv==null ? null : q?.changePct ?? null,
         quoteDate: q?.tradeDate ?? "",
         quoteTime: q?.tradeTime ?? "",
         shares: adj.shares,
@@ -244,11 +246,11 @@ function useAccountHoldings(
     const totalPnlPct =
       totalPnl != null && fullCost > 0 ? (totalPnl / fullCost) * 100 : null;
     const mvNote = allQuoted
-      ? `${rows.length} 檔股數 × ${live ? "即時價" : "最新價"}加總`
-      : `缺報價 ${missingCount} 檔，總市值不可得（已報價 ${quotedCount}/${rows.length} 檔部分市值 ${quotedMV != null ? `NT$${fmtInt(quotedMV)}` : "—"}，不以成本代替）`;
+      ? `${rows.length} 檔股數 × ${opts.day} 最新價加總`
+      : `缺同日報價（${opts.day || "未取得日期"}） ${missingCount} 檔，總市值不可得（已報價 ${quotedCount}/${rows.length} 檔部分市值 ${quotedMV != null ? `NT$${fmtInt(quotedMV)}` : "—"}，不以成本代替）`;
     const pnlNote = allQuoted
       ? `總市值 − 總成本 NT$${fmtInt(fullCost)}・${fmtPct(totalPnlPct)}`
-      : `缺報價 ${missingCount} 檔，未實現損益不可得（不以成本代替）`;
+      : `缺同日報價（${opts.day || "未取得日期"}） ${missingCount} 檔，未實現損益不可得（不以成本代替）`;
     const totalRowLabel = allQuoted
       ? "合計・" + account + "（" + rows.length + " 檔）"
       : `合計・${account}（已取得 ${quotedCount}/${rows.length} 檔）`;
@@ -266,7 +268,7 @@ function useAccountHoldings(
       pnlNote,
       totalRowLabel,
     };
-  }, [positions, account, quotesBySymbol, live]);
+  }, [positions, account, quotesBySymbol, live,opts.day]);
 }
 
 
@@ -1431,9 +1433,10 @@ export function HoldingsPage({
   const positions = tradesQ.data?.positions ?? [];
 
   const idx = ledger?.indexQuote ?? null;
-  const live = idx != null;
+  const day=valuationDay([idx?.tradeDate,...Array.from(quotesBySymbol.values(),q=>q.tradeDate)]);
+  const live = day === taipeiTodayIso() && idx!=null;
   const index = {
-    tradeDate: idx?.tradeDate ?? "",
+    tradeDate: day,
     tradeTime: idx?.tradeTime ?? "",
   };
 
@@ -1446,7 +1449,7 @@ export function HoldingsPage({
     pnlNote,
     totalRowLabel,
   } = useAccountHoldings(positions, ACCOUNT_1_LABEL, {
-    quotesBySymbol,
+    quotesBySymbol,day,
     live,
   });
 
@@ -1459,7 +1462,7 @@ export function HoldingsPage({
     pnlNote: account2PnlNote,
     totalRowLabel: account2TotalRowLabel,
   } = useAccountHoldings(positions, ACCOUNT_2_LABEL, {
-    quotesBySymbol,
+    quotesBySymbol,day,
     live,
   });
 
