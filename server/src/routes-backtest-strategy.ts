@@ -89,6 +89,7 @@ function dividendCoverageDisclosure(
   entries: DividendCoverageEntry[],
   winFrom: string,
   winTo: string,
+  failedCount = 0,
 ): StrategyBacktestOut["dividendCoverage"] {
   const all = entries.flatMap((e) => e.coverage.records);
   const inWindow = all.filter((r) => r.date >= winFrom && r.date <= winTo);
@@ -119,6 +120,12 @@ function dividendCoverageDisclosure(
         ? `另有 ${afterWindow.length} 筆除息預告在區間結束（${winTo}）之後，未計入本次區間。`
         : "");
   }
+  if (failedCount > 0) {
+    note =
+      entries.length === 0
+        ? `${failedCount} 檔除息紀錄查詢失敗，覆蓋資訊無法揭露；本次回測價格的除息還原範圍不明。`
+        : note + `${failedCount} 檔除息紀錄查詢失敗，覆蓋資訊可能不完整。`;
+  }
   return {
     recordsTotal: all.length,
     recordsInWindow: inWindow.length,
@@ -130,22 +137,27 @@ function dividendCoverageDisclosure(
   };
 }
 
-// 揭露載入失敗不擋回測結果：查不到就回 null（與未揭露相同呈現）。
+// 揭露載入失敗不擋回測結果：逐檔容錯、失敗檔數寫進揭露 note，
+// 不因一檔查詢失敗就整份揭露消失。指數成分（t00/o00）沒有除息
+// 紀錄，排除在揭露之外；全部是指數時回 null（不揭露）。
 async function loadDividendCoverageDisclosure(
   ctx: Parameters<typeof loadDividendRecords>[0],
   symbols: string[],
   winFrom: string,
   winTo: string,
 ): Promise<StrategyBacktestOut["dividendCoverage"]> {
-  try {
-    const entries: DividendCoverageEntry[] = [];
-    for (const symbol of symbols) {
+  const covered = symbols.filter((s) => s !== "t00" && s !== "o00");
+  if (covered.length === 0) return null;
+  const entries: DividendCoverageEntry[] = [];
+  let failedCount = 0;
+  for (const symbol of covered) {
+    try {
       entries.push({ symbol, coverage: await loadDividendRecords(ctx, symbol) });
+    } catch {
+      failedCount += 1;
     }
-    return dividendCoverageDisclosure(entries, winFrom, winTo);
-  } catch {
-    return null;
   }
+  return dividendCoverageDisclosure(entries, winFrom, winTo, failedCount);
 }
 
 export const routesBacktestStrategy = {
@@ -385,10 +397,24 @@ export const routesBacktestStrategy = {
         // order log plus each member's calendar dividend records.
         const basketRecords = new Map<string, DividendRecord[]>();
         const basketCoverages: DividendCoverageEntry[] = [];
+        let basketRecordFailures = 0;
         for (const s of basketSymbols) {
-          const cov = await loadDividendRecords(ctx, s);
-          basketCoverages.push({ symbol: s, coverage: cov });
-          if (cov.records.length > 0) basketRecords.set(s, cov.records);
+          try {
+            const cov = await loadDividendRecords(ctx, s);
+            // Reuse these loaded records for the coverage
+            // disclosure below instead of querying a second time;
+            // index members (t00/o00) have no ex-dividend records
+            // and stay out of the disclosure.
+            if (s !== "t00" && s !== "o00") {
+              basketCoverages.push({ symbol: s, coverage: cov });
+            }
+            if (cov.records.length > 0) basketRecords.set(s, cov.records);
+          } catch {
+            // Records feed the reward layer and the coverage
+            // disclosure only; a failed lookup degrades those, it
+            // must not fail the backtest itself.
+            basketRecordFailures += 1;
+          }
         }
         const basketReward = rewardForRun({
           stats,
@@ -496,13 +522,16 @@ export const routesBacktestStrategy = {
             reason: l.reason,
           })),
           dividendEvents: [],
-          dividendCoverage: config.useAdjusted
-            ? dividendCoverageDisclosure(
-                basketCoverages,
-                axis[0] ?? "",
-                axis[axis.length - 1] ?? "",
-              )
-            : null,
+          dividendCoverage:
+            config.useAdjusted &&
+            basketSymbols.some((s) => s !== "t00" && s !== "o00")
+              ? dividendCoverageDisclosure(
+                  basketCoverages,
+                  axis[0] ?? "",
+                  axis[axis.length - 1] ?? "",
+                  basketRecordFailures,
+                )
+              : null,
           totalInvested: null,
           investedReturnPct: null,
           corporateActions: [],
