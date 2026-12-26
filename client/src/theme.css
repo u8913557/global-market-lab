@@ -836,6 +836,22 @@ table.mini.order-book .ob-bar {
 .seg.segwrap { flex-wrap: wrap; max-width: 100%; }
 .seg.compact button { padding: 3px 10px; font-size: 13px; min-height: 44px; }
 
+/* 子頁提示（六分類）：分類按鈕的子頁數徽章＋標明的子頁列與完整對照，
+   讓收合後的 12 頁一眼看得出都還在、各自歸哪個分類。 */
+.nav-count {
+  display: inline-block; margin-left: 4px; padding: 0 5px;
+  border-radius: 999px; background: var(--gold); color: var(--navy);
+  font-size: 10px; font-weight: 700; line-height: 1.6; vertical-align: 1px;
+  white-space: nowrap;
+}
+.cat-subbar-wrap { padding-top: 10px; padding-bottom: 0; }
+.cat-subbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.cat-subbar .seg { margin-bottom: 0; }
+.cat-subbar-lab { font-size: 13.5px; font-weight: 700; color: var(--text); white-space: nowrap; }
+.cat-subbar-hint { margin-left: 6px; font-size: 12.5px; font-weight: 400; color: var(--dim); }
+.cat-subbar-now { font-size: 12.5px; color: var(--dim); white-space: nowrap; }
+.cat-subbar-map { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: var(--dim); }
+
 ul.plain { list-style: none; margin: 0; padding: 0; }
 ul.plain li { padding: 9px 2px; border-top: 1px solid var(--line-soft); font-size: 14px; }
 ul.plain li:first-child { border-top: none; }

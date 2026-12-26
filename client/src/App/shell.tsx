@@ -420,6 +420,19 @@ export function App() {
     const first = category.pages[0];
     if (first) goPage(first as PageKey);
   };
+  // 子頁提示（2026-12-26 使用者定案保留六分類，與 Space 同步）：
+  // 分類按鈕標出子頁數，子頁列標明所屬分類與完整對照，避免看起來
+  // 像頁面變少。公開模式 categories 已排除設定分類，對照行只列
+  // 可見分類（五分類共 11 頁），不暴露設定頁。
+  const pageLabel = (key: string) =>
+    PAGES.find((p) => p.key === key)?.label ?? key;
+  const categorySubLabels = (
+    category: (typeof PAGE_CATEGORIES)[number],
+  ) => category.pages.map(pageLabel).join("、");
+  const visiblePageCount = categories.reduce(
+    (n, c) => n + c.pages.length,
+    0,
+  );
 
   const goStock = (code: string, market: "listed" | "otc") => {
     setStockFocus(code);
@@ -670,9 +683,16 @@ export function App() {
                 aria-current={
                   activeCategory.key === c.key ? "page" : undefined
                 }
+                aria-label={`${c.label}分類，共 ${c.pages.length} 個子頁：${categorySubLabels(c)}`}
+                title={`${c.label}分類子頁：${categorySubLabels(c)}`}
                 onClick={() => goCategory(c)}
               >
                 {c.label}
+                {c.pages.length > 1 && (
+                  <span className="nav-count" aria-hidden="true">
+                    {c.pages.length}頁
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -699,21 +719,20 @@ export function App() {
         </div>
       </header>
 
-      {refreshError && (
-        <div className="wrap" style={{ paddingTop: 10, paddingBottom: 0 }}>
-          <p
-            className="disclaimer"
-            role="alert"
-            style={{ marginBottom: 0 }}
+      <div className="wrap cat-subbar-wrap">
+        <div className="cat-subbar">
+          <span className="cat-subbar-lab">
+            {activeCategory.label}分類
+            <span className="cat-subbar-hint">
+              子頁面（共 {activeCategory.pages.length} 頁）
+              {activeCategory.pages.length > 1 ? "，點選切換：" : "："}
+            </span>
+          </span>
+          <div
+            className="seg segwrap compact"
+            role="group"
+            aria-label={`${activeCategory.label}分類子頁面`}
           >
-            {refreshError}・畫面保留上次成功取得的價格，未以舊資料冒充更新。
-          </p>
-        </div>
-      )}
-
-      {!publicDemo && activeCategory.pages.length > 1 && (
-        <div className="wrap" style={{ paddingTop: 10, paddingBottom: 0 }}>
-          <div className="seg segwrap compact" role="group" aria-label={`${activeCategory.label}子頁面`}>
             {activeCategory.pages.map((key) => {
               const p = PAGES.find((x) => x.key === key);
               if (!p) return null;
@@ -723,6 +742,7 @@ export function App() {
                   type="button"
                   className={page === key ? "on" : ""}
                   aria-pressed={page === key}
+                  aria-label={`${activeCategory.label}分類子頁：${p.label}`}
                   onClick={() => goPage(key as PageKey)}
                 >
                   {p.label}
@@ -730,6 +750,28 @@ export function App() {
               );
             })}
           </div>
+          <span className="cat-subbar-now" aria-live="polite">
+            目前：{activeCategory.label} › {pageLabel(page)}
+          </span>
+        </div>
+        <p className="cat-subbar-map">
+          全部 {visiblePageCount} 頁都在
+          {categories.length === 6 ? "六" : "五"}分類裡：
+          {categories
+            .map((c) => `${c.label}（${categorySubLabels(c)}）`)
+            .join("｜")}
+        </p>
+      </div>
+
+      {refreshError && (
+        <div className="wrap" style={{ paddingTop: 10, paddingBottom: 0 }}>
+          <p
+            className="disclaimer"
+            role="alert"
+            style={{ marginBottom: 0 }}
+          >
+            {refreshError}・畫面保留上次成功取得的價格，未以舊資料冒充更新。
+          </p>
         </div>
       )}
 
@@ -906,12 +948,21 @@ export function App() {
               aria-current={
                 activeCategory.key === c.key ? "page" : undefined
               }
+              aria-label={`${c.label}分類，共 ${c.pages.length} 個子頁：${categorySubLabels(c)}`}
+              title={`${c.label}分類子頁：${categorySubLabels(c)}`}
               onClick={() => goCategory(c)}
             >
               <span className="ic" aria-hidden="true">
                 <PageIcon pageKey={c.pages[0] as PageKey} />
               </span>
-              {c.label}
+              <span>
+                {c.label}
+                {c.pages.length > 1 && (
+                  <span className="nav-count" aria-hidden="true">
+                    {c.pages.length}頁
+                  </span>
+                )}
+              </span>
             </button>
           ))}
         </div>

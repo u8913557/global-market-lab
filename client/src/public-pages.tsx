@@ -265,12 +265,25 @@ export function PublicApp() {
     select(key);
     window.scrollTo(0, 0);
   }
+  // 子頁提示（與 Space／自架版同步）：分類按鈕標出子頁數，子頁列
+  // 標明所屬分類與完整對照。公開展示只有五分類共 11 頁，對照行
+  // 只列可見分類，不暴露設定頁。
+  const pageLabel = (key: string) =>
+    PAGES.find((p) => p.key === key)?.label ?? key;
+  const sectionSubLabels = (section: (typeof navSections)[number]) =>
+    section.items.map(pageLabel).join("、");
+  const visiblePageCount = navSections.reduce(
+    (n, section) => n + section.items.length,
+    0,
+  );
   function buttons(mobile = false) {
     return navSections.map((s) => (
       <button
         key={s.key}
         className={s === group ? "on" : ""}
         aria-current={s === group ? "page" : undefined}
+        aria-label={`${s.label}分類，共 ${s.items.length} 個子頁：${sectionSubLabels(s)}`}
+        title={`${s.label}分類子頁：${sectionSubLabels(s)}`}
         onClick={() => go(s.key)}
       >
         {mobile && (
@@ -278,7 +291,25 @@ export function PublicApp() {
             <PageIcon pageKey={s.key} />
           </span>
         )}
-        {s.label}
+        {mobile ? (
+          <span>
+            {s.label}
+            {s.items.length > 1 && (
+              <span className="nav-count" aria-hidden="true">
+                {s.items.length}頁
+              </span>
+            )}
+          </span>
+        ) : (
+          <>
+            {s.label}
+            {s.items.length > 1 && (
+              <span className="nav-count" aria-hidden="true">
+                {s.items.length}頁
+              </span>
+            )}
+          </>
+        )}
       </button>
     ));
   }
@@ -340,19 +371,43 @@ export function PublicApp() {
         </div>
       </header>
       <main>
-        <div className="wrap">
-          <nav className="seg segwrap" aria-label={group.label + "子頁"}>
-            {PAGES.filter((p) => group.items.includes(p.key)).map((p) => (
-              <button
-                key={p.key}
-                className={page === p.key ? "on" : ""}
-                aria-current={page === p.key ? "page" : undefined}
-                onClick={() => go(p.key)}
-              >
-                {p.label}
-              </button>
-            ))}
-          </nav>
+        <div className="wrap cat-subbar-wrap">
+          <div className="cat-subbar">
+            <span className="cat-subbar-lab">
+              {group.label}分類
+              <span className="cat-subbar-hint">
+                子頁面（共 {group.items.length} 頁）
+                {group.items.length > 1 ? "，點選切換：" : "："}
+              </span>
+            </span>
+            <div
+              className="seg segwrap compact"
+              role="group"
+              aria-label={`${group.label}分類子頁面`}
+            >
+              {PAGES.filter((p) => group.items.includes(p.key)).map((p) => (
+                <button
+                  key={p.key}
+                  className={page === p.key ? "on" : ""}
+                  aria-current={page === p.key ? "page" : undefined}
+                  aria-pressed={page === p.key}
+                  aria-label={`${group.label}分類子頁：${p.label}`}
+                  onClick={() => go(p.key)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <span className="cat-subbar-now" aria-live="polite">
+              目前：{group.label} › {pageLabel(page)}
+            </span>
+          </div>
+          <p className="cat-subbar-map">
+            全部 {visiblePageCount} 頁都在五分類裡：
+            {navSections
+              .map((section) => `${section.label}（${sectionSubLabels(section)}）`)
+              .join("｜")}
+          </p>
           <p className="sub">
             公開展示・指數與類股為公開收盤快照。個股價格、持股、配息及策略紀錄均為合成示範，無法下單或同步。
           </p>
