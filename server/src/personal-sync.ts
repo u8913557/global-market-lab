@@ -46,6 +46,7 @@ export function personalSync(db: Database) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS reinvestments (id INTEGER PRIMARY KEY REFERENCES real_trades(id) ON DELETE CASCADE, cents INTEGER NOT NULL CHECK(cents>0));
     CREATE TABLE IF NOT EXISTS receipt_status (id INTEGER PRIMARY KEY REFERENCES dividend_records(id) ON DELETE CASCADE, confirmed INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS portfolio_prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS synced_holdings (
       account TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
       shares INTEGER NOT NULL, average_cost REAL NOT NULL, through_id INTEGER NOT NULL,

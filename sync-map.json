@@ -9,7 +9,7 @@
       "branch": "main",
       "headBeforeP1": "7ed6472e",
       "headAfterP1": "70bff496",
-      "note": "2026-12-26 晚重構 P1-P3 私人備份 main 至 217726d4（起始 e69de1e2）；其後 AI 日報右移備份 d7e59629；股息編輯同步後私人備份至 9c73c784。quote-session 交易日曆注入與 P4 六分類（設定頁）Space 已先行、本次同步自架，Space 功能未改；Space sync-map 同步更新待 artifact edit。舊 server/src/engine.test.ts 刪檔 snapshot 不支援、交 Codex",
+      "note": "2026-12-26 晚重構 P1-P3 私人備份 main 至 217726d4（起始 e69de1e2）；其後 AI 日報右移備份 d7e59629；股息編輯同步後私人備份至 9c73c784。quote-session 交易日曆注入與 P4 六分類（設定頁）Space 已先行、本次同步自架，Space 功能未改；Space sync-map 同步更新待 artifact edit。舊 server/src/engine.test.ts 刪檔 snapshot 不支援、交 Codex；五支 Space 先行 action（confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus）已同步自架同名同介面，sync-map 兩邊逐字相同",
       "headAfterMigrationRealign": "be2d1fd0",
       "headBeforeRefactorP1": "e69de1e2",
       "headAfterRefactorP1": "bb587085",
@@ -20,7 +20,7 @@
       "repo": "u8913557/global-market-lab",
       "branch": "self-hosted",
       "headAtAlignment": "ad47917d",
-      "note": "2026-12-26 晚重構 P1-P3 自架 self-hosted 至 533d1643（起始 62b28d6f）；其後 AI 日報右移 3044ef2e、文件 883a63c3、股息編輯同步 5762a21f；本次 quote-session 注入交易日曆（shared-market-runtime wrapper 注入 trading-calendar.isSession）與 P4 六分類含設定頁（維護面板移入設定頁、公開展示不顯示設定）同步 commit 在本 sync-map 更新之後；CI 無法本機驗證請看 GitHub Actions",
+      "note": "2026-12-26 晚重構 P1-P3 自架 self-hosted 至 533d1643（起始 62b28d6f）；其後 AI 日報右移 3044ef2e、文件 883a63c3、股息編輯同步 5762a21f；本次 quote-session 注入交易日曆（shared-market-runtime wrapper 注入 trading-calendar.isSession）與 P4 六分類含設定頁（維護面板移入設定頁、公開展示不顯示設定）同步 commit 在本 sync-map 更新之後；CI 無法本機驗證請看 GitHub Actions；五支 action 同步 commit 在本 sync-map 更新之後（基底 fea9b635）：routes-portfolio 新增五支、personal-sync 建 portfolio_prefs、client income/rebalance 改走 prefs（含 localStorage 遷移）、platform 接 action、operations 匯出改走 action（divergent 最小手術未整檔覆蓋）",
       "headAfterP1": "8aaaf4ce",
       "headAfterAlignmentFixes": "a43f1e2e",
       "headAfterMigrationRealign": "814ef2f2",
@@ -34,12 +34,10 @@
     "migrations": {
       "space": "至 0068",
       "selfHosted": "至 0067（0001–0065 與 Space 同號，0066/0067 自架專屬尾號）",
-      "note": "2026-12-26 重編對齊：0001–0065 同號同名，0021/0065 內容分歧標 divergent 絕不互覆，journal 各自獨立；Space 0068（receipt_status/reinvestments/portfolio_prefs）避開自架 0066/0067，自架等效表由 personal-sync 建立。下次新增 migration 前雙方先協調編號"
+      "note": "2026-12-26 重編對齊：0001–0065 同號同名，0021/0065 內容分歧標 divergent 絕不互覆，journal 各自獨立；Space 0068（receipt_status/reinvestments/portfolio_prefs）避開自架 0066/0067；自架等效原始表由 personal-sync 建立（receipt_status/reinvestments/portfolio_prefs，欄位形狀自架版），五支 action 已同名同介面同步、不新增 migration。下次新增 migration 前雙方先協調編號"
     },
     "jointTodos": [
-      "sync-map 唯一分叉：actions.shared 差五支 Space 先行 action（confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus，自架尚無同名 action，見 actions.note）；Space 端 sync-map 本次更新待 artifact edit 後逐字對齊（除該分叉）",
       "0021、0065、journal、operations 保持 divergent 各自獨立，禁止整檔互相覆蓋",
-      "confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus 待自架對齊同名 action 後併入 shared",
       "新增 migration 前雙方先協調編號，避免與自架 0066/0067、Space 0068 衝突",
       "持續隔離私人資料與平台專屬功能，私人資料絕不進公開樹",
       "client OTC_CODES 缺 7805 待使用者決定",
@@ -209,7 +207,12 @@
       "getOpeningList",
       "getOpeningReplay",
       "getMacroReleaseActuals",
-      "setMacroReleaseActual"
+      "setMacroReleaseActual",
+      "confirmDividendRecord",
+      "getIncomePrefs",
+      "setIncomePrefs",
+      "exportPortfolioData",
+      "getMaintenanceStatus"
     ],
     "selfHostedOnly": [
       "backfillUsSignalLights",
@@ -222,7 +225,7 @@
       "seedInitialLedger",
       "seedDividendRecords"
     ],
-    "note": "selfHostedOnly 五支集中在 server/src/routes-selfhost.ts、actions.ts 插入回原位置保序；spaceOnly 為私人種子匯入、公開樹禁止出現；updateDividendRecord 已同步自架並列 shared（股息編輯共用漸進式表單）；confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus 仍 Space 先行、待自架對齊——此五支為兩邊 sync-map 唯一分叉（Space 版 actions.shared 含此五支、自架版未含），其餘逐字相同"
+    "note": "selfHostedOnly 五支集中在 server/src/routes-selfhost.ts、actions.ts 插入回原位置保序；spaceOnly 為私人種子匯入、公開樹禁止出現；updateDividendRecord 已同步自架並列 shared（股息編輯共用漸進式表單）；confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus 已同步自架同名同介面並列 shared（自架儲存適配 personal-sync 原始表：receipt_status/reinvestments/portfolio_prefs；export 持股基準為同步結存 checkpointRows、資金來源由股息出資分數推導；getMaintenanceStatus ai.provider 由部署設定推導、永不回金鑰）；sync-map 兩邊逐字相同"
   },
   "entries": [
     {
@@ -819,7 +822,7 @@
       "space": "server/src/routes/holdings-dividends.ts",
       "selfHosted": "server/src/routes-portfolio.ts",
       "category": "shared",
-      "note": "自架對應 routes-portfolio；含 updateDividendRecord（同名同介面）"
+      "note": "自架對應 routes-portfolio；含 updateDividendRecord 與五支 confirmDividendRecord/getIncomePrefs/setIncomePrefs/exportPortfolioData/getMaintenanceStatus（皆同名同介面）"
     },
     {
       "space": "server/src/routes/holdings-seed.ts",
@@ -2523,7 +2526,7 @@
       "space": "client/src/income.tsx",
       "selfHosted": "client/src/income.tsx",
       "category": "shared",
-      "note": "P5：股息再投入與含息績效頁"
+      "note": "P5：股息再投入與含息績效頁；年度目標兩邊皆存 DB prefs（自架含 localStorage 一次遷移）"
     },
     {
       "space": "server/src/shared/rebalance.ts",
@@ -2535,13 +2538,13 @@
       "space": "client/src/rebalance.tsx",
       "selfHosted": "client/src/rebalance.tsx",
       "category": "shared",
-      "note": "P6：目標配置再平衡試算"
+      "note": "P6：目標配置再平衡試算；目標百分比兩邊皆存 DB prefs（自架含 localStorage 一次遷移）"
     },
     {
       "space": "client/src/platform.ts",
       "selfHosted": "client/src/platform.ts",
       "category": "shared",
-      "note": "P0–P6 同步：平台能力介面（Space 接原生 action）"
+      "note": "P0–P6 同步：平台能力介面（兩邊皆接 confirmDividendRecord/exportPortfolioData action；Maintenance 由各自 operations 註冊）"
     },
     {
       "space": null,
@@ -2595,7 +2598,7 @@
       "space": "drizzle/0068_add_receipt_status_reinvestments_portfolio_prefs.sql",
       "selfHosted": null,
       "category": "private-space-only",
-      "note": "P0–P6：receipt_status/reinvestments/portfolio_prefs 等效儲存；編號避開自架 0066/0067，待 Codex 協調共用編號"
+      "note": "P0–P6：receipt_status/reinvestments/portfolio_prefs 等效儲存；編號避開自架 0066/0067，自架由 personal-sync 建等效原始表（不新增 migration），五支 action 已同步"
     }
   ]
 }

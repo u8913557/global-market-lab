@@ -1,5 +1,4 @@
 import { platform } from "./platform";
-import { api } from "./api";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -210,114 +209,12 @@ function BackupPanel() {
 }
 
 function Exports() {
+  // 匯出走 exportPortfolioData action（與 Space 同名同介面）：
+  // 持股基準/交易（含資金來源）/股息入帳，金額照存檔原值。
   async function save(excel: boolean) {
     try {
-      const [p, d] = await Promise.all([
-        api.getRealTrades({}),
-        api.getDividendRecords({}),
-      ]);
-      const groups = [
-        [
-          "持股",
-          p.positions.map((r) => [
-            r.account,
-            r.code,
-            r.name,
-            r.shares,
-            r.averageCost,
-          ]),
-          ["帳戶", "代號", "名稱", "股數", "均價"],
-        ],
-        [
-          "交易",
-          p.trades.map((r) => [
-            r.account,
-            r.symbol,
-            r.date,
-            r.side,
-            r.shares,
-            r.price,
-            r.feeCents / 100,
-          ]),
-          ["帳戶", "代號", "日期", "買賣", "股數", "價格", "手續費"],
-        ],
-        [
-          "股息",
-          d.records.map((r) => [
-            r.account,
-            r.symbol,
-            r.exDate,
-            r.payDate,
-            r.units,
-            r.grossAmount,
-            r.netAmount,
-            r.confirmed == null ? "依日期" : r.confirmed ? "確認" : "待確認",
-          ]),
-          ["帳戶", "代號", "除息日", "發放日", "單位", "總額", "實收", "狀態"],
-        ],
-      ] as const;
-      const xml = (v: unknown) =>
-        String(v)
-          .replaceAll("&", "&amp;")
-          .replaceAll("<", "&lt;")
-          .replaceAll(">", "&gt;");
-      const output = excel
-        ? '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">' +
-          groups
-            .map(
-              ([name, rows, head]) =>
-                '<Worksheet ss:Name="' +
-                name +
-                '"><Table>' +
-                [head, ...rows]
-                  .map(
-                    (row) =>
-                      "<Row>" +
-                      row
-                        .map(
-                          (v) =>
-                            '<Cell><Data ss:Type="' +
-                            (typeof v === "number" ? "Number" : "String") +
-                            '">' +
-                            xml(v) +
-                            "</Data></Cell>",
-                        )
-                        .join("") +
-                      "</Row>",
-                  )
-                  .join("") +
-                "</Table></Worksheet>",
-            )
-            .join("") +
-          "</Workbook>"
-        : groups
-            .map(([name, rows, head]) =>
-              [head, ...rows]
-                .map((row) =>
-                  [name, ...row]
-                    .map(
-                      (v) =>
-                        '"' +
-                        (typeof v === "string" && /^\s*[=+@-]/.test(v)
-                          ? "'"
-                          : "") +
-                        String(v).replaceAll('"', '""') +
-                        '"',
-                    )
-                    .join(","),
-                )
-                .join("\r\n"),
-            )
-            .join("\r\n");
-      const a = document.createElement("a");
-      a.download = excel ? "portfolio.xml" : "portfolio.csv";
-      a.href = URL.createObjectURL(
-        new Blob(["\ufeff", output], {
-          type: excel ? "application/xml" : "text/csv",
-        }),
-      );
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      if (!platform.exportPortfolio) throw new Error("匯出功能未提供");
+      await platform.exportPortfolio(excel ? "excel" : "csv");
     } catch {
       alert("匯出失敗");
     }
@@ -336,6 +233,6 @@ function Exports() {
 }
 
 platform.Maintenance = Operations;
-platform.confirmReceipt = async (id, confirmed) => {
-  await ops("receipt", { id, confirmed });
-};
+// confirmReceipt/exportPortfolio 由 platform.ts 以
+// confirmDividendRecord/exportPortfolioData action 提供，
+// 不再走 /ops/receipt 與 client 自行組裝匯出。

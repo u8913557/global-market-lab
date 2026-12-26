@@ -176,6 +176,10 @@ export function demoRead(action: string, args: unknown) {
       return portfolio;
     case "getDividendRecords":
       return receipts;
+    case "getIncomePrefs":
+      return { annualGoal: 0, targets: {} };
+    case "setIncomePrefs":
+      return { ok: true, message: "偏好已儲存。" };
     case "getHoldingsValueHistory":
       return { ok: true, days };
     case "getStockWeeklyExpectations":

@@ -324,3 +324,54 @@ test("ex-date purchase is excluded and later sale preserves entitlement",()=>exp
 
 import {jobKey} from "../src/operations";
 test("schedule keys isolate distinct quote and board runs",()=>expect(jobKey("batch",{batch:"quotes"})).not.toBe(jobKey("batch",{batch:"boards"})));
+
+test("five synced portfolio actions share the Space interface", async () => {
+  const { ctx, personal, sqlite } = fixture();
+  personal.write.immediate(personal.updates.parse(batch));
+  sqlite.query(
+    "INSERT INTO dividend_records(symbol,account,name,ex_date,pay_date,units,per_unit,gross_amount,net_amount,source,created_at,updated_at) VALUES ('1234','帳號一','Fixture','2025-01-10','2025-02-10',100,1,100,100,'notice',0,0)",
+  ).run();
+  sqlite.query(
+    "INSERT INTO real_trades(date,account,symbol,name,side,shares,price,amount,fee_cents,note,created_at) VALUES ('2025-02-11','帳號一','1234','Fixture','buy',10,10,100,0,'=SUM(A1)',0)",
+  ).run();
+  sqlite.query("INSERT INTO reinvestments(id,cents) VALUES (1,6000)").run();
+
+  // income prefs: empty, save both, partial update keeps the other
+  const getPrefs = Actions.getIncomePrefs;
+  expect(await getPrefs.handler(ctx, {})).toEqual({ annualGoal: 0, targets: {} });
+  const setPrefs = Actions.setIncomePrefs;
+  expect((await setPrefs.handler(ctx, setPrefs.request.parse({ annualGoal: 120000, targets: { "0050": 60, "00878": 40 } }))).ok).toBe(true);
+  expect(await getPrefs.handler(ctx, {})).toEqual({ annualGoal: 120000, targets: { "0050": 60, "00878": 40 } });
+  expect((await setPrefs.handler(ctx, setPrefs.request.parse({ annualGoal: 0 }))).ok).toBe(true);
+  expect(await getPrefs.handler(ctx, {})).toEqual({ annualGoal: 0, targets: { "0050": 60, "00878": 40 } });
+
+  // confirm: missing id, unconfirm blocked once reinvested, confirm ok
+  const confirm = Actions.confirmDividendRecord;
+  expect((await confirm.handler(ctx, { id: 999, confirmed: true })).ok).toBe(false);
+  expect((await confirm.handler(ctx, { id: 1, confirmed: false })).ok).toBe(false);
+  expect((await confirm.handler(ctx, { id: 1, confirmed: true })).ok).toBe(true);
+  expect(personal.receiptStatus().get(1)).toBe(true);
+
+  // export: sections, derived funding source, formula-injection guard
+  const exp = Actions.exportPortfolioData;
+  const csv = await exp.handler(ctx, { format: "csv" });
+  expect(csv.filename).toMatch(/\.csv$/);
+  expect(csv.content).toContain("# 持股（券商部位基準，手動交易另列）");
+  expect(csv.content).toContain("帳號一,1234,100,10");
+  expect(csv.content).toContain("mixed,60");
+  expect(csv.content).toContain("'=SUM(A1)");
+  expect(csv.content).toContain("已確認實收");
+  const xls = await exp.handler(ctx, { format: "excel" });
+  expect(xls.content).toContain('<Worksheet ss:Name="持股">');
+  expect(xls.content).toContain('<Worksheet ss:Name="股息">');
+
+  // maintenance: shape, counts, migrations, no key material
+  const status = Actions.getMaintenanceStatus;
+  const s = status.response.parse(await status.handler(ctx, {}));
+  expect(s.accounts).toEqual(["帳號一", "帳號二"]);
+  expect(s.counts).toEqual({ trades: 1, dividendRecords: 1, reinvestments: 1, etfConstituentRows: 0 });
+  expect(s.migrations.applied).toBeGreaterThan(0);
+  expect(s.ai.keyDisplayed).toBe(false);
+  expect(typeof s.ai.provider).toBe("string");
+  sqlite.close();
+});

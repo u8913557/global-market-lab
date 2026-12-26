@@ -463,4 +463,301 @@ export const routesPortfolio = {
       return { ok: true, message: "交易紀錄已刪除。" };
     },
   }),
+
+  // 以下五支與 Space 版同名同介面（request/response/訊息一致），
+  // 儲存層適配自架：receipt_status/reinvestments/portfolio_prefs
+  // 為 personal-sync 建立的原始表（不在 drizzle schema 內）。
+
+  confirmDividendRecord: defineAction({
+    description:
+      "Marks one dividend receipt as manually confirmed received （已確認實收） or back to pending （待確認）. Pending receipts do not count toward the reinvestable dividend balance; marking a receipt pending is rejected when its amount is already used by dividend-funded buys.",
+    request: z.object({
+      id: z.number().int().positive(),
+      confirmed: z.boolean(),
+    }),
+    response: dividendWriteResponse,
+    async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select()
+        .from(schema.dividendRecords)
+        .where(eq(schema.dividendRecords.id, args.id))
+        .limit(1);
+      if (existing.length === 0) {
+        return { ok: false, message: "找不到這筆股息入帳紀錄，未變更。" };
+      }
+      if (
+        !args.confirmed &&
+        (ctx.personal.available?.("", taipeiTodayIso(), args.id) ?? 0) < 0
+      ) {
+        return {
+          ok: false,
+          message: "這筆股息已被再投入使用，改回待確認會使股息餘額為負，未變更。",
+        };
+      }
+      writeReceiptStatus(db, args.id, args.confirmed);
+      ctx.invalidateQueries();
+      return {
+        ok: true,
+        message: args.confirmed
+          ? "已標記為確認實收，計入可再投入股息。"
+          : "已改回待確認，不計入可再投入股息。",
+      };
+    },
+  }),
+
+  getIncomePrefs: defineAction({
+    description:
+      "Returns long-term income preferences: annual dividend goal (NT$, 0 = unset) and target allocation percentages by symbol for the rebalance trial.",
+    request: z.object({}),
+    response: z.object({
+      annualGoal: z.number(),
+      targets: z.record(z.string(), z.number()),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = db
+        .all<{ key: string; value: string }>(
+          sql`SELECT key, value FROM portfolio_prefs`,
+        );
+      const byKey = new Map(rows.map((r) => [r.key, r.value]));
+      let targets: Record<string, number> = {};
+      try {
+        const parsed: unknown = JSON.parse(byKey.get("allocation_targets") ?? "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === "number" && Number.isFinite(v)) targets[k] = v;
+          }
+        }
+      } catch {
+        targets = {};
+      }
+      const goal = Number(byKey.get("annual_dividend_goal") ?? 0);
+      return {
+        annualGoal: Number.isFinite(goal) && goal > 0 ? goal : 0,
+        targets,
+      };
+    },
+  }),
+
+  setIncomePrefs: defineAction({
+    description:
+      "Saves long-term income preferences (annual dividend goal and/or target allocation percentages). Only the fields provided are updated.",
+    request: z.object({
+      annualGoal: z.number().min(0).max(100000000000).optional(),
+      targets: z.record(z.string().max(10), z.number().min(0).max(100)).optional(),
+    }),
+    response: dividendWriteResponse,
+    async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
+      const db = ctx.db<typeof schema>();
+      const now = Date.now();
+      if (args.annualGoal != null) {
+        db.run(
+          sql`INSERT INTO portfolio_prefs (key, value, updated_at) VALUES ('annual_dividend_goal', ${String(args.annualGoal)}, ${now})
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        );
+      }
+      if (args.targets != null) {
+        db.run(
+          sql`INSERT INTO portfolio_prefs (key, value, updated_at) VALUES ('allocation_targets', ${JSON.stringify(args.targets)}, ${now})
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        );
+      }
+      ctx.invalidateQueries();
+      return { ok: true, message: "偏好已儲存。" };
+    },
+  }),
+
+  exportPortfolioData: defineAction({
+    description:
+      "Exports real holdings base positions, manual trades (with funding source) and dividend receipts as CSV or Excel XML for download. Read-only; amounts exactly as stored.",
+    request: z.object({ format: z.enum(["csv", "excel"]) }),
+    response: z.object({
+      filename: z.string(),
+      mimeType: z.string(),
+      content: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [trades, receipts] = await Promise.all([
+        db.select().from(schema.realTrades).orderBy(schema.realTrades.date, schema.realTrades.id),
+        db.select().from(schema.dividendRecords).orderBy(schema.dividendRecords.payDate, schema.dividendRecords.id),
+      ]);
+      const confirmedById = ctx.personal.receiptStatus?.() ?? new Map<number, boolean>();
+      const fundingByTrade = ctx.personal.funding?.() ?? new Map<number, number>();
+      // 持股基準 = 同步結存（checkpointRows），等效 Space 的
+      // REAL_HOLDINGS 基準部位；手動交易另列、不重複套用。
+      const holdingRows: Array<Array<string | number>> = [
+        ["帳戶", "代號", "股數", "平均成本（含手續費口徑）"],
+        ...ctx.personal.checkpointRows().map((r) => [
+          r.account, r.code, r.shares, r.averageCost,
+        ]),
+      ];
+      const tradeRows: Array<Array<string | number>> = [
+        ["日期", "帳戶", "代號", "名稱", "買賣", "股數", "價格", "金額", "手續費（元）", "已實現損益", "資金來源", "股息出資（元）", "備註"],
+        ...trades.map((r) => {
+          const dividendCents = fundingByTrade.get(r.id) ?? 0;
+          // 自架只存股息出資分數，資金來源由金額推導：
+          // 全額股息出資 = dividend、部分 = mixed、無列 = 未記錄。
+          const fundingSource =
+            dividendCents <= 0
+              ? ""
+              : dividendCents >= Math.round(r.amount * 100) + r.feeCents
+                ? "dividend"
+                : "mixed";
+          return [
+            r.date, brokerAccountLabel(r.account), r.symbol, r.name,
+            r.side === "buy" ? "買進" : "賣出",
+            r.shares, r.price, r.amount, r.feeCents / 100, r.realizedPnl ?? "",
+            fundingSource, dividendCents / 100, r.note ?? "",
+          ];
+        }),
+      ];
+      const receiptRows: Array<Array<string | number>> = [
+        ["代號", "帳戶", "名稱", "除息日", "發放日", "持有單位", "每單位", "總額", "實收", "確認狀態", "來源"],
+        ...receipts.map((r) => [
+          r.symbol, r.account, r.name, r.exDate, r.payDate, r.units, r.perUnit,
+          r.grossAmount, r.netAmount,
+          confirmedById.has(r.id) ? (confirmedById.get(r.id) ? "已確認實收" : "待確認") : "未記錄",
+          r.source,
+        ]),
+      ];
+      const stamp = taipeiTodayIso();
+      if (args.format === "csv") {
+        const esc = (v: string | number) => {
+          const raw = String(v);
+          // 公式注入防護：字串欄以 = + @ - 開頭時加前綴引號，
+          // 與自架原 client 匯出同一規則。
+          const s =
+            typeof v === "string" && /^\s*[=+@-]/.test(raw) ? `'${raw}` : raw;
+          return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+        };
+        const section = (title: string, rows: Array<Array<string | number>>) =>
+          [`# ${title}`, ...rows.map((row) => row.map(esc).join(","))].join("\n");
+        return {
+          filename: `我的台股-持股交易股息-${stamp}.csv`,
+          mimeType: "text/csv;charset=utf-8",
+          content: "\uFEFF" + [
+            section("持股（券商部位基準，手動交易另列）", holdingRows),
+            section("交易", tradeRows),
+            section("股息入帳", receiptRows),
+          ].join("\n\n"),
+        };
+      }
+      const xesc = (v: string | number) =>
+        String(v).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      const sheet = (name: string, rows: Array<Array<string | number>>) =>
+        `<Worksheet ss:Name="${xesc(name)}"><Table>${rows
+          .map(
+            (row) =>
+              `<Row>${row
+                .map(
+                  (v) =>
+                    `<Cell><Data ss:Type="${typeof v === "number" ? "Number" : "String"}">${xesc(v)}</Data></Cell>`,
+                )
+                .join("")}</Row>`,
+          )
+          .join("")}</Table></Worksheet>`;
+      return {
+        filename: `我的台股-持股交易股息-${stamp}.xls`,
+        mimeType: "application/vnd.ms-excel;charset=utf-8",
+        content:
+          `<?xml version="1.0" encoding="UTF-8"?>\n<?mso-application progid="Excel.Sheet"?>\n` +
+          `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
+          sheet("持股", holdingRows) + sheet("交易", tradeRows) + sheet("股息", receiptRows) +
+          `</Workbook>`,
+      };
+    },
+  }),
+
+  getMaintenanceStatus: defineAction({
+    description:
+      "Returns system maintenance status for the settings page: account labels, quote refresh state (last success/failure, consecutive failures, stale verdict), record counts, and applied migration count/latest. Never returns any API key or secret; the AI provider name is derived from deployment configuration only.",
+    request: z.object({}),
+    response: z.object({
+      accounts: z.array(z.string()),
+      quote: z.object({
+        lastSource: z.string().nullable(),
+        lastSuccessAt: z.string().nullable(),
+        lastAttemptAt: z.string().nullable(),
+        consecutiveFailures: z.number(),
+        lastFailureReason: z.string().nullable(),
+        stale: z.boolean(),
+        staleReason: z.string().nullable(),
+        quoteTradeDate: z.string().nullable(),
+        quoteTradeTime: z.string().nullable(),
+      }),
+      counts: z.object({
+        trades: z.number(),
+        dividendRecords: z.number(),
+        reinvestments: z.number(),
+        etfConstituentRows: z.number(),
+      }),
+      migrations: z.object({
+        applied: z.number().nullable(),
+        latest: z.string().nullable(),
+      }),
+      ai: z.object({ provider: z.string(), keyDisplayed: z.boolean() }),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const [stateRows, trades, receipts, constituents] =
+        await Promise.all([
+          db.select().from(schema.quoteRefreshState).limit(1),
+          db.select({ n: sql<number>`count(*)` }).from(schema.realTrades),
+          db.select({ n: sql<number>`count(*)` }).from(schema.dividendRecords),
+          db.select({ n: sql<number>`count(*)` }).from(schema.etfConstituents),
+        ]);
+      const state = stateRows[0];
+      let reinvestmentCount = 0;
+      try {
+        const rows = db.all<{ n: number }>(
+          sql`SELECT count(*) AS n FROM reinvestments`,
+        );
+        reinvestmentCount = rows[0]?.n ?? 0;
+      } catch {
+        reinvestmentCount = 0;
+      }
+      let applied: number | null = null;
+      let latest: string | null = null;
+      try {
+        const mig = db.all<{ n: number; latest: string | null }>(
+          sql`SELECT count(*) AS n, max(created_at) AS latest FROM __drizzle_migrations`,
+        );
+        applied = mig[0]?.n ?? null;
+        latest = mig[0]?.latest != null ? String(mig[0].latest) : null;
+      } catch {
+        applied = null;
+        latest = null;
+      }
+      // 與 operations.ts /ops/status 同一推導：只回 provider 名稱，
+      // 永不回金鑰或其存在與否以外的設定值。
+      const env = process.env;
+      const provider =
+        env.AI_PROVIDER ||
+        (!env.AI_MODEL ? "off" : env.AI_BASE_URL ? "local" : "openai");
+      return {
+        accounts: [...BROKER_ACCOUNTS],
+        quote: {
+          lastSource: state?.lastSuccessSource ?? state?.lastSource ?? null,
+          lastSuccessAt: state?.lastSuccessAt?.toISOString() ?? null,
+          lastAttemptAt: state?.lastAttemptAt?.toISOString() ?? null,
+          consecutiveFailures: state?.consecutiveFailures ?? 0,
+          lastFailureReason: state?.lastFailureReason ?? null,
+          stale: (state?.stale ?? 0) !== 0,
+          staleReason: state?.staleReason ?? null,
+          quoteTradeDate: state?.quoteTradeDate ?? null,
+          quoteTradeTime: state?.quoteTradeTime ?? null,
+        },
+        counts: {
+          trades: trades[0]?.n ?? 0,
+          dividendRecords: receipts[0]?.n ?? 0,
+          reinvestments: reinvestmentCount,
+          etfConstituentRows: constituents[0]?.n ?? 0,
+        },
+        migrations: { applied, latest },
+        ai: { provider, keyDisplayed: false },
+      };
+    },
+  }),
 } satisfies ActionsModule;

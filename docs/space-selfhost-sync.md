@@ -249,3 +249,32 @@ exit code：0 通過、1 有差異、2 用法/環境錯誤。
   重複測試）；client `OTC_CODES` 缺 7805 刻意保留待使用者決定。
 - divergent migration 0021/0065/journal 未互相覆蓋，自架
   0066/0067 tail 不變；Android 未碰、Space 未發布。
+
+## 五支 action 同步（2026-12-26 晚，自架基底 fea9b635）
+
+- `confirmDividendRecord` / `getIncomePrefs` / `setIncomePrefs` /
+  `exportPortfolioData` / `getMaintenanceStatus` 已同步自架
+  `server/src/routes-portfolio.ts`，同名同介面（request/response/
+  訊息與 Space 一致）；actions 共同 162、自架 167、Space 164。
+- 儲存適配自架原始表（personal-sync 建立、不新增 migration）：
+  `receipt_status(id,confirmed)`、`reinvestments(id,cents)`、
+  新增 `portfolio_prefs(key,value,updated_at)`。Space 0068 三表
+  欄位形狀不同，屬等效儲存、非整檔同步。
+- `exportPortfolioData` 持股基準為同步結存 `checkpointRows()`，
+  資金來源由股息出資分數推導（全額 dividend/部分 mixed/無列
+  未記錄）；CSV 含公式注入防護（字串以 `= + @ -` 開頭加引號）。
+  `getMaintenanceStatus` 的 `ai.provider` 由部署設定推導
+  （與 `/ops/status` 同規則），永不回金鑰。
+- client：`platform.ts` 兩邊皆接 confirm/export action；
+  `income.tsx` 年度目標與 `rebalance.tsx` 目標配置改存 DB
+  prefs，localStorage 舊值（`annual.target`/`allocation.v1`）
+  首次載入一次性遷移、DB 優先；`query-keys.ts` 補
+  `incomePrefs`/`maintenanceStatus` 後兩邊逐字相同；
+  `operations.tsx`（divergent）僅最小手術：匯出改走
+  `exportPortfolioData`、拿掉 `/ops/receipt` 的 confirmReceipt
+  覆寫，未整檔覆蓋。public demo 補 prefs 示範回應。
+- `sync-map.json` 兩邊逐字相同（actions.shared 含五支）；
+  divergent 0021/0065/journal/operations 未覆蓋。
+- 驗證（本機自架）：typecheck 通過、bun test 77 pass、
+  build 通過、sync-check check/preflight OK（私人字串零命中）。
+  CI 無法本機驗證，請看 GitHub Actions。

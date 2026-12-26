@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { paidBy } from "../../server/src/shared/receipts";
 import { performance as measure } from "../../server/src/shared/performance";
 import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
@@ -27,6 +27,8 @@ export function Income({
     queryKey: qk.dividendRecords(),
     queryFn: () => api.getDividendRecords({}),
   });
+  // 年度目標存 DB（get/setIncomePrefs，與 Space 同介面）；
+  // localStorage 舊值只作首次遷移來源與載入前顯示快取，DB 優先。
   const [goal, setGoal] = useState(() => {
     try {
       return localStorage.getItem("annual.target") || "";
@@ -34,6 +36,31 @@ export function Income({
       return "";
     }
   });
+  const queryClient = useQueryClient();
+  const prefsQ = useQuery({
+    queryKey: qk.incomePrefs(),
+    queryFn: () => api.getIncomePrefs({}),
+  });
+  const goalMut = useMutation({
+    mutationFn: async (annualGoal: number) =>
+      await api.setIncomePrefs({ annualGoal }),
+    onSuccess: () =>
+      void queryClient.invalidateQueries({ queryKey: qk.incomePrefs() }),
+  });
+  const goalTouched = useRef(false);
+  const goalSynced = useRef(false);
+  useEffect(() => {
+    if (!prefsQ.data || goalSynced.current) return;
+    goalSynced.current = true;
+    if (goalTouched.current) return;
+    if (prefsQ.data.annualGoal > 0) {
+      setGoal(String(prefsQ.data.annualGoal));
+    } else if (Number(goal) > 0) {
+      goalMut.mutate(Number(goal));
+    }
+    // 只在偏好首次載入時同步/遷移，不覆蓋使用者輸入。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefsQ.data]);
   if (q.isError || receipts.isError) return <p>無法讀取績效資料</p>;
   if (!receipts.data || !q.data) return <p>正在載入現金流…</p>;
   const today = taipeiTodayIso(),
@@ -96,14 +123,21 @@ export function Income({
           type="number"
           min="0"
           value={goal}
+          aria-label="年度股息目標"
           onChange={(e) => {
+            goalTouched.current = true;
             setGoal(e.target.value);
             try {
               localStorage.setItem("annual.target", e.target.value);
             } catch {}
           }}
+          onBlur={() => {
+            const v = Number(goal) || 0;
+            if (v !== (prefsQ.data?.annualGoal ?? 0)) goalMut.mutate(v);
+          }}
         />
       </label>
+      {goalMut.isError && <span role="alert">　目標儲存失敗，請重試</span>}
       {Number(goal) > 0 && (
         <>
           {" "}

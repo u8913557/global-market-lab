@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { plan, type Asset } from "../../server/src/shared/rebalance";
 import { paidBy } from "../../server/src/shared/receipts";
 import { taipeiTodayIso } from "../../server/src/shared/taipei-date";
@@ -15,6 +15,8 @@ export function Rebalance({ rows }: { rows: Asset[] }) {
   });
   const [budget, setBudget] = useState("0"),
     [only, setOnly] = useState(false);
+  // 目標配置存 DB（get/setIncomePrefs，與 Space 同介面）；
+  // localStorage 舊值只作首次遷移來源與載入前顯示快取，DB 優先。
   const [target, setTarget] = useState<Record<string, number>>(() => {
     try {
       return JSON.parse(localStorage.getItem("allocation.v1") || "{}") ?? {};
@@ -22,6 +24,31 @@ export function Rebalance({ rows }: { rows: Asset[] }) {
       return {};
     }
   });
+  const queryClient = useQueryClient();
+  const prefsQ = useQuery({
+    queryKey: qk.incomePrefs(),
+    queryFn: () => api.getIncomePrefs({}),
+  });
+  const saveMut = useMutation({
+    mutationFn: async (next: Record<string, number>) =>
+      await api.setIncomePrefs({ targets: next }),
+    onSuccess: () =>
+      void queryClient.invalidateQueries({ queryKey: qk.incomePrefs() }),
+  });
+  const targetTouched = useRef(false);
+  const targetSynced = useRef(false);
+  useEffect(() => {
+    if (!prefsQ.data || targetSynced.current) return;
+    targetSynced.current = true;
+    if (targetTouched.current) return;
+    if (Object.keys(prefsQ.data.targets).length > 0) {
+      setTarget(prefsQ.data.targets);
+    } else if (Object.keys(target).length > 0) {
+      saveMut.mutate(target);
+    }
+    // 只在偏好首次載入時同步/遷移，不覆蓋使用者輸入。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefsQ.data]);
   const available =
     portfolio.data && income.data
       ? income.data.records
@@ -88,7 +115,9 @@ export function Rebalance({ rows }: { rows: Asset[] }) {
                           [r.code]: Number(e.target.value),
                         };
                         if (!e.target.value) delete next[r.code];
+                        targetTouched.current = true;
                         setTarget(next);
+                        saveMut.mutate(next);
                         try {
                           localStorage.setItem(
                             "allocation.v1",
@@ -122,6 +151,7 @@ export function Rebalance({ rows }: { rows: Asset[] }) {
             " 元"
           : "請填妥每檔目標，合計須為 100%，資金須為非負數。"}
       </p>
+      {saveMut.isError && <p role="alert">目標配置儲存失敗，請重試</p>}
     </section>
   );
 }

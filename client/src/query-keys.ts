@@ -45,6 +45,8 @@ export const qk = {
   holdingsNews: make("holdings-news"),
   holdingsTotals: make("holdings-totals"),
   holdingsValueHistory: make("holdings-value-history"),
+  incomePrefs: make("income-prefs"),
+  maintenanceStatus: make("maintenance-status"),
   indexChart: make("index-chart"),
   instBoards: make("inst-boards"),
   instRadar: make("inst-radar"),
