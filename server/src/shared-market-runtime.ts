@@ -1661,8 +1661,39 @@ export const QUOTE_SOURCE_LABEL: Record<QuoteSource, string> = {
   yahoo: "Yahoo Finance",
 };
 
-import {judgeQuoteFreshness,quoteTimestampMs,taipeiClockOf,type QuoteFreshness} from "./shared/quote-session";
-export * from "./shared/quote-session";
+import {
+  judgeQuoteFreshness as judgeQuoteFreshnessShared,
+  quoteTimestampMs,
+  taipeiClockOf,
+  type QuoteClock,
+  type QuoteFreshness,
+} from "./shared/quote-session";
+import { isSession } from "./trading-calendar";
+
+// 行情時段/新鮮度判定在 shared/quote-session（與 Space 同名同
+// 路徑共用）；此處保留舊 export 相容，judgeQuoteFreshness 注入
+// 交易日曆（trading-calendar.isSession，含假日表與排程維護的
+// exchange_closures），假日盤中不再以平日近似誤判 stale。
+export {
+  quoteTimestampMs,
+  taipeiClockOf,
+  tradeTimeMinutes,
+  QUOTE_STALE_LAG_MINUTES,
+  type QuoteClock,
+  type QuoteFreshness,
+  type QuoteSessionState,
+} from "./shared/quote-session";
+
+export function judgeQuoteFreshness(
+  quote: { tradeDate: string; tradeTime: string } | null,
+  now: QuoteClock,
+  opts: { respondedAfterCloseToday?: boolean } = {},
+): QuoteFreshness {
+  return judgeQuoteFreshnessShared(quote, now, {
+    ...opts,
+    isTradingDay: isSession,
+  });
+}
 export type QuoteHealth = z.infer<typeof quoteHealthOut>;
 
 export function makeQuoteHealth(args: {

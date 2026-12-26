@@ -32,8 +32,10 @@ async function ops(action: string, value?: unknown) {
 }
 const date = (ms: number) =>
   ms ? new Date(ms).toLocaleString("zh-TW", { timeZone: "Asia/Taipei" }) : "—";
+// 系統設定與維護（P4 設定分類頁面內容）：/ops/* 本機維護、
+ // 備份還原、排程調整與匯出，僅自架版。
 export function Operations() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const q = useQuery<Status>({
     queryKey: ["ops"],
     queryFn: async () => (await ops("status")).json(),
@@ -43,7 +45,11 @@ export function Operations() {
   });
   const s = q.data;
   return (
-    <details className="card" onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details
+      className="card"
+      open
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary style={{ cursor: "pointer" }}>系統設定與維護</summary>
       {q.isError && (
         <p role="alert">

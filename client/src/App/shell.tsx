@@ -5,8 +5,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import { publicDemo } from "../public-mode";
-import {sections} from "./navigation";
-import { PAGES } from "../data";
+import { PAGE_CATEGORIES, PAGES } from "../data";
 import type { PageKey } from "../data";
 import { isTwMarketOpen, useFavorites } from "../shared";
 import { HoldingsPage, WatchlistPage } from "../pages-personal";
@@ -184,7 +183,11 @@ export function App() {
   // Restored once on mount; null (first open, or last use over 4 hours
   // ago) keeps the original defaults, starting on 今日.
   const [restoredNav] = useState(loadPersistedNav);
-  const [page, setPage] = useState<PageKey>(restoredNav?.page ?? "today");
+  const [page, setPage] = useState<PageKey>(
+    publicDemo && restoredNav?.page === "settings"
+      ? "today"
+      : (restoredNav?.page ?? "today"),
+  );
   const [marketGroup, setMarketGroup] = useState<MarketGroupKey>(
     restoredNav?.marketGroup ?? "up",
   );
@@ -403,6 +406,19 @@ export function App() {
     }
     setPage(key);
     window.scrollTo({ top: 0 });
+  };
+
+  // 主分類（P4）：今日/資產/市場/研究/策略/設定，分類下為子頁面。
+  // 公開展示無本機維護後端，不顯示設定分類。
+  const categories = publicDemo
+    ? PAGE_CATEGORIES.filter((c) => c.key !== "settings")
+    : PAGE_CATEGORIES;
+  const activeCategory =
+    categories.find((c) => (c.pages as readonly string[]).includes(page)) ??
+    categories[0];
+  const goCategory = (category: (typeof PAGE_CATEGORIES)[number]) => {
+    const first = category.pages[0];
+    if (first) goPage(first as PageKey);
   };
 
   const goStock = (code: string, market: "listed" | "otc") => {
@@ -638,10 +654,6 @@ export function App() {
     refreshing || (isCalendarPage && refreshCalendarMut.isPending);
 
 
-  const section=sections.find(s=>s.items.includes(page));
-  const active=section?.key;
-  const navigation=sections;
-
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg)" }}>
       <header className="topbar">
@@ -649,16 +661,18 @@ export function App() {
           <div className="brand">
             我的台股<small>TAIWAN MARKET</small>
           </div>
-          <nav className="topnav" aria-label="主要頁面">
-            {navigation.map((p) => (
+          <nav className="topnav" aria-label="主分類">
+            {categories.map((c) => (
               <button
-                key={p.key}
+                key={c.key}
                 type="button"
-                className={active === p.key ? "on" : ""}
-                aria-current={active === p.key ? "page" : undefined}
-                onClick={() => goPage(p.key)}
+                className={activeCategory.key === c.key ? "on" : ""}
+                aria-current={
+                  activeCategory.key === c.key ? "page" : undefined
+                }
+                onClick={() => goCategory(c)}
               >
-                {p.label}
+                {c.label}
               </button>
             ))}
           </nav>
@@ -697,10 +711,29 @@ export function App() {
         </div>
       )}
 
+      {!publicDemo && activeCategory.pages.length > 1 && (
+        <div className="wrap" style={{ paddingTop: 10, paddingBottom: 0 }}>
+          <div className="seg segwrap compact" role="group" aria-label={`${activeCategory.label}子頁面`}>
+            {activeCategory.pages.map((key) => {
+              const p = PAGES.find((x) => x.key === key);
+              if (!p) return null;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={page === key ? "on" : ""}
+                  aria-pressed={page === key}
+                  onClick={() => goPage(key as PageKey)}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <main>
-        {!publicDemo && section && <div className="wrap"><nav className="seg segwrap" aria-label={section.label+"子頁"}>
-          {PAGES.filter(p=>section.items.includes(p.key)).map(p=><button key={p.key} className={page===p.key?"on":""} aria-current={page===p.key?"page":undefined} onClick={()=>goPage(p.key)}>{p.label}</button>)}
-        </nav>{platform.Maintenance&&<platform.Maintenance/>}</div>}
         <Suspense
           fallback={
             <div className="wrap">
@@ -851,6 +884,11 @@ export function App() {
           />
         )}
         {page === "sim" && <SimTradingPage ledger={ledger.data} />}
+        {!publicDemo && page === "settings" && platform.Maintenance && (
+          <div className="wrap">
+            <platform.Maintenance />
+          </div>
+        )}
         </Suspense>
       </main>
 
@@ -860,18 +898,20 @@ export function App() {
           ref={bottomNavRef}
           onScroll={updateNavEdges}
         >
-          {navigation.map((p) => (
+          {categories.map((c) => (
             <button
-              key={p.key}
+              key={c.key}
               type="button"
-              className={active === p.key ? "on" : ""}
-              aria-current={active === p.key ? "page" : undefined}
-              onClick={() => goPage(p.key)}
+              className={activeCategory.key === c.key ? "on" : ""}
+              aria-current={
+                activeCategory.key === c.key ? "page" : undefined
+              }
+              onClick={() => goCategory(c)}
             >
               <span className="ic" aria-hidden="true">
-                <PageIcon pageKey={p.key} />
+                <PageIcon pageKey={c.pages[0] as PageKey} />
               </span>
-              {p.label}
+              {c.label}
             </button>
           ))}
         </div>

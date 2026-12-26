@@ -257,13 +257,16 @@ export function PublicApp() {
   const [query, search] = useState("");
   const snapshot = usePublicSnapshot(),
     data = snapshot.data;
-  const group = sections.find((s) => s.items.includes(page))!;
+  // 公開展示無本機維護後端，不顯示設定分類（P4 六分類僅自架版）。
+  const navSections = sections.filter((s) => s.key !== "settings");
+  const group =
+    navSections.find((s) => s.items.includes(page)) ?? navSections[0]!;
   function go(key: PageKey) {
     select(key);
     window.scrollTo(0, 0);
   }
   function buttons(mobile = false) {
-    return sections.map((s) => (
+    return navSections.map((s) => (
       <button
         key={s.key}
         className={s === group ? "on" : ""}

@@ -1,14 +1,27 @@
+// shared/quote-session — 行情交易時段與新鮮度判定純函式
+// （server/client 共用，自架 P0–P6 同步同名同路徑）。
+//
+// 自 services/ledger-loaders 抽出（行為不變）：session-aware 判定，
+// 盤前/盤後/非交易日的上一交易日收盤不誤判為過期；盤中落後逾
+// 門檻、未來時間戳、盤後只拿到盤中舊價都判 stale 並給原因。
+// 交易日曆由呼叫端注入（Space 用 trading-calendar.isSession，
+// 未注入時以平日近似），共用模組不綁平台資料。
 
-/** Intraday lag (minutes) beyond which a quote counts as stale. */
-const QUOTE_STALE_LAG_MINUTES = 5;
+import {
+  TW_SESSION_CLOSE_GRACE_MIN,
+  TW_SESSION_OPEN_MIN,
+} from "./constants";
 
-type QuoteSessionState =
+/** 盤中報價落後分鐘數門檻，超過視為過期。 */
+export const QUOTE_STALE_LAG_MINUTES = 5;
+
+export type QuoteSessionState =
   | "intraday"
   | "pre_open"
   | "post_close"
   | "non_trading_day";
 
-type QuoteClock = {
+export type QuoteClock = {
   today: string;
   minutes: number;
   dow: number;
@@ -23,7 +36,12 @@ export type QuoteFreshness = {
   lagMinutes: number | null;
 };
 
-export function quoteTimestampMs(tradeDate: string, tradeTime: string): number | null {
+/** 報價交易日+時間 → epoch ms（台北 +08:00）；時間缺漏以
+ *  13:30 收盤計；日期格式不合法回 null。 */
+export function quoteTimestampMs(
+  tradeDate: string,
+  tradeTime: string,
+): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(tradeDate)) return null;
   const time = /^\d{1,2}:\d{2}(:\d{2})?$/.test(tradeTime.trim())
     ? tradeTime.trim()
@@ -34,6 +52,7 @@ export function quoteTimestampMs(tradeDate: string, tradeTime: string): number |
   return Number.isFinite(ms) ? ms : null;
 }
 
+/** epoch ms → 台北時鐘（日期/分鐘/星期）。 */
 export function taipeiClockOf(ms: number): QuoteClock {
   const d = new Date(ms + 8 * 60 * 60 * 1000);
   return {
@@ -44,36 +63,29 @@ export function taipeiClockOf(ms: number): QuoteClock {
   };
 }
 
-/** Judge one anchor quote against the Taipei clock. Session-aware
- *  so the previous close is never misjudged as stale before the
- *  open, after the close, or on a weekend:
- *  - intraday (weekday 09:00–13:35): stale when the trade date is
- *    not today, or the quote time lags the clock by more than
- *    QUOTE_STALE_LAG_MINUTES, or it is stamped in the future.
- *  - pre-open / weekend: the previous session's close is the
- *    correct quote; not stale.
- *  - post-close (weekday after 13:35): today's close (quote time
- *    at/after 13:20, allowing an illiquid anchor's last trade) is
- *    fresh; a quote still dated before today is stale UNLESS a
- *    source responded after today's close with that previous
- *    close (opts.respondedAfterCloseToday) — that is an exchange
- *    holiday, labelled 疑似休市， not an outage. Trades dated
- *    today are still blocked then by the trade-date check in
- *    quoteTradeGateError.
- *  A weekday holiday during session hours cannot be told apart
- *  from a stuck feed, so it reads stale with the reason naming
- *  both possibilities — blocking judgment is the safe side. */
+/** "HH:MM" → 自午夜分鐘數；不可解析回 -1。 */
+export function tradeTimeMinutes(raw: string): number {
+  const m = /^(\d{1,2}):(\d{2})/.exec(raw.trim());
+  if (!m) return -1;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
 export function judgeQuoteFreshness(
   quote: { tradeDate: string; tradeTime: string } | null,
   now: QuoteClock,
-  opts: { respondedAfterCloseToday?: boolean } = {},
+  opts: {
+    respondedAfterCloseToday?: boolean;
+    isTradingDay?: (day: string) => boolean;
+  } = {},
 ): QuoteFreshness {
-  const weekday = now.dow >= 1 && now.dow <= 5;
-  const sessionState: QuoteSessionState = !weekday
+  const tradingDay = opts.isTradingDay
+    ? opts.isTradingDay(now.today)
+    : now.dow >= 1 && now.dow <= 5;
+  const sessionState: QuoteSessionState = !tradingDay
     ? "non_trading_day"
-    : now.minutes < 9 * 60
+    : now.minutes < TW_SESSION_OPEN_MIN
       ? "pre_open"
-      : now.minutes < 13 * 60 + 35
+      : now.minutes < TW_SESSION_CLOSE_GRACE_MIN
         ? "intraday"
         : "post_close";
   const sessionLabel =
@@ -144,8 +156,7 @@ export function judgeQuoteFreshness(
   }
   // post_close
   if (quote.tradeDate === now.today) {
-    const quoteMinutes = tradeTimeMinutes(quote.tradeTime);
-    if (quoteMinutes >= 13 * 60 + 20) {
+    if (tradeTimeMinutes(quote.tradeTime) >= 13 * 60 + 20) {
       return {
         stale: false,
         reason: null,
@@ -178,10 +189,4 @@ export function judgeQuoteFreshness(
     sessionLabel,
     lagMinutes,
   };
-}
-
-export function tradeTimeMinutes(raw: string): number {
-  const m = /^(\d{1,2}):(\d{2})/.exec(raw.trim());
-  if (!m) return -1;
-  return Number(m[1]) * 60 + Number(m[2]);
 }

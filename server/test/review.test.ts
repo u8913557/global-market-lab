@@ -238,6 +238,10 @@ test("exclude older prices from totals",()=>{const day=valuationDay(["2025-01-03
 import {judgeQuoteFreshness,taipeiClockOf} from "../src/shared/quote-session";
 test("post close anchor accepts final print",()=>expect(judgeQuoteFreshness({tradeDate:"2025-01-03",tradeTime:"13:30"},taipeiClockOf(Date.parse("2025-01-03T15:00:00+08:00"))).stale).toBe(false));
 
+import {judgeQuoteFreshness as judgeWithCalendar} from "../src/shared-market-runtime";
+test("weekday holiday intraday is non-trading day, previous close not stale",()=>{const f=judgeWithCalendar({tradeDate:"2026-12-24",tradeTime:"13:30"},taipeiClockOf(Date.parse("2026-12-25T10:00:00+08:00")));expect(f.sessionState).toBe("non_trading_day");expect(f.stale).toBe(false)});
+test("trading day intraday stale anchor still stale",()=>{const f=judgeWithCalendar({tradeDate:"2026-12-23",tradeTime:"13:30"},taipeiClockOf(Date.parse("2026-12-24T10:00:00+08:00")));expect(f.sessionState).toBe("intraday");expect(f.stale).toBe(true)});
+
 import {paidBy} from "../src/shared/receipts";
 test("manual pending overrides date",()=>{expect(paidBy({payDate:"2025-01-01",confirmed:false},"2025-01-02")).toBe(false);expect(paidBy({payDate:"2025-01-01"},"2025-01-02")).toBe(true)});
 

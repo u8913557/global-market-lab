@@ -154,6 +154,19 @@ export const PAGES = [
   { key: "sim", label: "模擬交易" },
   { key: "ai", label: "AI研判" },
   { key: "warroom", label: "作戰室" },
+  { key: "settings", label: "設定" },
+] as const;
+
+// 主分類（P4 資訊架構，與 Space 統一）：今日（今日/行事曆/日報）
+// 資產（持股/觀察名單）市場（市場）研究（成績/AI研判/作戰室）
+// 策略（模擬交易/回測）設定（系統設定與維護）。
+export const PAGE_CATEGORIES = [
+  { key: "today", label: "今日", pages: ["today", "calendar", "report"] },
+  { key: "assets", label: "資產", pages: ["holdings", "watchlist"] },
+  { key: "market", label: "市場", pages: ["market"] },
+  { key: "research", label: "研究", pages: ["scores", "ai", "warroom"] },
+  { key: "strategy", label: "策略", pages: ["sim", "backtest"] },
+  { key: "settings", label: "設定", pages: ["settings"] },
 ] as const;
 
 export type PageKey = (typeof PAGES)[number]["key"];
