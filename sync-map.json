@@ -9,17 +9,25 @@
       "branch": "main",
       "headBeforeP1": "7ed6472e",
       "headAfterP1": "70bff496",
-      "note": "P1 最終 HEAD 70bff496（私人 repo main）；2026-12-26 migration 重編 Space 端套用 sync-map 備份 HEAD be2d1fd0；本 sync-map 備註/凍結點更新 commit 在其後",
-      "headAfterMigrationRealign": "be2d1fd0"
+      "note": "2026-12-26 晚重構 P1-P3 私人備份 main 至 217726d4（起始 e69de1e2）；本 sync-map 凍結點更新 commit 在其後。舊 server/src/engine.test.ts 刪檔 snapshot 不支援、交 Codex",
+      "headAfterMigrationRealign": "be2d1fd0",
+      "headBeforeRefactorP1": "e69de1e2",
+      "headAfterRefactorP1": "bb587085",
+      "headAfterRefactorP2": "3df8dbaf",
+      "headAfterRefactorP3": "217726d4"
     },
     "selfHosted": {
       "repo": "u8913557/global-market-lab",
       "branch": "self-hosted",
       "headAtAlignment": "ad47917d",
-      "note": "P1 最終 HEAD 8aaaf4ce（self-hosted）；一致性修正至 a43f1e2e；2026-12-26 migration 重編 rename commit 814ef2f2 已由 Codex 推上（CI/typecheck/32 測試/Docker 全過）；本 sync-map 備註/凍結點更新 commit 在其後",
+      "note": "2026-12-26 晚重構 P1-P3 自架 self-hosted 至 533d1643（起始 62b28d6f）；本 sync-map 凍結點更新 commit 在其後；CI 無法本機驗證請看 GitHub Actions",
       "headAfterP1": "8aaaf4ce",
       "headAfterAlignmentFixes": "a43f1e2e",
-      "headAfterMigrationRealign": "814ef2f2"
+      "headAfterMigrationRealign": "814ef2f2",
+      "headBeforeRefactorP1": "62b28d6f",
+      "headAfterRefactorP1": "58134684",
+      "headAfterRefactorP2": "3519f41e",
+      "headAfterRefactorP3": "533d1643"
     },
     "branches": "global-market-lab 只剩 self-hosted / android / gh-pages；main 已消失、不再作為同步目標",
     "ciTypecheck": "已完成（self-hosted-checks workflow 含 bun run typecheck；workflow 檔勿由 snapshot push 覆蓋）",
@@ -29,10 +37,12 @@
       "note": "2026-12-26 重編對齊已完成：0001–0065 同號同名，0021/0065 內容分歧標 divergent 絕不互覆，journal 各自獨立（65 vs 67 條）；自架 rename commit 814ef2f2 已推上、舊 DB 已重建還原驗證通過。下次新增 migration 前雙方先協調編號，避免與自架 0066/0067 衝突"
     },
     "jointTodos": [
-      "sync-map 備註與凍結點已更新至自架 814ef2f2 / Space 私人備份 be2d1fd0（本更新 commit 在其後）",
+      "sync-map 凍結點已更新至自架 533d1643 / Space 私人備份 217726d4（重構 P1-P3，本更新 commit 在其後）",
+      "私人備份舊 server/src/engine.test.ts 交 Codex 刪除（snapshot push 不支援刪檔）",
       "0021、0065、journal 保持 divergent 各自獨立，禁止整檔互相覆蓋",
       "新增 migration 前雙方先協調編號，避免與自架 0066/0067 衝突",
-      "持續隔離私人資料與平台專屬功能，私人資料絕不進公開樹"
+      "持續隔離私人資料與平台專屬功能，私人資料絕不進公開樹",
+      "client OTC_CODES 缺 7805 待使用者決定"
     ]
   },
   "actions": {

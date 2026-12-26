@@ -216,3 +216,36 @@ exit code：0 通過、1 有差異、2 用法/環境錯誤。
   後推公開版。
 - 本檔舊版（對齊當日對照與逐段執行紀錄）已由本現況版取代，
   舊凍結點與「CI typecheck 未完成」等敘述不再有效。
+
+## 重構 P1–P3 同步（2026-12-26 晚）
+
+注意：本節 P1–P3 指重構批次，與上文 2026-12-26 上午架構對齊
+的 P1 不同。
+
+- 自架 `self-hosted`：起始 `62b28d6f` → P1 `58134684` →
+  P2 `3519f41e` → P3 `533d1643`（凍結點記錄至 P3，本節與
+  sync-map 凍結點更新 commit 在其後）。
+- Space 私人備份 `main`：起始 `e69de1e2` → P1 `bb587085` →
+  P2 `3df8dbaf` → P3 `217726d4`（同上，凍結更新在其後）。
+- P1：缺報價損益統一 null/不可得、ATR 收斂 engine 單一實作、
+  台指期夜盤昨收交叉校驗、刪死 action `getEtfData`/`getFocus`。
+- P2：engine 拆子模組 + barrel、`shared/` 常數/數學/台北日期/
+  觀察名單單一定義、16 支胖 handler 下沉 `*-handler.ts`
+  （自架扁平 routes 一行委派，handler 本體自自架抽出保留
+  自架專屬修正）、`services/universe|http-cache|feeds|ctx|
+  intl-bars|channel-signal|response-schemas` 同名同路徑
+  （ctx 為自架 AsyncLocalStorage shim）。
+- P3：query-key 工廠 + 快取分級 + persist 統一、client 五大檔
+  拆子模組 + barrel（自架 public-demo 差異移植進 App/shell
+  與 App/today）、倍數/門檻文案引用常數、fmt 同名異義改名、
+  `MethodCallHead`、`docs/error-semantics.md`；唯一快取數值
+  改變 openingList staleTime 30→60 秒。
+- 驗證（本機）：自架每批 typecheck 通過、test 52→58→58 pass、
+  sync-check OK（shared 217→247→280）；CI 無法本機驗證，
+  請看 GitHub Actions。
+- 未完成：私人備份舊 `server/src/engine.test.ts` 刪檔 snapshot
+  push 不支援，仍殘留在私人 repo，交 Codex 刪除（新測試在
+  `server/test/engine.test.ts`，舊檔可能被 bun test 掃到造成
+  重複測試）；client `OTC_CODES` 缺 7805 刻意保留待使用者決定。
+- divergent migration 0021/0065/journal 未互相覆蓋，自架
+  0066/0067 tail 不變；Android 未碰、Space 未發布。
