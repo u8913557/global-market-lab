@@ -75,3 +75,24 @@ test("TWSE skips settlement-only days, holidays and weekends",()=>{
   expect(isSession("2027-01-04")).toBe(true);
   expect(closures([["2027-01-04","年初開始交易日"],["2027-02-02","市場無交易"]],2027)).toEqual(["2027-02-02"]);
 });
+
+import { canLock } from "../src/trading-calendar";
+test("target survives validation and final closes at market open",()=>{
+  const date="2026-12-28";
+  for(const action of [Actions.lockPrediction,Actions.lockMethodPredictions]){
+    expect(action.request.parse({kind:"final",scheduledTargetDate:date}).scheduledTargetDate).toBe(date);
+  }
+  const now={today:date,minutes:455};
+  expect(canLock(date,"final",now,date)).toBe(true);
+  expect(canLock(date,"final",{...now,minutes:540},date)).toBe(false);
+  expect(canLock(date,"final",now,"2026-12-29")).toBe(false);
+  expect(canLock("2026-12-29","final",now)).toBe(false);
+});
+
+test("recordPrediction cannot replace a finalized probability",async()=>{
+  const {sqlite,ctx}=fixture();
+  const a=Actions.recordPrediction;
+  for(const probability of [60,10]) await a.handler(ctx,a.request.parse({date:"2026-02-02",kind:"final",probability}));
+  expect(sqlite.query("SELECT probability FROM market_predictions").get()).toEqual({probability:60});
+  sqlite.close();
+});

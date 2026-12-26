@@ -42,3 +42,8 @@ export function maintainCalendar(db: Database) {
   void refresh();
   setInterval(refresh, 6*3600000).unref();
 }
+
+export function canLock(target: string, kind: string, now: {today:string; minutes:number}, expected?:string) {
+  if (!isSession(target) || (expected && target !== expected)) return false;
+  return kind === "final" ? target === now.today && now.minutes >= 450 && now.minutes < 540 : target > now.today;
+}

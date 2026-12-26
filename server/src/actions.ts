@@ -1,4 +1,4 @@
-import { nextSessionDate, isSession } from "./trading-calendar";
+import { nextSessionDate, isSession, canLock } from "./trading-calendar";
 // Actions for 我的台股 Live — one page, two independent tracks:
 //
 //   A. Dashboard data: refreshQuote caches TWSE MIS quotes for the
@@ -25574,7 +25574,7 @@ let reportInFlight = false;
 let simCheckpointInFlight = false;
 
 async function buildDailyReport(
-  ctx: Ctx,
+  ctx: Ctx, expected?: string,
 ): Promise<{ date: string; generatedAt: Date }> {
   const db = ctx.db<typeof schema>();
   // One shared market snapshot for the whole report market
@@ -25623,6 +25623,7 @@ async function buildDailyReport(
     .map((r) => r.date)
     .filter((d) => d <= nextSession);
   const reportDate = [nextSession, ...lockDates].sort().at(-1) ?? nextSession;
+  if (expected && reportDate !== expected) throw new Error("Report session mismatch");
 
   // ---- Today's calls: the five methods for the report date --------
   const gpFor = (kind: "final" | "preliminary") =>
@@ -56153,21 +56154,21 @@ const RawActions = {
         note: args.note ?? null,
         updatedAt: now,
       };
-      // One row per (date, kind): upsert on the unique index.
-      // recordPrediction's set INCLUDES the grading fields (it is
-      // the manual record path and may write a graded row) — unlike
-      // lockPrediction below, whose set resets them; the two paths
-      // deliberately do not share one upsert call.
       const upserted = await db
         .insert(schema.marketPredictions)
         .values({ date: args.date, ...values })
         .onConflictDoUpdate({
           target: [schema.marketPredictions.date, schema.marketPredictions.kind],
           set: values,
+          setWhere: sql.raw("market_predictions.kind <> 'final' OR market_predictions.probability IS NULL"),
         })
         .returning({ id: schema.marketPredictions.id });
       const row = upserted[0];
-      if (!row) throw new Error("recordPrediction: upsert returned no rows");
+      if (!row) {
+        const saved = db.select().from(schema.marketPredictions).where(and(eq(schema.marketPredictions.date,args.date),eq(schema.marketPredictions.kind,args.kind))).get();
+        if (saved) return {ok:true as const,id:saved.id};
+        throw new Error("Prediction unavailable");
+      }
       const id = row.id;
       ctx.invalidateQueries();
       return { ok: true as const, id };
@@ -56179,6 +56180,7 @@ const RawActions = {
       "Daily lock for the INDEPENDENT index-prediction model （方法1， the gp-style track): first grades every still-ungraded market_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes the model's current forecast from the latest completed close (computePredictionPreview — the same disclosed signal weights, including the TAIFEX night session for the 07:30 final) and upserts the market_predictions row for the next weekday session under the given kind (preliminary = 21:30 lock, final = 07:30 lock). Refuses to lock when the computed target date is already in the past (stale preview). Idempotent per (date, kind): re-running replaces that row. This replaces the old agent-cron flow (getPredictionPreview + recordPrediction by hand) that missed the 2026-11-30 preliminary because the goal-owned agent cron was only created on 2026-11-28 and never ran before that target's lock window.",
     request: z.object({
       kind: z.enum(["preliminary", "final"]).default("final"),
+      scheduledTargetDate: z.iso.date().optional(),
     }),
     response: lockPredictionResponse,
     async handler(
@@ -56266,10 +56268,10 @@ const RawActions = {
         };
       }
       const targetDate = nextSessionDate(preview.asOf);
-      if (targetDate < todayTaipei) {
+      if (!canLock(targetDate, args.kind, taipeiNowParts(), args.scheduledTargetDate) || targetDate < todayTaipei) {
         return {
           ok: false,
-          message: `預覽基準日 ${preview.asOf} 尚未更新到最近收盤，目標日 ${targetDate} 已是過去，本次未鎖定。`,
+          message: "目標日或鎖定時段不符，未寫入。",
           targetDate,
           graded,
           locked: false,
@@ -56292,18 +56294,15 @@ const RawActions = {
         note: null,
         updatedAt: now,
       };
-      // Upsert on the (date, kind) unique index with
-      // lockPrediction's OWN set: a re-lock resets the grading
-      // fields to null (a fresh lock is ungraded by definition) —
-      // recordPrediction above uses a different set on the same
-      // key, so the two never share an upsert call.
-      await db
+      const saved = await db
         .insert(schema.marketPredictions)
         .values({ date: targetDate, ...values })
         .onConflictDoUpdate({
           target: [schema.marketPredictions.date, schema.marketPredictions.kind],
           set: values,
-        });
+          setWhere: sql.raw("market_predictions.kind <> 'final' OR market_predictions.probability IS NULL"),
+        }).returning({id:schema.marketPredictions.id});
+      if (!saved.length) return {ok:true,locked:false,targetDate,graded,message:"已保留原定案。"};
       // Lock-time input snapshot: every signal's raw value and
       // adjustment, the parameters in force, and the index series
       // the technical sub-model read — stored with the result so
@@ -56425,6 +56424,7 @@ const RawActions = {
       "Daily lock for the three added comparison tracks （技術指標投票 / ARIMAX / LSTM): first grades every still-ungraded method_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes fresh forecasts for the next weekday session from the latest completed close and upserts one row per method for the given kind (preliminary = 21:30 lock, final = 07:30 lock). The tech track votes with 5 TAIEX technical indicators plus 3 international index votes (US majors mean, Nikkei, KOSPI); the arima track is ARIMAX with the US and KOSPI/Nikkei mean changes as exogenous regressors. The LSTM row is an AI sequence forecast produced by ctx.inference over the last 30 sessions of index/indicator data plus institutional flow, margin change and the TX night session; if the AI call fails, the tech and arima rows still lock and lstm is simply absent from lockedMethods. Idempotent per (date, method, kind): re-running replaces that row. Two freshness gates protect the lock (added after the 2026-12-01 preliminary incident, where the trials' own history fetch silently lost a month and stale numbers locked under a fresh target): the run refuses entirely when its latest completed session is more than 14 calendar days before today (Asia/Taipei), and the tech/arima trials only lock when their own asOf equals this run's latest session — on mismatch those two tracks stay unlocked （待更新） while grading and the LSTM lock proceed. Rows flagged with data_quality (see flagStaleMethodLocks) are never graded and never overwritten by a re-lock.",
     request: z.object({
       kind: z.enum(["preliminary", "final"]).default("final"),
+      scheduledTargetDate: z.iso.date().optional(),
     }),
     response: lockMethodsResponse,
     async handler(
@@ -56494,10 +56494,10 @@ const RawActions = {
 
       // 2) Lock fresh forecasts for the next weekday session.
       const targetDate = nextSessionDate(last.date);
-      if (targetDate < todayTaipei) {
+      if (!canLock(targetDate,args.kind,taipeiNowParts(),args.scheduledTargetDate) || targetDate < todayTaipei) {
         return {
           ok: false,
-          message: `大盤歷史最新只到 ${last.date}，目標日 ${targetDate} 已是過去，本次未鎖定。`,
+          message: "目標日或鎖定時段不符，未寫入。",
           targetDate,
           graded,
           lockedMethods: [],
@@ -56550,11 +56550,8 @@ const RawActions = {
           // would wash the flagged row away.
           return;
         }
-        // Upsert on the (date, method, kind) unique index. The set
-        // deliberately excludes the grading fields (actualClose /
-        // actualChangePct / outcome), exactly like the update this
-        // replaces: re-locking must not erase a graded result.
-        await db
+        if (!canLock(targetDate, args.kind, taipeiNowParts(), args.scheduledTargetDate)) return;
+        const saved = await db
           .insert(schema.methodPredictions)
           .values({
             date: targetDate,
@@ -56574,7 +56571,9 @@ const RawActions = {
               detail: rowValues.detail,
               updatedAt: now,
             },
-          });
+            setWhere: sql.raw("method_predictions.data_quality IS NULL AND (method_predictions.kind <> 'final' OR method_predictions.probability IS NULL)"),
+          }).returning({id:schema.methodPredictions.id});
+        if (!saved.length) return;
         if (snapshotPayload) {
           await savePredictionSnapshot(ctx, {
             method: values.method,
@@ -58994,9 +58993,9 @@ const RawActions = {
   generateDailyReport: defineAction({
     description:
       "Generates (or regenerates) the AI 日報 for the current target session and stores it in daily_reports, replacing any existing report for the same date. Assembles everything live: TAIEX latest close from the TWSE FMTQIK history, TX night session and TSMC futures (CDF) day/night from the TAIFEX daily futures report, the five prediction methods' locked calls for the target date (final locks preferred — this is why the daily cron runs at 07:45, after the 07:30 final locks — with preliminary locks or live trials labeled as such), the most recent graded verification across the gp and method tracks, sector-rotation highlights, the holdings' latest MOPS announcements with AI sentiment scores, the latest mantra daily record, and an AI-written headline + market summary via ctx.inference. If the AI call fails (or returns an empty summary) the data sections are still stored with aiOk=false, but a same-day row that already holds a successful AI headline/summary keeps that headline, summary and news scores (marked preserved in the payload's aiStatus) instead of being overwritten with empty text, and the failed attempt is appended to the daily_report_ai_failures log with its time and error. Never touches the simulation ledger, prediction locks, daily records or mantra stats.",
-    request: z.object({}),
+    request: z.object({scheduledTargetDate: z.iso.date().optional()}),
     response: generateReportResponse,
-    async handler(ctx): Promise<z.infer<typeof generateReportResponse>> {
+    async handler(ctx,args): Promise<z.infer<typeof generateReportResponse>> {
       if (reportInFlight) {
         return {
           ok: false,
@@ -59007,7 +59006,7 @@ const RawActions = {
       }
       reportInFlight = true;
       try {
-        const result = await buildDailyReport(ctx);
+        const result = await buildDailyReport(ctx,args.scheduledTargetDate);
         ctx.invalidateQueries();
         return {
           ok: true,
