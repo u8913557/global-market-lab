@@ -247,10 +247,10 @@ function useAccountHoldings(
     const totalPnl = totalMV != null ? totalMV - fullCost : null;
     const totalPnlPct =
       totalPnl != null && fullCost > 0 ? (totalPnl / fullCost) * 100 : null;
-    const mvNote = allQuoted
+    const mvNote = !rows.length?"尚無持股":allQuoted
       ? `${rows.length} 檔股數 × ${opts.day} 最新價加總`
       : `缺同日報價（${opts.day || "未取得日期"}） ${missingCount} 檔，總市值不可得（已報價 ${quotedCount}/${rows.length} 檔部分市值 ${quotedMV != null ? `NT$${fmtInt(quotedMV)}` : "—"}，不以成本代替）`;
-    const pnlNote = allQuoted
+    const pnlNote = !rows.length?"尚無持股":allQuoted
       ? `總市值 − 總成本 NT$${fmtInt(fullCost)}・${fmtPct(totalPnlPct)}`
       : `缺同日報價（${opts.day || "未取得日期"}） ${missingCount} 檔，未實現損益不可得（不以成本代替）`;
     const totalRowLabel = allQuoted
@@ -1617,7 +1617,7 @@ export function HoldingsPage({
           <InfoTip text="兩個券商帳戶分開列、各自計算：帳號一與帳號二分開列示，合計列在本卡下方、逐檔明細在下方「明細」組。兩帳戶的股數、平均成本與合計互不併入（同一代號在兩帳戶的平均成本不同，各自計算）；股息現金流在「股息」組可切換帳號一／帳號二／合計，預設合計。市值與未實現損益以即時行情逐檔計算、隨行情更新。帳號一個別成本＝股數 × 平均成本；總成本為個別成本逐筆加總，總未實現損益以此逐筆加總成本計算，與逐檔損益加總一致；若有缺價，總市值與未實現損益標示不可得（—），只揭露已報價部分市值供對照，不以成本代替、不以部分加總冒充總計。與模擬交易頁的口訣策略帳本（16 檔各 1 張）分開計算，不混在一起。「下週預測」欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線（週五收盤），過去 3 個月（60 個交易日）與 6 個月（120 個交易日）的平均週漲幅即下週期望值，以 ±0.3% 持平帶判偏漲／偏跌／持平；不鎖定也不計分，結果存入資料庫快照——最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；週漲幅樣本少於 4 個的窗口顯示「資料不足」。只看股價歷史，所以同一代號在帳號一與帳號二兩帳戶的預測相同。" />
         </h2>
         <h3 style={{ marginTop: 12 }}>
-          帳號一（主帳戶）・{holdings.length} 檔
+          {ACCOUNT_1_LABEL}（主帳戶）・{holdings.length} 檔
         </h3>
         <div className="hero" style={{ margin: "10px 0 14px" }}>
           <div className="hero-grid">
@@ -1715,9 +1715,9 @@ export function HoldingsPage({
         <div className="seg segwrap compact" role="group" aria-label="帳戶">
           {["合併",ACCOUNT_1_LABEL,ACCOUNT_2_LABEL].map(n=><button key={n} type="button" className={scope===n?"on":""} aria-pressed={scope===n} onClick={()=>setScope(n)}>{n}</button>)}
         </div>
-        <p>報價日 {day||"尚未取得"}　{contribMissing?contribMissing+" 個部位缺同日價格，暫停合計":"同日估值"}</p>
+        <p>報價日 {day||"尚未取得"}　{!contribRows.length&&!contribMissing?"尚無部位":contribMissing?contribMissing+" 個部位缺同日價格，暫停合計":"同日估值"}</p>
         {tradesQ.isError?<p role="alert">無法載入持股，請重新整理。</p>:tradesQ.isPending?<p>載入持股中…</p>:!(holdings.length+account2Holdings.length)?<button className="refresh-btn" onClick={()=>selectGroup("trades")}>尚無持股，記錄第一筆交易</button>:null}
-        {scope==="合併"&&<>
+        {scope==="合併"&&(holdings.length+account2Holdings.length)>0&&<>
           <p>成本 {fmtInt(twFullCost+account2FullCost)}　市值 {contribMissing||!contribRows.length?"—":fmtInt((totalMV??0)+(account2TotalMV??0))}　未實現 {contribMissing||!contribRows.length?"—":fmtSigned((totalPnl??0)+(account2TotalPnl??0))}</p>
           <div style={{overflowX:"auto"}}><table><thead><tr>{["代號","名稱","股數","均價","市值","未實現"].map(n=><th key={n}>{n}</th>)}</tr></thead><tbody>
           {[...new Set([...holdings,...account2Holdings].map(h=>h.code))].map(code=>{
