@@ -35514,12 +35514,13 @@ const TWSE_BWIBBU_ALL_URL =
 const TWSE_REVENUE_URL =
   "https://openapi.twse.com.tw/v1/opendata/t187ap05_L";
 // 基本面三圖 (added 2026-12-12): OTC monthly revenue + 綜合損益表
-// for both markets. OpenAPI carries only the latest month/quarter;
-// history accumulates in the store via syncFundamentals (called by
-// the backfill cron and the focus fundamentals read). MOPS
-// historical queries block cloud hosts (verified 2026-12-12), so
-// there is no historical endpoint to backfill from — stored
-// periods only, nothing fabricated.
+// for both markets. OpenAPI carries only the latest month/quarter
+// (syncFundamentals, called by the backfill cron and the focus
+// fundamentals read); 近三年 history backfills from the MOPS
+// summary tables via backfillFundamentalsHistoryStep below
+// (2026-12-24 — the mopsov host serves them; mops.twse.com.tw
+// itself blocks cloud IPs). Stored periods only, nothing
+// fabricated.
 const TPEX_REVENUE_URL =
   "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O";
 const INCOME_VARIANTS = ["ci", "basi", "bd", "fh", "ins", "mim"] as const;
@@ -35717,7 +35718,7 @@ async function loadTwseProgress(ctx: Ctx): Promise<TwseProgress> {
       latestCodes: revLatestCodes,
       targetFrom: "",
       cursor: "",
-      note: "證交所 t187ap05_L；官方只給最新一月，歷史自本站開始逐月累積",
+      note: "證交所 t187ap05_L（最新一月）＋公開資訊觀測站彙總表近三年歷史回補，存本站不重抓",
     },
     bars: {
       label: "上市日線（OHLCV）",
@@ -36509,6 +36510,648 @@ async function syncFundamentals(
   return { notes };
 }
 
+// --- 基本面歷史回補： MOPS 彙總表 (added 2026-12-24, user request:
+// 「接進我的台股」觀察名單個股近三年營收 EPS，證交所 OpenAPI＋MOPS
+// 回補存本地庫不重複下載，ETF 排除，金融股注意）.
+//
+// The OpenAPI files above carry only the latest month/quarter, so
+// before this the 基本面三圖 held exactly one stored period per
+// code. History comes from the 公開資訊觀測站 (MOPS) summary tables,
+// one whole-market page per period:
+//   月營收： GET mopsov.twse.com.tw/nas/t21/{sii|otc}/
+//     t21sc03_{rocYear}_{month}_0.html (Big5, 本國公司； foreign-
+//     company _1 file not fetched — no watchlist name is in it).
+//     The mops.twse.com.tw host answers cloud IPs with a security
+//     page (verified 2026-12-12 and again 2026-12-24); the mopsov
+//     host serves the same tables and is what is fetched here.
+//   綜合損益表： POST mopsov.twse.com.tw/mops/web/ajax_t163sb04
+//     TYPEK=sii|otc, year=ROC, season=01..04. One page carries all
+//     six industry variants as separate header blocks; amounts are
+//     cumulative YTD （仟元） exactly like the OpenAPI files, so rows
+//     land in the same tables with the same semantics and single-
+//     quarter figures keep deriving at read time.
+// Financial-industry variants （金控 fh / 銀行 basi / 證券期貨 bd /
+// 保險 ins / 異業 mim) have no 營業毛利 column — gross margin stays
+// null with the existing note; EPS （基本每股盈餘） is present in
+// every variant. Financial holding companies DO appear in the
+// monthly-revenue table （金融保險業）, so their revenue chart is
+// real stored data, just volatile (net-revenue basis).
+// ETFs never appear in either table and are excluded from the
+// coverage targets; the read path already returns 缺資料 for them.
+//
+// No re-download: a period is done when its download_cache marker
+// exists (written only after a validated page was inserted) or the
+// store already holds a broad whole-market row count for it (the
+// OpenAPI latest snapshot) — done periods are never refetched.
+// Failed / not-yet-published periods get a 12h attempt marker so
+// the 15-minute cron does not hammer MOPS, then retry. Inserts are
+// onConflictDoNothing: stored rows are never rewritten.
+
+type FundMarket = "listed" | "otc";
+
+interface FundPeriod {
+  kind: "revenue" | "income";
+  market: FundMarket;
+  year: number;
+  // Revenue month 1–12; 0 for income periods.
+  month: number;
+  // Income quarter 1–4; 0 for revenue periods.
+  quarter: number;
+  label: string;
+  key: string;
+}
+
+const MOPS_REVENUE_URL = (market: FundMarket, rocYear: number, month: number) =>
+  `https://mopsov.twse.com.tw/nas/t21/${market === "listed" ? "sii" : "otc"}/t21sc03_${rocYear}_${month}_0.html`;
+const MOPS_INCOME_URL = "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04";
+
+/** Periods the 近三年 charts need, computed from Taipei today:
+ *  revenue from January of (year−2) through last month (the chart
+ *  draws three calendar years; a not-yet-published last month is
+ *  attempted, throttled, and fills when MOPS publishes it), income
+ *  from Q1 of (year−3) through the latest quarter whose filing
+ *  deadline has passed for every industry variant （金控 is the
+ *  slowest: Q1 5/30, Q2 8/31, Q3 11/29, Q4 3/31) — one extra year
+ *  so the last 12 quarters all have a previous quarter to derive
+ *  single-quarter EPS/margin from. */
+function desiredFundPeriods(today: string): {
+  revenue: FundPeriod[];
+  income: FundPeriod[];
+} {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const revenue: FundPeriod[] = [];
+  for (const market of ["listed", "otc"] as const) {
+    let y = year - 2;
+    let m = 1;
+    // End at last month (this month's revenue is not announced yet).
+    const endY = month === 1 ? year - 1 : year;
+    const endM = month === 1 ? 12 : month - 1;
+    while (y < endY || (y === endY && m <= endM)) {
+      const ym = `${y}-${String(m).padStart(2, "0")}`;
+      revenue.push({
+        kind: "revenue",
+        market,
+        year: y,
+        month: m,
+        quarter: 0,
+        label: ym,
+        key: `mops-rev:${market}:${ym}`,
+      });
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+    }
+  }
+  // Latest quarter complete for all variants by filing deadline.
+  let endYear = year;
+  let endQuarter: number;
+  if (month === 12) endQuarter = 3;
+  else if (month >= 9) endQuarter = 2;
+  else if (month >= 6) endQuarter = 1;
+  else if (month >= 4) {
+    endYear = year - 1;
+    endQuarter = 4;
+  } else {
+    endYear = year - 1;
+    endQuarter = 3;
+  }
+  const income: FundPeriod[] = [];
+  for (const market of ["listed", "otc"] as const) {
+    let y = year - 3;
+    let q = 1;
+    while (y < endYear || (y === endYear && q <= endQuarter)) {
+      income.push({
+        kind: "income",
+        market,
+        year: y,
+        month: 0,
+        quarter: q,
+        label: `${y}Q${q}`,
+        key: `mops-inc:${market}:${y}Q${q}`,
+      });
+      q += 1;
+      if (q > 4) {
+        q = 1;
+        y += 1;
+      }
+    }
+  }
+  return { revenue, income };
+}
+
+/** Broad-coverage thresholds: a stored period with at least this
+ *  many company rows is a whole-market snapshot (OpenAPI latest or
+ *  a previous MOPS page) and is never refetched. Domestic-company
+ *  tables run ~950 listed / ~830 OTC revenue rows and ~1,080 /
+ *  ~850 income rows; thresholds sit well below that and well above
+ *  any partial filing-season trickle. */
+function fundPeriodThreshold(p: FundPeriod): number {
+  if (p.kind === "revenue") return p.market === "listed" ? 800 : 650;
+  return p.market === "listed" ? 900 : 650;
+}
+
+async function fetchMopsText(
+  url: string,
+  opts: { encoding: "big5" | "utf-8"; form?: Record<string, string> },
+): Promise<string> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  try {
+    const res = await fetch(url, {
+      method: opts.form ? "POST" : "GET",
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        ...(opts.form
+          ? { "Content-Type": "application/x-www-form-urlencoded" }
+          : {}),
+      },
+      body: opts.form ? new URLSearchParams(opts.form).toString() : undefined,
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(url).host}`);
+    const buf = await res.arrayBuffer();
+    return new TextDecoder(opts.encoding).decode(buf);
+  } catch (err) {
+    throw new Error(describeFetchError(err));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Extract table rows as plain-text cell arrays from a MOPS HTML
+ *  page. Cells keep their published text (commas, "--", "-");
+ *  numeric conversion is parseNum's job at insert-build time. */
+function mopsTableRows(html: string): string[][] {
+  const rows: string[][] = [];
+  const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowRe.exec(html)) !== null) {
+    const cells: string[] = [];
+    const cellRe = /<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi;
+    let cellMatch: RegExpExecArray | null;
+    const rowHtml = rowMatch[1] ?? "";
+    while ((cellMatch = cellRe.exec(rowHtml)) !== null) {
+      const text = (cellMatch[1] ?? "")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/\s+/g, " ")
+        .trim();
+      cells.push(text);
+    }
+    if (cells.length > 0) rows.push(cells);
+  }
+  return rows;
+}
+
+const FUND_CODE_RE = /^[0-9]{4}[A-Z]?$/;
+
+/** Parse one MOPS monthly-revenue summary page （本國公司）. The page
+ *  groups companies under 產業別 section rows; columns are 公司代號／
+ *  公司名稱／當月營收／上月營收／去年當月營收／上月比較增減(%)／
+ *  去年同月增減(%)／當月累計營收／去年累計營收／前期比較增減(%)／
+ *  備註， amounts in NT$ thousand. The title must name the requested
+ *  ROC year/month or the page is rejected whole — a wrong-period
+ *  page must never be stamped with the requested month. */
+function parseMopsRevenuePage(
+  html: string,
+  period: FundPeriod,
+): RevenueInsert[] {
+  const rocYear = period.year - 1911;
+  if (!html.includes(`${rocYear}年${period.month}月份`)) {
+    throw new Error(
+      `MOPS 月營收頁標題不符（預期 ${rocYear}年${period.month}月份），整頁捨棄`,
+    );
+  }
+  const yearMonth = period.label;
+  const inserts: RevenueInsert[] = [];
+  let industry = "";
+  for (const cells of mopsTableRows(html)) {
+    const first = cells[0] ?? "";
+    if (first.startsWith("產業別：")) {
+      industry = first.slice("產業別：".length).trim();
+      continue;
+    }
+    if (!FUND_CODE_RE.test(first) || cells.length < 10) continue;
+    inserts.push({
+      yearMonth,
+      code: first,
+      market: period.market,
+      name: cells[1] ?? "",
+      industry,
+      revenueThousand: parseNum(cells[2]),
+      momPct: parseNum(cells[5]),
+      yoyPct: parseNum(cells[6]),
+      cumRevenueThousand: parseNum(cells[7]),
+      cumYoyPct: parseNum(cells[9]),
+      // The nas page's 出表日期 is its regeneration date, not the
+      // period's original publication date — leave blank rather
+      // than stamp a misleading date. OpenAPI rows keep theirs.
+      reportDate: "",
+    });
+  }
+  return inserts;
+}
+
+/** Industry variant from an income-table header signature, matched
+ *  against the OpenAPI variant field sets (verified 2026-12-24):
+ *  ci carries 營業毛利（毛損）淨額； fh carries 保險負債準備淨變動；
+ *  basi 利息以外淨損益； bd 收益／支出及費用； ins 營業收入 without
+ *  毛利； mim 收入／支出. Unknown headers return null and their
+ *  rows are skipped, never guessed into a variant. */
+function incomeVariantOfHeader(header: string[]): IncomeVariant | null {
+  // Header cells carry line breaks (公司\n代號） that text extraction
+  // turns into spaces — compare whitespace-free.
+  const flat = header.map((h) => h.replace(/\s/g, ""));
+  const has = (name: string) => flat.includes(name);
+  if (has("營業毛利（毛損）淨額")) return "ci";
+  // fh header changed in 2026 (IFRS 17): 保險負債準備淨變動 became
+  // 保險其他營業成本 — match either, or the 利息以外淨收益+淨收益 pair
+  // no other variant carries.
+  if (
+    has("保險負債準備淨變動") ||
+    has("保險其他營業成本") ||
+    (has("利息以外淨收益") && has("淨收益"))
+  )
+    return "fh";
+  if (has("利息以外淨損益")) return "basi";
+  if (has("收益") && has("支出及費用")) return "bd";
+  // ins header also changed in 2026: 營業收入/營業成本 became
+  // 保險服務結果/財務結果 (and its EPS column dropped the （元）).
+  if ((has("營業收入") && has("營業成本")) || has("保險服務結果"))
+    return "ins";
+  if (has("收入") && has("支出")) return "mim";
+  return null;
+}
+
+/** Parse one MOPS 綜合損益表 summary page (ajax_t163sb04): all six
+ *  industry variants as header blocks on one page. Only the fields
+ *  the store keeps are read — 營業收入 (ci/ins), 營業毛利（毛損）淨額
+ *  (ci), 基本每股盈餘（元） (every variant) — cumulative YTD, NT$
+ *  thousand, exactly the OpenAPI semantics. The title must name
+ *  the requested market and quarter. */
+function parseMopsIncomePage(
+  html: string,
+  period: FundPeriod,
+): IncomeInsert[] {
+  const quarterWord = ["第一季", "第二季", "第三季", "第四季"][
+    period.quarter - 1
+  ];
+  const marketWord = period.market === "listed" ? "上市公司" : "上櫃公司";
+  if (!html.includes(marketWord) || !quarterWord || !html.includes(quarterWord)) {
+    throw new Error(
+      `MOPS 綜合損益表頁標題不符（預期 ${marketWord}${quarterWord}），整頁捨棄`,
+    );
+  }
+  const inserts: IncomeInsert[] = [];
+  let header: string[] | null = null;
+  let variant: IncomeVariant | null = null;
+  for (const cells of mopsTableRows(html)) {
+    const first = cells[0] ?? "";
+    if (first.replace(/\s/g, "") === "公司代號") {
+      header = cells.map((c) => c.replace(/\s/g, ""));
+      variant = incomeVariantOfHeader(header);
+      continue;
+    }
+    if (!header || !variant || !FUND_CODE_RE.test(first)) continue;
+    if (cells.length < header.length) continue;
+    const col = (name: string): number | null => {
+      const idx = header?.indexOf(name) ?? -1;
+      return idx >= 0 ? parseNum(cells[idx]) : null;
+    };
+    inserts.push({
+      year: period.year,
+      quarter: period.quarter,
+      code: first,
+      name: cells[1] ?? "",
+      market: period.market,
+      industryType: variant,
+      revenueThousand: col("營業收入"),
+      grossProfitThousand: col("營業毛利（毛損）淨額"),
+      epsCum: col("基本每股盈餘（元）") ?? col("基本每股盈餘"),
+      reportDate: "",
+    });
+  }
+  return inserts;
+}
+
+interface FundBackfillProgress {
+  revenueTargetPeriods: number;
+  revenueDonePeriods: number;
+  incomeTargetPeriods: number;
+  incomeDonePeriods: number;
+  missing: string[];
+  complete: boolean;
+  note: string;
+}
+
+/** Which desired periods are already done (marker or broad stored
+ *  coverage) and which still need a MOPS page. Read-only. */
+async function fundBackfillProgress(
+  ctx: Ctx,
+): Promise<{ progress: FundBackfillProgress; missingPeriods: FundPeriod[] }> {
+  const db = ctx.db<typeof schema>();
+  const today = taipeiNowParts().today;
+  const desired = desiredFundPeriods(today);
+  const all = [...desired.income, ...desired.revenue];
+
+  const [markers, revCounts, incCounts] = await Promise.all([
+    db
+      .select({ key: schema.downloadCache.key })
+      .from(schema.downloadCache)
+      .where(
+        inArray(
+          schema.downloadCache.key,
+          all.map((p) => p.key),
+        ),
+      ),
+    db
+      .select({
+        yearMonth: schema.twseRevenueMonthly.yearMonth,
+        market: schema.twseRevenueMonthly.market,
+        n: sql<number>`count(*)`,
+      })
+      .from(schema.twseRevenueMonthly)
+      .groupBy(schema.twseRevenueMonthly.yearMonth, schema.twseRevenueMonthly.market),
+    db
+      .select({
+        year: schema.fundIncomeQuarterly.year,
+        quarter: schema.fundIncomeQuarterly.quarter,
+        market: schema.fundIncomeQuarterly.market,
+        industryType: schema.fundIncomeQuarterly.industryType,
+        n: sql<number>`count(*)`,
+      })
+      .from(schema.fundIncomeQuarterly)
+      .groupBy(
+        schema.fundIncomeQuarterly.year,
+        schema.fundIncomeQuarterly.quarter,
+        schema.fundIncomeQuarterly.market,
+        schema.fundIncomeQuarterly.industryType,
+      ),
+  ]);
+  const markerKeys = new Set(markers.map((m) => m.key));
+  const revCount = new Map(
+    revCounts.map((r) => [`${r.market}:${r.yearMonth}`, r.n]),
+  );
+  const incCount = new Map<string, number>();
+  const incVariantCount = new Map<string, number>();
+  for (const r of incCounts) {
+    const periodKey = `${r.market}:${r.year}Q${r.quarter}`;
+    incCount.set(periodKey, (incCount.get(periodKey) ?? 0) + r.n);
+    incVariantCount.set(`${periodKey}:${r.industryType}`, r.n);
+  }
+  const isDone = (p: FundPeriod): boolean => {
+    const n =
+      p.kind === "revenue"
+        ? (revCount.get(`${p.market}:${p.label}`) ?? 0)
+        : (incCount.get(`${p.market}:${p.label}`) ?? 0);
+    if (p.kind === "income" && n > 0) {
+      // A whole industry block missing means the page parse skipped
+      // it (e.g. the 2026 fh/ins header changes) — not done, even
+      // with a marker; the refetch inserts only the missing rows.
+      const v = (variant: string) =>
+        incVariantCount.get(`${p.market}:${p.label}:${variant}`) ?? 0;
+      if (v("ci") < 400) return false;
+      if (p.market === "listed" && (v("fh") < 5 || v("ins") < 3)) return false;
+    }
+    return markerKeys.has(p.key) || n >= fundPeriodThreshold(p);
+  };
+  const missingPeriods = all.filter((p) => !isDone(p));
+  const revDone = desired.revenue.filter(isDone).length;
+  const incDone = desired.income.filter(isDone).length;
+  const complete = missingPeriods.length === 0;
+  const note = complete
+    ? `近三年基本面歷史已回補完成：月營收 ${revDone}/${desired.revenue.length} 期（上市＋上櫃）、綜合損益表 ${incDone}/${desired.income.length} 期，存本站資料庫不重抓；最新一期由證交所／櫃買 OpenAPI 增量同步。`
+    : `近三年基本面歷史回補中：月營收 ${revDone}/${desired.revenue.length} 期、綜合損益表 ${incDone}/${desired.income.length} 期（上市＋上櫃，MOPS 彙總表逐期補，存本站不重抓）；圖上只畫已存期間。`;
+  return {
+    progress: {
+      revenueTargetPeriods: desired.revenue.length,
+      revenueDonePeriods: revDone,
+      incomeTargetPeriods: desired.income.length,
+      incomeDonePeriods: incDone,
+      missing: missingPeriods.map(
+        (p) => `${p.market === "listed" ? "上市" : "上櫃"}${p.kind === "revenue" ? "月營收" : "損益表"} ${p.label}`,
+      ),
+      complete,
+      note,
+    },
+    missingPeriods,
+  };
+}
+
+async function fundMarkerPut(
+  ctx: Ctx,
+  key: string,
+  dataset: string,
+  payload: unknown,
+  source: string,
+  dataDate: string,
+  ttlMs: number | null,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  const values = {
+    key,
+    dataset,
+    payload: JSON.stringify(payload ?? null),
+    source,
+    dataDate,
+    fetchedAt: now,
+    expiresAt: ttlMs == null ? null : new Date(now.getTime() + ttlMs),
+  };
+  await db
+    .insert(schema.downloadCache)
+    .values(values)
+    .onConflictDoUpdate({ target: schema.downloadCache.key, set: values });
+}
+
+/** One throttled MOPS history-backfill step: fetch at most
+ *  maxPeriods missing period pages (newest first, income before
+ *  revenue so single-quarter EPS derives as early as possible;
+ *  3 concurrent fetches, serialized writes), insert-missing only,
+ *  mark each validated
+ *  period done forever. Failures stop nothing else: the period gets
+ *  a 12h attempt marker and the step moves on; the cron retries.
+ *  Also syncs the latest OpenAPI snapshots first when forceSync, so
+ *  a manual full run lands history and latest in one call. */
+async function backfillFundamentalsHistoryStep(
+  ctx: Ctx,
+  opts: { maxPeriods: number; force?: boolean },
+): Promise<{
+  ok: boolean;
+  message: string;
+  fetchedPeriods: string[];
+  insertedRows: number;
+  failures: string[];
+  progress: FundBackfillProgress;
+}> {
+  const db = ctx.db<typeof schema>();
+  const { missingPeriods } = await fundBackfillProgress(ctx);
+  // Newest first within each kind; income before revenue.
+  const ordered = [...missingPeriods].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "income" ? -1 : 1;
+    return b.label.localeCompare(a.label) || a.market.localeCompare(b.market);
+  });
+
+  // Attempt markers (12h) keep the 15-minute cron from retrying a
+  // failing / not-yet-published period every run. A manual force
+  // run ignores them; done markers are never ignored.
+  let attemptKeys = new Set<string>();
+  if (!opts.force && ordered.length > 0) {
+    const rows = await db
+      .select({
+        key: schema.downloadCache.key,
+        expiresAt: schema.downloadCache.expiresAt,
+      })
+      .from(schema.downloadCache)
+      .where(
+        inArray(
+          schema.downloadCache.key,
+          ordered.map((p) => `${p.key}:attempt`),
+        ),
+      );
+    const now = Date.now();
+    attemptKeys = new Set(
+      rows
+        .filter((r) => r.expiresAt != null && r.expiresAt.getTime() > now)
+        .map((r) => r.key),
+    );
+  }
+
+  const fetchedPeriods: string[] = [];
+  const failures: string[] = [];
+  let insertedRows = 0;
+  const queue = ordered
+    .filter((period) => !attemptKeys.has(`${period.key}:attempt`))
+    .slice(0, Math.max(0, opts.maxPeriods));
+  const attempts = queue.length;
+
+  // Fetch+parse up to 3 period pages concurrently (a full ~96-period
+  // window must fit one action run), but serialize the DB writes
+  // through one chain so SQLite never sees concurrent writers.
+  // Each worker pauses ~500ms between its own requests.
+  let insertChain: Promise<void> = Promise.resolve();
+  const enqueueWrite = (write: () => Promise<void>): Promise<void> => {
+    const run = insertChain.then(write, write);
+    insertChain = run.catch(() => undefined);
+    return run;
+  };
+
+  const processPeriod = async (period: FundPeriod): Promise<void> => {
+    const periodName = `${period.market === "listed" ? "上市" : "上櫃"}${period.kind === "revenue" ? "月營收" : "綜合損益表"} ${period.label}`;
+    try {
+      let parsedCount = 0;
+      let write: () => Promise<number>;
+      if (period.kind === "revenue") {
+        const html = await fetchMopsText(
+          MOPS_REVENUE_URL(period.market, period.year - 1911, period.month),
+          { encoding: "big5" },
+        );
+        const inserts = parseMopsRevenuePage(html, period);
+        parsedCount = inserts.length;
+        if (parsedCount < fundPeriodThreshold(period) * 0.6) {
+          throw new Error(`解析僅 ${parsedCount} 家，疑似不完整頁面，未入庫`);
+        }
+        write = () => insertChunked(ctx, schema.twseRevenueMonthly, inserts);
+      } else {
+        const html = await fetchMopsText(MOPS_INCOME_URL, {
+          encoding: "utf-8",
+          form: {
+            encodeURIComponent: "1",
+            step: "1",
+            firstin: "1",
+            off: "1",
+            isQuery: "Y",
+            TYPEK: period.market === "listed" ? "sii" : "otc",
+            year: String(period.year - 1911),
+            season: String(period.quarter).padStart(2, "0"),
+          },
+        });
+        const inserts = parseMopsIncomePage(html, period);
+        parsedCount = inserts.length;
+        if (parsedCount < fundPeriodThreshold(period) * 0.6) {
+          throw new Error(`解析僅 ${parsedCount} 家，疑似不完整頁面，未入庫`);
+        }
+        write = () => insertChunked(ctx, schema.fundIncomeQuarterly, inserts);
+      }
+      await enqueueWrite(async () => {
+        const inserted = await write();
+        insertedRows += inserted;
+        fetchedPeriods.push(periodName);
+        await fundMarkerPut(
+          ctx,
+          period.key,
+          period.kind === "revenue"
+            ? "mops_revenue_monthly"
+            : "mops_income_quarterly",
+          { parsed: parsedCount, inserted },
+          period.kind === "revenue"
+            ? "公開資訊觀測站每月營業收入彙總表 t21sc03"
+            : "公開資訊觀測站綜合損益表彙總表 t163sb04",
+          period.label,
+          null,
+        );
+      });
+    } catch (err) {
+      failures.push(
+        `${periodName}（${err instanceof Error ? err.message : String(err)}）`,
+      );
+      await enqueueWrite(() =>
+        fundMarkerPut(
+          ctx,
+          `${period.key}:attempt`,
+          "mops_fundamentals_attempt",
+          { error: err instanceof Error ? err.message : String(err) },
+          "公開資訊觀測站彙總表",
+          period.label,
+          12 * 60 * 60 * 1000,
+        ).catch(() => undefined),
+      );
+    }
+  };
+
+  let queueIdx = 0;
+  const worker = async (): Promise<void> => {
+    while (queueIdx < queue.length) {
+      const period = queue[queueIdx];
+      queueIdx += 1;
+      if (!period) continue;
+      await processPeriod(period);
+      if (queueIdx < queue.length) await twseSleep(500);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+
+  const { progress } = await fundBackfillProgress(ctx);
+  await setBackfillState(
+    ctx,
+    "fundamentals",
+    progress.complete ? "done" : `${progress.missing.length}`,
+    progress.note,
+  ).catch(() => undefined);
+  return {
+    ok: failures.length === 0,
+    message:
+      fetchedPeriods.length > 0
+        ? `MOPS 基本面歷史回補：抓 ${fetchedPeriods.length} 期（新增 ${insertedRows} 列）${failures.length > 0 ? `，失敗 ${failures.length} 期下次續補` : ""}。${progress.note}`
+        : progress.complete
+          ? progress.note
+          : attempts === 0 && opts.maxPeriods === 0
+            ? progress.note
+            : `MOPS 基本面歷史回補本次未抓新期${failures.length > 0 ? `（失敗：${failures.join("、")}）` : "（待補期別在 12 小時重試間隔內）"}。${progress.note}`,
+    fetchedPeriods,
+    insertedRows,
+    failures,
+    progress,
+  };
+}
+
 // --- Background backfill -----------------------------------------------------
 
 /** One throttled backfill step. Watchlist STOCK_DAY months first
@@ -36536,6 +37179,23 @@ async function backfillTwseHistoryStep(
   // on the same background cadence; its notes join the sync notes.
   const fundSync = await syncFundamentals(ctx, opts.forceSync);
   sync.notes.push(...fundSync.notes);
+  // 近三年基本面歷史 (2026-12-24): a few MOPS summary-table periods
+  // per run on the same cadence — done periods are never refetched,
+  // so once the window is complete this is two count queries and no
+  // requests, until the window rolls and a new month/quarter opens.
+  const fundBackfill = await backfillFundamentalsHistoryStep(ctx, {
+    maxPeriods: 4,
+  }).catch((err: unknown) => ({
+    ok: false,
+    message: `MOPS 基本面歷史回補失敗，下次排程續補（${err instanceof Error ? err.message : String(err)}）`,
+    fetchedPeriods: [] as string[],
+    insertedRows: 0,
+    failures: [] as string[],
+    progress: null,
+  }));
+  if (fundBackfill.fetchedPeriods.length > 0 || !fundBackfill.ok) {
+    sync.notes.push(fundBackfill.message);
+  }
   const notes: string[] = [];
   let watchlistFetched = 0;
   let watchlistInserted = 0;
@@ -36947,10 +37607,11 @@ async function loadTwseBoards(ctx: Ctx): Promise<TwseBoards> {
 // buy/sell advice, no buy points, no target prices, no forecasts.
 //
 // Honest-data notes baked into the thresholds:
-// - EPS 年增 cannot be computed yet: fund_income_quarterly holds
-//   only the latest quarter (OpenAPI carries no history), so the
-//   成長 screen gates on cumulative EPS > 0 and says so; it does
-//   not present cumulative EPS as growth.
+// - EPS 年增 compares cumulative EPS with the same quarter last
+//   year, both stored (history backfilled from MOPS summary
+//   tables, 2026-12-24); the 成長 screen still gates on cumulative
+//   EPS > 0 and shows the YoY as a metric, never presenting the
+//   cumulative level itself as growth.
 // - There is no balance-sheet ROE source on this site, so 品質 uses
 //   推估 ROE = 股價淨值比 ÷ 本益比 (PB/PE = EPS ÷ 每股淨值， same
 //   BWIBBU date) and checks it at three stored valuation dates
@@ -37157,6 +37818,22 @@ async function loadStockScreens(
           )
       : [];
   const incByCode = new Map(incRows.map((r) => [r.code, r]));
+  // Same quarter last year, for cumulative-EPS YoY (history
+  // backfilled from MOPS; missing rows simply yield no YoY).
+  const incPrevYearRows =
+    incYear != null && incQuarter != null
+      ? await db
+          .select()
+          .from(schema.fundIncomeQuarterly)
+          .where(
+            and(
+              eq(schema.fundIncomeQuarterly.market, "listed"),
+              eq(schema.fundIncomeQuarterly.year, incYear - 1),
+              eq(schema.fundIncomeQuarterly.quarter, incQuarter),
+            ),
+          )
+      : [];
+  const incPrevYearByCode = new Map(incPrevYearRows.map((r) => [r.code, r]));
   const incLabel =
     incYear != null && incQuarter != null
       ? `${String(incYear).slice(2)}Q${incQuarter}`
@@ -37207,7 +37884,7 @@ async function loadStockScreens(
   };
 
   // --- 成長篩選： 月營收年增 ≥ 50%、累計年增 ≥ 30%、當月營收 ≥ 1 億、
-  //     最新累計 EPS > 0（EPS 年增待去年同期季報累積，見卡上說明） ---
+  //     最新累計 EPS > 0；累計 EPS 年增（對去年同季）列為指標 ---
   const growthAll = revRows
     .filter((r) => {
       const inc = incByCode.get(r.code);
@@ -37228,7 +37905,7 @@ async function loadStockScreens(
     total: growthAll.length,
     universe: revRows.length,
     universeNote: `上市共 ${revRows.length} 檔月營收（每月 10 日前公告）`,
-    sourceNote: `資料來源：證交所 t187ap05_L 上市公司月營收（資料年月 ${revenueYearMonth ?? "—"}，與事實榜月營收年增同一批數字）；累計 EPS 為證交所 t187ap06_L 綜合損益表 ${incLabel ?? "最新一季"} 累計值${incReportDate ? `（出表日期 ${incReportDate}）` : ""}`,
+    sourceNote: `資料來源：證交所 t187ap05_L 上市公司月營收（資料年月 ${revenueYearMonth ?? "—"}，與事實榜月營收年增同一批數字）；累計 EPS 為證交所 t187ap06_L 綜合損益表 ${incLabel ?? "最新一季"} 累計值${incReportDate ? `（出表日期 ${incReportDate}）` : ""}，年增對去年同季累計 EPS（公開資訊觀測站彙總表歷史回補，存本站資料庫）`,
     dataDate: revenueYearMonth,
     candidates: growthAll.slice(0, SCREEN_TOP_N).map((r) => {
       const inc = incByCode.get(r.code);
@@ -37252,6 +37929,17 @@ async function loadStockScreens(
           {
             label: `累計 EPS（${incLabel ?? "最新季"}）`,
             value: inc?.epsCum != null ? `${fmt2(inc.epsCum)} 元` : "—",
+          },
+          {
+            label: "累計 EPS 年增",
+            value: (() => {
+              const prev = incPrevYearByCode.get(r.code)?.epsCum;
+              if (inc?.epsCum == null || prev == null || prev === 0) {
+                return "—（去年同季缺資料）";
+              }
+              const yoy = ((inc.epsCum - prev) / Math.abs(prev)) * 100;
+              return `${yoy >= 0 ? "+" : ""}${fmt1(yoy)}%（去年同季 ${fmt2(prev)} 元）`;
+            })(),
           },
         ],
         ...flags(r.code),
@@ -37503,8 +38191,11 @@ async function loadFocusTwseExtras(
   const val = valRows[0];
   const mar = marRows[0];
   const rev = revRows[0];
-  // 金控／銀行業未列入月營收彙總表 — say so instead of implying
-  // the background sync will eventually fill it.
+  // Financial holding companies / banks DO appear in the monthly-
+  // revenue table （金融保險業， verified 2884/2881 in t187ap05_L and
+  // the MOPS summary, 2026-12-24) on a net-revenue basis — if the
+  // row is missing it is a backfill/listing gap, and the note says
+  // the basis instead of claiming exclusion.
   let revenueIndustryNote = "";
   if (!rev && !isEtf) {
     const inc = await db
@@ -37518,7 +38209,7 @@ async function loadFocusTwseExtras(
       .limit(1);
     const t = inc[0]?.industryType;
     if (t === "fh" || t === "basi") {
-      revenueIndustryNote = `${INCOME_VARIANT_LABEL[t]}未列入月營收彙總表（${market === "otc" ? "mopsfin_t187ap05_O" : "t187ap05_L"}），月營收缺資料。`;
+      revenueIndustryNote = `${INCOME_VARIANT_LABEL[t]}月營收為淨收益口徑，庫裡尚無此檔資料（歷史回補中），月營收缺資料。`;
     }
   }
   return {
@@ -37641,6 +38332,21 @@ const focusFundamentalsResponse = z.object({
     reportDate: z.string(),
     sourceNote: z.string(),
     missingNote: z.string(),
+    // Financial-industry revenue is a net-revenue figure, not
+    // comparable to general-industry 營業收入 — stated on the card.
+    financialNote: z.string(),
+  }),
+  // 近三年歷史回補 coverage (MOPS summary tables into the local
+  // store); complete=false while the background backfill is still
+  // filling periods, so the cards can say so instead of looking
+  // like the company has no history.
+  history: z.object({
+    complete: z.boolean(),
+    revenueDonePeriods: z.number(),
+    revenueTargetPeriods: z.number(),
+    incomeDonePeriods: z.number(),
+    incomeTargetPeriods: z.number(),
+    note: z.string(),
   }),
   income: z.object({
     industryType: z.string(),
@@ -37736,8 +38442,8 @@ async function loadFocusFundamentals(
   const isEtf = /^00/.test(symbol);
   const revenueSource =
     market === "otc"
-      ? "資料來源：櫃買中心 mopsfin_t187ap05_O 月營收（每月 10 日前公告）"
-      : "資料來源：證交所 t187ap05_L 月營收（每月 10 日前公告）";
+      ? "資料來源：櫃買中心 mopsfin_t187ap05_O 月營收（最新一月）＋公開資訊觀測站每月營業收入彙總表（近三年歷史回補，存本站資料庫）"
+      : "資料來源：證交所 t187ap05_L 月營收（最新一月）＋公開資訊觀測站每月營業收入彙總表（近三年歷史回補，存本站資料庫）";
   const etfNote =
     "ETF 為受益憑證，沒有公司財報與月營收，基本面資料缺資料（不以成分股或他欄冒充）。";
 
@@ -37806,11 +38512,11 @@ async function loadFocusFundamentals(
       : "";
   const incomeSource = latestInc
     ? market === "otc"
-      ? `資料來源：櫃買中心 mopsfin_t187ap06_O_${industryType} 綜合損益表（${industryLabel}）`
-      : `資料來源：證交所 t187ap06_L_${industryType} 綜合損益表（${industryLabel}）`
+      ? `資料來源：櫃買中心 mopsfin_t187ap06_O_${industryType} 綜合損益表（${industryLabel}，最新一季）＋公開資訊觀測站綜合損益表彙總表（近三年歷史回補，存本站資料庫）`
+      : `資料來源：證交所 t187ap06_L_${industryType} 綜合損益表（${industryLabel}，最新一季）＋公開資訊觀測站綜合損益表彙總表（近三年歷史回補，存本站資料庫）`
     : market === "otc"
-      ? "資料來源：櫃買中心 mopsfin_t187ap06_O 綜合損益表"
-      : "資料來源：證交所 t187ap06_L 綜合損益表";
+      ? "資料來源：櫃買中心 mopsfin_t187ap06_O 綜合損益表＋公開資訊觀測站綜合損益表彙總表（歷史回補）"
+      : "資料來源：證交所 t187ap06_L 綜合損益表＋公開資訊觀測站綜合損益表彙總表（歷史回補）";
   const margins = quarters
     .map((q) => q.grossMarginPct)
     .filter((v): v is number => v != null);
@@ -37826,6 +38532,10 @@ async function loadFocusFundamentals(
         )
       : null;
 
+  const historyProgress = isEtf
+    ? null
+    : (await fundBackfillProgress(ctx).catch(() => null))?.progress ?? null;
+
   return {
     ok: true,
     message: "基本面三圖資料已載入",
@@ -37833,6 +38543,14 @@ async function loadFocusFundamentals(
     name,
     market,
     isEtf,
+    history: {
+      complete: historyProgress?.complete ?? isEtf,
+      revenueDonePeriods: historyProgress?.revenueDonePeriods ?? 0,
+      revenueTargetPeriods: historyProgress?.revenueTargetPeriods ?? 0,
+      incomeDonePeriods: historyProgress?.incomeDonePeriods ?? 0,
+      incomeTargetPeriods: historyProgress?.incomeTargetPeriods ?? 0,
+      note: isEtf ? etfNote : (historyProgress?.note ?? ""),
+    },
     revenue: {
       years,
       points: revPoints,
@@ -37846,9 +38564,11 @@ async function loadFocusFundamentals(
       missingNote: isEtf
         ? etfNote
         : revRows.length === 0
-          ? industryType === "fh" || industryType === "basi"
-            ? `${industryLabel}未列入月營收彙總表（${market === "otc" ? "mopsfin_t187ap05_O" : "t187ap05_L"}），月營收缺資料。`
-            : "庫裡尚無此檔月營收資料（背景同步中），缺資料。"
+          ? "庫裡尚無此檔月營收資料（近三年歷史回補中，或上市櫃未滿該期間），缺資料。"
+          : "",
+      financialNote:
+        !isEtf && industryType !== "" && industryType !== "ci"
+          ? `${industryLabel}月營收為淨收益口徑（金融保險業列入月營收彙總表），波動較大、可能為負，與一般業營業收入不可直接比較；毛利率無此欄位、EPS 照常顯示。`
           : "",
     },
     income: {
@@ -37873,18 +38593,18 @@ async function loadFocusFundamentals(
       grossMarginNote: isEtf
         ? etfNote
         : incRows.length === 0
-          ? "庫裡尚無此檔財報資料（背景同步中），缺資料。"
+          ? "庫裡尚無此檔財報資料（近三年歷史回補中），缺資料。"
           : industryType !== "ci"
             ? `${industryLabel}綜合損益表無營業毛利欄位，毛利率缺資料（EPS 圖照常顯示）。`
             : margins.length === 0
-              ? "單季毛利率需以本季累計減上季累計計算，上一季財報尚未累積進本站，暫缺單季數值（不以累計毛利率冒充單季）。"
+              ? "單季毛利率需以本季累計減上季累計計算，上一季財報尚未回補進本站，暫缺單季數值（不以累計毛利率冒充單季）。"
               : "",
       epsNote: isEtf
         ? etfNote
         : incRows.length === 0
-          ? "庫裡尚無此檔財報資料（背景同步中），缺資料。"
+          ? "庫裡尚無此檔財報資料（近三年歷史回補中），缺資料。"
           : epsSingles.length === 0
-            ? "單季 EPS 需以本季累計減上季累計計算，上一季財報尚未累積進本站，暫缺單季數值（不以累計 EPS 冒充單季）。"
+            ? "單季 EPS 需以本季累計減上季累計計算，上一季財報尚未回補進本站，暫缺單季數值（不以累計 EPS 冒充單季）。"
             : "",
     },
   };
@@ -39558,7 +40278,7 @@ async function loadFocusPeerComparison(
             ? "庫裡尚無此季財報"
             : industryType !== "ci"
               ? `${variantLabel}無毛利欄位`
-              : "缺上季累計，單季待累積";
+              : "缺上季累計，單季待回補";
       const epsMissingReason =
         d?.epsSingle != null
           ? ""
@@ -39566,7 +40286,7 @@ async function loadFocusPeerComparison(
             ? "庫裡尚無此季財報"
             : raw.epsCum == null
               ? "財報未公布 EPS"
-              : "缺上季累計，單季待累積";
+              : "缺上季累計，單季待回補";
       return {
         year: q.year,
         quarter: q.quarter,
@@ -39579,8 +40299,8 @@ async function loadFocusPeerComparison(
       };
     });
 
-    // 金控/銀行業 are not in the monthly-revenue table at all;
-    // say so instead of implying a sync will fill it.
+    // 金控/銀行業 are in the monthly-revenue table （金融保險業， net-
+    // revenue basis); a missing row is a backfill/listing gap.
     const latestInc = incRows[incRows.length - 1];
     const revenueMissingReason = rev
       ? rev.revenueThousand == null
@@ -39588,7 +40308,7 @@ async function loadFocusPeerComparison(
         : ""
       : latestInc?.industryType === "fh" ||
           latestInc?.industryType === "basi"
-        ? `${INCOME_VARIANT_LABEL[latestInc.industryType as IncomeVariant]}未列入月營收彙總表`
+        ? `${INCOME_VARIANT_LABEL[latestInc.industryType as IncomeVariant]}月營收（淨收益口徑）尚待回補`
         : "庫裡尚無月營收資料";
 
     return {
@@ -39680,7 +40400,7 @@ async function loadFocusPeerComparison(
           ? baseSources.valuation
           : `本益比／股價淨值比／現金殖利率：證交所 BWIBBU（上市普通股）${latestValuationDate ? `，資料日期 ${latestValuationDate}` : ""}，讀本站資料庫。`,
       revenue: `${baseSources.revenue.replace(/。$/, "")}${latestRevenueMonth ? `，資料年月 ${latestRevenueMonth}` : ""}；出表日期逐檔標示於營收下方。`,
-      income: `${baseSources.income.replace(/。$/, "")}${latestQuarterLabel ? `，最新季別 ${latestQuarterLabel}` : ""}；本站已存 ${quarterAxis.length} 季（官方只給最新一季，歷史逐季累積，近三年最多 12 季）。`,
+      income: `${baseSources.income.replace(/。$/, "")}${latestQuarterLabel ? `，最新季別 ${latestQuarterLabel}` : ""}；本站已存 ${quarterAxis.length} 季（最新一季官方 OpenAPI＋公開資訊觀測站彙總表歷史回補，近三年最多 12 季）。`,
       marketCap: `市值：已發行普通股數（公司基本資料 t187ap03${targetProfile.reportDate ? `，出表日期 ${targetProfile.reportDate}` : ""}）× 最新收盤價${latestCloseDate ? `（${latestCloseDate}）` : ""}，單位億元；收盤價來源逐檔標示於市值下方。`,
       industry: baseSources.industry,
     },
@@ -40862,7 +41582,7 @@ async function buildEarningsFacts(
     });
   }
   facts.push(
-    `本站已存財報 ${inc.storedQuarters} 季、月營收 ${rev.storedMonths} 個月，歷史逐期累積中，未存入的期間一律查不到。`,
+    `本站已存財報 ${inc.storedQuarters} 季、月營收 ${rev.storedMonths} 個月（近三年歷史由公開資訊觀測站彙總表回補），未存入的期間一律查不到。`,
   );
 
   const snapshot: EarningsSnapshot = {
@@ -40905,7 +41625,7 @@ async function buildEarningsFacts(
   const draft = {
     changed: `${changedParts.join("；")}。`,
     vsExpectation:
-      "法人預期查不到，本站沒有市場共識資料，無法判斷與預期的差距；能對照的只有官方公布的月營收年增率與已存入的上季、去年同期數字，未存入的期間待逐季累積後才能比較。",
+      "法人預期查不到，本站沒有市場共識資料，無法判斷與預期的差距；能對照的只有官方公布的月營收年增率與已存入的上季、去年同期數字，未存入的期間待歷史回補後才能比較。",
     watchNext: `接下來看下一季單季毛利率與單季 EPS、月營收年增率是否延續${calendarEvent && !calendarEvent.passed ? `，以及 ${calendarEvent.date} 的${calendarEvent.kindLabel}` : "，以及行事曆上的法說會與財報申報期限"}。`,
   };
 
@@ -54914,7 +55634,7 @@ const RawActions = {
 
   getStockScreens: defineAction({
     description:
-      "Returns the four 選股篩選 screens beside the 排行 page 事實榜， computed from the same stores the fact boards read: 價值 (BWIBBU listed ordinary shares only, ETFs not in BWIBBU, latest snapshot; 0 < PE ≤ maxPE, dividend yield ≥ minYield%, PB ≤ maxPB, sorted by yield — the three thresholds are user-adjustable via the optional maxPE/minYield/maxPB arguments, defaults 12/5/2, out-of-range values fall back to the default for that leg, and the thresholds actually applied are returned as valueThresholds), 成長 (t187ap05_L monthly revenue YoY ≥ 50% and cumulative YoY ≥ 30% with monthly revenue ≥ NT$100M and latest cumulative EPS > 0 from t187ap06_L — EPS YoY is not computable until a year-ago quarter is stored, so cumulative EPS is a positivity gate only, never presented as growth), 品質 (listed general-industry cumulative gross margin 30–95%, derived ROE = PB ÷ PE ≥ 15% latest and ≥ 10% at three stored valuation dates ~60/120 sessions back, cumulative EPS > 0 — labeled 推估 ROE because the site holds no balance-sheet ROE source), and 主題掃描 (non-composite sectors categorized 強勢/轉強 with positive 5-session three-party net inflow from the 板塊 page's sector-rotation/money-flow computation, top 3 sectors by inflow, candidates their top-4 constituents by latest traded value). Each section carries the qualifying total, universe, source note and data date, plus top-10 candidates with key numbers and whether each is already on the core watchlist or already added from a screen. Candidate lists only: no buy/sell advice, buy points, target prices, or price predictions.",
+      "Returns the four 選股篩選 screens beside the 排行 page 事實榜， computed from the same stores the fact boards read: 價值 (BWIBBU listed ordinary shares only, ETFs not in BWIBBU, latest snapshot; 0 < PE ≤ maxPE, dividend yield ≥ minYield%, PB ≤ maxPB, sorted by yield — the three thresholds are user-adjustable via the optional maxPE/minYield/maxPB arguments, defaults 12/5/2, out-of-range values fall back to the default for that leg, and the thresholds actually applied are returned as valueThresholds), 成長 (t187ap05_L monthly revenue YoY ≥ 50% and cumulative YoY ≥ 30% with monthly revenue ≥ NT$100M and latest cumulative EPS > 0 from t187ap06_L — cumulative EPS is a positivity gate, and cumulative-EPS YoY versus the same quarter last year (MOPS-backfilled history) is shown as a candidate metric, never presenting the cumulative level itself as growth), 品質 (listed general-industry cumulative gross margin 30–95%, derived ROE = PB ÷ PE ≥ 15% latest and ≥ 10% at three stored valuation dates ~60/120 sessions back, cumulative EPS > 0 — labeled 推估 ROE because the site holds no balance-sheet ROE source), and 主題掃描 (non-composite sectors categorized 強勢/轉強 with positive 5-session three-party net inflow from the 板塊 page's sector-rotation/money-flow computation, top 3 sectors by inflow, candidates their top-4 constituents by latest traded value). Each section carries the qualifying total, universe, source note and data date, plus top-10 candidates with key numbers and whether each is already on the core watchlist or already added from a screen. Candidate lists only: no buy/sell advice, buy points, target prices, or price predictions.",
     request: z.object({
       maxPE: z.number().optional(),
       minYield: z.number().optional(),
@@ -55078,7 +55798,7 @@ const RawActions = {
 
   getFocusFundamentals: defineAction({
     description:
-      "Returns the 基本面三圖 data for one watchlist stock in the 深入區, read from the local store (latest snapshots auto-synced when stale): 近三年月營收 points (months 1–12 × last three years, revenue in NT$ 億 with YoY, plus the latest month's three-year comparison; listed 證交所 t187ap05_L / OTC 櫃買中心 mopsfin_t187ap05_O), and the last 12 quarters of single-quarter gross margin % （營業毛利淨額÷營業收入， general-industry 綜合損益表 t187ap06_*_ci only — financial-industry variants have no gross-profit column and return an explicit 缺資料 note) and single-quarter EPS in TWD/share （基本每股盈餘 from all six industry variants). Published income-statement amounts are cumulative year-to-date, so single-quarter figures subtract the previous quarter of the same year and are null until that quarter is stored — cumulative numbers are never presented as single-quarter (the latest cumulative EPS/margin are returned separately, labeled). OpenAPI carries only the latest month/quarter, so history accumulates period by period via the background backfill; only stored periods are returned. ETFs have no 財報 or monthly revenue and return 缺資料 notes. Every section carries its source and data date.",
+      "Returns the 基本面三圖 data for one watchlist stock in the 深入區, read from the local store (latest snapshots auto-synced when stale): 近三年月營收 points (months 1–12 × last three years, revenue in NT$ 億 with YoY, plus the latest month's three-year comparison; listed 證交所 t187ap05_L / OTC 櫃買中心 mopsfin_t187ap05_O), and the last 12 quarters of single-quarter gross margin % （營業毛利淨額÷營業收入， general-industry 綜合損益表 t187ap06_*_ci only — financial-industry variants have no gross-profit column and return an explicit 缺資料 note) and single-quarter EPS in TWD/share （基本每股盈餘 from all six industry variants). Published income-statement amounts are cumulative year-to-date, so single-quarter figures subtract the previous quarter of the same year and are null until that quarter is stored — cumulative numbers are never presented as single-quarter (the latest cumulative EPS/margin are returned separately, labeled). The latest month/quarter comes from the 證交所/櫃買 OpenAPI syncs and 近三年 history is backfilled from the 公開資訊觀測站 (MOPS) summary tables into the local store (backfillFundamentalsHistory; stored periods never refetched) — the history field reports coverage progress while the backfill is still filling; only stored periods are returned. Financial-industry names （金控 etc.) appear in the monthly-revenue table on a net-revenue basis (financialNote states it) and have EPS but no gross margin. ETFs have no 財報 or monthly revenue and return 缺資料 notes. Every section carries its source and data date.",
     request: z.object({ symbol: z.string().min(1).max(10) }),
     response: focusFundamentalsResponse,
     async handler(ctx, args): Promise<FocusFundamentals> {
@@ -55786,7 +56506,7 @@ const RawActions = {
 
   backfillTwseHistory: defineAction({
     description:
-      "One throttled step of the 證交所 history backfill into the local twse_* tables (run by the interval cron; also safe to run manually): first syncs the newest OpenAPI snapshots (BWIBBU_ALL valuation, MI_MARGN margin, t187ap05_L monthly revenue, MI_INDEX whole-market daily bars) plus the 基本面 store (OTC monthly revenue mopsfin_t187ap05_O and 綜合損益表 t187ap06_L_*/mopsfin_t187ap06_O_* six industry variants each, latest month/quarter only — history accumulates period by period), then backfills watchlist STOCK_DAY stock-months (priority), then whole-market session dates walking backwards (BWIBBU_d + MI_MARGN + MI_INDEX by date) toward 2023-01-01, a few units per run with ~1.2s between requests so the exchange is never burst. Stored sessions are never refetched; holidays advance the cursor; network failures stop the step and retry next run. Returns what was fetched/inserted plus per-dataset progress (stored sessions, earliest–latest, codes, cursor) for the UI.",
+      "One throttled step of the 證交所 history backfill into the local twse_* tables (run by the interval cron; also safe to run manually): first syncs the newest OpenAPI snapshots (BWIBBU_ALL valuation, MI_MARGN margin, t187ap05_L monthly revenue, MI_INDEX whole-market daily bars) plus the 基本面 store (OTC monthly revenue mopsfin_t187ap05_O and 綜合損益表 t187ap06_L_*/mopsfin_t187ap06_O_* six industry variants each, latest month/quarter) and a few MOPS summary-table periods of 近三年基本面歷史 (backfillFundamentalsHistory; done periods never refetched), then backfills watchlist STOCK_DAY stock-months (priority), then whole-market session dates walking backwards (BWIBBU_d + MI_MARGN + MI_INDEX by date) toward 2023-01-01, a few units per run with ~1.2s between requests so the exchange is never burst. Stored sessions are never refetched; holidays advance the cursor; network failures stop the step and retry next run. Returns what was fetched/inserted plus per-dataset progress (stored sessions, earliest–latest, codes, cursor) for the UI.",
     request: z.object({
       maxWatchlistMonths: z.number().int().min(0).max(40).default(10),
       maxMarketDates: z.number().int().min(0).max(20).default(4),
@@ -55811,6 +56531,43 @@ const RawActions = {
       ) {
         ctx.invalidateQueries();
       }
+      return result;
+    },
+  }),
+
+  backfillFundamentalsHistory: defineAction({
+    description:
+      "Backfills 近三年基本面歷史 (monthly revenue + 綜合損益表 EPS/gross margin) for the watchlist's non-ETF stocks into the local twse_revenue_monthly / fund_income_quarterly tables from the 公開資訊觀測站 (MOPS) summary tables — monthly revenue t21sc03 static pages (Big5, 本國公司） and income-statement ajax_t163sb04 (all six industry variants per page; financial variants 金控/銀行/證券期貨/保險/異業 carry EPS but no gross-profit column, so gross margin stays null for them; ETFs never appear and are excluded) — listed and OTC, one whole-market page per period, newest first, 3 concurrent fetches with serialized writes. The latest month/quarter keeps arriving via the 證交所/櫃買 OpenAPI syncs (t187ap05/t187ap06); this action only fills the history window the 基本面三圖 draw (revenue: Jan of year−2 to last month; income: Q1 of year−3 to the latest deadline-complete quarter, so the last 12 quarters derive single-quarter EPS). Stored periods are never refetched (download_cache period markers + broad-coverage check) and stored rows are never rewritten (insert-missing only); failed or not-yet-published periods retry after 12h (force ignores the retry wait, never the done markers). maxPeriods caps pages per run (the 15-minute backfill cron runs 4; a manual/post-submit run can fill the whole ~100-period window). Returns fetched periods, inserted rows, failures and coverage progress.",
+    request: z.object({
+      maxPeriods: z.number().int().min(0).max(160).default(8),
+      force: z.boolean().default(false),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      fetchedPeriods: z.array(z.string()),
+      insertedRows: z.number(),
+      failures: z.array(z.string()),
+      progress: z.object({
+        revenueTargetPeriods: z.number(),
+        revenueDonePeriods: z.number(),
+        incomeTargetPeriods: z.number(),
+        incomeDonePeriods: z.number(),
+        missing: z.array(z.string()),
+        complete: z.boolean(),
+        note: z.string(),
+      }),
+    }),
+    async handler(ctx, args) {
+      // Latest snapshots first so a full manual run lands history
+      // and the newest OpenAPI month/quarter together.
+      await syncLatestTwse(ctx).catch(() => undefined);
+      await syncFundamentals(ctx).catch(() => undefined);
+      const result = await backfillFundamentalsHistoryStep(ctx, {
+        maxPeriods: args.maxPeriods,
+        force: args.force,
+      });
+      if (result.insertedRows > 0) ctx.invalidateQueries();
       return result;
     },
   }),

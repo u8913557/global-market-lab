@@ -1970,9 +1970,11 @@ export const twseStockDayShortMonths = sqliteTable(
 // CUMULATIVE year-to-date as published （年初至該季底） — single-
 // quarter figures are derived at read time by subtracting the
 // previous quarter of the same year, never stored as if published.
-// The OpenAPI files carry only the latest quarter, so history
-// accumulates one stored quarter at a time via the background
-// backfill (syncFundamentals); stored rows are never rewritten.
+// The OpenAPI files carry only the latest quarter (syncFundamentals);
+// 近三年 history backfills from the MOPS 綜合損益表 summary table
+// (ajax_t163sb04, backfillFundamentalsHistoryStep, 2026-12-24) into
+// the same table; stored rows are never rewritten and stored
+// periods are never refetched.
 // Monthly revenue history lives in twse_revenue_monthly above
 // (market column distinguishes listed / OTC).
 // ---------------------------------------------------------------------------

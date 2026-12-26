@@ -118,7 +118,7 @@ function QuarterTable({
       </h4>
       {d.quarters.length === 0 ? (
         <p style={{ fontSize: 13 }}>
-          本站尚無已存財報季別，{title}缺資料（背景同步逐季累積中）。
+          本站尚無已存財報季別，{title}缺資料（近三年歷史回補中）。
         </p>
       ) : (
         <div className="tbl-scroll">

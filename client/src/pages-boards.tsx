@@ -934,7 +934,7 @@ function TwseProgressBlock({ progress }: { progress: TwseBoardsData["progress"] 
       <p className="sub" style={{ margin: "6px 0 0" }}>
         {progress.watchlistBarsNote}
         背景排程每 15 分鐘慢慢回補（先觀察名單日線，再全市場估值／融資融券／日線，目標回補至{" "}
-        {progress.targetFrom}；分批節流、已存交易日不重抓），存進資料庫後頁面直接讀庫、離線可用；庫裡沒存到的顯示缺資料，不補造。月營收官方只給最新一月，自本站開始逐月累積。
+        {progress.targetFrom}；分批節流、已存交易日不重抓），存進資料庫後頁面直接讀庫、離線可用；庫裡沒存到的顯示缺資料，不補造。月營收最新一月為證交所 OpenAPI、近三年歷史為公開資訊觀測站彙總表回補存庫（已存期別不重抓）。
       </p>
     </div>
   );

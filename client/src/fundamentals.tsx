@@ -9,8 +9,10 @@ import { chgCls, fmtPct, fmtYiTiered, footnote } from "./shared";
 // 缺資料空卡，2026-12-14 使用者要求）。資料讀本站資料庫
 // (getFocusFundamentals): 月營收上市證交所 t187ap05_L／上櫃櫃買
 // 中心 mopsfin_t187ap05_O；財報綜合損益表 t187ap06_L_*／
-// mopsfin_t187ap06_O_*。官方 OpenAPI 只給最新一月／一季，歷史靠
-// 背景排程逐期累積 — 圖上只畫已存期間，不補造。毛利率與 EPS 為
+// mopsfin_t187ap06_O_*（最新一月／一季）。近三年歷史由公開資訊
+// 觀測站彙總表逐期回補存本站資料庫（2026-12-24 接入，已存期別
+// 不重抓）— 圖上只畫已存期間，不補造。金融業（金控等）月營收為
+// 淨收益口徑、無毛利欄位，卡上明示。毛利率與 EPS 為
 // 單季口徑（累計相減，伺服器推導），累計數值另行標示不冒充單季。
 
 type Fundamentals = ApiResponse<typeof api, "getFocusFundamentals">;
@@ -84,9 +86,12 @@ function RevenueCard({ d }: { d: RevenueData }) {
     .map((p) => p.revenueYi)
     .filter((v): v is number => v != null);
   const max = values.length ? Math.max(...values) : 0;
+  const min = values.length ? Math.min(0, ...values) : 0;
   const yMax = max > 0 ? max * 1.15 : 1;
+  const yMin = min < 0 ? min * 1.15 : 0;
   const x = (month: number) => PAD_L + ((month - 1) / 11) * PLOT_W;
-  const y = (v: number) => PAD_T + PLOT_H - (v / yMax) * PLOT_H;
+  const y = (v: number) =>
+    PAD_T + PLOT_H - ((v - yMin) / (yMax - yMin)) * PLOT_H;
   const compareMonth = d.compareMonth;
 
   return (
@@ -120,6 +125,12 @@ function RevenueCard({ d }: { d: RevenueData }) {
           ))}
         </span>
       </div>
+
+      {d.financialNote && (
+        <p style={{ fontSize: 13.5, marginTop: 10, lineHeight: 1.6 }}>
+          {d.financialNote}
+        </p>
+      )}
 
       {d.points.length === 0 ? (
         <p style={{ fontSize: 14, marginTop: 10 }}>{d.missingNote}</p>
@@ -193,6 +204,11 @@ function RevenueCard({ d }: { d: RevenueData }) {
             <text x={PAD_L - 6} y={y(max / 2) + 4} textAnchor="end" fontSize={11} fill="var(--dim)">
               {fmtYiTiered(max / 2)}
             </text>
+            {min < 0 && (
+              <text x={PAD_L - 6} y={y(min) + 4} textAnchor="end" fontSize={11} fill="var(--dim)">
+                {fmtYiTiered(min)}
+              </text>
+            )}
             {compareMonth != null && (
               <line
                 x1={x(compareMonth)}
@@ -295,7 +311,7 @@ function RevenueCard({ d }: { d: RevenueData }) {
       )}
 
       {footnote(
-        `${d.sourceNote}・資料年月 ${d.latestYearMonth ?? "—"}${d.reportDate ? `・出表日期 ${d.reportDate}` : ""}・本站已存 ${d.storedMonths} 個月${d.earliestYearMonth ? `（${d.earliestYearMonth} 起）` : ""}；官方只給最新一月，歷史由背景排程逐月累積，圖上只畫已存月份。`,
+        `${d.sourceNote}・資料年月 ${d.latestYearMonth ?? "—"}${d.reportDate ? `・出表日期 ${d.reportDate}` : ""}・本站已存 ${d.storedMonths} 個月${d.earliestYearMonth ? `（${d.earliestYearMonth} 起）` : ""}；最新一月為官方 OpenAPI、歷史為公開資訊觀測站彙總表回補，圖上只畫已存月份。`,
       )}
     </section>
   );
@@ -399,7 +415,9 @@ function GrossMarginCard({ d }: { d: IncomeData }) {
           value={
             d.latestGrossMarginPct != null
               ? `${d.latestGrossMarginPct.toFixed(1)}%`
-              : "單季待累積"
+              : d.industryType && d.industryType !== "ci"
+                ? "無毛利欄位"
+                : "單季待回補"
           }
           color={MARGIN_COLOR}
         />
@@ -426,7 +444,7 @@ function GrossMarginCard({ d }: { d: IncomeData }) {
             viewBox={`0 0 ${W} ${H}`}
             style={{ width: "100%", height: "auto", display: "block" }}
             role="img"
-            aria-label={`近三年單季毛利率走勢圖，最新 ${d.latestLabel ?? "—"} ${d.latestGrossMarginPct != null ? `${d.latestGrossMarginPct.toFixed(1)}%` : "單季待累積"}，近三年高 ${d.grossMarginHigh?.toFixed(1)}%、低 ${d.grossMarginLow?.toFixed(1)}%`}
+            aria-label={`近三年單季毛利率走勢圖，最新 ${d.latestLabel ?? "—"} ${d.latestGrossMarginPct != null ? `${d.latestGrossMarginPct.toFixed(1)}%` : "單季待回補"}，近三年高 ${d.grossMarginHigh?.toFixed(1)}%、低 ${d.grossMarginLow?.toFixed(1)}%`}
           >
             {gridLines(y, [hi, (hi + lo) / 2, lo])}
             <text x={PAD_L - 6} y={y(hi) + 4} textAnchor="end" fontSize={11} fill="var(--dim)">
@@ -485,7 +503,9 @@ function GrossMarginCard({ d }: { d: IncomeData }) {
                     <td className="r num">
                       {q.grossMarginPct != null
                         ? `${q.grossMarginPct.toFixed(2)}%`
-                        : "單季待累積"}
+                        : d.industryType && d.industryType !== "ci"
+                          ? "無毛利欄位"
+                          : "單季待回補"}
                     </td>
                   </tr>
                 ))}
@@ -496,7 +516,7 @@ function GrossMarginCard({ d }: { d: IncomeData }) {
       )}
 
       {footnote(
-        `${d.sourceNote}・毛利率＝營業毛利（毛損）淨額÷營業收入，單季口徑（本季累計減上季累計）・最新季別 ${d.latestLabel ?? "—"}${d.reportDate ? `・出表日期 ${d.reportDate}` : ""}・本站已存 ${d.storedQuarters} 季${d.earliestLabel ? `（${d.earliestLabel} 起）` : ""}；官方只給最新一季，歷史由背景排程逐季累積，圖上只畫已存季別。`,
+        `${d.sourceNote}・毛利率＝營業毛利（毛損）淨額÷營業收入，單季口徑（本季累計減上季累計）・最新季別 ${d.latestLabel ?? "—"}${d.reportDate ? `・出表日期 ${d.reportDate}` : ""}・本站已存 ${d.storedQuarters} 季${d.earliestLabel ? `（${d.earliestLabel} 起）` : ""}；最新一季為官方 OpenAPI、歷史為公開資訊觀測站彙總表回補，圖上只畫已存季別。`,
       )}
     </section>
   );
@@ -547,7 +567,7 @@ function EpsCard({ d }: { d: IncomeData }) {
           value={
             d.latestEpsSingle != null
               ? d.latestEpsSingle.toFixed(2)
-              : "單季待累積"
+              : "單季待回補"
           }
           color={EPS_COLOR}
         />
@@ -573,7 +593,7 @@ function EpsCard({ d }: { d: IncomeData }) {
             viewBox={`0 0 ${W} ${H}`}
             style={{ width: "100%", height: "auto", display: "block" }}
             role="img"
-            aria-label={`近三年單季 EPS 走勢圖，最新 ${d.latestLabel ?? "—"} ${d.latestEpsSingle != null ? d.latestEpsSingle.toFixed(2) : "單季待累積"} 元，近三年高 ${d.epsHigh?.toFixed(2)}、低 ${d.epsLow?.toFixed(2)}`}
+            aria-label={`近三年單季 EPS 走勢圖，最新 ${d.latestLabel ?? "—"} ${d.latestEpsSingle != null ? d.latestEpsSingle.toFixed(2) : "單季待回補"} 元，近三年高 ${d.epsHigh?.toFixed(2)}、低 ${d.epsLow?.toFixed(2)}`}
           >
             {gridLines(y, [hi])}
             <text x={PAD_L - 6} y={y(hi) + 4} textAnchor="end" fontSize={11} fill="var(--dim)">
@@ -654,7 +674,7 @@ function EpsCard({ d }: { d: IncomeData }) {
                       {q.label}（{quarterEnd(q.year, q.quarter)}）
                     </td>
                     <td className="r num">
-                      {q.epsSingle != null ? q.epsSingle.toFixed(2) : "單季待累積"}
+                      {q.epsSingle != null ? q.epsSingle.toFixed(2) : "單季待回補"}
                     </td>
                     <td className="r num">
                       {q.epsCum != null ? q.epsCum.toFixed(2) : "—"}
@@ -668,7 +688,7 @@ function EpsCard({ d }: { d: IncomeData }) {
       )}
 
       {footnote(
-        `${d.sourceNote}・基本每股盈餘（元），單季口徑（本季累計減上季累計；表上公布值為年初至該季底累計）・最新季別 ${d.latestLabel ?? "—"}${d.reportDate ? `・出表日期 ${d.reportDate}` : ""}・本站已存 ${d.storedQuarters} 季${d.earliestLabel ? `（${d.earliestLabel} 起）` : ""}；官方只給最新一季，歷史由背景排程逐季累積，圖上只畫已存季別。`,
+        `${d.sourceNote}・基本每股盈餘（元），單季口徑（本季累計減上季累計；表上公布值為年初至該季底累計）・最新季別 ${d.latestLabel ?? "—"}${d.reportDate ? `・出表日期 ${d.reportDate}` : ""}・本站已存 ${d.storedQuarters} 季${d.earliestLabel ? `（${d.earliestLabel} 起）` : ""}；最新一季為官方 OpenAPI、歷史為公開資訊觀測站彙總表回補，圖上只畫已存季別。`,
       )}
     </section>
   );
@@ -716,6 +736,13 @@ export function FundamentalsCards({ symbol }: { symbol: string }) {
   }
   return (
     <>
+      {!d.history.complete && d.history.note && (
+        <section className="card" aria-label="基本面歷史回補進度">
+          <p style={{ fontSize: 13.5, margin: 0, lineHeight: 1.6 }}>
+            {d.history.note}
+          </p>
+        </section>
+      )}
       <RevenueCard d={d.revenue} />
       <GrossMarginCard d={d.income} />
       <EpsCard d={d.income} />
