@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
 keepPreviousData,
 useMutation,
@@ -14,6 +14,7 @@ WATCHLIST,
 type PageKey,
 } from "./data";
 import {
+GroupBar,
 InfoTip,
 IntlIndicesCard,
 PageLink,
@@ -624,6 +625,50 @@ function TodayPage({
     ? `${fmtFetchedAt(dataStatus.calendar.updatedAt)} 更新`
     : "待更新";
 
+  // Per-tile date chip: a tile dated differently from the index
+  // quote （成交值／漲跌家數晚一日、週線自上週起算） gets the warning
+  // chip so mixed dates never read as same-day figures.
+  const dateChip = (
+    date: string | null | undefined,
+    label?: string,
+    crossLabel = true,
+  ) => {
+    if (!date) return null;
+    const cross = Boolean(index.tradeDate) && date !== index.tradeDate;
+    return (
+      <span className={`tdate${cross ? " tdate-cross" : ""}`}>
+        {label ?? fmtMd(date)}
+        {cross && crossLabel ? "・非當日" : ""}
+      </span>
+    );
+  };
+
+  // Breadth callout: index direction vs advance/decline counts.
+  // Divergence (index up but decliners lead, or the reverse) and
+  // one-sided breadth (one side at least double the other) are the
+  // readings a scan of equal-weight tiles would miss.
+  const breadthUp = market?.breadth.listedUp ?? null;
+  const breadthDown = market?.breadth.listedDown ?? null;
+  let breadthAlert: string | null = null;
+  if (breadthUp != null && breadthDown != null && breadthUp > 0 && breadthDown > 0) {
+    const ratio = (a: number, b: number) => (a / b).toFixed(1).replace(/\.0$/, "");
+    // Direction comparison only when breadth and index share a
+    // date; cross-day breadth （家數彙整晚一日） is labelled with its
+    // own date and never compared against today's index move.
+    const sameDay = market != null && market.tradeDate === index.tradeDate;
+    const datePrefix =
+      !sameDay && market?.tradeDate ? `${fmtMd(market.tradeDate)} ` : "";
+    if (sameDay && index.change != null && index.change > 0 && breadthDown > breadthUp) {
+      breadthAlert = `指數上漲，但跌家數多於漲家數（${ratio(breadthDown, breadthUp)} 倍）`;
+    } else if (sameDay && index.change != null && index.change < 0 && breadthUp > breadthDown) {
+      breadthAlert = `指數下跌，但漲家數多於跌家數（${ratio(breadthUp, breadthDown)} 倍）`;
+    } else if (breadthDown >= breadthUp * 2) {
+      breadthAlert = `${datePrefix}跌家數約為漲家數 ${ratio(breadthDown, breadthUp)} 倍`;
+    } else if (breadthUp >= breadthDown * 2) {
+      breadthAlert = `${datePrefix}漲家數約為跌家數 ${ratio(breadthUp, breadthDown)} 倍`;
+    }
+  }
+
   return (
     <div className="wrap">
       <p className="dateline">
@@ -697,23 +742,14 @@ function TodayPage({
       {/* Functional group switcher: sticky under the top bar so it
           stays reachable while scrolling; horizontally scrollable
           on phones. The 問一問 card above it never switches. */}
-      <nav
+      <GroupBar
+        groups={TODAY_GROUPS}
+        value={group}
+        onSelect={selectGroup}
+        ariaLabel="今日頁分類"
         className="today-groupbar"
-        aria-label="今日頁分類"
-        ref={groupBarRef}
-      >
-        {TODAY_GROUPS.map((g) => (
-          <button
-            key={g.key}
-            type="button"
-            className={group === g.key ? "on" : ""}
-            aria-pressed={group === g.key}
-            onClick={() => selectGroup(g.key)}
-          >
-            {g.label}
-          </button>
-        ))}
-      </nav>
+        barRef={groupBarRef}
+      />
 
       {group === "market" && (
         <>
@@ -741,10 +777,8 @@ function TodayPage({
                 a value; while pending they collapse into one 待更新 line
                 under the grid instead of two empty tiles. */}
             <div className="tiles">
-              <div className="tile">
-                {index.tradeDate && (
-                  <span className="tdate">{fmtMd(index.tradeDate)}</span>
-                )}
+              <div className="tile tile-main">
+                {dateChip(index.tradeDate)}
                 <div className="lab">加權指數{live ? (publicDemo ? "・收盤" : "・最新") : "・待更新"}</div>
                 <div className="val num">
                   {index.close != null ? fmtPrice(index.close) : "—"}
@@ -769,9 +803,7 @@ function TodayPage({
                 </div>
               </div>
               <div className="tile">
-                {index.tradeDate && (
-                  <span className="tdate">{fmtMd(index.tradeDate)}</span>
-                )}
+                {dateChip(index.tradeDate)}
                 <div className="lab">漲跌</div>
                 {publicDemo && index.change == null && index.changePct != null ? (
                   <>
@@ -802,9 +834,7 @@ function TodayPage({
               </div>
               {mstats?.tradeValueYi != null && (
                 <div className="tile">
-                  {preview?.asOf && (
-                    <span className="tdate">{fmtMd(preview.asOf)}</span>
-                  )}
+                  {dateChip(preview?.asOf)}
                   <div className="lab">成交值</div>
                   <div className="val num">
                     {mstats.tradeValueYi.toLocaleString("en-US", {
@@ -817,9 +847,7 @@ function TodayPage({
                 </div>
               )}
               <div className="tile">
-                {otcIdx?.latest != null && (
-                  <span className="tdate">{fmtMd(otcIdx.tradeDate)}</span>
-                )}
+                {otcIdx?.latest != null && dateChip(otcIdx.tradeDate)}
                 <div className="lab">櫃買指數</div>
                 {otcIdx?.latest != null ? (
                   <>
@@ -838,10 +866,10 @@ function TodayPage({
                   </>
                 )}
               </div>
-              <div className="tile">
-                {market != null && (
-                  <span className="tdate">{fmtMd(market.tradeDate)}</span>
-                )}
+              <div
+                className={`tile tile-breadth${breadthAlert ? " tile-alert" : ""}`}
+              >
+                {market != null && dateChip(market.tradeDate)}
                 <div className="lab">漲跌家數（上市）</div>
                 {market != null && market.breadth.listedUp != null ? (
                   <>
@@ -870,6 +898,9 @@ function TodayPage({
                         ? "・家數彙整較即時指數晚一日"
                         : ""}
                     </div>
+                    {breadthAlert && (
+                      <span className="breadth-alert">{breadthAlert}</span>
+                    )}
                   </>
                 ) : (
                   <>
@@ -879,10 +910,13 @@ function TodayPage({
                 )}
               </div>
               {mstats?.weekChangePoints != null && (
-                <div className="tile">
-                  {mstats.weekBaseDate && (
-                    <span className="tdate">自 {fmtMd(mstats.weekBaseDate)}</span>
-                  )}
+                <div className="tile tile-week">
+                  {mstats.weekBaseDate &&
+                    dateChip(
+                      mstats.weekBaseDate,
+                      `自 ${fmtMd(mstats.weekBaseDate)}`,
+                      false,
+                    )}
                   <div className="lab">週線表現</div>
                   <div className={`val num ${chgCls(mstats.weekChangePoints)}`}>
                     {`${mstats.weekChangePoints > 0 ? "+" : mstats.weekChangePoints < 0 ? "−" : ""}${fmtInt(Math.abs(mstats.weekChangePoints))}`}
@@ -1135,7 +1169,7 @@ function TodayPage({
                     cursor: "pointer",
                     fontSize: 13.5,
                     padding: 0,
-                    minHeight: 32,
+                    minHeight: 44,
                     fontFamily: "inherit",
                     fontWeight: 700,
                     textAlign: "left",
@@ -1405,7 +1439,7 @@ function TodayPage({
                           cursor: "pointer",
                           fontSize: 13.5,
                           padding: 0,
-                          minHeight: 32,
+                          minHeight: 44,
                           fontFamily: "inherit",
                           fontWeight: 700,
                           textAlign: "left",
@@ -1545,6 +1579,96 @@ function TodayPage({
   );
 }
 
+// Bottom-nav line icons: one consistent stroke set (24px grid,
+// currentColor) keyed by page, replacing the old geometric glyphs
+// （市場 used to read as a hamburger menu).
+function PageIcon({ pageKey }: { pageKey: PageKey }) {
+  const paths: Record<PageKey, ReactNode> = {
+    today: (
+      <>
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+      </>
+    ),
+    holdings: (
+      <>
+        <rect x="3" y="6" width="18" height="13" rx="2" />
+        <path d="M3 10h18" />
+        <circle cx="16.5" cy="14.5" r="1" fill="currentColor" stroke="none" />
+      </>
+    ),
+    watchlist: (
+      <>
+        <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z" />
+        <circle cx="12" cy="12" r="3" />
+      </>
+    ),
+    market: <path d="M5 20v-9M10 20V5M15 20v-7M20 20V8M3 20h18" />,
+    calendar: (
+      <>
+        <rect x="3" y="5" width="18" height="16" rx="2" />
+        <path d="M3 10h18M8 3v4M16 3v4" />
+        <circle cx="8" cy="15" r="1" fill="currentColor" stroke="none" />
+        <circle cx="12" cy="15" r="1" fill="currentColor" stroke="none" />
+        <circle cx="16" cy="15" r="1" fill="currentColor" stroke="none" />
+      </>
+    ),
+    scores: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M8.5 12.5l2.5 2.5 5-5.5" />
+      </>
+    ),
+    report: (
+      <>
+        <path d="M7 3h7l5 5v13H7z" />
+        <path d="M14 3v5h5M10 13h5M10 17h5" />
+      </>
+    ),
+    backtest: (
+      <>
+        <path d="M4 4v16h16" />
+        <path d="M7 15l4-5 3 3 5-6" />
+      </>
+    ),
+    sim: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M10 8.5l6 3.5-6 3.5z" />
+      </>
+    ),
+    ai: (
+      <>
+        <rect x="7" y="7" width="10" height="10" rx="2" />
+        <rect x="10.5" y="10.5" width="3" height="3" />
+        <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+      </>
+    ),
+    warroom: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <circle cx="12" cy="12" r="4.5" />
+        <path d="M12 12L18.5 5.5" />
+        <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {paths[pageKey]}
+    </svg>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Global search — covers the watchlist, all listed ETFs and
 // every listed / OTC code (via the same whole-market tables the 行情
@@ -1573,7 +1697,7 @@ function GlobalSearch({
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
-  // Mobile: the search box stays collapsed behind a 🔍 toggle so the
+  // Mobile: the search box stays collapsed behind a magnifier toggle so the
   // top bar keeps a single row; tapping the toggle expands it.
   const [expanded, setExpanded] = useState(false);
   const kw = query.trim().toLowerCase();
@@ -1640,7 +1764,20 @@ function GlobalSearch({
         aria-expanded={expanded}
         onClick={() => setExpanded((e) => !e)}
       >
-        🔍
+        <svg
+          viewBox="0 0 24 24"
+          width="20"
+          height="20"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.8-3.8" />
+        </svg>
       </button>
       <form
         className="searchbox"
@@ -1654,7 +1791,7 @@ function GlobalSearch({
         <input
           type="search"
           inputMode="search"
-          placeholder="搜尋代號或名稱（觀察名單／ETF／全市場）"
+          placeholder="搜尋代號或名稱"
           aria-label="全站搜尋股票代號或名稱"
           value={query}
           onChange={(e) => {
@@ -2251,6 +2388,17 @@ export function App() {
   // Bottom nav is a single horizontally scrolling row: keep the
   // active tab scrolled into view whenever the page changes.
   const bottomNavRef = useRef<HTMLDivElement>(null);
+  // Which ends of the bottom-nav row still hide tabs: drives the
+  // gradient + chevron hints (each hides once its end is reached).
+  const [navEdges, setNavEdges] = useState({ left: false, right: true });
+  const updateNavEdges = () => {
+    const c = bottomNavRef.current;
+    if (!c) return;
+    setNavEdges({
+      left: c.scrollLeft > 4,
+      right: c.scrollLeft + c.clientWidth < c.scrollWidth - 4,
+    });
+  };
   useEffect(() => {
     const container = bottomNavRef.current;
     const active = container?.querySelector<HTMLElement>(
@@ -2260,7 +2408,14 @@ export function App() {
     const left =
       active.offsetLeft - (container.clientWidth - active.offsetWidth) / 2;
     container.scrollTo({ left, behavior: "smooth" });
+    const t = window.setTimeout(updateNavEdges, 350);
+    return () => window.clearTimeout(t);
   }, [page]);
+  useEffect(() => {
+    updateNavEdges();
+    window.addEventListener("resize", updateNavEdges);
+    return () => window.removeEventListener("resize", updateNavEdges);
+  }, []);
 
   const refreshing = refreshQuoteMut.isPending;
   // On the 行事曆 page the top-bar button is 更新資料 and refreshes
@@ -2490,7 +2645,11 @@ export function App() {
       </main>
 
       <nav className="bottomnav" aria-label="主要頁面">
-        <div className="bottomnav-in" ref={bottomNavRef}>
+        <div
+          className="bottomnav-in"
+          ref={bottomNavRef}
+          onScroll={updateNavEdges}
+        >
           {navigation.map((p) => (
             <button
               key={p.key}
@@ -2500,12 +2659,42 @@ export function App() {
               onClick={() => goPage(p.key)}
             >
               <span className="ic" aria-hidden="true">
-                {p.icon}
+                <PageIcon pageKey={p.key} />
               </span>
               {p.label}
             </button>
           ))}
         </div>
+        {navEdges.left && (
+          <button
+            type="button"
+            className="bottomnav-more left"
+            aria-label="顯示前面的頁面"
+            onClick={() =>
+              bottomNavRef.current?.scrollBy({
+                left: -260,
+                behavior: "smooth",
+              })
+            }
+          >
+            <span aria-hidden="true">‹</span>
+          </button>
+        )}
+        {navEdges.right && (
+          <button
+            type="button"
+            className="bottomnav-more right"
+            aria-label="顯示更多頁面"
+            onClick={() =>
+              bottomNavRef.current?.scrollBy({
+                left: 260,
+                behavior: "smooth",
+              })
+            }
+          >
+            <span aria-hidden="true">›</span>
+          </button>
+        )}
       </nav>
     </div>
   );

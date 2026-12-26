@@ -897,7 +897,7 @@ export function RulesToggles({
     gap: 8,
     alignItems: "center",
     fontSize: 14,
-    minHeight: 36,
+    minHeight: 44,
     cursor: "pointer",
   };
   return (
@@ -1004,7 +1004,7 @@ export function RealModeControls({
           gap: 8,
           alignItems: "center",
           fontSize: 14,
-          minHeight: 36,
+          minHeight: 44,
           cursor: "pointer",
         }}
       >

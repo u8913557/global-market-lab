@@ -9,6 +9,7 @@ HoldingsTable,
 InfoTip,
 OutcomeTag,
 ProbBar,
+ScrollHint,
 VotesTable,
 XRow,
 arrow,
@@ -1476,7 +1477,7 @@ function MantraScores({
               font: "inherit",
               color: "inherit",
               padding: 0,
-              minHeight: 32,
+              minHeight: 44,
             }}
           >
             附錄・八大口訣全文 {showMantras ? "▴" : "▾"}
@@ -3256,6 +3257,7 @@ export function ScoresPage({
           ariaLabel="成績頁分類"
           className="scores-groupbar"
         />
+        <ScrollHint label="成績頁常駐控制">
         <div className="scores-controls">
         <label
           style={{
@@ -3353,6 +3355,7 @@ export function ScoresPage({
             </button>
           ))}
         </div>
+        </ScrollHint>
       </div>
       {group === "consensus" && <ConsensusSection />}
       {group === "methods" &&

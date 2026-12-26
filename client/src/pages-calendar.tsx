@@ -394,7 +394,7 @@ export function CalendarPage({
                       cursor: "pointer",
                       fontSize: 12.5,
                       padding: 0,
-                      minHeight: 28,
+                      minHeight: 44,
                       fontFamily: "inherit",
                       fontWeight: 700,
                     }}
@@ -493,9 +493,9 @@ export function CalendarPage({
             value={search}
             onChange={(ev) => setSearch(ev.target.value)}
             style={{
-              flex: "1 1 180px",
-              minWidth: 140,
-              minHeight: 38,
+              flex: "1 1 120px",
+              minWidth: 0,
+              minHeight: 44,
               padding: "6px 10px",
               border: "1px solid var(--border)",
               borderRadius: 8,

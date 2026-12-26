@@ -139,7 +139,7 @@ const inputStyle: React.CSSProperties = {
   fontSize: 14,
   background: "var(--surface)",
   color: "var(--text)",
-  minHeight: 38,
+  minHeight: 44,
   fontFamily: "inherit",
   width: "100%",
   boxSizing: "border-box",
@@ -683,7 +683,7 @@ export function ThesisCard({
                 alignItems: "center",
                 fontSize: 14,
                 fontWeight: 700,
-                minHeight: 38,
+                minHeight: 44,
               }}
             >
               <input
@@ -1562,7 +1562,7 @@ export function ThesisCard({
                     fontSize: 13.5,
                     fontWeight: 700,
                     cursor: "pointer",
-                    minHeight: 32,
+                    minHeight: 44,
                   }}
                 >
                   歷史建議（{d.simHistory.length} 筆

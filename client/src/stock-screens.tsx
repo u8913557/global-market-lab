@@ -297,7 +297,7 @@ function ValueThresholdControls({
                 max={f.sliderMax}
                 step={f.step}
                 value={sliderValue}
-                style={{ width: "100%", minHeight: 32 }}
+                style={{ width: "100%", minHeight: 44 }}
                 onChange={(e) => onChange(f.key, e.target.value)}
               />
             </div>

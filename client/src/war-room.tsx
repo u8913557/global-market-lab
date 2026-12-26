@@ -37,7 +37,7 @@ import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChannelLiveTab } from "./channel-tracking";
 import { api, type ApiResponse } from "./api";
-import { arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
+import { ScrollHint, arrow, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
 
 type WarRoom = ApiResponse<typeof api, "getWarRoom">;
 type Dimension = WarRoom["dimensions"][number];
@@ -1471,6 +1471,7 @@ export function WarRoomPage({
           marginBottom: 14,
         }}
       >
+        <ScrollHint label="台指期作戰室分類" className="page-seg-hint">
         <div
           className="seg segwrap"
           role="group"
@@ -1498,6 +1499,7 @@ export function WarRoomPage({
             </button>
           ))}
         </div>
+        </ScrollHint>
         <button
           type="button"
           className="seg compact"
@@ -1510,7 +1512,7 @@ export function WarRoomPage({
             color: "var(--dim)",
             padding: "5px 14px",
             fontSize: 13,
-            minHeight: 32,
+            minHeight: 44,
             fontFamily: "inherit",
           }}
           disabled={tab !== "channel" && activeQuery.isFetching}

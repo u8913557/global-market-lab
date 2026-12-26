@@ -2091,7 +2091,7 @@ function QuotesContent({
               borderRadius: 4,
               padding: "8px 10px",
               fontSize: 14,
-              minHeight: 38,
+              minHeight: 44,
             }}
           />
         </div>
@@ -2160,7 +2160,7 @@ function QuotesContent({
                             color: "inherit",
                             cursor: "pointer",
                             textAlign: "left",
-                            minHeight: 32,
+                            minHeight: 44,
                           }}
                         >
                           <span className="num">{r.code}</span>　{r.name}{" "}

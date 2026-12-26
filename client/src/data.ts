@@ -189,17 +189,17 @@ export const US_WATCHLIST: Array<{ code: string; name: string; cat: string }> = 
 // （9 組按鈕切換、按組才載入）；道氏併入今日為第 6 組（舊道氏
 // 連結／保存狀態導向今日道氏組，見 App.tsx loadPersistedNav）。
 export const PAGES = [
-  { key: "today", label: "今日", icon: "☀" },
-  { key: "holdings", label: "持股", icon: "▥" },
-  { key: "watchlist", label: "觀察名單", icon: "▧" },
-  { key: "market", label: "市場", icon: "☰" },
-  { key: "calendar", label: "行事曆", icon: "▦" },
-  { key: "scores", label: "成績", icon: "✓" },
-  { key: "report", label: "日報", icon: "▤" },
-  { key: "backtest", label: "回測", icon: "∿" },
-  { key: "sim", label: "模擬交易", icon: "▣" },
-  { key: "ai", label: "AI研判", icon: "◎" },
-  { key: "warroom", label: "作戰室", icon: "◉" },
+  { key: "today", label: "今日" },
+  { key: "holdings", label: "持股" },
+  { key: "watchlist", label: "觀察名單" },
+  { key: "market", label: "市場" },
+  { key: "calendar", label: "行事曆" },
+  { key: "scores", label: "成績" },
+  { key: "report", label: "日報" },
+  { key: "backtest", label: "回測" },
+  { key: "sim", label: "模擬交易" },
+  { key: "ai", label: "AI研判" },
+  { key: "warroom", label: "作戰室" },
 ] as const;
 
 export type PageKey = (typeof PAGES)[number]["key"];

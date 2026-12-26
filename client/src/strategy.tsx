@@ -100,6 +100,7 @@ import { SeasonalityTab } from "./strategy-seasonality";
 import { SignalLightReplay, TwSignalLightReplay } from "./signal-replay";
 import { BacktestArchiveTab } from "./strategy-archive";
 import { ChannelSegmentsTab } from "./channel-tracking";
+import { GroupBar, ScrollHint } from "./shared";
 
 type BacktestTab =
   | "channel"
@@ -751,19 +752,13 @@ export function BacktestPage({
             scrollable on phones. The 範本 selector (except in
             回測比較， fixed to all templates) and the current
             group's tab switch stay resident under it. */}
-        <nav className="backtest-groupbar" aria-label="回測頁分類">
-          {GROUPS.map((g) => (
-            <button
-              key={g.key}
-              type="button"
-              className={group === g.key ? "on" : ""}
-              aria-pressed={group === g.key}
-              onClick={() => selectGroup(g.key)}
-            >
-              {g.label}
-            </button>
-          ))}
-        </nav>
+        <GroupBar
+          groups={GROUPS}
+          value={group}
+          onSelect={selectGroup}
+          ariaLabel="回測頁分類"
+          className="backtest-groupbar"
+        />
         {((group !== "archive" && group !== "channel") || groupTabs.length > 1) && (
           <div className="backtest-controls">
             {group !== "archive" && group !== "channel" && (
@@ -797,6 +792,7 @@ export function BacktestPage({
               </label>
             )}
             {groupTabs.length > 1 && (
+              <ScrollHint label="回測工具" className="backtest-tabs-hint">
               <div
                 className="seg seg-scroll"
                 role="tablist"
@@ -816,6 +812,7 @@ export function BacktestPage({
                   </button>
                 ))}
               </div>
+              </ScrollHint>
             )}
           </div>
         )}

@@ -964,7 +964,7 @@ export function EtfCards({
             borderRadius: 4,
             padding: "8px 10px",
             fontSize: 14,
-            minHeight: 38,
+            minHeight: 44,
           }}
         />
       </div>

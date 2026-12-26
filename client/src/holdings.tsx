@@ -1300,7 +1300,7 @@ function StockTradesCard({ trades }: { trades: RealTrade[] }) {
           fontWeight: 700,
           color: "var(--text)",
           textAlign: "left",
-          minHeight: 36,
+          minHeight: 44,
         }}
       >
         <span>

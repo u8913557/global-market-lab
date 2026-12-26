@@ -7,7 +7,9 @@ useQueryClient,
 } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import {
+GroupBar,
 PageLink,
+ScrollHint,
 PredictionSnapshot,
 chgCls,
 dirLabel,
@@ -1232,19 +1234,14 @@ export function ReportPage({
               scrollable on phones. The 歷史日報 date switch stays
               resident right under it; the footer below never
               switches. */}
-          <nav className="report-groupbar" aria-label="日報頁分類">
-            {REPORT_GROUPS.map((g) => (
-              <button
-                key={g.key}
-                type="button"
-                className={group === g.key ? "on" : ""}
-                aria-pressed={group === g.key}
-                onClick={() => selectGroup(g.key)}
-              >
-                {g.label}
-              </button>
-            ))}
-          </nav>
+          <GroupBar
+            groups={REPORT_GROUPS}
+            value={group}
+            onSelect={selectGroup}
+            ariaLabel="日報頁分類"
+            className="report-groupbar"
+          />
+          <ScrollHint label="歷史日報">
           <div className="datebar" role="group" aria-label="歷史日報">
             {list.map((r, i) => (
               <button
@@ -1263,6 +1260,7 @@ export function ReportPage({
               </button>
             ))}
           </div>
+          </ScrollHint>
         </div>
       )}
 

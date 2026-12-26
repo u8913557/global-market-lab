@@ -19,7 +19,7 @@ import { api, type ApiResponse } from "./api";
 
 const FIELDS = actionFields<typeof Actions>();
 import { WATCHLIST } from "./data";
-import { chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
+import { ScrollHint, chgCls, fmtInt, fmtPct, fmtPrice } from "./shared";
 
 type Signals = ApiResponse<typeof api, "getAiSignals">;
 type SignalRow = Signals["rows"][number];
@@ -1167,11 +1167,12 @@ export function AiPage() {
   const [tab, setTab] = useState<AiTab>("signals");
   return (
     <div className="wrap">
+      <ScrollHint label="AI研判分類" className="page-seg-hint">
       <div
         className="seg segwrap"
         role="group"
         aria-label="AI研判分類"
-        style={{ marginBottom: 14 }}
+        style={{ marginBottom: 0 }}
       >
         {(
           [
@@ -1192,6 +1193,7 @@ export function AiPage() {
           </button>
         ))}
       </div>
+      </ScrollHint>
       {tab === "signals" && <SignalsTab />}
       {tab === "alerts" && <AlertsTab />}
       {tab === "judgment" && <JudgmentTab />}

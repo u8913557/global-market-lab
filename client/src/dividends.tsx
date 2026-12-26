@@ -511,7 +511,7 @@ export function DividendRecordsCard() {
           fontWeight: 700,
           color: "var(--text)",
           textAlign: "left",
-          minHeight: 36,
+          minHeight: 44,
         }}
       >
         <span>

@@ -18,6 +18,7 @@ import { BoardGuide, BoardsContent, type BoardTabKey } from "./pages-boards";
 import { SectorGuide, SectorsContent, type SectorGroupKey } from "./sectors";
 import { TaiexMarketContent } from "./taiex-market";
 import { InstRadarContent } from "./inst-radar";
+import { GroupBar } from "./shared";
 
 type Ledger = ApiResponse<typeof api, "getLedger">;
 
@@ -125,23 +126,14 @@ export function MarketPage({
       {/* Functional group switcher: sticky under the top bar so it
           stays reachable while scrolling; horizontally scrollable
           on phones. The consolidated guides below never switch. */}
-      <nav
+      <GroupBar
+        groups={MARKET_GROUPS}
+        value={group}
+        onSelect={selectGroup}
+        ariaLabel="市場頁分類"
         className="boards-groupbar"
-        aria-label="市場頁分類"
-        ref={groupBarRef}
-      >
-        {MARKET_GROUPS.map((g) => (
-          <button
-            key={g.key}
-            type="button"
-            className={group === g.key ? "on" : ""}
-            aria-pressed={group === g.key}
-            onClick={() => selectGroup(g.key)}
-          >
-            {g.label}
-          </button>
-        ))}
-      </nav>
+        barRef={groupBarRef}
+      />
       {visited.has("taiex") && (
         <div style={{ display: family === "taiex" ? undefined : "none" }}>
           <TaiexMarketContent />

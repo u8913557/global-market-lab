@@ -386,7 +386,7 @@ export function GridSearch({
               gap: 8,
               alignItems: "center",
               fontSize: 14,
-              minHeight: 36,
+              minHeight: 44,
               cursor: "pointer",
             }}
           >

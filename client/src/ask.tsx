@@ -242,6 +242,10 @@ const SUGGESTIONS = [
 ] as const;
 
 export function AskCard() {
+  // Collapsed to one line by default so the Today page's first
+  // screen shows market figures, not the Q&A form; expanding keeps
+  // the session history, collapsing never clears it.
+  const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
   const [inputError, setInputError] = useState<string | null>(null);
   const [turns, setTurns] = useState<AskTurn[]>([]);
@@ -280,9 +284,10 @@ export function AskCard() {
   const submit = (raw: string) => {
     const question = raw.trim();
     if (!question) {
-      setInputError("請先輸入問題，例如「我的 0050 現在賺多少？」");
+      setInputError("請先輸入問題，再送出。");
       return;
     }
+    setOpen(true);
     if (ask.isPending) return;
     setInputError(null);
     ask.mutate(question);
@@ -293,12 +298,45 @@ export function AskCard() {
     submit(input);
   };
 
+  if (!open) {
+    return (
+      <section className="card ask-card ask-card-collapsed" aria-label="問一問">
+        <button
+          type="button"
+          className="ask-open"
+          aria-expanded={false}
+          aria-label="問一問：查持股、股息、共識、支撐壓力與行事曆，展開提問"
+          onClick={() => setOpen(true)}
+        >
+          <span className="ask-open-title">問一問</span>
+          <span className="ask-open-hint">
+            查持股、股息、共識與行事曆
+            {turns.length > 0 ? `・本次已問 ${turns.length} 題` : ""}
+          </span>
+          <span className="ask-open-go" aria-hidden="true">
+            展開 ›
+          </span>
+        </button>
+      </section>
+    );
+  }
+
   return (
     <section className="card ask-card" aria-label="問一問">
-      <h2>
-        問一問
-        <InfoTip text="用中文問持股損益與市值、個股股價／支撐壓力／燈號／基本面、大盤走勢、股息入帳、八法共識與命中率、行事曆除息與法說會。回答的數字全部來自這個 Space 既有的資料（持股總覽、股息入帳紀錄、成績頁鎖定紀錄、觀察名單深入區、行事曆等），附資料日期與來源，展開「依據與來源」可逐項對帳；查不到的資料會明說查不到，不會猜。不給個人化買賣建議或買點，不預測個股未來股價；八法方向只轉述已鎖定的結果。問答紀錄只保留在本次開啟的頁面，重新開啟會清空。" />
-      </h2>
+      <div className="ask-head">
+        <h2>
+          問一問
+          <InfoTip text="用中文問持股損益與市值、個股股價／支撐壓力／燈號／基本面、大盤走勢、股息入帳、八法共識與命中率、行事曆除息與法說會。回答的數字全部來自這個 Space 既有的資料（持股總覽、股息入帳紀錄、成績頁鎖定紀錄、觀察名單深入區、行事曆等），附資料日期與來源，展開「依據與來源」可逐項對帳；查不到的資料會明說查不到，不會猜。不給個人化買賣建議或買點，不預測個股未來股價；八法方向只轉述已鎖定的結果。問答紀錄只保留在本次開啟的頁面，重新開啟會清空。" />
+        </h2>
+        <button
+          type="button"
+          className="ask-collapse"
+          aria-expanded={true}
+          onClick={() => setOpen(false)}
+        >
+          收合
+        </button>
+      </div>
       <p className="sub">
         查持股、股息、共識、支撐壓力與行事曆——數字附日期與來源，查不到就明說。
       </p>
@@ -311,7 +349,7 @@ export function AskCard() {
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="例如：我的 0050 現在賺多少？"
+            placeholder="輸入你的問題…"
             aria-label="你的問題"
             autoComplete="off"
             disabled={ask.isPending}

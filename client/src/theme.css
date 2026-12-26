@@ -39,8 +39,8 @@
   --soft: #f0e7d1;
   --text: #2a2519;
   --ink-2: #4c4431;
-  --dim: #665c46;
-  --grey-2: #857757;
+  --dim: #60553f;
+  --grey-2: #655a43;
   --border: #c9b98f;
   --line-soft: #ddd0ae;
   --accent: #1e5a8a;
@@ -93,7 +93,7 @@
 
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
-    min-height: 2.25rem;
+    min-height: 2.75rem;
   }
   body {
     background: var(--bg);
@@ -116,7 +116,7 @@
   box-shadow: 0 1px 4px rgba(10, 25, 40, 0.35);
 }
 .topbar-in {
-  max-width: 1060px; margin: 0 auto; padding: 0 16px;
+  max-width: 1180px; margin: 0 auto; padding: 0 16px;
   display: flex; align-items: center; gap: 18px; min-height: 56px; flex-wrap: wrap;
 }
 .brand { font-family: var(--serif); font-weight: 900; font-size: 19px; letter-spacing: 0.06em; white-space: nowrap; padding: 8px 0; }
@@ -125,13 +125,14 @@
 .searchbox { display: flex; }
 .searchbox input {
   width: 168px; border: 1px solid var(--navy-line); border-right: none; background: var(--surface); color: var(--text);
-  padding: 6px 10px; font-size: 14px; border-radius: 6px 0 0 6px; min-height: 36px;
+  padding: 6px 10px; font-size: 14px; border-radius: 6px 0 0 6px; min-height: 44px;
 }
 .searchbox button {
   border: 1px solid var(--navy-line); background: #2b4a68; color: #fff; padding: 6px 14px;
-  font-size: 14px; border-radius: 0 6px 6px 0; cursor: pointer; min-height: 36px; white-space: nowrap; flex: none;
+  font-size: 14px; border-radius: 0 6px 6px 0; cursor: pointer; min-height: 44px; white-space: nowrap; flex: none;
 }
 .searchbox button:hover { background: #38607f; }
+.searchbox input::placeholder, .ask-input::placeholder { color: var(--dim); opacity: 1; }
 
 /* ---------- Global search results dropdown ---------- */
 .search-wrap { position: relative; }
@@ -146,15 +147,23 @@
   display: flex; align-items: center; gap: 8px; width: 100%;
   background: none; border: none; border-radius: 6px; cursor: pointer;
   padding: 8px 10px; font-size: 14px; font-family: inherit; color: var(--text);
-  text-align: left; min-height: 40px;
+  text-align: left; min-height: 44px;
 }
 .search-item:hover, .search-item:focus-visible { background: var(--soft); }
 .search-item .tag { margin-left: auto; }
 .search-empty { font-size: 13.5px; color: var(--dim); padding: 10px 12px; margin: 0; }
 
-.wrap { max-width: 1060px; margin: 0 auto; padding: 20px 16px 96px; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 96px; }
 .dateline { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; color: var(--dim); font-size: 12.5px; margin: 2px 2px 14px; }
 .dateline b { color: var(--text); }
+.dateline { align-items: center; }
+.fresh-toggle {
+  border: 1px solid var(--border); background: var(--surface); color: var(--ink-2);
+  border-radius: 999px; padding: 4px 14px; font-size: 12.5px; font-weight: 700;
+  cursor: pointer; min-height: 44px; font-family: inherit; white-space: nowrap;
+}
+.fresh-toggle:hover, .fresh-toggle:focus-visible { border-color: var(--dim); color: var(--text); }
+.fresh-detail { flex-basis: 100%; line-height: 1.7; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 20px 22px; margin-bottom: var(--space-card); position: relative;
@@ -162,7 +171,11 @@
   transition: box-shadow 0.18s ease, transform 0.18s ease;
 }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .card:hover { box-shadow: var(--shadow-card-hover); transform: translateY(-1px); }
+  /* Only cards that are themselves controls lift on hover; plain
+     content cards stay put so they never look tappable. */
+  button.card:hover, a.card:hover, .card.clickable:hover {
+    box-shadow: var(--shadow-card-hover); transform: translateY(-1px);
+  }
 }
 .card.compact-card { padding: 13px 22px; }
 .card.compact-card h3 { display: inline; margin-right: 10px; }
@@ -206,15 +219,23 @@
 /* ---------- Desktop top navigation (bottom nav is mobile-only) ---------- */
 .topnav { display: none; }
 @media (min-width: 941px) {
-  .topnav { display: flex; gap: 2px; flex-wrap: wrap; padding: 4px 0; }
+  .topbar-in { flex-wrap: nowrap; gap: 12px; }
+  .topnav { display: flex; gap: 2px; flex-wrap: nowrap; padding: 4px 0; }
   .topnav button {
     background: none; border: none; color: var(--navy-faint); cursor: pointer; font-family: inherit;
-    font-size: 14px; padding: 6px 12px; min-height: 38px; border-radius: 6px; white-space: nowrap;
+    font-size: 14px; padding: 6px 9px; min-height: 44px; border-radius: 6px; white-space: nowrap;
   }
   .topnav button:hover { color: #fff; background: var(--navy-2); }
   .topnav button.on { color: #fff; font-weight: 700; box-shadow: inset 0 -3px 0 var(--gold); }
   .bottomnav { display: none; }
   .wrap { padding-bottom: 48px; }
+}
+@media (min-width: 941px) and (max-width: 1279px) {
+  /* One-row topbar at narrower desktop widths: the brand subtitle
+     (wider than the brand itself) and tighter nav padding keep
+     brand + 11 pages + search toggle + refresh on a single row. */
+  .brand small { display: none; }
+  .topnav button { padding: 6px 7px; }
 }
 
 /* ---------- Sticky sub-navigation for long pages （成績 / 策略） ---------- */
@@ -227,14 +248,14 @@
 .subnav .anchor-chip {
   border: 1px solid var(--border); background: var(--surface); color: var(--dim);
   border-radius: 20px; padding: 4px 12px; font-size: 12.5px; cursor: pointer;
-  min-height: 32px; font-family: inherit;
+  min-height: 44px; font-family: inherit;
 }
 .subnav .anchor-chip:hover { color: var(--navy-2); border-color: var(--navy-2); }
 @media (min-width: 941px) and (max-width: 1150px) {
-  .subnav { top: 114px; }
+  .subnav { top: 64px; }
 }
 @media (min-width: 1151px) {
-  .subnav { top: 62px; }
+  .subnav { top: 64px; }
 }
 
 /* ---------- Today / 持股 / 觀察名單 / 板塊 functional group switcher --
@@ -255,7 +276,7 @@
 .today-groupbar button, .holdings-groupbar button, .watchlist-groupbar button, .sectors-groupbar button {
   flex: none; border: 1px solid var(--border); background: var(--surface);
   color: var(--dim); border-radius: 20px; padding: 8px 20px;
-  font-size: 14.5px; cursor: pointer; min-height: 40px;
+  font-size: 14.5px; cursor: pointer; min-height: 44px;
   font-family: inherit; white-space: nowrap;
 }
 .today-groupbar button:hover, .holdings-groupbar button:hover, .watchlist-groupbar button:hover, .sectors-groupbar button:hover { color: var(--text); border-color: var(--dim); }
@@ -269,14 +290,14 @@
      pill at the edge; longer bars still scroll. */
   .today-groupbar, .holdings-groupbar, .watchlist-groupbar, .sectors-groupbar { gap: 6px; }
   .today-groupbar button, .holdings-groupbar button, .watchlist-groupbar button, .sectors-groupbar button {
-    padding: 7px 14px; font-size: 14px; min-height: 38px;
+    padding: 7px 14px; font-size: 14px; min-height: 44px;
   }
 }
 @media (min-width: 941px) and (max-width: 1150px) {
-  .today-groupbar, .holdings-groupbar, .watchlist-groupbar, .sectors-groupbar { top: 114px; }
+  .today-groupbar, .holdings-groupbar, .watchlist-groupbar, .sectors-groupbar { top: 64px; }
 }
 @media (min-width: 1151px) {
-  .today-groupbar, .holdings-groupbar, .watchlist-groupbar, .sectors-groupbar { top: 62px; }
+  .today-groupbar, .holdings-groupbar, .watchlist-groupbar, .sectors-groupbar { top: 64px; }
 }
 
 /* ---------- 行事曆 category switcher ----------
@@ -302,7 +323,7 @@
 .calendar-groupbar button {
   flex: none; border: 1px solid var(--border); background: var(--surface);
   color: var(--dim); border-radius: 20px; padding: 8px 20px;
-  font-size: 14.5px; cursor: pointer; min-height: 40px;
+  font-size: 14.5px; cursor: pointer; min-height: 44px;
   font-family: inherit; white-space: nowrap;
 }
 .calendar-groupbar button:hover { color: var(--text); border-color: var(--dim); }
@@ -317,11 +338,11 @@
    「回到今天」 scrolls to them. */
 [data-cal-date] { scroll-margin-top: 222px; }
 @media (min-width: 941px) and (max-width: 1150px) {
-  .calendar-toolbar { top: 114px; }
+  .calendar-toolbar { top: 64px; }
   [data-cal-date] { scroll-margin-top: 232px; }
 }
 @media (min-width: 1151px) {
-  .calendar-toolbar { top: 62px; }
+  .calendar-toolbar { top: 64px; }
   [data-cal-date] { scroll-margin-top: 180px; }
 }
 
@@ -348,7 +369,7 @@
 .scores-groupbar button {
   flex: none; border: 1px solid var(--border); background: var(--surface);
   color: var(--dim); border-radius: 20px; padding: 8px 20px;
-  font-size: 14.5px; cursor: pointer; min-height: 40px;
+  font-size: 14.5px; cursor: pointer; min-height: 44px;
   font-family: inherit; white-space: nowrap;
 }
 .scores-groupbar button:hover { color: var(--text); border-color: var(--dim); }
@@ -363,7 +384,7 @@
 .scores-controls .anchor-chip {
   border: 1px solid var(--border); background: var(--surface); color: var(--dim);
   border-radius: 20px; padding: 4px 12px; font-size: 12.5px; cursor: pointer;
-  min-height: 32px; font-family: inherit;
+  min-height: 44px; font-family: inherit;
 }
 .scores-controls .anchor-chip:hover { color: var(--navy-2); border-color: var(--navy-2); }
 /* Anchor targets clear the sticky top bar + scores toolbar. */
@@ -371,12 +392,11 @@
 #method-7, #method-8, #consensus, #scores-params, #snapshots {
   scroll-margin-top: 216px;
 }
-/* Desktop topbar wraps to two rows (brand + nav, then search +
-   更新行情） inside its 1060px container, ~128px tall at every
-   desktop width, so the toolbar sticks below both rows (same
+/* Desktop topbar is one row (brand + nav, then search +
+   更新行情） so the toolbar sticks below it (same
    offset as .report-toolbar). Phones keep the 56px offset above. */
 @media (min-width: 941px) {
-  .scores-toolbar { top: 128px; }
+  .scores-toolbar { top: 64px; }
   #method-1, #method-2, #method-3, #method-4, #method-5, #method-6,
   #method-7, #method-8, #consensus, #scores-params, #snapshots {
     scroll-margin-top: 288px;
@@ -408,7 +428,7 @@
 .report-groupbar button {
   flex: none; border: 1px solid var(--border); background: var(--surface);
   color: var(--dim); border-radius: 20px; padding: 8px 20px;
-  font-size: 14.5px; cursor: pointer; min-height: 40px;
+  font-size: 14.5px; cursor: pointer; min-height: 44px;
   font-family: inherit; white-space: nowrap;
 }
 .report-groupbar button:hover { color: var(--text); border-color: var(--dim); }
@@ -423,11 +443,10 @@
 }
 .report-toolbar .datebar::-webkit-scrollbar { display: none; }
 .report-toolbar .date-chip { flex: none; white-space: nowrap; }
-/* Desktop topbar wraps to two rows (brand + nav, then search +
-   更新行情） inside its 1060px container, ~128px tall at every
-   desktop width, so the toolbar sticks below both rows. */
+/* Desktop topbar is one row (brand + nav, then search +
+   更新行情） so the toolbar sticks below it. */
 @media (min-width: 941px) {
-  .report-toolbar { top: 128px; }
+  .report-toolbar { top: 64px; }
 }
 
 /* ---------- 回測 category switcher ----------
@@ -453,7 +472,7 @@
 .backtest-groupbar button {
   flex: none; border: 1px solid var(--border); background: var(--surface);
   color: var(--dim); border-radius: 20px; padding: 8px 20px;
-  font-size: 14.5px; cursor: pointer; min-height: 40px;
+  font-size: 14.5px; cursor: pointer; min-height: 44px;
   font-family: inherit; white-space: nowrap;
 }
 .backtest-groupbar button:hover { color: var(--text); border-color: var(--dim); }
@@ -479,12 +498,10 @@
   margin-left: 8px; vertical-align: 3px;
   font-family: var(--sans); font-weight: 700; letter-spacing: 0;
 }
-/* Desktop topbar wraps to two rows inside its 1060px container,
-   ~128px tall at every desktop width, so the toolbar sticks below
-   both rows (same offset as .report-toolbar / .scores-toolbar).
+/* Desktop topbar is one row so the toolbar sticks below it (same offset as .report-toolbar / .scores-toolbar).
    Phones keep the 56px offset above. */
 @media (min-width: 941px) {
-  .backtest-toolbar { top: 128px; }
+  .backtest-toolbar { top: 64px; }
 }
 
 /* ---------- 模擬交易 category switcher ----------
@@ -510,7 +527,7 @@
 .sim-groupbar button {
   flex: none; border: 1px solid var(--border); background: var(--surface);
   color: var(--dim); border-radius: 20px; padding: 8px 20px;
-  font-size: 14.5px; cursor: pointer; min-height: 40px;
+  font-size: 14.5px; cursor: pointer; min-height: 44px;
   font-family: inherit; white-space: nowrap;
 }
 .sim-groupbar button:hover { color: var(--text); border-color: var(--dim); }
@@ -523,12 +540,10 @@
 }
 .sim-controls label { max-width: 100%; }
 .sim-controls .strat-select { min-width: 0; }
-/* Desktop topbar wraps to two rows inside its 1060px container,
-   ~128px tall at every desktop width, so the toolbar sticks below
-   both rows (same offset as .report-toolbar / .scores-toolbar /
+/* Desktop topbar is one row so the toolbar sticks below it (same offset as .report-toolbar / .scores-toolbar /
    .backtest-toolbar). Phones keep the 56px offset above. */
 @media (min-width: 941px) {
-  .sim-toolbar { top: 128px; }
+  .sim-toolbar { top: 64px; }
 }
 
 /* ---------- 排行 category switcher ----------
@@ -551,7 +566,7 @@
 .boards-groupbar button {
   flex: none; border: 1px solid var(--border); background: var(--surface);
   color: var(--dim); border-radius: 20px; padding: 8px 20px;
-  font-size: 14.5px; cursor: pointer; min-height: 40px;
+  font-size: 14.5px; cursor: pointer; min-height: 44px;
   font-family: inherit; white-space: nowrap;
 }
 .boards-groupbar button:hover { color: var(--text); border-color: var(--dim); }
@@ -559,13 +574,11 @@
   background: var(--navy); border-color: var(--navy);
   color: #fff; font-weight: 700;
 }
-/* Desktop topbar wraps to two rows inside its 1060px container,
-   ~128px tall at every desktop width, so the bar sticks below
-   both rows (same offset as .report-toolbar / .scores-toolbar /
+/* Desktop topbar is one row so the bar sticks below it (same offset as .report-toolbar / .scores-toolbar /
    .backtest-toolbar / .sim-toolbar). Phones keep the 56px offset
    above. */
 @media (min-width: 941px) {
-  .boards-groupbar { top: 128px; }
+  .boards-groupbar { top: 64px; }
 }
 /* The 深入區「看模型說明」 jump scrolls this card into view; keep
    its heading clear of the sticky topbar + group bar above it
@@ -592,7 +605,7 @@
 .hero .prob-scale { color: var(--navy-dim); }
 .hero-select {
   background: var(--navy-2); color: #fff; border: 1px solid var(--navy-line);
-  border-radius: 6px; padding: 5px 8px; font-size: 13.5px; min-height: 34px;
+  border-radius: 6px; padding: 5px 8px; font-size: 13.5px; min-height: 44px;
   font-family: inherit; max-width: 62vw; cursor: pointer;
 }
 .hero-select option { color: var(--text); background: var(--surface); }
@@ -615,9 +628,13 @@
 /* ---------- ⓘ source tooltip ---------- */
 .info-tip { position: relative; display: inline-block; margin-left: 6px; vertical-align: 2px; }
 .info-tip > button {
+  position: relative;
   width: 20px; height: 20px; min-height: 20px; border-radius: 50%;
   border: 1px solid var(--border); background: var(--surface-2); color: var(--navy-2);
   font-size: 12px; line-height: 1; cursor: pointer; padding: 0; font-family: inherit;
+}
+.info-tip > button::after {
+  content: ""; position: absolute; inset: -12px; border-radius: 50%;
 }
 .info-tip .tip-body {
   position: absolute; top: calc(100% + 6px); right: 0; z-index: 65; width: min(320px, 78vw);
@@ -627,10 +644,19 @@
 }
 
 /* ---------- Per-tile data date (today overview) ---------- */
+/* Each tile carries its own data date as a chip. Tiles whose date
+   differs from the index quote date （成交值／漲跌家數常晚一日、週線
+   自上週起算） get the warning chip so mixed dates never read as
+   same-day figures. */
 .tile { position: relative; }
 .tile .tdate {
-  position: absolute; top: 6px; right: 8px; font-size: 10.5px; color: var(--grey-2);
+  position: absolute; top: 8px; right: 8px; font-size: 11px; font-weight: 700;
+  color: var(--ink-2); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 999px; padding: 1px 8px; line-height: 1.5; white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.tile .tdate-cross {
+  color: var(--warn-text); background: var(--warn-bg); border-color: var(--warn-border);
 }
 
 /* ---------- Holdings tables: real vs simulation header bands ---------- */
@@ -672,11 +698,40 @@ table.hold thead.band-sim th { background: var(--gold-ink); color: #fff; border-
 .cols { display: grid; grid-template-columns: 348px 1fr; gap: 18px; align-items: start; }
 .cols > div { min-width: 0; }
 
-.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+/* 大盤總覽 KPI hierarchy: the 加權指數 main tile spans two columns
+   with a larger value, 漲跌家數 spans two on desktop so a breadth
+   divergence has room to be called out; the rest stay single. */
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 12px; }
 .tile { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 14px 11px; background: var(--soft); min-width: 0; }
-.tile .lab { font-size: 12px; color: var(--dim); letter-spacing: 0.08em; }
+.tile .lab { font-size: 12px; color: var(--dim); letter-spacing: 0.08em; padding-right: 64px; }
 .tile .val { font-size: 24px; line-height: 1.25; margin: 2px 0 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile .note { font-size: 11.5px; color: var(--grey-2); line-height: 1.45; }
+.tile-main {
+  grid-column: span 2; background: var(--surface-2);
+  border-color: var(--gold-ink); box-shadow: inset 0 3px 0 var(--gold);
+  padding: 14px 16px 12px;
+}
+.tile-main .lab { font-size: 13px; font-weight: 900; color: var(--ink-2); }
+.tile-main .val { font-size: 36px; line-height: 1.2; }
+.tile-main .note { font-size: 12.5px; }
+.tile-breadth { grid-column: span 2; }
+.tile-breadth.tile-alert { border-color: var(--warn-border); background: var(--warn-bg); }
+.breadth-alert {
+  display: inline-block; margin-top: 6px; padding: 2px 10px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 900; line-height: 1.5;
+  color: var(--warn-text); background: var(--surface); border: 1px solid var(--warn-border);
+}
+@media (max-width: 940px) {
+  .tiles { grid-template-columns: repeat(3, 1fr); }
+  .tile-breadth { grid-column: span 1; }
+  .tile-week { grid-column: span 3; }
+}
+@media (max-width: 560px) {
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .tile-main { grid-column: span 2; }
+  .tile-main .val { font-size: 32px; }
+  .tile-week { grid-column: span 2; }
+}
 
 /* 道氏判定 summary strip in the Today page's 大盤總覽 card: one
    full-width button carrying the 道氏 page's headline reading
@@ -774,12 +829,12 @@ table.mini.order-book .ob-bar {
 .stat .l { font-size: 11.5px; color: var(--dim); }
 
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 10px; }
-.seg button { border: none; background: var(--surface-2); color: var(--dim); padding: 7px 18px; font-size: 13.5px; cursor: pointer; min-height: 38px; font-family: inherit; }
+.seg button { border: none; background: var(--surface-2); color: var(--dim); padding: 7px 18px; font-size: 13.5px; cursor: pointer; min-height: 44px; font-family: inherit; }
 .seg button.on { background: var(--navy); color: #fff; font-weight: 700; }
 .seg button:disabled { opacity: .45; cursor: not-allowed; }
 .seg-lab { font-size: 12px; color: var(--dim); white-space: nowrap; padding-top: 10px; }
 .seg.segwrap { flex-wrap: wrap; max-width: 100%; }
-.seg.compact button { padding: 3px 10px; font-size: 13px; min-height: 30px; }
+.seg.compact button { padding: 3px 10px; font-size: 13px; min-height: 44px; }
 
 ul.plain { list-style: none; margin: 0; padding: 0; }
 ul.plain li { padding: 9px 2px; border-top: 1px solid var(--line-soft); font-size: 14px; }
@@ -888,7 +943,7 @@ table.hold.hold-table thead th:last-child { border-radius: 0 8px 0 0; }
 /* Clickable stock name inside a holdings/watchlist table cell:
    routes to the 深入區; styled as plain cell text with an
    accent hover/focus so the table look does not change. */
-.stock-link { background: none; border: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; min-height: 32px; }
+.stock-link { background: none; border: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; min-height: 44px; }
 .stock-link:hover, .stock-link:focus-visible { color: var(--accent); text-decoration: underline; }
 .search-note { font-size: 12.5px; color: var(--dim); min-height: 20px; margin: 4px 2px 0; }
 
@@ -943,49 +998,58 @@ footer.pagefoot { color: var(--dim); font-size: 12px; text-align: center; paddin
   padding-bottom: env(safe-area-inset-bottom);
 }
 .bottomnav-in {
-  max-width: 1060px; margin: 0 auto;
+  max-width: 1180px; margin: 0 auto;
   display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
   -webkit-overflow-scrolling: touch; scrollbar-width: none;
 }
 .bottomnav-in::-webkit-scrollbar { display: none; }
 /* Scroll hint: the row holds more tabs than fit the phone viewport.
-   The tab row itself fades out at the right edge (mask), and a gold
-   chevron sits on the bar's right edge — both signal the row can be
-   swiped sideways for the remaining tabs. */
-.bottomnav-in {
-  -webkit-mask-image: linear-gradient(to right, #000 93%, transparent);
-  mask-image: linear-gradient(to right, #000 93%, transparent);
+   A navy gradient fades the row out at the edge that still has tabs
+   beyond it, with a gold chevron button on top — tapping it scrolls
+   the row, swiping works too. Each hint hides once that end of the
+   row is reached (state in App.tsx). */
+/* Height matches the 62px tab row only — never the safe-area
+   padding below it, where the phone's own bar sits. */
+.bottomnav button.bottomnav-more {
+  position: absolute; top: 0; z-index: 2; width: 48px; min-width: 48px;
+  height: 62px; min-height: 62px; flex-direction: row;
+  display: flex; align-items: center; justify-content: flex-end;
+  border: none; cursor: pointer; font-family: inherit;
+  color: var(--gold); font-size: 28px; font-weight: 900; line-height: 1;
+  padding: 0 8px 0 0;
+  background: linear-gradient(to right, transparent, var(--navy) 55%);
 }
-.bottomnav::after {
-  content: "›"; position: absolute; top: 0; right: 3px; bottom: 0;
-  display: flex; align-items: center;
-  color: var(--gold); font-size: 22px; font-weight: 900; line-height: 1;
-  pointer-events: none;
+.bottomnav button.bottomnav-more.left {
+  left: 0; right: auto; justify-content: flex-start;
+  padding: 0 0 0 8px;
+  background: linear-gradient(to left, transparent, var(--navy) 55%);
 }
+.bottomnav button.bottomnav-more.right { right: 0; }
 .bottomnav button {
   background: none; border: none; color: inherit; cursor: pointer; font-family: inherit;
   flex: 0 0 auto; white-space: nowrap;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
   padding: 8px 12px 9px; font-size: 12px; min-height: 62px; min-width: 64px;
 }
-.bottomnav button .ic { font-size: 22px; line-height: 1.15; }
+.bottomnav button .ic { display: block; line-height: 0; }
+.bottomnav button .ic svg { width: 23px; height: 23px; display: block; }
 .bottomnav button.on { color: #fff; font-weight: 700; box-shadow: inset 0 3px 0 var(--gold); background: var(--navy-2); }
 .bottomnav button:hover { color: #fff; }
 
 .datebar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
 .datebar input[type="date"] {
   border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 14px;
-  background: var(--surface); color: var(--text); min-height: 38px; font-family: inherit;
+  background: var(--surface); color: var(--text); min-height: 44px; font-family: inherit;
 }
 .date-chip {
   border: 1px solid var(--border); background: var(--surface-2); color: var(--dim); border-radius: 20px;
-  padding: 4px 12px; font-size: 12.5px; cursor: pointer; min-height: 32px; font-family: inherit;
+  padding: 4px 12px; font-size: 12.5px; cursor: pointer; min-height: 44px; font-family: inherit;
 }
 .date-chip.on { background: var(--navy); color: #fff; font-weight: 700; border-color: var(--navy); }
 
 .refresh-btn {
   border: 1px solid var(--border); background: var(--surface); color: var(--navy-2); border-radius: 6px;
-  padding: 6px 14px; font-size: 13px; cursor: pointer; min-height: 36px; font-weight: 700; font-family: inherit;
+  padding: 6px 14px; font-size: 13px; cursor: pointer; min-height: 44px; font-weight: 700; font-family: inherit;
 }
 .refresh-btn:hover { background: var(--soft); }
 .refresh-btn:disabled { opacity: 0.55; cursor: default; }
@@ -1007,7 +1071,7 @@ footer.pagefoot { color: var(--dim); font-size: 12px; text-align: center; paddin
 .kline-wrap svg { display: block; width: 100%; height: auto; }
 .target-input {
   border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 15px;
-  background: var(--surface); color: var(--text); min-height: 38px; font-family: inherit; width: 150px;
+  background: var(--surface); color: var(--text); min-height: 44px; font-family: inherit; width: 150px;
 }
 
 /* ---------- Sectors page （板塊輪動） ---------- */
@@ -1027,11 +1091,11 @@ table.hold td .lead-note { display: block; font-size: 12px; color: var(--dim); m
 .strat-field > span { letter-spacing: 0.03em; }
 .strat-select {
   border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 14.5px;
-  background: var(--surface); color: var(--text); min-height: 38px; font-family: inherit; max-width: 100%;
+  background: var(--surface); color: var(--text); min-height: 44px; font-family: inherit; max-width: 100%;
 }
 .strat-field input[type="number"], .strat-field input[type="date"], .strat-field input[type="text"] {
   border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 14.5px;
-  background: var(--surface); color: var(--text); min-height: 38px; font-family: inherit; width: 128px;
+  background: var(--surface); color: var(--text); min-height: 44px; font-family: inherit; width: 128px;
 }
 .strat-field input.wide { width: 168px; }
 
@@ -1068,19 +1132,30 @@ table.heatmap td.best { outline: 3px solid var(--gold); outline-offset: -3px; fo
   .flow-cols { grid-template-columns: 1fr; }
 }
 
-/* Mobile: the top-bar search collapses behind a 🔍 toggle so the
-   top bar stays one row. */
+/* Below 1280px the top-bar search collapses behind a magnifier toggle so
+   the top bar stays one row at every width; at 1280px and up the
+   full search box fits beside the nav. */
 .search-toggle { display: none; }
-@media (max-width: 560px) {
+@media (min-width: 1280px) {
+  .searchbox input { width: 190px; }
+}
+@media (max-width: 1279px) {
   .search-toggle {
     display: inline-flex; align-items: center; justify-content: center;
-    width: 38px; height: 38px; min-height: 38px; border-radius: 6px;
+    width: 44px; height: 44px; min-height: 44px; border-radius: 6px;
     border: 1px solid var(--navy-line); background: #2b4a68; color: #fff;
     font-size: 16px; cursor: pointer; flex: none;
   }
   .search-wrap:not(.open) .searchbox { display: none; }
-  .search-wrap.open { position: absolute; left: 12px; right: 12px; top: calc(100% + 4px); z-index: 70; }
+  .search-wrap.open {
+    position: absolute; right: 12px; top: calc(100% + 4px); z-index: 70;
+    width: min(380px, calc(100vw - 24px));
+  }
+  .search-wrap.open .searchbox input { flex: 1; width: auto; min-width: 0; }
   .topbar-in { position: relative; }
+}
+@media (max-width: 560px) {
+  .search-wrap.open { left: 12px; right: 12px; width: auto; }
 }
 
 @media (max-width: 940px) {
@@ -1094,6 +1169,7 @@ table.heatmap td.best { outline: 3px solid var(--gold); outline-offset: -3px; fo
   .card.compact-card { padding: 11px 15px; }
   .tiles { grid-template-columns: repeat(2, 1fr); }
   .tile .val { font-size: 20px; }
+  .tile-main .val { font-size: 32px; }
   .mantra-grid { grid-template-columns: 1fr; }
   .sim-grid { grid-template-columns: 1fr 1fr; }
   .sim-grid .pf-box .val { font-size: 16.5px; white-space: normal; overflow: visible; text-overflow: clip; letter-spacing: 0; }
@@ -1139,7 +1215,7 @@ table.hold.mkt td:first-child { min-width: 150px; }
   .mkt-card-head { display: flex; align-items: center; gap: 8px; }
   .mkt-card-name {
     flex: 1; background: none; border: none; padding: 0; font: inherit;
-    color: inherit; cursor: pointer; text-align: left; min-height: 32px;
+    color: inherit; cursor: pointer; text-align: left; min-height: 44px;
     font-size: 15px;
   }
   .mkt-card-main { display: flex; align-items: baseline; gap: 12px; margin-top: 5px; flex-wrap: wrap; }
@@ -1205,7 +1281,7 @@ table.hold.mkt td:first-child { min-width: 150px; }
 .params-pending ul { margin: 6px 0 4px; padding-left: 18px; }
 .params-logtoggle {
   background: none; border: none; cursor: pointer; font: inherit; color: inherit;
-  padding: 6px 0; min-height: 32px; font-weight: 700; font-size: 14px;
+  padding: 6px 0; min-height: 44px; font-weight: 700; font-size: 14px;
 }
 .params-log { margin: 2px 0 0; padding-left: 18px; font-size: 13.5px; line-height: 1.65; }
 .params-log li { margin-bottom: 9px; }
@@ -1248,7 +1324,7 @@ table.hold.mkt td:first-child { min-width: 150px; }
 .m2-toolbar .m2-toolbar-lab { font-family: var(--serif); font-size: 16.5px; font-weight: 700; }
 .m2-toolbar input[type="date"] {
   border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 14px;
-  background: var(--surface); color: var(--text); min-height: 38px; font-family: inherit;
+  background: var(--surface); color: var(--text); min-height: 44px; font-family: inherit;
 }
 .m2-toolbar .m2-count { font-size: 12.5px; color: var(--dim); margin-left: auto; }
 
@@ -1477,7 +1553,7 @@ table.hold.wl-table tr.wl-detail td { background: var(--soft); padding: 14px 16p
 /* The annotation tag pills after each group label are kept
    visually quieter than the labels themselves (user request
    2026-12-11: smaller type, faded). The pills are <button>s, so
-   the global 36px button min-height has to be overridden too —
+   the global 44px button min-height has to be overridden too —
    shrinking the font alone left the pill just as tall (user
    follow-up 2026-12-11). The signal-light toggle pill and the
    support/resistance inline button get the same treatment so
@@ -1525,17 +1601,17 @@ table.hold.wl-table tbody tr.wl-selected td { background: var(--accent-soft); }
 .wl-detail-back {
   background: none; border: none; padding: 0; cursor: pointer;
   font: inherit; font-size: 14px; font-weight: 700; color: var(--accent);
-  min-height: 36px;
+  min-height: 44px;
 }
 .wl-detail-back:hover, .wl-detail-back:focus-visible { text-decoration: underline; }
 .wl-detail-title { font-size: 15px; font-weight: 900; margin-right: auto; }
 @media (min-width: 941px) and (max-width: 1150px) {
-  .wl-detail-head { top: 190px; }
+  .wl-detail-head { top: 128px; }
   #watchlist-summary, #us-watchlist { scroll-margin-top: 258px; }
   .wl-detail-zone { scroll-margin-top: 198px; }
 }
 @media (min-width: 1151px) {
-  .wl-detail-head { top: 138px; }
+  .wl-detail-head { top: 128px; }
   #watchlist-summary, #us-watchlist { scroll-margin-top: 206px; }
   .wl-detail-zone { scroll-margin-top: 146px; }
 }
@@ -1567,7 +1643,7 @@ table.hold.wl-table tbody tr.wl-selected td { background: var(--accent-soft); }
 .pnlc-row:first-child { border-top: none; }
 .pnlc-name {
   background: none; border: none; padding: 0; font: inherit; color: inherit;
-  cursor: pointer; text-align: left; min-height: 32px; font-size: 14px; min-width: 0;
+  cursor: pointer; text-align: left; min-height: 44px; font-size: 14px; min-width: 0;
 }
 .pnlc-name:hover, .pnlc-name:focus-visible { color: var(--accent); text-decoration: underline; }
 .pnlc-name .pnlc-code { color: var(--dim); font-size: 12.5px; margin-right: 6px; }
@@ -1604,7 +1680,7 @@ table.hold.wl-table tbody tr.wl-selected td { background: var(--accent-soft); }
 }
 .params-link-btn {
   background: none; border: none; cursor: pointer; font: inherit;
-  color: var(--accent); font-weight: 700; padding: 4px 0; min-height: 32px;
+  color: var(--accent); font-weight: 700; padding: 4px 0; min-height: 44px;
   margin-left: auto;
 }
 /* The single params panel now sits inside its own card. */
@@ -1614,7 +1690,7 @@ table.hold.wl-table tbody tr.wl-selected td { background: var(--accent-soft); }
 .rules-toggle {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px;
   width: 100%; background: none; border: none; cursor: pointer;
-  font: inherit; color: inherit; padding: 2px 0; min-height: 36px;
+  font: inherit; color: inherit; padding: 2px 0; min-height: 44px;
   text-align: left;
 }
 .rules-toggle-note { font-size: 12.5px; font-weight: 400; color: var(--dim); }
@@ -1700,7 +1776,7 @@ table.mini.sim-compare-table .compare-start-m { display: none; }
 .report-toggle {
   background: none; border: none; cursor: pointer; font: inherit;
   color: var(--accent); font-weight: 700; font-size: 13.5px;
-  padding: 6px 0 0; min-height: 36px; text-align: left;
+  padding: 6px 0 0; min-height: 44px; text-align: left;
 }
 
 /* ---------- 日報晨間筆記 (2026-12-13)：五段摘要，點一段跳對應分類 ---------- */
@@ -1757,7 +1833,7 @@ table.hold tr.basis-row td {
 .bt-fold:first-of-type { border-top: none; }
 .bt-fold > summary {
   cursor: pointer; font-size: 14.5px; font-weight: 700; color: var(--text);
-  padding: 8px 2px; list-style-position: outside; min-height: 36px;
+  padding: 8px 2px; list-style-position: outside; min-height: 44px;
 }
 .bt-fold > summary:hover, .bt-fold > summary:focus-visible { color: var(--accent); }
 .bt-fold .bt-fold-note { font-size: 12.5px; font-weight: 400; color: var(--dim); margin-left: 8px; }
@@ -1783,7 +1859,7 @@ table.hold tr.basis-row td {
 .bt-anchors .anchor-chip {
   border: 1px solid var(--border); background: var(--surface); color: var(--dim);
   border-radius: 20px; padding: 4px 12px; font-size: 12.5px; cursor: pointer;
-  min-height: 32px; font-family: inherit;
+  min-height: 44px; font-family: inherit;
 }
 .bt-anchors .anchor-chip:hover { color: var(--navy-2); border-color: var(--navy-2); }
 /* Wide result tables scroll inside their card; on phones the columns
@@ -1891,7 +1967,7 @@ table.mini tr.sim-trade-sub td {
 .hc-row:first-of-type { border-top: none; }
 .hc-name {
   background: none; border: none; padding: 0; font: inherit; color: inherit;
-  cursor: pointer; text-align: left; min-height: 30px; font-size: 14px; min-width: 0;
+  cursor: pointer; text-align: left; min-height: 44px; font-size: 14px; min-width: 0;
 }
 .hc-name:hover, .hc-name:focus-visible { color: var(--accent); text-decoration: underline; }
 .hc-name-static { font-size: 14px; min-width: 0; }
@@ -1921,7 +1997,7 @@ table.mini tr.sim-trade-sub td {
 .hc-refresh {
   margin-left: auto; background: none; border: 1px solid var(--border);
   border-radius: 20px; padding: 4px 14px; font: inherit; font-size: 12.5px;
-  color: var(--accent); cursor: pointer; min-height: 32px;
+  color: var(--accent); cursor: pointer; min-height: 44px;
 }
 .hc-refresh:disabled { color: var(--dim); cursor: default; }
 .hc-fresh {
@@ -1970,6 +2046,25 @@ table.mini tr.sim-trade-sub td {
 }
 
 /* ---------- 問一問 natural-language Q&A (Today page) ---------- */
+.ask-card-collapsed { padding: 0; margin-bottom: 14px; overflow: hidden; }
+.ask-open {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  background: none; border: none; cursor: pointer; font-family: inherit;
+  color: var(--text); text-align: left; padding: 10px 16px; min-height: 56px;
+}
+.ask-open-title { font-family: var(--serif); font-size: 18px; font-weight: 900; white-space: nowrap; }
+.ask-open-hint {
+  color: var(--dim); font-size: 13px; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ask-open-go { margin-left: auto; color: var(--accent); font-weight: 900; font-size: 14px; white-space: nowrap; }
+.ask-head { display: flex; align-items: flex-start; gap: 10px; }
+.ask-head h2 { margin-right: auto; }
+.ask-collapse {
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--ink-2);
+  border-radius: 999px; padding: 4px 14px; font-size: 13px; font-weight: 700;
+  cursor: pointer; min-height: 44px; font-family: inherit; white-space: nowrap; flex: none;
+}
 .ask-form { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
 .ask-input-wrap { flex: 1 1 240px; display: flex; flex-direction: column; gap: 3px; }
 .ask-input-label { font-size: 12px; color: var(--dim); }
@@ -1992,7 +2087,7 @@ table.mini tr.sim-trade-sub td {
 .ask-chip {
   border: 1px solid var(--border); background: var(--accent-soft);
   color: var(--ink-2); border-radius: 20px; padding: 6px 13px;
-  font-size: 13.5px; cursor: pointer; min-height: 36px; font-family: inherit;
+  font-size: 13.5px; cursor: pointer; min-height: 44px; font-family: inherit;
   text-align: left;
 }
 .ask-chip:disabled { opacity: 0.55; cursor: default; }
@@ -2028,7 +2123,7 @@ table.mini tr.sim-trade-sub td {
 .ask-list li { margin-bottom: 5px; overflow-wrap: anywhere; }
 .ask-list li::marker { color: var(--grey-2); }
 .ask-facts { font-size: 12.5px; color: var(--dim); margin-top: 8px; }
-.ask-facts summary { cursor: pointer; min-height: 32px; font-weight: 700; color: var(--ink-2); }
+.ask-facts summary { cursor: pointer; min-height: 44px; font-weight: 700; color: var(--ink-2); }
 .ask-facts ul { margin: 4px 0 6px; padding-left: 18px; line-height: 1.65; }
 .ask-facts li { margin-bottom: 4px; overflow-wrap: anywhere; }
 .ask-foot {
@@ -2212,7 +2307,7 @@ table.mini tr.sim-trade-sub td {
 .etf-compare-btn {
   flex: none; border: 1px solid var(--border); background: var(--surface-2);
   color: var(--accent); border-radius: 20px; padding: 5px 12px;
-  font-size: 13px; font-weight: 700; cursor: pointer; min-height: 34px;
+  font-size: 13px; font-weight: 700; cursor: pointer; min-height: 44px;
   font-family: inherit; white-space: nowrap;
 }
 .etf-compare-btn.on {
@@ -2248,7 +2343,7 @@ table.mini tr.sim-trade-sub td {
 .etf-compare-remove {
   margin-top: 6px; border: 1px solid var(--border); background: var(--surface);
   color: var(--dim); border-radius: 16px; padding: 3px 10px;
-  font-size: 12px; cursor: pointer; min-height: 30px; font-family: inherit;
+  font-size: 12px; cursor: pointer; min-height: 44px; font-family: inherit;
 }
 .etf-compare-subhead { font-size: 16px; margin: 18px 0 8px; }
 .etf-overlap-row {
@@ -2341,7 +2436,7 @@ table.mini tr.sim-trade-sub td {
 .op-events { color: var(--dim); font-size: 12.5px; }
 .op-note { color: var(--warn-text); font-size: 12.5px; }
 .op-defs { margin-top: 14px; font-size: 12.5px; line-height: 1.8; color: var(--dim); }
-.op-defs summary { cursor: pointer; font-weight: 700; color: inherit; min-height: 32px; }
+.op-defs summary { cursor: pointer; font-weight: 700; color: inherit; min-height: 44px; }
 .op-defs ul { margin: 6px 0 0; padding-left: 18px; }
 @media (max-width: 820px) {
   .op-head { display: none; }
@@ -2541,6 +2636,219 @@ table.mini tr.sim-trade-sub td {
 .radar-table td:first-child { white-space: normal; }
 .radar-rank-row { cursor: pointer; }
 .radar-rank-row:hover td { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+
+/* ---------- Second-round P1+P2 (2026-12-24): shared scroll hints,
+   resident-area compression, focus frames, wide-table scroll
+   shadows, no truncated amounts. Presentation only. ---------- */
+
+/* Visible keyboard focus everywhere; navy surfaces get the gold
+   frame (the accent blue is too dark on navy), and controls inside
+   horizontally scrolling rows use an inset frame so the row's
+   overflow never clips it. */
+:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.topnav button:focus-visible,
+.bottomnav button:focus-visible,
+.search-toggle:focus-visible {
+  outline-color: #ffd97a;
+  outline-offset: -3px;
+}
+.groupbar-scroll button:focus-visible,
+.scroll-hint-scroll button:focus-visible,
+.seg button:focus-visible,
+.date-chip:focus-visible {
+  outline-offset: -2px;
+}
+.search-toggle svg { display: block; }
+
+/* Group bars: the shell (sticky where the page needs it) holds the
+   scrolling pill row plus gradient + chevron hints at whichever end
+   still hides groups — the same treatment as the bottom nav. */
+.groupbar-shell, .scroll-hint-shell { position: relative; min-width: 0; }
+.today-groupbar, .holdings-groupbar, .watchlist-groupbar,
+.sectors-groupbar, .boards-groupbar,
+.calendar-groupbar, .scores-groupbar, .report-groupbar,
+.backtest-groupbar, .sim-groupbar {
+  display: block;
+  overflow: visible;
+}
+/* The shell is the sticky element on these pages (sticky also
+   anchors the absolute chevrons); toolbar-internal bars stay
+   relative inside their sticky toolbar. Without this, the shell's
+   position:relative plus the sticky top offset would shift the
+   row down over the card below it. */
+.today-groupbar, .holdings-groupbar, .watchlist-groupbar,
+.sectors-groupbar, .boards-groupbar {
+  position: sticky;
+}
+.groupbar-scroll {
+  display: flex; gap: 8px; align-items: center;
+  overflow-x: auto; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px;
+}
+.groupbar-scroll::-webkit-scrollbar { display: none; }
+.scroll-hint-scroll {
+  overflow-x: auto; scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px;
+}
+.scroll-hint-scroll::-webkit-scrollbar { display: none; }
+.scroll-hint-scroll > .datebar,
+.scroll-hint-scroll > .seg,
+.scroll-hint-scroll > .scores-controls {
+  flex-wrap: nowrap;
+  width: max-content;
+  min-width: 100%;
+}
+.scroll-hint-scroll > .scores-controls > * { flex: none; }
+/* The seg's own max-width/overflow would clip its buttons inside
+   the seg box and hide the overflow from the hint wrapper; let the
+   seg take its natural width and the wrapper do the scrolling. */
+.scroll-hint-scroll > .seg { max-width: none; overflow: visible; }
+.scroll-hint-scroll > .seg button { flex: none; white-space: nowrap; }
+.scroll-hint-scroll > .seg button:first-child { border-radius: 7px 0 0 7px; }
+.scroll-hint-scroll > .seg button:last-child { border-radius: 0 7px 7px 0; }
+.page-seg-hint { margin-bottom: 12px; max-width: 100%; flex: 1 1 240px; }
+.backtest-tabs-hint { flex: 1 1 auto; min-width: 0; }
+.groupbar-shell button.scroll-more,
+.scroll-hint-shell button.scroll-more {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+  width: 44px; min-width: 44px; height: 44px; min-height: 44px;
+  display: flex; align-items: center; justify-content: flex-end;
+  border: none; border-radius: 0; cursor: pointer; font-family: inherit;
+  color: var(--gold-ink); font-size: 28px; font-weight: 900; line-height: 1;
+  padding: 0 6px 0 0;
+  background: linear-gradient(to right, transparent, var(--bg) 58%);
+}
+.groupbar-shell button.scroll-more.left,
+.scroll-hint-shell button.scroll-more.left {
+  left: 0; right: auto; justify-content: flex-start;
+  padding: 0 0 0 6px;
+  background: linear-gradient(to left, transparent, var(--bg) 58%);
+}
+.groupbar-shell button.scroll-more.right,
+.scroll-hint-shell button.scroll-more.right { right: 0; }
+/* Toolbar-internal bars carry bottom padding under the pill row;
+   centre the chevron on the row, not the padded shell. */
+.calendar-groupbar button.scroll-more, .scores-groupbar button.scroll-more,
+.report-groupbar button.scroll-more, .backtest-groupbar button.scroll-more,
+.sim-groupbar button.scroll-more {
+  top: calc(50% - 3px);
+}
+
+/* Toolbars: two resident rows stay, but tighter — less padding,
+   smaller gaps, and the second row scrolls as one row instead of
+   wrapping into a third. */
+.calendar-toolbar, .scores-toolbar, .report-toolbar,
+.backtest-toolbar, .sim-toolbar {
+  padding: 6px 2px 8px;
+  margin-bottom: 10px;
+}
+.calendar-groupbar, .scores-groupbar, .report-groupbar,
+.backtest-groupbar, .sim-groupbar {
+  padding-bottom: 6px;
+}
+.calendar-controls, .scores-controls, .backtest-controls, .sim-controls {
+  gap: 6px;
+}
+.scores-controls .seg button { padding: 7px 12px; }
+.scores-controls .anchor-chip { padding: 4px 10px; }
+.backtest-controls { flex-wrap: nowrap; }
+.backtest-controls label { flex: none; min-width: 0; }
+.sim-controls .strat-select { max-width: calc(100vw - 140px); }
+
+/* InfoTip bubble: JS clamps it inside the viewport; cap its height
+   so a long source note scrolls inside the bubble. */
+.info-tip .tip-body {
+  right: auto;
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Wide tables: scroll shadows appear only at an edge that still
+   hides columns (cover gradients scroll with the content, shadow
+   gradients stay fixed), so a cut-off column reads as scrollable. */
+.tbl-scroll, .mkt-scroll, .hold-scroll {
+  background:
+    linear-gradient(to right, var(--surface) 30%, transparent) left center,
+    linear-gradient(to left, var(--surface) 30%, transparent) right center,
+    radial-gradient(farthest-side at 0 50%, rgba(74, 60, 32, 0.3), transparent) left center,
+    radial-gradient(farthest-side at 100% 50%, rgba(74, 60, 32, 0.3), transparent) right center;
+  background-repeat: no-repeat;
+  background-size: 36px 100%, 36px 100%, 14px 100%, 14px 100%;
+  background-attachment: local, local, scroll, scroll;
+}
+
+/* Large amounts never truncate: values scale down a step and wrap
+   as a last resort instead of hiding digits behind an ellipsis. */
+.tile .val, .pf-box .val, .m2-ohlc-item .v {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  letter-spacing: 0.01em;
+}
+.tile .val { font-size: clamp(18px, 4.8vw, 24px); }
+.tile-main .val { font-size: clamp(30px, 8.5vw, 36px); }
+.pf-box .val { font-size: clamp(17px, 4.6vw, 21px); }
+.hero .big, .intl-signal-value { overflow-wrap: anywhere; }
+.intl-signal-value { white-space: normal; }
+
+@media (max-width: 560px) {
+  /* Resident area: top bar back to exactly 56px (the sticky bars'
+     offset), dateline folded to date + 明細 toggle on one row with
+     the source badge and last-update lines under it, 問一問 and the
+     group bar tightened — the 漲跌／成交值 tiles clear the bottom
+     nav on the first screen. */
+  .topbar-in { min-height: 56px; }
+  .top-right { padding: 0; }
+  .brand { padding: 0; line-height: 1.25; }
+  .wrap { padding-top: 8px; }
+  .dateline { gap: 4px 10px; margin: 0 2px 8px; font-size: 12px; line-height: 1.45; }
+  .dateline > :first-child { order: 1; }
+  .dateline .fresh-toggle { order: 2; margin-left: auto; padding: 4px 12px; }
+  .dateline .live-badge {
+    order: 3; flex-basis: 100%;
+    padding: 3px 9px; font-size: 11.5px; line-height: 1.45; border-radius: 10px;
+  }
+  .dateline > span:not(.live-badge):not(:first-child) { order: 4; }
+  .dateline .fresh-detail { order: 5; }
+  .ask-card-collapsed { margin-bottom: 10px; }
+  .ask-open { padding: 6px 14px; min-height: 48px; gap: 8px; }
+  .ask-open-title { font-size: 17px; }
+  .ask-open-hint { font-size: 12.5px; }
+  .today-groupbar, .holdings-groupbar, .watchlist-groupbar,
+  .sectors-groupbar, .boards-groupbar {
+    padding: 5px 2px 7px;
+    margin-bottom: 10px;
+  }
+  .groupbar-scroll { gap: 6px; }
+  .card { padding: 14px 15px; }
+  .tiles { margin-top: 8px; gap: 10px; }
+  .tile { padding: 10px 12px 9px; }
+  .tile-main { padding: 11px 14px 10px; }
+  .tile-main .note { font-size: 12px; line-height: 1.4; }
+
+  /* Calendar controls stay one row: toggle, search, 回到今天. */
+  .calendar-controls {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .calendar-controls input[type="search"] { width: 100%; }
+  .backtest-controls .strat-select { max-width: 36vw; }
+
+  /* Anchor targets clear the now-shorter sticky toolbars. */
+  [data-cal-date] { scroll-margin-top: 172px; }
+  #method-1, #method-2, #method-3, #method-4, #method-5, #method-6,
+  #method-7, #method-8, #consensus, #scores-params, #snapshots {
+    scroll-margin-top: 172px;
+  }
+}
 
 /* 股息現金流 (2026-12-25): 入帳月曆 / 占比與配息歷史 /
    進階資料（第三方）. Book-yellow paper tones; announced /
