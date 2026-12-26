@@ -57,3 +57,13 @@ test("duplicate holding keys and stale receipt revisions cannot change positions
   expect(personal.positionSnapshot()).toHaveLength(0);
   sqlite.close();
 });
+
+import { createMorningScheduler } from "../src/scheduler";
+test("scheduler saves successful action results without an HTTP envelope",async()=>{
+  const {sqlite}=fixture();
+  const date="2025-02-10";
+  const tick=createMorningScheduler(async name=>({ok:name==="lockPrediction",targetDate:date}),sqlite,()=>new Date(date+"T07:35:00+08:00"));
+  await tick();
+  expect(sqlite.query("select job from scheduled_morning_runs").all()).toEqual([{job:"lockPrediction"}]);
+  sqlite.close();
+});

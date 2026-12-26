@@ -30,10 +30,10 @@ function error(message: string, status: number) {
   return Response.json({ error: message }, { status });
 }
 
-async function invoke(name: keyof typeof Actions, args: unknown) {
+async function execute(name: keyof typeof Actions, args: unknown) {
   const action = Actions[name];
   const request = action.request.safeParse(args === undefined ? {} : args);
-  if (!request.success) return error(z.prettifyError(request.error), 400);
+  if (!request.success) return { problem: z.prettifyError(request.error) };
 
   let invalidate = false;
   const ctx: Ctx = {
@@ -45,7 +45,7 @@ async function invoke(name: keyof typeof Actions, args: unknown) {
   // The selected handler and schema come from the same registry entry.
   const handler = action.handler as (context: Ctx, parsed: unknown) => unknown;
   const data = await handler(ctx, request.data);
-  return Response.json({ data: action.response.parse(data), invalidate });
+  return { data: action.response.parse(data), invalidate };
 }
 
 const server = Bun.serve({
@@ -98,7 +98,8 @@ const server = Bun.serve({
       if (!body.success) return error("Invalid action request", 400);
       if (!Object.hasOwn(Actions, body.data.action)) return error("Unknown action", 404);
       try {
-        return await invoke(body.data.action as keyof typeof Actions, body.data.args);
+        const result = await execute(body.data.action as keyof typeof Actions, body.data.args);
+        return result.problem ? error(result.problem, 400) : Response.json(result);
       } catch (err) {
         console.error("Action failed:", body.data.action, err instanceof Error ? err.name : "UnknownError");
         return error("Action failed", 500);
@@ -117,5 +118,9 @@ const server = Bun.serve({
   },
 });
 
-if (process.env.ENABLE_SCHEDULER !== "0") startScheduler(invoke, sqlite);
+if (process.env.ENABLE_SCHEDULER !== "0") startScheduler(async (name, args) => {
+  const result = await execute(name, args);
+  if (result.problem) throw new Error(result.problem);
+  return result.data as { ok?: boolean; date?: string; targetDate?: string };
+}, sqlite);
 console.log("Global Market Lab listening on port", server.port);

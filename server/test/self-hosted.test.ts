@@ -78,13 +78,13 @@ test("morning catch-up waits for both lock groups, then persists the report and 
       db.insert(schema.marketPredictions).values({ date, probability: 55 }).run();
     }
     if (name === "lockMethodPredictions") {
-      if (!methodsReady) return Response.json({ ok: false });
+      if (!methodsReady) return { ok: false };
       db.insert(schema.methodPredictions).values({ date, method: "tech", probability: 55 }).run();
     }
     if (name === "generateDailyReport") {
       db.insert(schema.dailyReports).values({ date, payload: "{}" }).run();
     }
-    return Response.json({ ok: true, date });
+    return { ok: true, date };
   }, sqlite, () => time);
   await tick();
   expect(calls).toEqual(["lockPrediction", "lockMethodPredictions"]);

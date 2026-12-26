@@ -3,7 +3,7 @@ import { Cron } from "croner";
 import type { Actions } from "./actions";
 
 type Job = [name: keyof typeof Actions, args: object];
-type Invoke = (name: Job[0], args: Job[1]) => Promise<Response>;
+type Invoke = (name: Job[0], args: Job[1]) => Promise<{ok?: boolean; date?: string; targetDate?: string}>;
 
 export function startScheduler(invoke: Invoke, sqlite: Database) {
   const morning = createMorningScheduler(invoke, sqlite);
@@ -15,10 +15,8 @@ export function startScheduler(invoke: Invoke, sqlite: Database) {
     new Cron(expression, { timezone: "Asia/Taipei", protect: true }, async () => {
       for (const [name, args] of jobs) {
         try {
-          const response = await invoke(name, args);
-          if (!response.ok) console.error("Scheduled action failed:", name, response.status);
-          const body = await response.json() as { ok?: boolean };
-          if (response.ok && body.ok === false) console.warn("Scheduled action returned no result:", name);
+          const body = await invoke(name, args);
+          if (body.ok === false) console.warn("Scheduled action returned no result:", name);
         } catch (error) {
           console.error("Scheduled action failed:", name, error instanceof Error ? error.name : "UnknownError");
         }
@@ -118,10 +116,9 @@ export function createMorningScheduler(invoke: Invoke, sqlite: Database, clock =
   async function attempt(job: Job[0], args: Job[1], date: string) {
     if (completed.get(date, job)) return;
     try {
-      const response = await invoke(job, args);
-      const body = await response.json() as { ok?: boolean; date?: string; targetDate?: string };
-      if (response.ok && body.ok === true && (body.targetDate ?? body.date) === date) save.run(date, job);
-      else console.warn("Morning action not completed:", job, response.status);
+      const body = await invoke(job, args);
+      if (body.ok === true && (body.targetDate ?? body.date) === date) save.run(date, job);
+      else console.warn("Morning action not completed:", job);
     } catch (err) {
       console.error("Morning action failed:", job, err instanceof Error ? err.name : "UnknownError");
     }
