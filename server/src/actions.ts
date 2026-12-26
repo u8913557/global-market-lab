@@ -5226,7 +5226,7 @@ function outcomeClass(changePct: number): "up" | "down" | "flat" {
 // steer future trials / locks / backtest replays only: stored lock
 // rows, grades and the mantra ledger are never rewritten.
 
-import { METHOD_KEYS, labels as methodNames, daily, type MethodKey } from "./strategy-registry";
+import { METHOD_KEYS, labels as methodNames, daily, comparison, weeklyReport, type MethodKey } from "./strategy-registry";
 
 type ParamDef = {
   key: string;
@@ -25616,32 +25616,19 @@ async function buildDailyReport(
         .orderBy(desc(schema.marketPredictions.date)),
       db
         .select()
-        .from(schema.methodPredictions)
+        .from(schema.methodPredictions).where(isNull(schema.methodPredictions.dataQuality))
         .orderBy(desc(schema.methodPredictions.date)),
       db.select().from(schema.days).orderBy(desc(schema.days.date)),
     ]);
   const intlData = marketSnapshot.intl;
 
-  // Report date: the session this morning's report is written for —
-  // the newest locked prediction target when one exists, otherwise
-  // the next weekday after the latest completed close. After the
-  // 07:30 final locks both agree on today. Lock dates past the next
-  // session are ignored: locks only ever target the next weekday
-  // after a close, so anything further out is a stray/test row and
-  // must not drag the report date into the future (which would make
-  // every method lookup miss and show 待更新）.
-  const nextSession = nextSessionDate(last.date);
-  const lockDates = [...gpRows, ...methodRows]
-    .map((r) => r.date)
-    .filter((d) => d <= nextSession);
-  const reportDate = [nextSession, ...lockDates].sort().at(-1) ?? nextSession;
+  const reportDate = nextSessionDate(last.date);
   if (expected && reportDate !== expected) throw new Error("Report session mismatch");
 
-  // ---- Today's calls: the five methods for the report date --------
   const gpFor = (kind: "final" | "preliminary") =>
     gpRows.find((r) => r.date === reportDate && r.kind === kind);
   const methodFor = (
-    method: "tech" | "arima" | "lstm" | "bbands",
+    method: typeof comparison[number]["key"],
     kind: "final" | "preliminary",
   ) => methodRows.find((r) => r.date === reportDate && r.method === method && r.kind === kind);
 
@@ -25701,13 +25688,8 @@ async function buildDailyReport(
   });
 
   let trials: MethodTrials | null = null;
-  const methodLabels: Array<["tech" | "arima" | "lstm" | "bbands", string]> = [
-    ["tech", "方法3・技術指標投票"],
-    ["arima", "方法4・ARIMAX 統計基準"],
-    ["lstm", "方法5・LSTM 深度學習"],
-    ["bbands", "方法8・布林帶均值回歸"],
-  ];
-  for (const [method, label] of methodLabels) {
+  for (const {key:method} of comparison) {
+    const label = methodNames[method];
     const fin = methodFor(method, "final");
     const pre = methodFor(method, "preliminary");
     const lockedRow = fin ?? pre;
@@ -25724,26 +25706,7 @@ async function buildDailyReport(
       continue;
     }
     if (method === "lstm") {
-      const anyLstm = methodRows.find((r) => r.method === "lstm");
-      predictions.push(
-        anyLstm
-          ? {
-              method,
-              label,
-              probability: anyLstm.probability,
-              direction: anyLstm.direction,
-              status: `最新鎖定・目標日 ${anyLstm.date}（${anyLstm.kind === "final" ? "定案" : "初估"}）`,
-              basis: anyLstm.basis,
-            }
-          : {
-              method,
-              label,
-              probability: null,
-              direction: "",
-              status: "待更新",
-              basis: "",
-            },
-      );
+      predictions.push({method,label,probability:null,direction:"",status:"待更新",basis:""});
       continue;
     }
     if (!trials) {
@@ -25755,7 +25718,10 @@ async function buildDailyReport(
         reportParams.bbands,
       ).catch(() => null);
     }
-    if (method === "bbands" && trials?.bbands) {
+    if (trials && trials.asOf !== last.date) trials = null;
+    if (method === "hht" && trials?.hht) {
+      predictions.push({method,label,probability:trials.hht.probability,direction:trials.hht.direction,status:"即時試算（尚未鎖定）",basis:"HHT 週期分解"});
+    } else if (method === "bbands" && trials?.bbands) {
       const b = trials.bbands;
       predictions.push({
         method,
@@ -25797,6 +25763,10 @@ async function buildDailyReport(
     }
   }
 
+  const week = await db.select().from(schema.weeklyPredictions).where(eq(schema.weeklyPredictions.targetWeekEnd, fridayOfWeek(reportDate)));
+  predictions.push(weeklyReport(week));
+  predictions.sort((a,b) => METHOD_KEYS.indexOf(a.method as MethodKey) - METHOD_KEYS.indexOf(b.method as MethodKey));
+
   // ---- Yesterday's verification: the most recent graded date -----
   const gradedGp = gpRows.filter((r) => r.outcome != null);
   const gradedMethods = methodRows.filter((r) => r.outcome != null);
@@ -25816,13 +25786,7 @@ async function buildDailyReport(
         outcome: r.outcome,
       });
     }
-    const mLabel: Record<string, string> = {
-      tech: "方法3・技術指標投票",
-      arima: "方法4・ARIMAX 統計基準",
-      lstm: "方法5・LSTM 深度學習",
-      hht: "方法7・HHT 週期預測",
-      bbands: "方法8・布林帶均值回歸",
-    };
+    const mLabel: Record<string,string> = methodNames;
     for (const r of gradedMethods.filter((x) => x.date === verifyDate)) {
       yesterday.push({
         label: `${mLabel[r.method] ?? r.method}（${r.kind === "final" ? "定案" : "初估"}）`,
@@ -26216,7 +26180,7 @@ const STRATEGY_LABELS: Record<StrategyId, string> = {
   ma_cross: "雙均線交叉",
   rsi: "RSI 超買超賣",
   macd: "MACD 趨勢",
-  bbands: "方法 8・布林帶均值回歸",
+  bbands: methodNames.bbands,
   buyhold: "買進持有",
   dca: "定期定額",
   momentum: "動能",
@@ -26224,7 +26188,7 @@ const STRATEGY_LABELS: Record<StrategyId, string> = {
   rotation: "ETF 輪動",
   rebalance: "再平衡",
   dividend: "股息再投入",
-  gp_model: "方法 1・大盤預測模型（交易版）",
+  gp_model: methodNames.gp + "（交易版）",
 };
 
 const STRATEGY_PARAM_LABELS: Record<

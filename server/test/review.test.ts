@@ -131,3 +131,12 @@ test("method order and daily eligibility are shared",()=>{
   expect(scheduledMethods(false)).toEqual(["tech","arima","hht","bbands"]);
   expect(scheduledMethods(true)).toContain("lstm");
 });
+
+import {weeklyReport} from "../src/strategy-registry";
+test("weekly estimates stay separate from daily probabilities",()=>{
+  expect(weeklyReport([]).status).toBe("本週待更新");
+  const w=weeklyReport([{windowDays:60,expectedPct:1.2}]);
+  expect(w.method).toBe("weekly");
+  expect(w.probability).toBeNull();
+  expect(w.basis).toContain("1.20%");
+});

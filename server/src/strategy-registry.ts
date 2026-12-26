@@ -17,3 +17,9 @@ export const comparison = daily.filter(m => m.key !== "gp");
 export function scheduledMethods(ai: boolean) {
   return comparison.filter(m => ai || !m.ai).map(m => m.key);
 }
+
+export function weeklyReport(rows: {windowDays:number;expectedPct:number}[]) {
+  return {method:"weekly",label:labels.weekly,probability:null,direction:"",
+    status:rows.length ? "本週鎖定" : "本週待更新",
+    basis:rows.map(r=>r.windowDays+" 日期望週漲跌 "+r.expectedPct.toFixed(2)+"%").join("、")};
+}
