@@ -1,11 +1,10 @@
+import { useHeldCodes } from "./use-portfolio";
 // 行事曆 page module. Split out of pages.tsx; pages.tsx re-exports.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { GroupBar, fmtMd, useScrollableGroupScroll } from "./shared";
 import {
-REAL_HOLDINGS,
-REAL_HOLDINGS_KGI,
 US_WATCHLIST,
 WATCHLIST,
 } from "./data";
@@ -23,10 +22,7 @@ const US_CODES = new Set(US_WATCHLIST.map((w) => w.code));
 
 // The user's real holdings across both broker accounts — the
 // 「只看持股」 filter keeps only events whose symbol is held.
-const HELD_CODES = new Set([
-  ...Object.keys(REAL_HOLDINGS),
-  ...Object.keys(REAL_HOLDINGS_KGI),
-]);
+
 
 // Watchlist codes: only these have an 觀察名單深入區 (with the
 // 財報短評 card) to jump to from a published preview.
@@ -37,7 +33,7 @@ const WATCHLIST_CODES = new Set(WATCHLIST.map((w) => w.code));
 // symbol, show the full framework and sort first inside their
 // date group; every other event still carries the framework,
 // compactly. The card always names its related symbol.
-function impactRelation(e: CalEvent): ImpactRelation {
+function impactRelation(e: CalEvent, HELD_CODES: Set<string>): ImpactRelation {
   if (!e.symbol) return "market";
   if (HELD_CODES.has(e.symbol)) return "held";
   if (WATCHLIST_CODES.has(e.symbol)) return "watchlist";
@@ -209,6 +205,7 @@ export function CalendarPage({
   onGoDetail: (code: string) => void;
 }) {
   const [kind, setKind] = useState<string>("all");
+  const HELD_CODES = useHeldCodes();
   const [heldOnly, setHeldOnly] = useState(false);
   const [search, setSearch] = useState("");
   const [showPast, setShowPast] = useState(false);
@@ -345,8 +342,8 @@ export function CalendarPage({
         {[...list]
           .sort(
             (a, b) =>
-              IMPACT_RANK[impactRelation(a)] -
-              IMPACT_RANK[impactRelation(b)],
+              IMPACT_RANK[impactRelation(a, HELD_CODES)] -
+              IMPACT_RANK[impactRelation(b, HELD_CODES)],
           )
           .map((e) => {
           const detail = displayDetail(e);
@@ -418,8 +415,8 @@ export function CalendarPage({
               ) : null}
               <ImpactFrameworkSection
                 event={e}
-                relation={impactRelation(e)}
-                priority={impactRelation(e) !== "other"}
+                relation={impactRelation(e, HELD_CODES)}
+                priority={impactRelation(e, HELD_CODES) !== "other"}
                 past={(e.endDate ?? e.date) < todayIso}
                 hasPreview={
                   isEarningsPreviewEvent(e) && date === e.date

@@ -25,12 +25,10 @@ import type { Actions } from "../../server/src/actions";
 import { DividendGroupSection } from "./dividend-cashflow";
 import { HoldingsHealthCard } from "./holdings-health";
 import {
-REAL_HOLDINGS,
-REAL_HOLDINGS_KGI,
-REAL_TOTAL_COST_KGI,
 SNAPSHOT_HOLDINGS,
 applyTrade,
 } from "./data";
+import { usePortfolio, type Portfolio } from "./use-portfolio";
 import {
 GroupBar,
 HoldingsTable,
@@ -150,15 +148,6 @@ function positionOn(
   return stateToPosition(states[lo]);
 }
 
-/** Current position: base plus all recorded trades. */
-function latestPosition(
-  timeline: AccountTimeline | undefined,
-  symbol: string,
-): { shares: number; avgCost: number } {
-  const states = timeline?.statesBySymbol.get(symbol);
-  return stateToPosition(states?.[states.length - 1]);
-}
-
 // ---------------------------------------------------------------------------
 // One broker account's holdings rows + totals — the single
 // implementation behind both the 帳號一 and 帳號二 blocks
@@ -166,29 +155,6 @@ function latestPosition(
 // its OWN shares/average costs and subtotal; nothing sums across
 // accounts. Market value and per-stock unrealized P/L come from
 // the live quote, so they move with the live prices.
-//
-// `base` is an ORDERED code list （帳號一： SNAPSHOT_HOLDINGS order;
-// 帳號二： Object.keys(REAL_HOLDINGS_KGI) — the orders the two
-// blocks always iterated), not the base map: Object.keys(
-// REAL_HOLDINGS) would sort integer-like 1101/2884 first and
-// change row + summation order. The caller computes
-// `extraSymbols` (manual-trade-only symbols) because the accounts
-// exclude their base sets differently （帳號一 vs SNAPSHOT_HOLDINGS,
-// 帳號二 vs REAL_HOLDINGS_KGI). Name/cat fallbacks are the old
-// blocks' own: base rows code/"" （帳號二 verbatim; 帳號一 base codes
-// always resolve in the snapshot list), extra rows the trade's
-// recorded name then code, cat 手動新增 （帳號二 verbatim; a 帳號一
-// extra is never in the snapshot list, so the same chain gave
-// the old 帳號一 name/cat).
-//
-// Total cost is the per-row sum (Σ shares × avgCost, trades-
-// adjusted) so the headline agrees with the rows — except
-// `fullCostWhenNoTrades` （帳號二's REAL_TOTAL_COST_KGI), used
-// while that account has no manual trades, exactly as before.
-// Partial totals sum only the quoted stocks and say so
-// (mvNote/pnlNote/totalRowLabel); partial P/L is against those
-// stocks' own cost sum, never the full cost.
-// ---------------------------------------------------------------------------
 
 type AccountHoldingRow = {
   code: string;
@@ -226,38 +192,28 @@ type AccountHoldings = {
 };
 
 function useAccountHoldings(
-  base: readonly string[],
+  positions: Portfolio["positions"],
   account: string,
-  extraSymbols: readonly string[],
   opts: {
-    timeline: AccountTimeline | undefined;
     quotesBySymbol: Map<string, Quote>;
-    realTrades: RealTrade[];
     /** True when the index quote is live （即時價 vs 最新價 wording). */
     live: boolean;
-    /** Stated total cost used while the account has no manual
-     *  trades （帳號二 only; 帳號一 always uses the per-row sum). */
-    fullCostWhenNoTrades?: number;
   },
 ): AccountHoldings {
-  const { timeline, quotesBySymbol, realTrades, live, fullCostWhenNoTrades } =
-    opts;
+  const { quotesBySymbol, live } = opts;
   return useMemo(() => {
-    const rowFor = (code: string, extra: boolean): AccountHoldingRow => {
+    const rowFor = (pos: Portfolio["positions"][number]): AccountHoldingRow => {
+      const { code } = pos;
       const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === code);
       const q = quotesBySymbol.get(code);
-      const adj = latestPosition(timeline, code);
-      const cost = adj.shares * adj.avgCost;
+      const adj = { shares: pos.shares, avgCost: pos.averageCost };
+      const cost = adj.shares * adj.avgCost + pos.buyFeeCents / 100;
       const mv = q?.latest != null ? adj.shares * q.latest : null;
       const pnl = mv != null ? mv - cost : null;
       return {
         code,
-        name: extra
-          ? (snap?.name ??
-            realTrades.find((t) => t.symbol === code && t.name)?.name ??
-            code)
-          : (snap?.name ?? code),
-        cat: extra ? (snap?.cat ?? "手動新增") : (snap?.cat ?? ""),
+        name: pos.name || snap?.name || code,
+        cat: snap?.cat ?? "手動新增",
         close: q?.latest ?? null,
         chg: q?.changePct ?? null,
         quoteDate: q?.tradeDate ?? "",
@@ -270,15 +226,8 @@ function useAccountHoldings(
         pnlPct: pnl != null && cost > 0 ? (pnl / cost) * 100 : null,
       };
     };
-    const rows = [
-      ...base.map((code) => rowFor(code, false)),
-      ...extraSymbols.map((code) => rowFor(code, true)),
-    ];
-    const hasTrades = realTrades.some((t) => t.account === account);
-    const fullCost =
-      fullCostWhenNoTrades != null && !hasTrades
-        ? fullCostWhenNoTrades
-        : rows.reduce((s, h) => s + h.cost, 0);
+    const rows = positions.filter(p => p.account === account && p.shares > 0).map(rowFor);
+    const fullCost = rows.reduce((sum, row) => sum + row.cost, 0);
     const quotedCount = rows.filter((h) => h.mv != null).length;
     const missingCount = rows.length - quotedCount;
     const allQuoted = missingCount === 0;
@@ -324,24 +273,9 @@ function useAccountHoldings(
       pnlNote,
       totalRowLabel,
     };
-  }, [
-    base,
-    account,
-    extraSymbols,
-    timeline,
-    quotesBySymbol,
-    realTrades,
-    live,
-    fullCostWhenNoTrades,
-  ]);
+  }, [positions, account, quotesBySymbol, live]);
 }
 
-/** Ordered base code lists for useAccountHoldings (module-level so
- *  the hook's memo deps stay stable): 帳號一 in SNAPSHOT_HOLDINGS
- *  order, 帳號二 in Object.keys(REAL_HOLDINGS_KGI) order — the
- *  iteration orders the two account blocks always used. */
-const TW_BASE_CODES: readonly string[] = SNAPSHOT_HOLDINGS.map((h) => h.code);
-const KGI_BASE_CODES: readonly string[] = Object.keys(REAL_HOLDINGS_KGI);
 
 // ---------------------------------------------------------------------------
 // 總市值走勢 — daily total market value of the real holdings, drawn
@@ -1448,13 +1382,7 @@ export function HoldingsPage({
     alignToBar();
   };
 
-  // The user's manually entered real trades （手動輸入 card below):
-  // applied on top of the screenshot positions, per account.
-  const tradesQ = useQuery({
-    queryKey: ["real-trades"],
-    queryFn: () => api.getRealTrades({}),
-    staleTime: 60 * 1000,
-  });
+  const tradesQ = usePortfolio();
   // On failure realTrades falls back to [] (or the last good fetch),
   // which would silently drop manual trades from holdings/P&L — the
   // holdings card shows a role="alert" banner when tradesQ.isError.
@@ -1492,17 +1420,7 @@ export function HoldingsPage({
     for (const s of weeklyQ.data?.stocks ?? []) map.set(s.symbol, s);
     return map;
   }, [weeklyQ.data]);
-  // Current positions from the shared timelines (trades sorted
-  // and replayed once per account/symbol), instead of filtering
-  // and re-sorting the trade list for every table row on every
-  // render. Same base positions and trade order, so the figures
-  // are identical.
-  const timelines = useMemo(
-    () => buildPositionTimelines(realTrades),
-    [realTrades],
-  );
-  const twTimeline = timelines[0];
-  const kgiTimeline = timelines[1];
+  const positions = tradesQ.data?.positions ?? [];
 
   const idx = ledger?.indexQuote ?? null;
   const live = idx != null;
@@ -1511,25 +1429,6 @@ export function HoldingsPage({
     tradeTime: idx?.tradeTime ?? "",
   };
 
-  // Real holdings: the user's own brokerage positions (shares +
-  // average cost from the 2026-11-18 broker screenshot), via the
-  // shared useAccountHoldings — market value and per-stock
-  // unrealized P/L computed from the live quote on every render,
-  // so they move with the live prices. Separate from the mantra
-  // simulation ledger on the 成績 page. Symbols that exist only
-  // through manual trades (not in the screenshot list) join the
-  // table as their own rows.
-  const extraTwSymbols = useMemo(
-    () =>
-      [
-        ...new Set(
-          realTrades
-            .filter((t) => t.account === "帳號一")
-            .map((t) => t.symbol),
-        ),
-      ].filter((sym) => !SNAPSHOT_HOLDINGS.some((h) => h.code === sym)),
-    [realTrades],
-  );
   const {
     rows: holdings,
     fullCost: twFullCost,
@@ -1538,33 +1437,11 @@ export function HoldingsPage({
     mvNote,
     pnlNote,
     totalRowLabel,
-  } = useAccountHoldings(TW_BASE_CODES, "帳號一", extraTwSymbols, {
-    timeline: twTimeline,
+  } = useAccountHoldings(positions, "帳號一", {
     quotesBySymbol,
-    realTrades,
     live,
   });
 
-  // 帳號二 account (second broker): the user's other four real
-  // positions (2026-12-01 screenshot), computed by the same hook
-  // — live quote × its OWN shares and average cost — but kept as
-  // a fully separate block: its rows, subtotal and P/L never
-  // enter the 帳號一 totals above, and the two accounts'
-  // average costs for the same code (0056 / 00687B / 00878 /
-  // 00919 are held in both) are never blended. While it has no
-  // manual trades its full cost is the stated REAL_TOTAL_COST_KGI
-  // constant (fullCostWhenNoTrades), as before.
-  const extraKgiSymbols = useMemo(
-    () =>
-      [
-        ...new Set(
-          realTrades
-            .filter((t) => t.account === "帳號二")
-            .map((t) => t.symbol),
-        ),
-      ].filter((sym) => !(sym in REAL_HOLDINGS_KGI)),
-    [realTrades],
-  );
   const {
     rows: kgiHoldings,
     fullCost: kgiFullCost,
@@ -1573,12 +1450,9 @@ export function HoldingsPage({
     mvNote: kgiMvNote,
     pnlNote: kgiPnlNote,
     totalRowLabel: kgiTotalRowLabel,
-  } = useAccountHoldings(KGI_BASE_CODES, "帳號二", extraKgiSymbols, {
-    timeline: kgiTimeline,
+  } = useAccountHoldings(positions, "帳號二", {
     quotesBySymbol,
-    realTrades,
     live,
-    fullCostWhenNoTrades: REAL_TOTAL_COST_KGI,
   });
 
   // 損益貢獻分解 (added 2026-12-11): per-stock unrealised P/L
@@ -1703,7 +1577,7 @@ export function HoldingsPage({
           <p className="disclaimer" role="alert">
             {tradesQ.data
               ? "⚠️ 手動交易紀錄更新失敗：以下持股、總損益與走勢圖顯示的是上次成功取得的手動買賣紀錄，可能不是最新。"
-              : "⚠️ 手動交易紀錄載入失敗（未含手動交易紀錄）：以下持股、總損益與走勢圖只依券商截圖部位計算，未含你手動輸入的買賣紀錄，損益數字可能不正確。"}{" "}
+              : "持股資料載入失敗，請重試。"}{" "}
             <button
               type="button"
               className="refresh-btn"
@@ -1943,8 +1817,7 @@ export function HoldingsPage({
             <span className="mode-badge real">持有・第二帳戶</span>
           </h3>
           <p className="sub">
-            股數與平均成本來自 2026-12-01
-            截圖，是帳號二自己的數字，與帳號一分開記、不併入帳號一的總覽與成本；同一代號在兩帳戶的平均成本各自保留、不合併；下方合計只計這{" "}
+            帳號二獨立計算，以下合計只計這{" "}
             {kgiHoldings.length} 檔，為本帳戶小計。
           </p>
           <HoldingsTable

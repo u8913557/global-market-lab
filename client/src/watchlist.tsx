@@ -1,3 +1,4 @@
+import { useHeldCodes } from "./use-portfolio";
 // 觀察名單 page — split out of pages-personal.tsx (refactor item
 // 19, 2026-12-15), logic verbatim: the same 21 觀察股 (16 real
 // holdings + 5 picks) with live quotes, the same 漲跌幅 sorting,
@@ -28,8 +29,6 @@ import { OpeningListSection } from "./opening-list";
 import { KIND_INFO as PATTERN_KIND_INFO, PatternDefsDisclosure } from "./pattern-scan";
 import { KIND_LABEL as SR_VOL_KIND_LABEL, SrVolDefsDisclosure } from "./sr-vol-scan";
 import {
-REAL_HOLDINGS,
-REAL_HOLDINGS_KGI,
 SNAPSHOT_HOLDINGS,
 US_WATCHLIST,
 WATCHLIST,
@@ -944,6 +943,7 @@ export function WatchlistPage({
   // value). isHeld marks the 16 real holdings (either broker
   // account); the other 16 are 觀察 only, exactly as the 深入區
   // labels them.
+  const held = useHeldCodes();
   const rows = WATCHLIST.map((w) => {
     const q = quotesBySymbol.get(w.code);
     const snap = SNAPSHOT_HOLDINGS.find((h) => h.code === w.code);
@@ -960,8 +960,7 @@ export function WatchlistPage({
         q.tradeDate < indexTradeDate
           ? `${fmtMd(q.tradeDate)} ${q.tradeTime.slice(0, 5)}・上一筆`
           : null,
-      isHeld:
-        REAL_HOLDINGS[w.code] != null || REAL_HOLDINGS_KGI[w.code] != null,
+      isHeld: held.has(w.code),
     };
   });
 

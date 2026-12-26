@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
-import { REAL_HOLDINGS } from "./data";
+import { usePortfolio } from "./use-portfolio";
 import {
 PageLink,
 ProbBar,
@@ -391,9 +391,10 @@ export function FocusDetail({
 
   const q = d?.quote ?? quotesBySymbol.get(symbol) ?? null;
   const price = q?.latest ?? null;
-  const real = REAL_HOLDINGS[symbol];
+  const position = usePortfolio().data?.positions.find(p => p.account === "帳號一" && p.code === symbol && p.shares > 0);
+  const real = position && { ...position, avgCost: position.averageCost };
   const holdingMv = real && price != null ? real.shares * price : null;
-  const holdingCost = real ? real.shares * real.avgCost : null;
+  const holdingCost = real ? real.shares * real.avgCost + real.buyFeeCents / 100 : null;
   const holdingPnl =
     holdingMv != null && holdingCost != null ? holdingMv - holdingCost : null;
   const holdingPnlPct =
@@ -608,7 +609,7 @@ export function FocusDetail({
                     <div className="val num" style={{ fontSize: 17 }}>
                       {fmtInt(real.shares)}
                     </div>
-                    <div className="note">2026-11-18 券商截圖</div>
+                    <div className="note">帳號一目前持股</div>
                   </div>
                   <div className="pf-box">
                     <div className="lab">平均成本</div>

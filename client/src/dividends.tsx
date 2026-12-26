@@ -1,3 +1,4 @@
+import { usePortfolio } from "./use-portfolio";
 // 股息入帳紀錄 — the user's REAL dividend receipts, one row per
 // distribution notice (收益分配通知書) they hand over: holding,
 // ex-dividend date, payment date and the net amount actually
@@ -16,7 +17,7 @@ import { actionFields } from "./action-fields";
 import { api } from "./api";
 import type { Actions } from "../../server/src/actions";
 import { fmtInt, fmtPrice, InfoTip } from "./shared";
-import { BROKER_ACCOUNTS, REAL_HOLDINGS, REAL_HOLDINGS_KGI } from "./data";
+import { BROKER_ACCOUNTS } from "./data";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -79,8 +80,9 @@ function DividendDetail({
   onCancelDelete: () => void;
   onConfirmDelete: () => void;
 }) {
-  const heldMain = REAL_HOLDINGS[r.symbol];
-  const heldKgi = REAL_HOLDINGS_KGI[r.symbol];
+  const positions = usePortfolio().data?.positions.filter(p => p.code === r.symbol && p.shares > 0);
+  const heldMain = positions?.find(p => p.account === "帳號一");
+  const heldKgi = positions?.find(p => p.account === "帳號二");
   const heldTotal = (heldMain?.shares ?? 0) + (heldKgi?.shares ?? 0);
   const unitsMismatch = heldTotal > 0 && heldTotal !== r.units;
   const deduction = r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
