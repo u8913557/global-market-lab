@@ -286,3 +286,11 @@ test("reinvestment respects pay date, balance, fees and cancellation",async()=>{
  expect(personal.confirmReceipt(1,false,"2025-01-08")).toBe(0);
  sqlite.close();
 });
+
+import {performance as measure} from "../src/shared/performance";
+test("year return excludes external cash and offsets reinvested dividends",()=>{
+ const r=measure([{date:"2024-04-01",total:100},{date:"2025-04-01",total:110}],[{date:"2025-01-01",amount:10},{date:"2025-01-01",amount:-10}]);
+ expect(r?.profit).toBe(10);expect(r?.twr).toBeCloseTo(.1);expect(r?.xirr).toBeCloseTo(.1);
+ expect(measure([{date:"2025-01-01",total:100},{date:"2025-02-01",total:180}],[{date:"2025-02-01",amount:-100}])?.drawdown).toBeCloseTo(-.2);
+ expect(measure([],[])).toBeNull();
+});

@@ -2509,6 +2509,12 @@
       "selfHosted": "client/src/App/dashboard.tsx",
       "category": "shared",
       "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": "server/src/shared/performance.ts",
+      "selfHosted": "server/src/shared/performance.ts",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
     }
   ]
 }
