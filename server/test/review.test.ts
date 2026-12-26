@@ -248,3 +248,26 @@ test("operations require same origin and persist schedule",async()=>{
  expect(operations(sqlite,true).interval()).toBe(15);
  sqlite.close();
 });
+
+import {backups} from "../src/backups";
+import {mkdtempSync,rmSync} from "node:fs";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+test("isolated snapshot validates, restores, rolls back and rejects schema drift",()=>{
+ const {personal,sqlite}=fixture();
+ const dir=mkdtempSync(join(tmpdir(),"review-db-"));
+ try{
+  const service=backups(sqlite,dir);
+  personal.write.immediate(personal.updates.parse(batch));
+  const saved=service.create("manual");
+  expect(()=>service.file("../app.db")).toThrow();
+  expect(service.inspect(saved)).toMatchObject({checkpoints:1});
+  sqlite.exec("DELETE FROM synced_holdings");
+  const undo=service.restore(saved);
+  expect(personal.positionSnapshot()[0]?.shares).toBe(100);
+  service.restore(undo);
+  expect(personal.positionSnapshot()).toHaveLength(0);
+  sqlite.exec("CREATE TABLE drift(n INTEGER)");
+  expect(()=>service.restore(saved)).toThrow();
+ }finally{sqlite.close();rmSync(dir,{recursive:true,force:true})}
+});

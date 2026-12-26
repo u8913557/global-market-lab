@@ -2497,6 +2497,12 @@
       "selfHosted": "client/src/operations.tsx",
       "category": "selfhost-only",
       "note": "自架平台功能，不回同步"
+    },
+    {
+      "space": null,
+      "selfHosted": "server/src/backups.ts",
+      "category": "selfhost-only",
+      "note": "自架平台功能，不回同步"
     }
   ]
 }
