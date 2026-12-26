@@ -230,7 +230,7 @@ export function personalSync(db: Database) {
     // Apply removals before replacements. A later conflict rolls the entire batch back.
     for (const rowId of body.deletedDividends) deleteDividend.run(rowId);
     for (const row of body.dividends) {
-      if (!registerDividend.run(row.key).changes) continue;
+      const replay=!registerDividend.run(row.key).changes;
       const legacyAccount = row.account === ACCOUNT_1_LABEL ? "主要帳戶" :
         row.account === ACCOUNT_2_LABEL ? "第二帳戶" : "";
       const existing = findDividends.all(row.symbol, row.exDate, row.payDate, row.account, legacyAccount);
@@ -238,6 +238,11 @@ export function personalSync(db: Database) {
         if (existing.every(receipt => receipt.units === row.units && receipt.perUnit === row.perUnit &&
           receipt.grossAmount === row.grossAmount && receipt.netAmount === row.netAmount)) continue;
         throw new DividendSyncConflict(row.symbol, row.payDate);
+      }
+      if(replay){
+        // A key may be retried, but cannot silently consume a deletion.
+        if(body.deletedDividends.length)throw new DividendSyncConflict(row.symbol,row.payDate);
+        continue;
       }
       const now = Date.now();
       saveDividend.run(row.symbol, row.account, row.name, row.exDate, row.payDate, row.units,

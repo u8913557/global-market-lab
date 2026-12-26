@@ -200,6 +200,8 @@ test("replacing a dividend in the same sync batch survives retries", () => {
     holdings:[], dividends:[{...receipt,key}], deletedDividends,
   }));
   const old = put(receipt.key, [])!.dividends[0] as {id:number};
+  expect(()=>put(receipt.key,[old.id])).toThrow();
+  expect(personal.snapshot().dividends).toHaveLength(1);
   const key = crypto.randomUUID();
   expect(put(key, [old.id])!.dividends).toHaveLength(1);
   expect(put(key, [old.id])!.dividends).toHaveLength(1);
