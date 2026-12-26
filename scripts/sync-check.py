@@ -2,21 +2,29 @@
 """Space <-> self-hosted sync checks, driven by sync-map.json.
 
 Usage:
-  python3 scripts/sync-check.py [check] [--root DIR] [--strict]
-  python3 scripts/sync-check.py preflight [--root DIR] [--expect-head SHA] [--strict]
+  python3 scripts/sync-check.py [check] [--root DIR] [--side space|selfHosted] [--strict]
+  python3 scripts/sync-check.py preflight [--root DIR] [--side space|selfHosted] [--expect-head SHA] [--strict]
+
+The side is auto-detected (space.json => Space tree, otherwise
+self-hosted); --side overrides. The same script version runs in
+both trees against the same sync-map.json.
 
 check (default):
   - file-list diff: every tracked/untracked-unignored file in this
-    tree must appear in sync-map.json entries (selfHosted side);
-    mapped selfHosted paths must exist.
+    tree must appear in sync-map.json entries (this side);
+    mapped paths for this side must exist.
   - action-name diff: defineAction keys under server/src must equal
-    actions.shared + actions.selfHostedOnly from the map.
-  - whitelist: self-hosted-only actions may be defined only in
-    server/src/routes-selfhost.ts; space-only (private seed)
-    actions must not appear anywhere in server/src or client/src.
+    actions.shared + this side's only-actions from the map.
+  - whitelist: this side's only-actions may be defined only in
+    their home file (Space: server/src/routes/holdings-seed.ts;
+    self-hosted: server/src/routes-selfhost.ts); the other side's
+    only-actions must not appear anywhere in server/src or client/src.
 
 preflight (run before pushing to the public repo):
-  - private-string scan over all published text files. The banned
+  - private-string scan over all published text files (zero
+    tolerance in the self-hosted/public tree; in the private Space
+    tree hits are reported as expected private-layer content, not
+    errors). The banned
     strings are assembled from fragments so this script itself
     never contains them literally.
   - large numeric-constant warnings (possible holdings shares/cost
@@ -94,7 +102,16 @@ def load_map(root: Path) -> dict:
     if not path.exists():
         print(f"ERROR: {path} not found", file=sys.stderr)
         sys.exit(2)
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        print(f"ERROR: {path} is not valid JSON: {exc}", file=sys.stderr)
+        sys.exit(2)
+
+
+def detect_side(root: Path) -> str:
+    """Space tree carries space.json; self-hosted tree does not."""
+    return "space" if (root / "space.json").exists() else "selfHosted"
 
 
 def action_definitions(root: Path, files: list[str]) -> dict[str, str]:
@@ -108,15 +125,16 @@ def action_definitions(root: Path, files: list[str]) -> dict[str, str]:
     return found
 
 
-def cmd_check(root: Path, strict: bool) -> int:
+def cmd_check(root: Path, strict: bool, side: str) -> int:
     sync_map = load_map(root)
     files = tree_files(root)
     errors: list[str] = []
     warnings: list[str] = []
 
-    mapped = {
-        e["selfHosted"] for e in sync_map["entries"] if e.get("selfHosted")
-    }
+    entries = sync_map.get("entries") or []
+    if not entries:
+        errors.append("sync-map.json has no entries section")
+    mapped = {e[side] for e in entries if e.get(side)}
     for rel in files:
         if rel not in mapped:
             errors.append(f"unmapped file (add to sync-map.json): {rel}")
@@ -124,8 +142,17 @@ def cmd_check(root: Path, strict: bool) -> int:
         if not (root / rel).exists():
             errors.append(f"mapped file missing from tree: {rel}")
 
-    actions = sync_map["actions"]
-    expected = set(actions["shared"]) | set(actions["selfHostedOnly"])
+    actions = sync_map.get("actions") or {}
+    if not actions:
+        errors.append("sync-map.json has no actions section")
+    shared = actions.get("shared") or []
+    own_only = actions.get(
+        "spaceOnly" if side == "space" else "selfHostedOnly") or []
+    other_only = actions.get(
+        "selfHostedOnly" if side == "space" else "spaceOnly") or []
+    own_home = ("server/src/routes/holdings-seed.ts" if side == "space"
+                else "server/src/routes-selfhost.ts")
+    expected = set(shared) | set(own_only)
     defined = action_definitions(root, files)
     for name in sorted(expected - set(defined)):
         errors.append(f"action in map but not defined: {name}")
@@ -134,42 +161,56 @@ def cmd_check(root: Path, strict: bool) -> int:
             f"action defined but not in map: {name} ({defined[name]})"
         )
 
-    for name in actions["selfHostedOnly"]:
+    for name in own_only:
         where = defined.get(name)
-        if where and where != "server/src/routes-selfhost.ts":
+        if where and where != own_home:
             errors.append(
-                f"self-hosted-only action {name} defined in {where}, "
-                "must live in server/src/routes-selfhost.ts"
+                f"{side}-only action {name} defined in {where}, "
+                f"must live in {own_home}"
             )
-    for name in actions["spaceOnly"]:
+    for name in other_only:
+        # Private seed names must not appear at all in the public
+        # tree; other-side-only actions are banned as definitions
+        # (the same name may legitimately exist as a service
+        # function on this side, e.g. restartMantraAccount).
+        definition = re.compile(rf"\b{name}\s*:\s*defineAction\(")
         for rel in files:
-            if rel.startswith(("server/src/", "client/src/")) and \
-                    name in read_text(root, rel):
+            if not rel.startswith(("server/src/", "client/src/")):
+                continue
+            text = read_text(root, rel)
+            if side == "selfHosted" and name in text:
                 errors.append(
-                    f"space-only private action {name} found in {rel}"
+                    f"other-side-only action {name} found in {rel}"
+                )
+            elif definition.search(text):
+                errors.append(
+                    f"other-side-only action {name} defined in {rel}"
                 )
 
     categories = {}
-    for entry in sync_map["entries"]:
-        categories[entry["category"]] = \
-            categories.get(entry["category"], 0) + 1
+    for entry in entries:
+        cat = entry.get("category", "(none)")
+        categories[cat] = categories.get(cat, 0) + 1
+    print(f"side: {side}")
     print(f"files: {len(files)} in tree, {len(mapped)} mapped; "
           f"entries by category: {categories}")
     print(f"actions: {len(defined)} defined "
-          f"({len(actions['shared'])} shared + "
-          f"{len(actions['selfHostedOnly'])} self-hosted-only expected; "
-          f"{len(actions['spaceOnly'])} space-only banned)")
+          f"({len(shared)} shared + {len(own_only)} {side}-only "
+          f"expected; {len(other_only)} other-side-only banned)")
     return report(errors, warnings, strict)
 
 
 def cmd_preflight(root: Path, expect_head: str | None,
-                  strict: bool) -> int:
+                  strict: bool, side: str) -> int:
     sync_map = load_map(root)
     files = tree_files(root)
     errors: list[str] = []
     warnings: list[str] = []
 
-    # Private strings: zero tolerance in the public tree.
+    # Private strings: zero tolerance in the public (self-hosted)
+    # tree. In the private Space tree they are expected in the
+    # private data layer, so hits are reported, not errors.
+    private_hits = []
     for rel in files:
         if Path(rel).suffix not in TEXT_SUFFIXES and \
                 not rel.endswith(".example"):
@@ -177,16 +218,29 @@ def cmd_preflight(root: Path, expect_head: str | None,
         text = read_text(root, rel)
         for banned in PRIVATE_STRINGS:
             if banned in text:
-                errors.append(f"private string found in {rel}")
+                private_hits.append(rel)
+                break
+    print(f"side: {side}")
     print(f"private-string scan: {len(files)} files, "
           f"{len(PRIVATE_STRINGS)} banned strings (fragment-assembled)")
+    if side == "space":
+        print(f"private strings present in {len(private_hits)} "
+              "private-tree files (expected, not an error): "
+              + ", ".join(private_hits))
+    else:
+        for rel in private_hits:
+            errors.append(f"private string found in {rel}")
 
     # Large numeric constants: warn, do not fail (simulation cash,
     # thresholds and timeouts are legitimate). Review anything that
     # looks like a share count or cost amount in holdings data.
     numeric = re.compile(r"(?<![\w.])(\d{6,})(?:\.\d+)?(?![\w])")
     hits = []
+    private_layer = {"server/src/real-holdings.ts",
+                     "server/src/account-labels.custom.ts"}
     for rel in files:
+        if side == "space" and rel in private_layer:
+            continue  # private data: do not echo its numbers
         if rel.startswith(("server/src/", "client/src/")) and \
                 rel.endswith((".ts", ".tsx")):
             for lineno, line in enumerate(
@@ -264,13 +318,16 @@ def main() -> int:
                         help="repository root (default: cwd)")
     parser.add_argument("--expect-head",
                         help="expected local HEAD sha/prefix (preflight)")
+    parser.add_argument("--side", choices=["space", "selfHosted"],
+                        help="tree side (default: auto-detect)")
     parser.add_argument("--strict", action="store_true",
                         help="treat warnings as failures")
     args = parser.parse_args()
     root = Path(args.root).resolve()
+    side = args.side or detect_side(root)
     if args.command == "preflight":
-        return cmd_preflight(root, args.expect_head, args.strict)
-    return cmd_check(root, args.strict)
+        return cmd_preflight(root, args.expect_head, args.strict, side)
+    return cmd_check(root, args.strict, side)
 
 
 if __name__ == "__main__":

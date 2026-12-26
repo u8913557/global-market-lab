@@ -7,13 +7,16 @@
       "slug": "wo-de-tai-gu-jin-ri-live",
       "privateRepo": "u8913557/wo-de-tai-gu",
       "branch": "main",
-      "headBeforeP1": "7ed6472e"
+      "headBeforeP1": "7ed6472e",
+      "headAfterP1": "70bff496",
+      "note": "P1 最終 HEAD 70bff496（私人 repo main）；headBeforeP1 7ed6472e 為 P1 前凍結點"
     },
     "selfHosted": {
       "repo": "u8913557/global-market-lab",
       "branch": "self-hosted",
       "headAtAlignment": "ad47917d",
-      "note": "ad47917d 為 CI typecheck 完成點（Codex 推送）；P1 自架重構在此之後逐筆 snapshot push"
+      "note": "P1 最終 HEAD 8aaaf4ce（self-hosted）；headAtAlignment ad47917d 為 CI typecheck 完成點，P1 自架重構在此之後逐筆 snapshot push 至 8aaaf4ce",
+      "headAfterP1": "8aaaf4ce"
     },
     "branches": "global-market-lab 只剩 self-hosted / android / gh-pages；main 已消失、不再作為同步目標",
     "ciTypecheck": "已完成（self-hosted-checks workflow 含 bun run typecheck；workflow 檔勿由 snapshot push 覆蓋）",
@@ -938,7 +941,7 @@
       "space": "server/src/account-labels.ts",
       "selfHosted": "server/src/account-labels.ts",
       "category": "shared",
-      "note": "一般化標籤機制；常數名兩邊一致（ACCOUNT_1_LABEL/ACCOUNT_2_LABEL/BROKER_ACCOUNTS）。Space 讀私有客製檔、自架讀部署環境變數並注入 client；私有值不進公開樹"
+      "note": "一般化標籤機制；核心常數名兩邊一致（ACCOUNT_1_LABEL/ACCOUNT_2_LABEL/BROKER_ACCOUNTS，舊 note 的 ACCOUNT_LABEL_1 對照已更正、無此常數）。常數集不對稱：Space 另有 ACCOUNT_1_SHORT/ACCOUNT_2_SHORT/ACCOUNT_1_MAIN_LABEL/ACCOUNT_2_SECOND_LABEL/CARE_FUND_LABEL/CARE_SHARES_LABEL/OWN_ACCOUNT_LABEL/CARE_ACCOUNT_LABEL/ACCOUNT_LABELS/DEFAULT_ACCOUNT_LABELS（client 直接 import server 模組、無 client/src/account-labels.ts）；自架另有 DEFAULT_ACCOUNT_1_LABEL/DEFAULT_ACCOUNT_2_LABEL/BrokerAccountLabel（server 與 client/src/account-labels.ts 各一份）。Space 讀私有客製檔、自架讀部署環境變數並注入 client；私有值不進公開樹"
     },
     {
       "space": "server/src/actions.ts",
@@ -2281,16 +2284,16 @@
       "note": "自架獨有 5 支 action 集中於此（見 actions.selfHostedOnly）；不回同步 Space"
     },
     {
-      "space": null,
+      "space": "sync-map.json",
       "selfHosted": "sync-map.json",
       "category": "shared",
-      "note": "本對照表；兩邊各一份、內容應一致"
+      "note": "本對照表；兩邊各一份、內容應一致（366 entries、含 actions 段）"
     },
     {
-      "space": null,
+      "space": "scripts/sync-check.py",
       "selfHosted": "scripts/sync-check.py",
       "category": "shared",
-      "note": "同步前檢查 script（action/檔清單 diff、白名單、preflight）；Space 側可同名共用"
+      "note": "同步前檢查 script（檔清單/action diff/白名單/preflight）；兩邊同版、依樹自動判 Space/自架"
     },
     {
       "space": "docs/alignment-2026-12-26.md",
