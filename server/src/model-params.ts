@@ -46,7 +46,8 @@ import {
   weeklyExpectation,
 } from "./shared-prediction-engine";
 import { fetchIndexHistory } from "./market-index-history";
-import { fetchIndexOhlcHistory, loadSharedMarketSnapshot } from "./market-common";
+import { fetchIndexOhlcHistory } from "./market-weekly-outlook";
+import { loadSharedMarketSnapshot } from "./market-market-snapshot";
 
 type MethodParamsPatch = Partial<{
   params: string;

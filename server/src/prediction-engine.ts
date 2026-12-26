@@ -27,11 +27,8 @@ import {
   loadMethodParams,
   type IndexDay,
 } from "./shared-model-params";
-import {
-  chipsSnapshotOf,
-  fetchIndexOhlcHistory,
-  loadSharedMarketSnapshot,
-} from "./market-common";
+import { chipsSnapshotOf, loadSharedMarketSnapshot } from "./market-market-snapshot";
+import { fetchIndexOhlcHistory } from "./market-weekly-outlook";
 
 export const weeklyLockOut = z.object({
   id: z.number(),

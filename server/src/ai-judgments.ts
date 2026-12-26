@@ -37,14 +37,10 @@ import {
   round2,
   taipeiNowParts,
 } from "./shared-market-runtime";
-import {
-  askAnswerNumbersOk,
-  computeAiSignals,
-  fetchTaifexFutures,
-  loadSharedMarketSnapshot,
-} from "./market-common";
+import { askAnswerNumbersOk, computeAiSignals, fetchTaifexFutures } from "./market-common";
 import { doRefreshQuote } from "./market-quote-refresh";
 import { loadMopsAnnouncements } from "./market-announcements";
+import { loadSharedMarketSnapshot } from "./market-market-snapshot";
 import {
   isoAddDays,
 } from "./shared-etf-history";

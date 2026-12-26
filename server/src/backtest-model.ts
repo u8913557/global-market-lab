@@ -34,25 +34,23 @@ import {
   STRATEGY_PARAM_LABELS,
   beginnerListsData,
   computeInstData,
-  computeMethodTrials,
-  computePredictionPreview,
-  computeUsMarket,
   etfCardsData,
   fetchOtcStrategyBars,
   fetchStockDayMonth,
   instBoardsData,
-  loadSharedMarketSnapshot,
   loadStrategyBars,
   runChannelClose,
   sectorRotationData,
-  stockWeeklyData,
-  taiexWeeklyData,
   updateInstRadar,
-  usWeeklyData,
   yearBoardsData,
 } from "./market-common";
+import { computeMethodTrials } from "./market-method-trials";
+import { computePredictionPreview } from "./market-prediction-preview";
+import { computeUsMarket } from "./market-us-market";
 import { doRefreshCalendar } from "./market-calendar-refresh";
 import { doRefreshQuote } from "./market-quote-refresh";
+import { loadSharedMarketSnapshot } from "./market-market-snapshot";
+import { stockWeeklyData, taiexWeeklyData, usWeeklyData } from "./market-weekly-outlook";
 import {
   type Ctx,
   z,

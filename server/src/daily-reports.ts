@@ -3,15 +3,15 @@ import {
   z,
 } from "./runtime";
 import * as schema from "./schema";
+import { computeMethodTrials } from "./market-method-trials";
+import { computePredictionPreview } from "./market-prediction-preview";
 import {
-  computeMethodTrials,
-  computePredictionPreview,
   computeSectorRotation,
   dirText,
   fetchHoldingsNewsItems,
   fetchTaifexFutures,
-  loadSharedMarketSnapshot,
 } from "./market-common";
+import { loadSharedMarketSnapshot } from "./market-market-snapshot";
 import {
   round2,
 } from "./shared-market-runtime";
