@@ -214,3 +214,5 @@ test("unchanged Android echo keeps local trades editable",async()=>{
  expect(sqlite.query("SELECT COUNT(*) AS n FROM synced_holdings").get()).toEqual({n:0});
  sqlite.close();
 });
+
+test("invalid calendar and future trades rejected",()=>{for(const date of ["2025-02-29","2999-01-01"]) expect(Actions.addRealTrade.request.safeParse({account:holding.account,symbol:"1234",side:"buy",date,price:10,shares:100,name:"Fixture",note:null}).success).toBe(false)});

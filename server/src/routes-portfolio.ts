@@ -1,3 +1,4 @@
+import { taipeiTodayIso } from "./shared/taipei-date";
 import {
   defineAction,
   type ActionsModule,
@@ -67,8 +68,8 @@ export const routesPortfolio = {
       account: z.string().trim().max(20),
       name: z.string().trim().max(40),
       currency: z.string().trim().min(1).max(10),
-      exDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      payDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      exDate: z.iso.date(),
+      payDate: z.iso.date(),
       units: z.number().positive().max(1000000000000),
       perUnit: z.number().nonnegative().max(1000000),
       grossAmount: z.number().nonnegative().max(1000000000000),
@@ -90,7 +91,7 @@ export const routesPortfolio = {
         .max(20),
       source: z.string().trim().max(120),
       note: z.string().trim().max(300).nullable(),
-    }),
+    }).refine(r=>r.payDate>=r.exDate,"發放日不能早於除息日"),
     response: dividendWriteResponse,
     async handler(ctx, args): Promise<z.infer<typeof dividendWriteResponse>> {
       const db = ctx.db<typeof schema>();
@@ -249,7 +250,7 @@ export const routesPortfolio = {
     description:
       "Records one real buy/sell trade the user enters on the 持股 page (account, symbol, side, shares, price, date). The holdings overview applies it on top of the synced-checkpoint position for that account: buys add shares and re-weight the average cost, sells remove shares at the running average. A sell larger than the current personal position, or a trade dated before an existing later trade for the same account/symbol, is refused. This is the user's real money record — separate from the mantra paper ledger and the sim accounts.",
     request: z.object({
-      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      date: z.iso.date().refine(day => day <= taipeiTodayIso(), "交易日不能晚於今天"),
       account: z.string().trim().refine((value) => [...BROKER_ACCOUNTS, "主要帳戶", "第二帳戶"].includes(value)),
       symbol: z.string().trim().toUpperCase().regex(/^[0-9][0-9A-Z]{3,9}$/),
       name: z.string().trim().max(40),

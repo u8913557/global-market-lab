@@ -20,7 +20,7 @@ const draft = z.object({
   key: z.uuid(), account: z.union([account, z.literal("")]), symbol,
   name: z.string().max(80), exDate: day, payDate: day,
   units: money, perUnit: money, grossAmount: money, netAmount: money,
-});
+}).refine(r=>r.payDate>=r.exDate && r.units>0);
 const updates = z.strictObject({
   holdings: z.array(change).max(5000),
   dividends: z.array(draft).max(5000),
