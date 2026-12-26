@@ -5226,25 +5226,7 @@ function outcomeClass(changePct: number): "up" | "down" | "flat" {
 // steer future trials / locks / backtest replays only: stored lock
 // rows, grades and the mantra ledger are never rewritten.
 
-type MethodKey =
-  | "gp"
-  | "mantra"
-  | "tech"
-  | "arima"
-  | "lstm"
-  | "weekly"
-  | "hht"
-  | "bbands";
-const METHOD_KEYS: MethodKey[] = [
-  "gp",
-  "mantra",
-  "tech",
-  "arima",
-  "lstm",
-  "weekly",
-  "hht",
-  "bbands",
-];
+import { METHOD_KEYS, labels as methodNames, daily, type MethodKey } from "./strategy-registry";
 
 type ParamDef = {
   key: string;
@@ -5261,7 +5243,7 @@ const METHOD_PARAM_DEFS: Record<
   { label: string; note: string; defs: ParamDef[] }
 > = {
   gp: {
-    label: "方法1・大盤預測模型",
+    label: methodNames.gp,
     note: "可調的是能逐日回測的技術子模型（基準上漲比例天數、5 日動能與月線乖離的權重／上限）與方向門檻；籌碼、融資、選擇權、台指期夜盤與國際指數訊號沒有歷史序列可回測，權重維持固定並逐項公開於試算的訊號明細。",
     defs: [
       { key: "baseWindow", label: "基準天數（近 N 日上漲比例）", min: 40, max: 200, step: 5, def: 100, decimals: 0 },
@@ -5274,7 +5256,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   mantra: {
-    label: "方法2・口訣預測",
+    label: methodNames.mantra,
     note: "影響歷史回測的日線近似判定（大漲／大跌門檻、橫盤帶）；每日即時判斷依口訣原文與盤中情境，不受參數影響。參數變更後，回測快照要重新計算才會反映新參數。",
     defs: [
       { key: "bigMove", label: "大漲／大跌門檻（%）", min: 0.5, max: 2, step: 0.1, def: 1, decimals: 1 },
@@ -5282,7 +5264,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   tech: {
-    label: "方法3・技術指標投票",
+    label: methodNames.tech,
     note: "每淨票百分點與偏漲／偏跌門檻共同決定要幾票才出方向；RSI 與布林 %B 門檻決定該票怎麼投；國際票門檻是美股／日經／KOSPI 漲跌超過多少才算一票（KD、MACD、均線三票的規則沒有可調門檻）。",
     defs: [
       { key: "ppPerVote", label: "每淨票百分點", min: 2, max: 10, step: 0.5, def: 5, decimals: 1 },
@@ -5295,7 +5277,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   arima: {
-    label: "方法4・ARIMAX 統計基準",
+    label: methodNames.arima,
     note: "階數上限決定 AIC 在多大的 (p, q) 範圍內選階；配適視窗是估計時最多用多少筆收盤差分。配適視窗在 160 日滾動回測裡幾乎不 binding（回測視窗本身只有 160 日），因此不在自動優化的搜尋範圍，只影響即時配適與鎖定。",
     defs: [
       { key: "maxP", label: "AR 階數上限 p", min: 0, max: 4, step: 1, def: 2, decimals: 0 },
@@ -5304,14 +5286,14 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   lstm: {
-    label: "方法5・LSTM 深度學習",
+    label: methodNames.lstm,
     note: "序列視窗是每次鎖定時餵給 AI 的最近交易日數（收盤、漲跌、K、D、RSI、MACD 柱、MA5、MA20）。AI 預測無法回放歷史，自動優化不適用於本方法，僅支援手動調整。",
     defs: [
       { key: "windowDays", label: "序列視窗（交易日）", min: 15, max: 60, step: 1, def: 30, decimals: 0 },
     ],
   },
   weekly: {
-    label: "方法6・週期望值預測",
+    label: methodNames.weekly,
     note: "兩個窗口長度決定各用多少個交易日的週漲幅算期望值（短窗口自動保持小於長窗口）；持平帶寬決定期望值多接近 0 算持平，也用於本方法的驗收口徑。參數變更影響之後的鎖定與驗收，已驗收的紀錄不重算。",
     defs: [
       { key: "windowA", label: "短窗口（交易日）", min: 30, max: 120, step: 5, def: 60, decimals: 0 },
@@ -5320,7 +5302,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   hht: {
-    label: "方法7・HHT 週期預測",
+    label: methodNames.hht,
     note: "分解窗口與 IMF 個數上限決定 EMD 怎麼拆解指數序列；機率映射幅度決定能量加權方向分數（−1~+1）換算成上漲機率的倍率；偏漲／偏跌門檻沿用全站共同規則。已鎖定的紀錄不因參數變更重算。",
     defs: [
       { key: "windowDays", label: "分解窗口（交易日）", min: 100, max: 250, step: 10, def: 160, decimals: 0 },
@@ -5331,7 +5313,7 @@ const METHOD_PARAM_DEFS: Record<
     ],
   },
   bbands: {
-    label: "方法8・布林帶均值回歸",
+    label: methodNames.bbands,
     note: "與模擬交易的布林帶帳戶同一套規則（範本預設 20 日、2σ，母體標準差）：加權指數收盤下穿下軌視為超賣、預期反彈記偏漲；上穿上軌視為超買、預期拉回記偏跌；未穿越記持平（機率 50%）。穿越日的機率依收盤超出軌道的距離（以 σ 為單位）縮放。週期與倍數可在模擬帳戶與本方法各自調整，互不影響；已鎖定的紀錄不因參數變更重算。",
     defs: [
       { key: "period", label: "布林帶週期（交易日）", min: 10, max: 40, step: 1, def: 20, decimals: 0 },
@@ -25669,7 +25651,7 @@ async function buildDailyReport(
   if (gpFinal) {
     predictions.push({
       method: "gp",
-      label: "方法1・大盤預測模型",
+      label: methodNames.gp,
       probability: gpFinal.probability,
       direction: gpFinal.direction,
       status: "定案鎖定",
@@ -25678,7 +25660,7 @@ async function buildDailyReport(
   } else if (gpPrelim) {
     predictions.push({
       method: "gp",
-      label: "方法1・大盤預測模型",
+      label: methodNames.gp,
       probability: gpPrelim.probability,
       direction: gpPrelim.direction,
       status: "初估鎖定（定案待 07:30 鎖定）",
@@ -25687,7 +25669,7 @@ async function buildDailyReport(
   } else if (preview?.ok && preview.probability != null && preview.direction != null) {
     predictions.push({
       method: "gp",
-      label: "方法1・大盤預測模型",
+      label: methodNames.gp,
       probability: preview.probability,
       direction: preview.direction,
       status: "即時試算（尚未鎖定）",
@@ -25698,7 +25680,7 @@ async function buildDailyReport(
   } else {
     predictions.push({
       method: "gp",
-      label: "方法1・大盤預測模型",
+      label: methodNames.gp,
       probability: null,
       direction: "",
       status: "待更新",
@@ -25709,7 +25691,7 @@ async function buildDailyReport(
   const latestDay = dayRows[0];
   predictions.push({
     method: "mantra",
-    label: "方法2・口訣預測",
+    label: methodNames.mantra,
     probability: null,
     direction: "",
     status: "無盤前預測",
@@ -30683,7 +30665,7 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
 }> = [
   {
     key: "gp_model",
-    label: "方法 1・大盤預測模型",
+    label: methodNames.gp,
     ruleNote:
       "方法 1 技術子模型的大盤訊號決定全帳進出：上漲機率 ≥55% 時現金全數買進 0050（大盤代理）、≤45% 時 0050 全數賣出轉現金，介於中間維持現狀。門檻預設 55／45（與回測範本相同），可於參數區調整。",
   },
@@ -30707,14 +30689,14 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
   },
   {
     key: "weekly",
-    label: "方法 6・週期望值",
+    label: methodNames.weekly,
     ruleNote:
       "方法 6・週期望值預測的操作帳：每週五收盤後鎖定的下週期望值決定整週部位——把 3 個月與 6 個月兩窗口的期望週漲幅平均，再以持平帶（預設 ±0.3%，可於參數區調整）判方向：平均期望值偏漲時現金全數買進 0050 持有、偏跌時 0050 全數賣出轉現金、持平則維持現狀不動。交易在下一個交易日的檢查點以即時價執行（鎖定在週五 21:35、晚於當日檢查點），部位維持到次週五的新鎖定生效為止。方法 6 預測的對象是加權指數，故只交易 0050（大盤代理）。",
     dynamicStart: true,
   },
   {
     key: "hht",
-    label: "方法 7・HHT 週期",
+    label: methodNames.hht,
     ruleNote:
       "方法 7・HHT 週期預測的操作帳：每日鎖定預測（07:30 定案優先，無定案時用前晚 21:30 初估；被標記資料品質問題的鎖定不採用）決定當日部位——偏漲時現金全數買進 0050 持有、偏跌時 0050 全數賣出轉現金、持平維持現狀。帳戶另有跟進門檻（預設：偏漲鎖定機率 ≥55% 才買進、偏跌 ≤45% 才賣出，可於參數區調整），未達門檻時維持現狀。方法 7 預測的對象是加權指數，故只交易 0050（大盤代理）。當日尚無鎖定時不交易。",
     dynamicStart: true,
@@ -30727,7 +30709,7 @@ const SIM_TEMPLATE_ACCOUNTS: Array<{
     // 20-session 2σ) — the label leads with 布林通道 so the user
     // recognises it in the comparison table; the rule note keeps
     // the method-8 identity explicit.
-    label: "方法 8・布林通道（布林帶均值回歸）",
+    label: methodNames.bbands,
     ruleNote:
       "回測範本「方法 8・布林帶均值回歸」的操作帳（預設 20 日、2σ，比照回測範本；天數與倍數可於參數區調整）：以 0050 日線收盤計算布林帶，檢查點價格下穿下軌時現金全數買進 0050、上穿上軌時 0050 全數賣出轉現金，未穿越維持現狀。策略標的以 0050 為加權指數代理，故只交易 0050。",
     dynamicStart: true,
@@ -30811,7 +30793,7 @@ const SIM_PARAM_DEFS: Record<
   { label: string; note: string; defs: ParamDef[] }
 > = {
   gp_model: {
-    label: "方法 1・大盤預測模型",
+    label: methodNames.gp,
     note: "技術子模型上漲機率達到進場門檻時現金全數買進 0050、跌到出場門檻時全數賣出轉現金，介於中間維持現狀。門檻調整只影響之後的檢查點。",
     defs: [
       { key: "gpEntry", label: "進場門檻（上漲機率 ≥ %）", min: 51, max: 95, step: 1, def: 55, decimals: 0 },
@@ -30841,14 +30823,14 @@ const SIM_PARAM_DEFS: Record<
     ],
   },
   weekly: {
-    label: "方法 6・週期望值",
+    label: methodNames.weekly,
     note: "本帳戶以兩窗口平均期望值對持平帶判方向：超過 +帶寬判偏漲（買進持有）、低於 −帶寬判偏跌（轉現金）、帶內維持現狀。未在參數區儲存過時，帶寬跟隨成績頁方法 6 的持平帶；在此儲存後本帳戶改用自己儲存的值，方法 6 本身的鎖定與驗收不受影響。",
     defs: [
       { key: "flatBand", label: "持平帶寬（±%）", min: 0.05, max: 1, step: 0.05, def: 0.3, decimals: 2 },
     ],
   },
   hht: {
-    label: "方法 7・HHT 週期",
+    label: methodNames.hht,
     note: "本帳戶跟隨方法 7 每日鎖定的方向，但另有跟進門檻：偏漲鎖定的機率未達買進門檻、或偏跌鎖定的機率未達賣出門檻時，該日維持現狀不交易。方法 7 本身的鎖定與門檻（成績頁）不受影響；鎖定未記錄機率時只依方向跟進。",
     defs: [
       { key: "buyThreshold", label: "偏漲跟進門檻（鎖定機率 ≥ %）", min: 51, max: 90, step: 1, def: 55, decimals: 0 },
@@ -30856,7 +30838,7 @@ const SIM_PARAM_DEFS: Record<
     ],
   },
   bbands: {
-    label: "方法 8・布林通道（布林帶均值回歸）",
+    label: methodNames.bbands,
     note: "以 0050 日線收盤計算布林帶：檢查點價格下穿下軌買進、上穿上軌賣出。天數與標準差倍數調整只影響之後的檢查點。",
     defs: [
       { key: "bbPeriod", label: "均線天數（日）", min: 5, max: 60, step: 1, def: 20, decimals: 0 },
@@ -42890,14 +42872,7 @@ async function loadEarningsPreview(
 type ConsensusMethodKey = "gp" | "tech" | "arima" | "lstm" | "hht" | "bbands";
 type ConsensusDirection = "up" | "down" | "flat";
 
-const CONSENSUS_METHODS: Array<{ key: ConsensusMethodKey; label: string }> = [
-  { key: "gp", label: "方法1・大盤預測模型" },
-  { key: "tech", label: "方法3・技術指標投票" },
-  { key: "arima", label: "方法4・ARIMAX" },
-  { key: "lstm", label: "方法5・LSTM" },
-  { key: "hht", label: "方法7・HHT" },
-  { key: "bbands", label: "方法8・布林帶均值回歸" },
-];
+const CONSENSUS_METHODS: Array<{ key: ConsensusMethodKey; label: string }> = daily.map(m => ({key:m.key, label:methodNames[m.key]}));
 
 type ConsensusVote = {
   method: ConsensusMethodKey;
@@ -43128,7 +43103,7 @@ async function loadConsensus(ctx: Ctx): Promise<ConsensusOut> {
   // 方法2 / 方法6 sit between the daily tracks in method-number order.
   inventory.splice(1, 0, {
     method: "mantra",
-    label: "方法2・口訣預測",
+    label: methodNames.mantra,
     table: "days＋mantra_stats",
     included: false,
     reason:
@@ -43139,7 +43114,7 @@ async function loadConsensus(ctx: Ctx): Promise<ConsensusOut> {
   });
   inventory.splice(5, 0, {
     method: "weekly",
-    label: "方法6・週期望值預測",
+    label: methodNames.weekly,
     table: "weekly_predictions",
     included: false,
     reason: "週頻率（每週五鎖定下週方向），不併入日共識，另列本週預測",
@@ -48763,7 +48738,7 @@ async function loadWarRoomUncached(ctx: Ctx): Promise<WarRoomOut> {
         ? rows.reduce((s, r) => s + r.expectedPct, 0) / rows.length
         : null;
     techSignals.push({
-      label: "方法6・週期望值",
+      label: methodNames.weekly,
       weight: 5,
       score:
         meanExpected != null
@@ -62941,7 +62916,7 @@ const RawActions = {
           .map((s) => ({ date: s.date, total: s.totalAssets }));
         accounts.push({
           key: "mantra",
-          label: "方法 2・口訣策略",
+          label: methodNames.mantra,
           ruleNote: `八條口訣的盤中情境判斷：每日 09:05／12:10／13:20 三個時點，依口訣觀察決定買賣並記錄到這一本帳。本帳自 ${pf.openDate} 以現金 NT$1,000,000、零持股開局（era ${pf.era}），與其他八本帳同一起跑點加入策略比較。規則維持：整張買賣、不買零股、當日買進當日不可賣、費用 0；自選股池子為觀察名單（16 檔核心以外任選最多 10 檔，ETF 在內；池子隨觀察名單增減自動變動）、換股須先全賣空出名額；16 檔核心建立部位後每檔至少保留 1 張。`,
           startDate: pf.openDate,
           startingCash: STARTING_CASH,

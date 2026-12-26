@@ -1,3 +1,4 @@
+import { labels as methodNames } from "../../server/src/strategy-registry";
 // Shared strategy-page building blocks: the template library, the
 // parameter fields, the shared parameter row / real-mode switch /
 // reward-weights row / result cards used by all four strategy tools
@@ -71,7 +72,7 @@ export const STRATEGIES: Array<{
   },
   {
     key: "gp_model",
-    label: "方法 1・大盤預測模型（交易版）",
+    label: methodNames.gp + "（交易版）",
     desc: "上漲機率 ≥ 進場門檻持有；≤ 出場門檻空手（只含技術子模型，籌碼／夜盤／國際訊號不在回測內）",
     group: "趨勢類",
   },
@@ -83,7 +84,7 @@ export const STRATEGIES: Array<{
   },
   {
     key: "bbands",
-    label: "方法 8・布林帶均值回歸",
+    label: methodNames.bbands,
     desc: "收盤價下穿下軌進場；上穿上軌出場",
     group: "震盪類",
   },

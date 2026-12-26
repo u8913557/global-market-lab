@@ -123,3 +123,11 @@ test("partial quotes never erase a newer market series",()=>{
   expect(newer("2025-01-01",null,d=>d)).toBe("2025-01-01");
   expect(cacheLifetime(true)).toBeLessThan(cacheLifetime(false));
 });
+
+import {strategies, labels, scheduledMethods} from "../src/strategy-registry";
+test("method order and daily eligibility are shared",()=>{
+  expect(strategies.map(m=>m.number)).toEqual([1,2,3,4,5,6,7,8]);
+  expect(Object.keys(labels)).toHaveLength(8);
+  expect(scheduledMethods(false)).toEqual(["tech","arima","hht","bbands"]);
+  expect(scheduledMethods(true)).toContain("lstm");
+});

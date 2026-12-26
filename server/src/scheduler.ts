@@ -1,3 +1,4 @@
+import { scheduledMethods } from "./strategy-registry";
 import { maintainCalendar, isSession } from "./trading-calendar";
 import type { Database } from "bun:sqlite";
 import { Cron } from "croner";
@@ -112,7 +113,7 @@ export function createMorningScheduler(invoke: Invoke, sqlite: Database, clock =
     "SELECT method FROM method_predictions WHERE date = ? AND kind = 'final' AND probability IS NOT NULL AND data_quality IS NULL",
   );
   const ai = (process.env.AI_PROVIDER?.trim() || (process.env.AI_MODEL?.trim() ? "local" : "off")) !== "off";
-  const expected = ["tech","arima","hht","bbands",...(ai ? ["lstm"] : [])];
+  const expected = scheduledMethods(ai);
   function missing(date: string) {
     const ready = new Set(methods.all(date).map(r => r.method));
     return expected.filter(id => !ready.has(id));

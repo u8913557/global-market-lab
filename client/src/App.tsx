@@ -1,3 +1,4 @@
+import { labels as methodNames } from "../../server/src/strategy-registry";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
 keepPreviousData,
@@ -172,32 +173,32 @@ function slimEventDetail(e: CalEvent): string | null {
 const PRED_METHODS = [
   {
     key: "gp",
-    label: "方法1・gp 式大盤預測模型",
+    label: methodNames.gp,
     note: "方法1・gp 式大盤預測模型（公開訊號加權）",
   },
   {
     key: "tech",
-    label: "方法3・技術指標投票",
+    label: methodNames.tech,
     note: "方法3・技術指標投票（KD／RSI／MACD／均線／布林帶五票＋美股／日經／韓股三票，多數決）",
   },
   {
     key: "arima",
-    label: "方法4・ARIMAX 統計基準",
+    label: methodNames.arima,
     note: "方法4・ARIMAX 統計基準（指數序列自我迴歸，美股與日韓漲跌為外生變數）",
   },
   {
     key: "lstm",
-    label: "方法5・LSTM 深度學習",
+    label: methodNames.lstm,
     note: "方法5・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
   },
   {
     key: "hht",
-    label: "方法7・HHT 週期預測",
+    label: methodNames.hht,
     note: "方法7・HHT 週期預測（EMD 經驗模態分解＋希爾伯特轉換，依主導週期相位推估方向）",
   },
   {
     key: "bbands",
-    label: "方法8・布林帶均值回歸",
+    label: methodNames.bbands,
     note: "方法8・布林帶均值回歸（與模擬交易布林帶帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
   },
 ] as const;

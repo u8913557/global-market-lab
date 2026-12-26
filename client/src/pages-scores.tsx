@@ -533,16 +533,7 @@ function MethodParamsPanel({ method }: { method: ScoreMethod }) {
 // （分開計分、門檻、對照組、自動優化把關） live once in the collapsed
 // ScoringRules at the page foot instead of being restated per card.
 
-const PARAM_METHOD_ORDER: ScoreMethod[] = [
-  "gp",
-  "mantra",
-  "tech",
-  "arima",
-  "lstm",
-  "weekly",
-  "hht",
-  "bbands",
-];
+import { METHOD_KEYS as PARAM_METHOD_ORDER } from "../../server/src/strategy-registry";
 
 function goToParams(method: ScoreMethod) {
   window.dispatchEvent(
@@ -2944,7 +2935,7 @@ function CompareSummary({
     status: string;
   }> = [
     {
-      name: "方法1・大盤預測模型",
+      name: SCORE_METHOD_LABELS.gp,
       lock: lockText(m1Lock),
       backtest: bt
         ? `三向命中率 ${bt.threeWayRate ?? "—"}%（對照組較強者 ${bestControl ?? "—"}%）`
@@ -2952,7 +2943,7 @@ function CompareSummary({
       status: "回測僅含技術子模型",
     },
     {
-      name: "方法2・口訣預測",
+      name: SCORE_METHOD_LABELS.mantra,
       lock: `每日判定 ${days.length} 日（不含 05 弱訊號）：對 ${fr}・錯 ${fw}・未明確判定 ${fu}`,
       backtest:
         mantraSnap && mantraBest && mantraWorst
@@ -2963,25 +2954,25 @@ function CompareSummary({
         : "口訣策略帳本載入中",
     },
     {
-      name: "方法3・技術指標投票",
+      name: SCORE_METHOD_LABELS.tech,
       lock: lockText(techLock),
       backtest: btText(techBt),
       status: "八指標多數決（五技術＋三國際）；回測不代表實際成績",
     },
     {
-      name: "方法4・ARIMAX 統計基準",
+      name: SCORE_METHOD_LABELS.arima,
       lock: lockText(arimaLock),
       backtest: btText(arimaBt),
       status: "指數自身歷史＋美股／日韓外生變數；基準本色多為持平",
     },
     {
-      name: "方法5・LSTM 深度學習",
+      name: SCORE_METHOD_LABELS.lstm,
       lock: lockText(lstmLock),
       backtest: "無歷史回測",
       status: "AI 序列預測；只累積鎖定紀錄",
     },
     {
-      name: "方法6・週期望值預測",
+      name: SCORE_METHOD_LABELS.weekly,
       lock: (() => {
         const t = (days: number) => {
           // Same weekly scope as WeeklyScores.tally: window + graded
@@ -3014,7 +3005,7 @@ function CompareSummary({
       status: "週頻：每週五鎖定下週方向",
     },
     {
-      name: "方法7・HHT 週期預測",
+      name: SCORE_METHOD_LABELS.hht,
       lock: lockText(
         finalLockStat(
           (methods?.locks ?? []).filter((l) => l.method === "hht"),
@@ -3024,7 +3015,7 @@ function CompareSummary({
       status: "EMD＋希爾伯特轉換的週期方向合成",
     },
     {
-      name: "方法8・布林帶均值回歸",
+      name: SCORE_METHOD_LABELS.bbands,
       lock: lockText(
         finalLockStat(
           (methods?.locks ?? []).filter((l) => l.method === "bbands"),

@@ -24,16 +24,8 @@ type MethodFilter =
   | null;
 
 export type ScoreMethod = NonNullable<ApiRequest<typeof api, "getPredictionSnapshots">["method"]>;
-export const SCORE_METHOD_LABELS: Record<ScoreMethod, string> = {
-  gp: "方法1・大盤預測模型",
-  mantra: "方法2・口訣預測",
-  tech: "方法3・技術指標投票",
-  arima: "方法4・ARIMAX 統計基準",
-  lstm: "方法5・LSTM 深度學習",
-  weekly: "方法6・週期望值預測",
-  hht: "方法7・HHT 週期預測",
-  bbands: "方法8・布林帶均值回歸",
-};
+export { labels as SCORE_METHOD_LABELS } from "../../server/src/strategy-registry";
+import { labels as SCORE_METHOD_LABELS } from "../../server/src/strategy-registry";
 
 function kindText(row: SnapshotRow): string {
   if (row.method === "weekly") {
