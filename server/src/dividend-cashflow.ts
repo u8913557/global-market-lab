@@ -1,3 +1,4 @@
+import {sameSession,valuationDay} from "./shared/valuation";
 import {
   DIV_ACCOUNTS,
   divAddMonths,
@@ -377,6 +378,7 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
     ),
     fetchEtfBasics().catch(() => null),
   ]);
+  const referenceDay=valuationDay([...quotes.values()].filter(q=>q.symbol!=="o00").map(q=>q.tradeDate));
   await ensureCorporateActions(ctx).catch(() => undefined);
   const splitRows = await db
     .select()
@@ -1027,7 +1029,7 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
       .map((h) => {
         const shares = sharesFor(h.symbol, account);
         const quote = quotes.get(h.symbol);
-        const price = quote?.latest ?? null;
+        const price = quote && sameSession(quote.tradeDate,referenceDay)?quote.latest:null;
         const marketValue = price != null ? round2(price * shares) : null;
         const hist = historyBySymbol.get(h.symbol) ?? {
           events: [],

@@ -1,3 +1,4 @@
+import {sameSession,valuationDay} from "./shared/valuation";
 import {paidBy} from "./shared/receipts";
 import { heldCodes as activeCodes } from "./services/universe";
 import {
@@ -1091,6 +1092,7 @@ async function askHoldingsFacts(
   // Self-hosted bases are the synced checkpoints (no screenshot
   // record date is stored for a sync), not static tables.
   const accounts = personalAccountBases(ctx);
+  const referenceDay=valuationDay([...quotes.values()].filter(q=>q.symbol!=="o00").map(q=>q.tradeDate));
   const rowsByAccount = new Map<string, AskHoldingRow[]>();
   for (const { account, base } of accounts) {
     const symbols = new Set<string>([
@@ -1113,7 +1115,7 @@ async function askHoldingsFacts(
       );
       if (adj.shares <= 0) continue;
       const quote = quotes.get(sym);
-      const price = quote?.latest ?? null;
+      const price = quote && sameSession(quote.tradeDate,referenceDay)?quote.latest:null;
       const cost = adj.shares * adj.avgCost;
       const mv = price != null ? adj.shares * price : null;
       const pnl = mv != null ? mv - cost : null;
