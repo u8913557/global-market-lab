@@ -2469,16 +2469,16 @@
       "note": "共用邏輯，兩端同步時逐檔比對"
     },
     {
-      "space": "server/src/seasonality.ts",
+      "space": null,
       "selfHosted": "server/src/seasonality.ts",
-      "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "category": "selfhost-only",
+      "note": "依賴自架 runtime 的拆分模組，Space 端須對照移植"
     },
     {
-      "space": "server/src/portfolio-totals.ts",
+      "space": null,
       "selfHosted": "server/src/portfolio-totals.ts",
-      "category": "shared",
-      "note": "共用邏輯，兩端同步時逐檔比對"
+      "category": "selfhost-only",
+      "note": "依賴自架 runtime 的拆分模組，Space 端須對照移植"
     },
     {
       "space": "server/src/shared/receipts.ts",
@@ -2533,6 +2533,18 @@
       "selfHosted": "client/src/rebalance.tsx",
       "category": "shared",
       "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": "client/src/platform.ts",
+      "selfHosted": "client/src/platform.ts",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
+    },
+    {
+      "space": null,
+      "selfHosted": "client/src/selfhost.ts",
+      "category": "selfhost-only",
+      "note": "自架平台功能，不回同步"
     }
   ]
 }

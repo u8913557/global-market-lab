@@ -1,4 +1,4 @@
-import {Operations} from "../operations";
+import {platform} from "../platform";
 // App/shell — P3 自 App.tsx 拆出（原檔改為 barrel，
 // import 路徑不變）；本檔內容為原檔逐字搬移，行為不變。
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -714,7 +714,7 @@ export function App() {
       <main>
         {!publicDemo && section && <div className="wrap"><nav className="seg segwrap" aria-label={section.label+"子頁"}>
           {PAGES.filter(p=>section.items.includes(p.key)).map(p=><button key={p.key} className={page===p.key?"on":""} aria-current={page===p.key?"page":undefined} onClick={()=>goPage(p.key)}>{p.label}</button>)}
-        </nav><Operations/></div>}
+        </nav>{platform.Maintenance&&<platform.Maintenance/>}</div>}
         <Suspense
           fallback={
             <div className="wrap">

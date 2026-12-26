@@ -1,3 +1,4 @@
+import {platform} from "./platform";
 import {api} from "./api";
 import {useQuery} from "@tanstack/react-query";
 import {useState} from "react";
@@ -87,3 +88,6 @@ function Exports(){
     <button className="refresh-btn" onClick={()=>save(false)}>CSV</button>
     <button className="refresh-btn" onClick={()=>save(true)}>Excel XML</button></p>
 }
+
+platform.Maintenance=Operations;
+platform.confirmReceipt=async(id,confirmed)=>{await ops("receipt",{id,confirmed})};

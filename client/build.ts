@@ -80,7 +80,7 @@ const css = Bun.spawnSync([
 if (css.exitCode !== 0) process.exit(css.exitCode);
 
 const result = await Bun.build({
-  entrypoints: ["client/src/main.tsx"],
+  entrypoints: [publicDemo?"client/src/main.tsx":"client/src/selfhost.ts"],
   outdir,
   target: "browser",
   splitting: true,

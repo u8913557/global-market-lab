@@ -1,3 +1,4 @@
+import {platform} from "./platform";
 import {paidBy} from "../../server/src/shared/receipts";
 import { usePortfolio } from "./use-portfolio";
 // 股息入帳紀錄 — the user's REAL dividend receipts, one row per
@@ -82,8 +83,7 @@ function DividendDetail({
 }) {
   const client=useQueryClient();
   const mark=useMutation({mutationFn:async(confirmed:boolean)=>{
-    const res=await fetch("/ops/receipt",{method:"POST",headers:{"x-gml":"1","content-type":"application/json"},body:JSON.stringify({id:r.id,confirmed})});
-    if(!res.ok)throw Error("狀態更新失敗");
+    await platform.confirmReceipt?.(r.id,confirmed);
   },onSuccess:()=>client.invalidateQueries({queryKey:qk.dividendRecords()})});
   const portfolio=usePortfolio().data;
   const matches=(account:string)=>!r.account||account===r.account;
@@ -94,10 +94,10 @@ function DividendDetail({
   const deduction = r.taxWithheld + r.nhiPremium + r.fee - r.unclaimed;
   return (
     <>
-      <p>{r.confirmed==null?"依發放日自動認列":r.confirmed?"已人工確認":"等待人工確認"}
+      {platform.confirmReceipt&&<p>{r.confirmed==null?"依發放日自動認列":r.confirmed?"已人工確認":"等待人工確認"}
         {r.payDate<=taipeiTodayIso() && r.confirmed!==true && <button type="button" className="refresh-btn" disabled={mark.isPending} onClick={()=>mark.mutate(true)}>確認實收</button>}
         {r.confirmed!==false && <button type="button" className="refresh-btn" disabled={mark.isPending} onClick={()=>mark.mutate(false)}>改為待確認</button>}
-        {mark.isError && "更新失敗，請重試"}</p>
+        {mark.isError && "更新失敗，請重試"}</p>}
       <p className="kv" style={{ margin: "2px 0 6px" }}>
         券商帳戶：
         {r.account || "未註明（通知書未載券商帳戶）"}・ 除息日{" "}
