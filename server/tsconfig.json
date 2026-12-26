@@ -5,10 +5,7 @@
     "types": ["bun-types"],
     "outDir": "./dist",
     "rootDir": ".",
-    "tsBuildInfoFile": "./.tsbuildinfo.server",
-    "paths": {
-      "@space/privileged": ["./.generated/privileged.contract"]
-    }
+    "tsBuildInfoFile": "./.tsbuildinfo.server"
   },
-  "include": ["src/**/*", "codex-bridge.ts", ".generated/**/*"]
+  "include": ["src/**/*", "codex-bridge.ts"]
 }
