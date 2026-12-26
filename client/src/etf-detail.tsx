@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type ApiResponse } from "./api";
 import { chgCls, fmtInt, fmtPct, fmtPp, fmtPrice, fmtSigned, fmtYiMax1, footnote } from "./shared";
@@ -128,6 +129,133 @@ function ScaleChart({ d }: { d: EtfDetail["scale"] }) {
       />
     </svg>
   );
+}
+
+/* 成分比例圓餅圖 (2026-12-25, user request): donut pies for both
+   the constituent weights and the industry distribution, shown
+   side by side in their own sections (no toggle hiding either).
+   Tapping a slice or its legend row highlights it and the centre
+   shows that slice's share; tapping again clears. The exact
+   numbers stay in the tables below — the pies are for proportions. */
+const PIE_COLORS = [
+  "#1e5a8a", "#b3541e", "#2e7d5b", "#8a2f4b", "#5b4b9e",
+  "#a67c00", "#0f7a7a", "#7a4a21", "#4a6b2f", "#96506e",
+];
+const PIE_OTHER_COLOR = "#9a8f74";
+
+export type PieSlice = { label: string; sub?: string; weight: number; other?: boolean };
+
+function pieArcPath(cx: number, cy: number, rOuter: number, rInner: number, a0: number, a1: number) {
+  const p = (r: number, a: number) =>
+    `${(cx + r * Math.cos(a)).toFixed(2)},${(cy + r * Math.sin(a)).toFixed(2)}`;
+  const large = a1 - a0 > Math.PI ? 1 : 0;
+  return [
+    `M${p(rOuter, a0)}`,
+    `A${rOuter},${rOuter} 0 ${large} 1 ${p(rOuter, a1)}`,
+    `L${p(rInner, a1)}`,
+    `A${rInner},${rInner} 0 ${large} 0 ${p(rInner, a0)}`,
+    "Z",
+  ].join(" ");
+}
+
+export function WeightPie({
+  slices,
+  centerLabel,
+  centerValue,
+  ariaLabel,
+}: {
+  slices: PieSlice[];
+  centerLabel: string;
+  centerValue: string;
+  ariaLabel: string;
+}) {
+  const [active, setActive] = useState<number | null>(null);
+  const total = slices.reduce((s, x) => s + Math.max(0, x.weight), 0);
+  if (total <= 0 || slices.length === 0) return null;
+  const colorOf = (s: PieSlice, i: number) =>
+    s.other ? PIE_OTHER_COLOR : (PIE_COLORS[i % PIE_COLORS.length] ?? PIE_OTHER_COLOR);
+  const C = 100;
+  const R_OUT = 92;
+  const R_IN = 54;
+  let acc = -Math.PI / 2;
+  const arcs = slices.map((s) => {
+    const sweep = (Math.max(0, s.weight) / total) * Math.PI * 2;
+    // Small gap between slices so neighbours stay distinguishable.
+    // A (near-)full circle keeps a hairline gap: identical arc
+    // endpoints would make SVG drop the slice entirely.
+    const gap = Math.min(0.012, sweep * 0.2);
+    const a0 = acc + gap / 2;
+    const a1 = acc + Math.max(gap, sweep - gap / 2);
+    acc += sweep;
+    return { a0, a1 };
+  });
+  const shown = active != null ? slices[active] : undefined;
+  const toggle = (i: number) => setActive((cur) => (cur === i ? null : i));
+  return (
+    <div className="etf-pie-wrap">
+      <svg
+        className="etf-pie"
+        viewBox="0 0 200 200"
+        role="img"
+        aria-label={`${ariaLabel}：${slices.map((s) => `${s.label} ${s.weight.toFixed(2)}%`).join("、")}`}
+      >
+        {slices.map((s, i) => {
+          const arc = arcs[i];
+          if (!arc) return null;
+          const dimmed = active != null && active !== i;
+          return (
+            <path
+              key={`${s.label}-${i}`}
+              d={pieArcPath(C, C, active === i ? R_OUT + 4 : R_OUT, R_IN, arc.a0, arc.a1)}
+              fill={colorOf(s, i)}
+              opacity={dimmed ? 0.28 : 1}
+              stroke="var(--surface)"
+              strokeWidth={1}
+              style={{ cursor: "pointer", transition: "opacity .15s ease" }}
+              onClick={() => toggle(i)}
+            >
+              <title>{`${s.label} ${s.weight.toFixed(2)}%`}</title>
+            </path>
+          );
+        })}
+        <text x={C} y={C - 6} textAnchor="middle" fontSize={13} fontWeight={700} fill="var(--text)">
+          {shown ? (shown.label.length > 9 ? `${shown.label.slice(0, 9)}…` : shown.label) : centerLabel}
+        </text>
+        <text x={C} y={C + 16} textAnchor="middle" fontSize={16} fontWeight={800} fill="var(--text)" className="num">
+          {shown ? `${shown.weight.toFixed(2)}%` : centerValue}
+        </text>
+      </svg>
+      <ul className="etf-pie-legend">
+        {slices.map((s, i) => (
+          <li key={`${s.label}-${i}`}>
+            <button
+              type="button"
+              className={`etf-pie-legend-btn${active === i ? " on" : ""}`}
+              aria-pressed={active === i}
+              aria-label={`${s.label} 權重 ${s.weight.toFixed(2)}%`}
+              onClick={() => toggle(i)}
+            >
+              <span className="etf-pie-dot" style={{ background: colorOf(s, i) }} aria-hidden="true" />
+              <span className="etf-pie-legend-name">
+                {s.label}
+                {s.sub ? <span className="stk-code"> {s.sub}</span> : null}
+              </span>
+              <span className="num etf-pie-legend-val">{s.weight.toFixed(2)}%</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Group the long tail into one 其他 slice so the pie stays readable. */
+export function groupedSlices(rows: PieSlice[], maxSlices: number, otherLabel: string): PieSlice[] {
+  const sorted = [...rows].filter((r) => r.weight > 0).sort((a, b) => b.weight - a.weight);
+  if (sorted.length <= maxSlices) return sorted;
+  const head = sorted.slice(0, maxSlices - 1);
+  const restWeight = sorted.slice(maxSlices - 1).reduce((s, r) => s + r.weight, 0);
+  return [...head, { label: otherLabel, weight: restWeight, other: true }];
 }
 
 export function EtfDetailCards({ symbol }: { symbol: string }) {

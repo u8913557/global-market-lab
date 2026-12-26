@@ -22,7 +22,7 @@ useQueryClient,
 import { actionFields } from "./action-fields";
 import { api, type ApiResponse } from "./api";
 import type { Actions } from "../../server/src/actions";
-import { DividendRecordsCard } from "./dividends";
+import { DividendGroupSection } from "./dividend-cashflow";
 import { HoldingsHealthCard } from "./holdings-health";
 import {
 REAL_HOLDINGS,
@@ -1718,7 +1718,7 @@ export function HoldingsPage({
         <h2>
           我的持有總覽{" "}
           <span className="mode-badge real">持有・券商部位</span>
-          <InfoTip text="兩個券商帳戶分開列、各自計算：帳號一與帳號二分開列示，合計列在本卡下方、逐檔明細在下方「明細」組。兩帳戶的股數、平均成本與合計互不併入（同一代號在兩帳戶的平均成本不同，各自計算）；股息合計則依你的指示兩帳戶合併，見「股息」組的股息入帳紀錄卡。市值與未實現損益以即時行情逐檔計算、隨行情更新。帳號一個別成本＝股數 × 平均成本；總成本為個別成本逐筆加總，總未實現損益以此逐筆加總成本計算，與逐檔損益加總一致；若有缺價，總計改以已取得檔數加總並標示未計入檔數，該檔損益以其個別成本計算。與模擬交易頁的口訣策略帳本（16 檔各 1 張）分開計算，不混在一起。「下週預測」欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線（週五收盤），過去 3 個月（60 個交易日）與 6 個月（120 個交易日）的平均週漲幅即下週期望值，以 ±0.3% 持平帶判偏漲／偏跌／持平；不鎖定也不計分，結果存入資料庫快照——最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；週漲幅樣本少於 4 個的窗口顯示「資料不足」。只看股價歷史，所以同一代號在帳號一與帳號二兩帳戶的預測相同。" />
+          <InfoTip text="兩個券商帳戶分開列、各自計算：帳號一與帳號二分開列示，合計列在本卡下方、逐檔明細在下方「明細」組。兩帳戶的股數、平均成本與合計互不併入（同一代號在兩帳戶的平均成本不同，各自計算）；股息現金流在「股息」組可切換帳號一／帳號二／合計，預設合計。市值與未實現損益以即時行情逐檔計算、隨行情更新。帳號一個別成本＝股數 × 平均成本；總成本為個別成本逐筆加總，總未實現損益以此逐筆加總成本計算，與逐檔損益加總一致；若有缺價，總計改以已取得檔數加總並標示未計入檔數，該檔損益以其個別成本計算。與模擬交易頁的口訣策略帳本（16 檔各 1 張）分開計算，不混在一起。「下週預測」欄是方法6・週期望值套用到個股：各股用自己的收盤價組成週線（週五收盤），過去 3 個月（60 個交易日）與 6 個月（120 個交易日）的平均週漲幅即下週期望值，以 ±0.3% 持平帶判偏漲／偏跌／持平；不鎖定也不計分，結果存入資料庫快照——最新交易日與窗口參數沒變時直接用存好的、不重算，收盤後由背景批次算好；週漲幅樣本少於 4 個的窗口顯示「資料不足」。只看股價歷史，所以同一代號在帳號一與帳號二兩帳戶的預測相同。" />
         </h2>
         <h3 style={{ marginTop: 12 }}>
           帳號一（主帳戶）・{holdings.length} 檔
@@ -1772,7 +1772,7 @@ export function HoldingsPage({
           }}
         >
           <h3>
-            帳號二帳戶・{kgiHoldings.length} 檔{" "}
+            帳號二・{kgiHoldings.length} 檔{" "}
             <span className="mode-badge real">持有・第二帳戶</span>
           </h3>
           <div className="sim-grid" style={{ margin: "10px 0 14px" }}>
@@ -1854,7 +1854,7 @@ export function HoldingsPage({
             </button>
           </div>
           <span className="sub" style={{ margin: 0 }}>
-            帳號二帳戶跟隨同一排序
+            帳號二跟隨同一排序
           </span>
         </div>
         <HoldingsTable
@@ -1939,12 +1939,12 @@ export function HoldingsPage({
           }}
         >
           <h3>
-            帳號二帳戶・{kgiHoldings.length} 檔{" "}
+            帳號二・{kgiHoldings.length} 檔{" "}
             <span className="mode-badge real">持有・第二帳戶</span>
           </h3>
           <p className="sub">
             股數與平均成本來自 2026-12-01
-            截圖，是帳號二帳戶自己的數字，與帳號一分開記、不併入帳號一的總覽與成本；同一代號在兩帳戶的平均成本各自保留、不合併；下方合計只計這{" "}
+            截圖，是帳號二自己的數字，與帳號一分開記、不併入帳號一的總覽與成本；同一代號在兩帳戶的平均成本各自保留、不合併；下方合計只計這{" "}
             {kgiHoldings.length} 檔，為本帳戶小計。
           </p>
           <HoldingsTable
@@ -2066,13 +2066,13 @@ export function HoldingsPage({
 
       {group === "dividends" && (
       <>
-      {/* Real dividend receipts — the user's own distribution
-          notices, recorded verbatim (see dividends.tsx). Lives on
-          the 持股 page below the real-holdings overview it belongs
-          to (moved off the Today page 2026-12-03); the calendar's
-          ex-dividend forecasts stay on the 行事曆 page and are
-          never mixed into these totals. */}
-      <DividendRecordsCard />
+      {/* 股息 group (2026-12-25): 入帳月曆 / 占比與配息歷史 /
+          進階資料（第三方） / 入帳紀錄 sub-tabs, one at a time
+          (see dividend-cashflow.tsx). The 入帳紀錄 tab keeps the
+          real dividend receipts card verbatim (dividends.tsx);
+          announced/estimated cashflow figures never mix into
+          those receipt totals. */}
+      <DividendGroupSection />
       </>
       )}
       </div>
