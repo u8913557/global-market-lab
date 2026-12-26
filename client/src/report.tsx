@@ -516,12 +516,12 @@ function MorningNotes({
                   )
                   .join("；")}
                 {holdings.quotedCount < holdings.holdingCount &&
-                  `；只有 ${holdings.quotedCount}/${holdings.holdingCount} 檔取得報價，合計只計已取得的檔數`}
+                  `；只有 ${holdings.quotedCount}/${holdings.holdingCount} 檔取得報價`}
                 。持股新聞情緒見板塊新聞組。
               </span>
             </>
           ) : (
-            "目前查不到持股報價，總市值與未實現損益待更新，不估算。"
+            `只有 ${holdings.quotedCount}/${holdings.holdingCount} 檔取得報價，總市值與未實現損益不可得，不以成本代替${holdings.quotedMarketValue != null ? `（已報價部分市值 NT$ ${fmtInt(holdings.quotedMarketValue)}，僅供對照）` : ""}。`
           )}
         </MorningNote>
 

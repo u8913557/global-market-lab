@@ -749,6 +749,13 @@ export type TxNightSession = {
   volume: number | null;
   // Previous trading day's day-session settlement (the base).
   base: number | null;
+  // Where base came from and its cross-check state vs the
+  // official TAIFEX day-session settlement (P1 昨收交叉校驗）:
+  // baseCheckNote is set when the official settlement is not yet
+  // published (un-cross-checked) or disagrees (change nulled,
+  // 不判讀）; null when they agree or the base is official itself.
+  baseSource: string | null;
+  baseCheckNote: string | null;
   change: number | null;
   // Unrounded percent vs base; callers round at their own layer.
   changePct: number | null;
@@ -1196,8 +1203,10 @@ export const positionOut = z.object({
   shares: z.number(),
   avgCost: z.number(),
   latestPrice: z.number().nullable(),
-  marketValue: z.number(),
-  unrealizedPnl: z.number(),
+  // Unified missing-quote semantics (engine.valuePositions):
+  // null = 不可得， never cost-as-value with zero P&L.
+  marketValue: z.number().nullable(),
+  unrealizedPnl: z.number().nullable(),
   unrealizedPct: z.number().nullable(),
 });
 
@@ -1230,19 +1239,20 @@ export const mantraArchiveOut = z.object({
 export const portfolioOut = z.object({
   startingCash: z.number(),
   cash: z.number(),
-  positionsValue: z.number(),
-  totalAssets: z.number(),
-  unrealizedPnl: z.number(),
+  // Unified missing-quote semantics (P1, engine.valuePositions —
+  // same as the sim accounts and real holdings): totals are null
+  // （不可得） while any held position has no usable quote (no
+  // quote, null latest, or tradeDate older than the freshest
+  // quote's); quotedPositionsValue is the quoted subset's partial
+  // sum for disclosure, never presented as the total.
+  positionsValue: z.number().nullable(),
+  quotedPositionsValue: z.number(),
+  totalAssets: z.number().nullable(),
+  unrealizedPnl: z.number().nullable(),
   realizedPnl: z.number(),
   positions: z.array(positionOut),
-  // Stale-quote disclosure, same field names/semantics as
-  // valueSimPositions: staleSymbols names held positions with no
-  // quote, a null latest, or a quote tradeDate older than the
-  // freshest tradeDate across all quotes; quotedCount counts the
-  // rest. Unlike the sim accounts, the mantra totals above stay
-  // numeric when stale (no-quote positions mark at avgCost, old
-  // quotes mark at their last price) — these fields only flag
-  // that the totals rest on fallback/old prices.
+  // staleSymbols = held positions with no usable quote (same
+  // semantics as valueSimPositions); quotedCount counts the rest.
   staleSymbols: z.array(z.string()),
   quotedCount: z.number(),
   // Only the CURRENT era's trades (older eras are the archive).

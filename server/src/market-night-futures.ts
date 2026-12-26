@@ -15,6 +15,7 @@ import {
   type TxNightSession,
 } from "./shared-market-runtime";
 import { isoAddDays, prevWeekdayIso } from "./shared-etf-history";
+import { crossCheckBasePrice } from "./engine";
 
 function txNightLabel(startDate: string): string {
   return `${mdLabel(startDate)} 15:00–${mdLabel(isoAddDays(startDate, 1))} 05:00 夜盤`;
@@ -42,6 +43,8 @@ export function makeTxNightSession(fields: {
   last: number;
   volume: number | null;
   base: number | null;
+  baseSource?: string | null;
+  baseCheckNote?: string | null;
   change: number | null;
   changePct: number | null;
   source: string;
@@ -66,6 +69,8 @@ export function makeTxNightSession(fields: {
       : `最新完成夜盤（${label}）${quoteSuffix}`;
   return {
     ...fields,
+    baseSource: fields.baseSource ?? null,
+    baseCheckNote: fields.baseCheckNote ?? null,
     quoteTime: fields.quoteTime ?? null,
     fallbackNote: fields.fallbackNote ?? null,
     endDate,
@@ -104,10 +109,73 @@ export function txNightFromReportRow(
     last,
     volume: parseNum(row.Volume),
     base,
+    baseSource: "期交所 DailyMarketReportFut 盤後列（官方結算配對）",
     change,
     changePct,
     source: "期交所 DailyMarketReportFut 盤後列",
   });
+}
+
+/** 昨收基準交叉校驗 (P1, 比照 ^TWII previousClose 校驗：官方
+ *  優先、與前一交易日收盤交叉、不符明示缺因不判讀）. The live
+ *  night base (Yahoo previousClose / MIS CRefPrice) is checked
+ *  against the official TAIFEX day-session settlement of the
+ *  session's start date when the daily report for that date is
+ *  published and the contract month matches (Yahoo 近一 carries
+ *  no month and is taken as the front month). On mismatch the
+ *  official settlement becomes the displayed base, change /
+ *  changePct are nulled (scoring gate nightUsable then fails —
+ *  不判讀）, and the note states both values. When the official
+ *  settlement is not yet published the candidate stands with an
+ *  un-cross-checked disclosure. Report-row sessions are official
+ *  already and pass through. Pure. */
+export function crossCheckTxNightBase(
+  session: TxNightSession,
+  official: { date: string; settle: number | null; month: string } | null,
+): TxNightSession {
+  if (session.source.includes("DailyMarketReportFut")) return session;
+  // Idempotent: a session already nulled for a base mismatch
+  // (stored snapshot served again) keeps its verdict.
+  if (session.baseCheckNote?.includes("不符")) return session;
+  const monthOk =
+    !session.month || !official?.month || session.month === official.month;
+  const officialSettle =
+    official && official.date === session.startDate && monthOk
+      ? official.settle
+      : null;
+  const check = crossCheckBasePrice(session.base, officialSettle);
+  if (check.status === "match") {
+    return {
+      ...session,
+      baseSource: `${session.baseSource ?? "夜盤昨收基準"}，已與期交所 ${session.startDate} 日盤結算 ${officialSettle?.toLocaleString("zh-TW")} 交叉校驗一致`,
+      baseCheckNote: null,
+    };
+  }
+  if (check.status === "mismatch") {
+    const note = `夜盤昨收基準不符：${session.baseSource ?? "來源基準"} ${session.base?.toLocaleString("zh-TW")} 與期交所 ${session.startDate} 日盤結算 ${officialSettle?.toLocaleString("zh-TW")} 不一致，漲跌留空不判讀（顯示基準改用期交所結算）`;
+    return {
+      ...session,
+      base: officialSettle,
+      baseSource: `期交所 ${session.startDate} 日盤結算（官方優先）`,
+      baseCheckNote: note,
+      change: null,
+      changePct: null,
+      fallbackNote: session.fallbackNote
+        ? `${session.fallbackNote}；${note}`
+        : note,
+    };
+  }
+  if (check.status === "unavailable") {
+    const note = `期交所 ${session.startDate} 日盤結算尚未發布或月份不符，夜盤昨收基準（${session.baseSource ?? "來源基準"}）未交叉校驗`;
+    return {
+      ...session,
+      baseCheckNote: note,
+      fallbackNote: session.fallbackNote
+        ? `${session.fallbackNote}；${note}`
+        : note,
+    };
+  }
+  return session;
 }
 
 export async function fetchTxNightLiveDetailed(
@@ -138,6 +206,8 @@ export async function fetchTxNightLiveDetailed(
           last: storedNight.last,
           volume: storedNight.volume,
           base: storedNight.base,
+          baseSource: storedNight.baseSource ?? null,
+          baseCheckNote: storedNight.baseCheckNote ?? null,
           change: storedNight.change,
           changePct: storedNight.changePct,
           source: storedNight.source,
@@ -433,6 +503,7 @@ async function fetchTxNightYahoo(): Promise<{
           positive(parseNum(chart.quote?.volume)) ??
           (sawBar && barVolume > 0 ? barVolume : null),
         base: positive(base),
+        baseSource: "Yahoo 台灣站 previousClose",
         change,
         changePct,
         source: "Yahoo 台灣站台指期近一（WTX&）即時行情",
@@ -569,6 +640,7 @@ async function fetchTxNightMis(): Promise<{
         last,
         volume: parseNum(best.CTotalVolume),
         base: positive(base),
+        baseSource: "期交所 MIS CRefPrice（官方參考價）",
         change,
         changePct,
         source: "期交所 MIS 盤後行情（即時）",

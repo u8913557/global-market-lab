@@ -206,8 +206,10 @@ export const routesSimulation = {
           totalAssets: pf.totalAssets,
           quotedCount: pf.quotedCount,
           staleSymbols: pf.staleSymbols,
-          returnSinceStartPct: pctOf(pf.totalAssets, STARTING_CASH),
-          commonReturnPct: pctOf(pf.totalAssets, STARTING_CASH),
+          returnSinceStartPct:
+            pf.totalAssets != null ? pctOf(pf.totalAssets, STARTING_CASH) : null,
+          commonReturnPct:
+            pf.totalAssets != null ? pctOf(pf.totalAssets, STARTING_CASH) : null,
           maxDrawdownPct: maxDrawdownPctOf(mantraCurve.map((c) => c.total)),
           tradeCount: pf.trades.filter((t) => t.mantra !== "").length,
           positions: pf.positions,
@@ -1334,13 +1336,16 @@ export const routesSimulation = {
         // of silently presenting old prices as today's totals.
         const pf = await loadPortfolio(ctx);
         const mantraStale = staleSymbolsOf(pf.positions.map((p) => p.symbol));
+        // Persisted snapshot stores the quoted partial sum when a
+        // position is unquoted (totals are null then), flagged
+        // stale below — same rule as the sim accounts.
         await upsertSimSnapshot(
           ctx,
           "mantra",
           today,
           pf.cash,
-          pf.positionsValue,
-          pf.totalAssets,
+          pf.quotedPositionsValue,
+          pf.totalAssets ?? pf.cash + pf.quotedPositionsValue,
           pf.era,
           mantraStale.length > 0,
           mantraStale,
@@ -1405,6 +1410,7 @@ export const routesSimulation = {
     },
   }),
 
+  // 觸發方式：代理寫入（模擬帳戶手動更正，刻意無 UI 表單）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   recordSimTrade: defineAction({
     description:
       "Assistant-only manual correction for the 模擬交易 strategy-comparison paper accounts (deliberately no form on the page): record one buy or sell of integer shares in one account (gp_model / ma_cross / dca / buyhold / weekly / hht / bbands / channel) at a stated price on a stated date, under the sim accounts' real-mode costs (commission 0.1425% x 0.6, min NT$20, folded into the buy cost basis; sell tax 0.3% stocks / 0.1% ETFs; sells cannot exceed shares held before that date's buys), then refresh that date's equity snapshot for the account — positions valued at the trade price for the traded symbol and that date's closes for the rest. The tradable universe is the 21-symbol pool plus the sim-only 00631L （元大台灣50正2, for the channel account). Exists to repair omissions such as a monthly DCA buy missed because the account opened after the month's first session. Freshness gate (2026-12-23): a correction dated today is refused while the quote is stale/missing (same gate as recordPortfolioTrade); backfills dated before today are never blocked. The mantra account is never writable here.",

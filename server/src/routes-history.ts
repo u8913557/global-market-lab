@@ -36,6 +36,7 @@ import { loadIndexChart } from "./market-index-chart";
 
 export const routesHistory = {
 
+  // 觸發方式：排程（managedCronJobs: twse-history-backfill，間隔逐步回填；亦可代理手動）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   backfillTwseHistory: defineAction({
     description:
       "One throttled step of the 證交所 history backfill into the local twse_* tables (run by the interval cron; also safe to run manually): first syncs the newest OpenAPI snapshots (BWIBBU_ALL valuation, MI_MARGN margin, t187ap05_L monthly revenue, MI_INDEX whole-market daily bars) plus the 基本面 store (OTC monthly revenue mopsfin_t187ap05_O and 綜合損益表 t187ap06_L_*/mopsfin_t187ap06_O_* six industry variants each, latest month/quarter) and a few MOPS summary-table periods of 近三年基本面歷史 (backfillFundamentalsHistory; done periods never refetched), then backfills watchlist STOCK_DAY stock-months (priority), then whole-market session dates walking backwards (BWIBBU_d + MI_MARGN + MI_INDEX by date) toward 2023-01-01, a few units per run with ~1.2s between requests so the exchange is never burst. Stored sessions are never refetched; holidays advance the cursor; network failures stop the step and retry next run. Returns what was fetched/inserted plus per-dataset progress (stored sessions, earliest–latest, codes, cursor) for the UI.",
@@ -67,6 +68,7 @@ export const routesHistory = {
     },
   }),
 
+  // 觸發方式：代理手動補資料（回填近三年基本面歷史）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   backfillFundamentalsHistory: defineAction({
     description:
       "Backfills 近三年基本面歷史 (monthly revenue + 綜合損益表 EPS/gross margin) for the watchlist's non-ETF stocks into the local twse_revenue_monthly / fund_income_quarterly tables from the 公開資訊觀測站 (MOPS) summary tables — monthly revenue t21sc03 static pages (Big5, 本國公司） and income-statement ajax_t163sb04 (all six industry variants per page; financial variants 金控/銀行/證券期貨/保險/異業 carry EPS but no gross-profit column, so gross margin stays null for them; ETFs never appear and are excluded) — listed and OTC, one whole-market page per period, newest first, 3 concurrent fetches with serialized writes. The latest month/quarter keeps arriving via the 證交所/櫃買 OpenAPI syncs (t187ap05/t187ap06); this action only fills the history window the 基本面三圖 draw (revenue: Jan of year−2 to last month; income: Q1 of year−3 to the latest deadline-complete quarter, so the last 12 quarters derive single-quarter EPS). Stored periods are never refetched (download_cache period markers + broad-coverage check) and stored rows are never rewritten (insert-missing only); failed or not-yet-published periods retry after 12h (force ignores the retry wait, never the done markers). maxPeriods caps pages per run (the 15-minute backfill cron runs 4; a manual/post-submit run can fill the whole ~100-period window). Returns fetched periods, inserted rows, failures and coverage progress.",
@@ -104,6 +106,7 @@ export const routesHistory = {
     },
   }),
 
+  // 觸發方式：代理手動補資料（回填再平衡籃日線）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   backfillRebalanceHistory: defineAction({
     description:
       "Backfills the 再平衡 basket members' daily bars into twse_daily_bars back to 00679B's 2017-01-17 TPEx listing, so the basket (0050 60% / 00679B 40%) can genuinely run 近 1 / 3 / 5 年 backtests: 00679B from Yahoo Finance daily bars (00679B.TWO; raw OHLCV verified identical to the TPEx daily table; pre-listing synthetic rows and today's still-forming bar are dropped) and 0050 from TWSE STOCK_DAY monthly reports 2017-01..2022-12 (without it the 60% leg would be missing before 2023). Insert-missing only and idempotent — re-running tops up 00679B's tail and retries any failed 0050 months, never rewriting stored rows or archives. 近 10 / 20 年 remain impossible (00679B listed in 2017) and the 回測比較 matrix keeps labeling them 資料不足. Returns per-member source, fetched/inserted counts and the stored span.",
@@ -134,6 +137,7 @@ export const routesHistory = {
     },
   }),
 
+  // 觸發方式：代理診斷（唯讀，列確認短月標記）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   listStockDayShortMonths: defineAction({
     description:
       "Lists the confirmed-short STOCK_DAY months (twse_stock_day_short_months): past months whose official TWSE STOCK_DAY reply itself came back stat OK with fewer than 10 rows (mid-month listing/delisting, long suspension), which monthIsComplete therefore treats as complete instead of refetching forever. Each marker carries the official row count and when it was fetched, for audit. Read-only.",
@@ -175,6 +179,7 @@ export const routesHistory = {
     },
   }),
 
+  // 觸發方式：代理手動修復（清除短月標記，逃生門；刪除標記、非刪行情資料）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   clearStockDayShortMonth: defineAction({
     description:
       "Manually clears confirmed-short STOCK_DAY month markers (twse_stock_day_short_months) — the escape hatch if a marker is ever suspected wrong (e.g. TWSE once answered a truncated report): give code and/or month (YYYYMM) to clear matching markers, or neither to clear all. A cleared month is simply incomplete again, so the next diagnostic fetch / backfill refetches it and re-marks it only if the official reply is still stat OK and short. Stored bars are never touched.",

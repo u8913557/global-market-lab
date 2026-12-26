@@ -1151,14 +1151,29 @@ async function askHoldingsFacts(
   const accountTotals = (account: string) => {
     const rows = rowsByAccount.get(account) ?? [];
     const quoted = rows.filter((r) => r.mv != null);
-    const totalMV =
+    // Unified missing-quote semantics (P1): the account total is
+    // null （不可得） while any holding is unquoted; the quoted
+    // subset's sum is disclosed separately as quotedMV, never
+    // presented as the total. All-quoted arithmetic is unchanged.
+    const quotedMV =
       quoted.length > 0 ? quoted.reduce((s, r) => s + (r.mv ?? 0), 0) : null;
     const fullCost = rows.reduce((s, r) => s + r.cost, 0);
     const quotedCost = quoted.reduce((s, r) => s + r.cost, 0);
     const allQuoted = quoted.length === rows.length && rows.length > 0;
-    const costBasis = allQuoted ? fullCost : quotedCost;
+    const totalMV = allQuoted ? quotedMV : null;
+    const costBasis = fullCost;
     const totalPnl = totalMV != null ? totalMV - costBasis : null;
-    return { rows, quoted, totalMV, fullCost, costBasis, totalPnl, allQuoted };
+    return {
+      rows,
+      quoted,
+      totalMV,
+      quotedMV,
+      fullCost,
+      quotedCost,
+      costBasis,
+      totalPnl,
+      allQuoted,
+    };
   };
 
   if (symbol) {
@@ -1202,8 +1217,8 @@ async function askHoldingsFacts(
   for (const t of totals) {
     facts.push(
       t.totalMV != null && t.totalPnl != null
-        ? `${t.account}共 ${t.rows.length} 檔，總市值 NT$${askFmtInt(t.totalMV)}，總成本 NT$${askFmtInt(t.costBasis)}，未實現損益 NT$${askFmtSigned(t.totalPnl)}（${askFmtPct(t.costBasis > 0 ? (t.totalPnl / t.costBasis) * 100 : null)}）${t.allQuoted ? "" : `；只有 ${t.quoted.length}/${t.rows.length} 檔取得報價，合計只計已取得的檔數`}。`
-        : `${t.account}共 ${t.rows.length} 檔，目前查不到報價，總市值與未實現損益待更新，不估算。`,
+        ? `${t.account}共 ${t.rows.length} 檔，總市值 NT$${askFmtInt(t.totalMV)}，總成本 NT$${askFmtInt(t.costBasis)}，未實現損益 NT$${askFmtSigned(t.totalPnl)}（${askFmtPct(t.costBasis > 0 ? (t.totalPnl / t.costBasis) * 100 : null)}）。`
+        : `${t.account}共 ${t.rows.length} 檔，只有 ${t.quoted.length}/${t.rows.length} 檔取得報價，總市值與未實現損益不可得，不以成本代替${t.quotedMV != null ? `（已報價部分市值 NT$${askFmtInt(t.quotedMV)}，僅供對照、不是總市值）` : ""}。`,
     );
   }
   if (totals.length > 1 && totals.every((t) => t.totalMV != null)) {
@@ -2087,14 +2102,20 @@ ${sourceLine ? `\n${sourceLine}` : ""}`;
 // Same口徑 as the 持股 page overview and 問一問 (askHoldingsFacts):
 // synced-checkpoint base positions （帳號一 / 帳號二, personal-sync)
 // adjusted by manual real trades past each checkpoint, marked with the
-// latest stored quote per symbol; each account's P/L is against
-// its own full cost sum when every holding is quoted, otherwise
-// against the quoted subset's own cost sum (never mixing missing
-// stocks' cost in). The combined line is the two accounts added,
+// latest stored quote per symbol; unified missing-quote
+// semantics (P1): an account total is null （不可得） while any
+// holding is unquoted (quotedMarketValue discloses the partial
+// sum), and the combined line is null unless both accounts are
+// complete. When complete, P/L is against the full cost sum.
+// The combined line is the two accounts added,
 // labelled as such on the page （持股總覽仍分開列示）.
 const holdingsTotalsAccountOut = z.object({
   account: z.string(),
+  // Null （不可得） while any holding in the account is unquoted
+  // (unified missing-quote semantics, P1); quotedMarketValue is
+  // the quoted subset's partial sum for disclosure only.
   totalMarketValue: z.number().nullable(),
+  quotedMarketValue: z.number().nullable(),
   unrealizedPnl: z.number().nullable(),
   unrealizedPct: z.number().nullable(),
   quotedCount: z.number(),
@@ -2103,6 +2124,7 @@ const holdingsTotalsAccountOut = z.object({
 export const holdingsTotalsResponse = z.object({
   ok: z.boolean(),
   totalMarketValue: z.number().nullable(),
+  quotedMarketValue: z.number().nullable(),
   unrealizedPnl: z.number().nullable(),
   unrealizedPct: z.number().nullable(),
   quotedCount: z.number(),
@@ -2160,38 +2182,43 @@ export async function loadHoldingsTotals(ctx: Ctx): Promise<HoldingsTotalsOut> {
       }
     }
     const allQuoted = holdingCount > 0 && quotedCount === holdingCount;
-    const costBasis = allQuoted ? fullCost : quotedCost;
-    const mv = quotedCount > 0 ? round2(totalMarketValue) : null;
-    const pnl = mv != null ? round2(mv - costBasis) : null;
+    // Unified missing-quote semantics (P1): totals null while any
+    // holding is unquoted; quotedMarketValue discloses the partial
+    // sum. All-quoted arithmetic (mv vs full cost) is unchanged.
+    const quotedMv = quotedCount > 0 ? round2(totalMarketValue) : null;
+    const mv = allQuoted ? quotedMv : null;
+    const pnl = mv != null ? round2(mv - fullCost) : null;
     return {
       account,
       totalMarketValue: mv,
+      quotedMarketValue: quotedMv,
       unrealizedPnl: pnl,
       unrealizedPct:
-        pnl != null && costBasis > 0 ? round2((pnl / costBasis) * 100) : null,
+        pnl != null && fullCost > 0 ? round2((pnl / fullCost) * 100) : null,
       quotedCount,
       holdingCount,
-      costBasis,
+      costBasis: fullCost,
+      quotedCost,
     };
   });
-  const quotedAccounts = accounts.filter((a) => a.totalMarketValue != null);
-  const combinedMv =
-    quotedAccounts.length > 0
-      ? round2(
-          quotedAccounts.reduce((s, a) => s + (a.totalMarketValue ?? 0), 0),
-        )
-      : null;
+  // Combined total only when EVERY account is fully quoted;
+  // otherwise null with the partial quoted sum disclosed.
+  const allComplete = accounts.every((a) => a.totalMarketValue != null);
+  const combinedMv = allComplete
+    ? round2(accounts.reduce((s, a) => s + (a.totalMarketValue ?? 0), 0))
+    : null;
+  const combinedQuotedMv = accounts.some((a) => a.quotedMarketValue != null)
+    ? round2(accounts.reduce((s, a) => s + (a.quotedMarketValue ?? 0), 0))
+    : null;
   const combinedPnl =
     combinedMv != null
-      ? round2(quotedAccounts.reduce((s, a) => s + (a.unrealizedPnl ?? 0), 0))
+      ? round2(accounts.reduce((s, a) => s + (a.unrealizedPnl ?? 0), 0))
       : null;
-  const combinedCostBasis = quotedAccounts.reduce(
-    (s, a) => s + a.costBasis,
-    0,
-  );
+  const combinedCostBasis = accounts.reduce((s, a) => s + a.costBasis, 0);
   return {
     ok: true,
     totalMarketValue: combinedMv,
+    quotedMarketValue: combinedQuotedMv,
     unrealizedPnl: combinedPnl,
     unrealizedPct:
       combinedPnl != null && combinedCostBasis > 0
@@ -2200,6 +2227,8 @@ export async function loadHoldingsTotals(ctx: Ctx): Promise<HoldingsTotalsOut> {
     quotedCount: accounts.reduce((s, a) => s + a.quotedCount, 0),
     holdingCount: accounts.reduce((s, a) => s + a.holdingCount, 0),
     quoteDate,
-    accounts: accounts.map(({ costBasis: _costBasis, ...rest }) => rest),
+    accounts: accounts.map(
+      ({ costBasis: _costBasis, quotedCost: _quotedCost, ...rest }) => rest,
+    ),
   };
 }

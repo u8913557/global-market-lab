@@ -159,7 +159,7 @@ test("partial quotes never erase a newer market series",()=>{
   const row=(key:string,date:string)=>({def:{key},days:[{date}]});
   const prior=[row("a","2025-01-09"), row("b","2025-01-01")];
   expect(mergeSeries(prior,[])).toEqual(prior);
-  expect(mergeSeries(prior,[row("a","2025-01-08"),row("b","2025-01-02")])).toEqual([prior[0],row("b","2025-01-02")]);
+  expect(mergeSeries(prior,[row("a","2025-01-08"),row("b","2025-01-02")])).toEqual([prior[0]!,row("b","2025-01-02")]);
   expect(newer("2025-01-01",null,d=>d)).toBe("2025-01-01");
   expect(cacheLifetime(true)).toBeLessThan(cacheLifetime(false));
 });

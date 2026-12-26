@@ -1,3 +1,4 @@
+import { atrColumn, atrLast } from "./engine";
 import {
   type Ctx,
   z,
@@ -1265,30 +1266,23 @@ export const factorSentimentSchema = z.object({
 });
 
 /** Wilder ATR(14) over the bars that carry real OHLC (listed only);
- *  null when fewer than 14 true ranges exist. */
+ *  null when fewer than 14 true ranges exist. Delegates to the
+ *  single engine ATR (atrColumn, "wilder-price" semantics: true
+ *  ranges start at the second bar — unlike scanSrVol's
+ *  "wilder-price-incl-first", so the two ATR14s can differ
+ *  slightly on identical bars; see engine.ts). */
 export function atr14Of(bars: FactorBar[]): number | null {
-  const trs: number[] = [];
-  for (let i = 1; i < bars.length; i++) {
-    const b = bars[i];
-    const prev = bars[i - 1];
-    if (!b || !prev) continue;
-    if (b.high == null || b.low == null) continue;
-    trs.push(
-      Math.max(
-        b.high - b.low,
-        Math.abs(b.high - prev.close),
-        Math.abs(b.low - prev.close),
-      ),
-    );
-  }
-  if (trs.length < 14) return null;
-  let atr = 0;
-  for (let i = 0; i < 14; i++) atr += trs[i] ?? 0;
-  atr /= 14;
-  for (let i = 14; i < trs.length; i++) {
-    atr = (atr * 13 + (trs[i] ?? 0)) / 14;
-  }
-  return atr;
+  const col = (pick: (b: FactorBar) => number | null) =>
+    Float64Array.from(bars, (b) => pick(b) ?? NaN);
+  return atrLast(
+    atrColumn(
+      col((b) => b.high),
+      col((b) => b.low),
+      col((b) => b.close),
+      14,
+      "wilder-price",
+    ),
+  );
 }
 
 /** Annualized 20-session historical volatility (%): population SD

@@ -81,7 +81,6 @@
       "getFactorScreener",
       "getYearBoards",
       "getBeginnerLists",
-      "getEtfData",
       "getEtfCards",
       "getEtfCompareOverlap",
       "getHoldingsNews",
@@ -109,7 +108,6 @@
       "flagStaleMethodLocks",
       "getMantraBacktest",
       "refreshMantraBacktest",
-      "getFocus",
       "setFocusSymbol",
       "setFocusTarget",
       "getFocusDetail",
@@ -562,10 +560,10 @@
       "category": "shared"
     },
     {
-      "space": "server/src/engine.test.ts",
-      "selfHosted": null,
+      "space": "server/test/engine.test.ts",
+      "selfHosted": "server/test/engine.test.ts",
       "category": "shared",
-      "note": "自架無同路徑檔案，同步前逐檔確認對應"
+      "note": "P1 移至 server/test/ 的 shared 測試檔（bun test server/test），自架同步同路徑"
     },
     {
       "space": "server/src/engine.ts",
@@ -1631,6 +1629,12 @@
       "selfHosted": "docs/space-selfhost-sync.md",
       "category": "shared",
       "note": "架構對齊對照文件；公開版已去私人字串"
+    },
+    {
+      "space": "docs/action-triggers.md",
+      "selfHosted": "docs/action-triggers.md",
+      "category": "shared",
+      "note": "P1 未被 UI 呼叫 action 觸發方式清單，兩邊同步（自架版去私人字串後內容一致）"
     },
     {
       "space": null,

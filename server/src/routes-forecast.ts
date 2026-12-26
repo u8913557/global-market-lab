@@ -106,6 +106,7 @@ let mantraBacktestInFlight = false;
 
 export const routesForecast = {
 
+  // 觸發方式：代理寫入（獨立預測軌道紀錄/更正，UI 無表單）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   recordPrediction: defineAction({
     description:
       "Records (or replaces) one row of the INDEPENDENT index-prediction track for a (date, kind): kind is preliminary （初估， locked 21:30 the prior trading day) or final （定案， locked 07:30 before the open, includes the TX futures night session). Stores the model's up-probability, direction call and stated basis, plus — once known — the actual close, actual change percent and backtest outcome. This track is separate from the mantra simulation and never reads its daily records.",
@@ -159,6 +160,7 @@ export const routesForecast = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: gp-prediction-preliminary-lock/final-lock，21:30 預鎖/07:30 終鎖）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   lockPrediction: defineAction({
     description:
       "Daily lock for the INDEPENDENT index-prediction model （方法1， the gp-style track): first grades every still-ungraded market_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes the model's current forecast from the latest completed close (computePredictionPreview — the same disclosed signal weights, including the TAIFEX night session for the 07:30 final) and upserts the market_predictions row for the next weekday session under the given kind (preliminary = 21:30 lock, final = 07:30 lock). Refuses to lock when the computed target date is already in the past (stale preview). Idempotent per (date, kind): re-running replaces that row. This replaces the old agent-cron flow (getPredictionPreview + recordPrediction by hand) that missed the 2026-11-30 preliminary because the goal-owned agent cron was only created on 2026-11-28 and never ran before that target's lock window.",
@@ -403,6 +405,7 @@ export const routesForecast = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: method-prediction-preliminary-lock/final-lock）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   lockMethodPredictions: defineAction({
     description:
       "Daily lock for the three added comparison tracks （技術指標投票 / ARIMAX / LSTM): first grades every still-ungraded method_predictions row whose target session now has an actual close in the TWSE FMTQIK history (same ±0.3% flat band and right/wrong/unclear rules as the other tracks), then computes fresh forecasts for the next weekday session from the latest completed close and upserts one row per method for the given kind (preliminary = 21:30 lock, final = 07:30 lock). The tech track votes with 5 TAIEX technical indicators plus 3 international index votes (US majors mean, Nikkei, KOSPI); the arima track is ARIMAX with the US and KOSPI/Nikkei mean changes as exogenous regressors. The LSTM row is an AI sequence forecast produced by ctx.inference over the last 30 sessions of index/indicator data plus institutional flow, margin change and the TX night session; if the AI call fails, the tech and arima rows still lock and lstm is simply absent from lockedMethods. Idempotent per (date, method, kind): re-running replaces that row. Two freshness gates protect the lock (added after the 2026-12-01 preliminary incident, where the trials' own history fetch silently lost a month and stale numbers locked under a fresh target): the run refuses entirely when its latest completed session is more than 14 calendar days before today (Asia/Taipei), and the tech/arima trials only lock when their own asOf equals this run's latest session — on mismatch those two tracks stay unlocked （待更新） while grading and the LSTM lock proceed. Rows flagged with data_quality (see flagStaleMethodLocks) are never graded and never overwritten by a re-lock.",
@@ -834,6 +837,7 @@ export const routesForecast = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: weekly-expectation-lock，週五收盤後）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   lockWeeklyPrediction: defineAction({
     description:
       "Weekly lock for 方法6・週期望值預測 (runs Fridays after the close): first grades every still-ungraded weekly_predictions row whose target week has ended — the week's actual change is its last session close vs the prior week's last session close from the TWSE FMTQIK history, graded with each row's lock-time flat-band snapshot (right/wrong/unclear; legacy rows without a snapshot fall back to the current band and are marked in basis) — then locks next week's call, snapshotting the current flat band into each new row, for both windows (60 and 120 sessions) as rows keyed by the target week's Friday. Refuses to lock when the latest completed session's week has not ended yet (Taipei today before that week's Friday) or when the history is more than 14 calendar days stale. Idempotent per (targetWeekEnd, windowDays): re-running replaces that row. Never touches the seven daily methods, their locks, or any other table.",
@@ -1431,6 +1435,7 @@ export const routesForecast = {
     },
   }),
 
+  // 觸發方式：one-shot（2026-12-01 預鎖事故資料品質修復）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   flagStaleMethodLocks: defineAction({
     description:
       "One-time data-quality repair for the 2026-12-01 preliminary incident: the tech and arima preliminary rows for target 2026-12-01 were locked from a TAIEX series truncated at 2026-10-30 (the November FMTQIK table failed inside the trials' parallel fetch) plus that date's international closes, while the same run's own history and the LSTM row were correct. This action flags exactly those rows — matched by date, kind and method, plus stored evidence of the stale input: the tech row's detail cites the 2026-10-30 international closes verbatim, and the arima row's implied base close (forecastClose / (1 + forecastChangePct)) sits ~10% above the actual 2026-11-30 close in index_history, which no fresh lock can do (a fresh ARIMAX forecast anchors on the latest close). Flagged rows get data_quality='stale_input' and an annotation appended to the basis; they keep their original probability / direction / detail verbatim, are never graded, never overwritten by a re-lock, and are excluded from every hit-rate tally on the 成績 page. Idempotent: rows already flagged (or no longer matching the evidence) are left untouched.",

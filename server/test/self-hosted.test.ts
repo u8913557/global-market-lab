@@ -79,7 +79,7 @@ test("morning catch-up waits for both lock groups, then persists the report and 
     }
     if (name === "lockMethodPredictions") {
       if (!methodsReady) return { ok: false };
-      for (const method of ["tech","arima","hht","bbands","lstm"]) db.insert(schema.methodPredictions).values({ date, method, probability: 55 }).run();
+      for (const method of ["tech","arima","hht","bbands","lstm"] as const) db.insert(schema.methodPredictions).values({ date, method, probability: 55 }).run();
     }
     if (name === "generateDailyReport") {
       db.insert(schema.dailyReports).values({ date, payload: "{}" }).run();
@@ -165,7 +165,7 @@ test("a failed paper trade leaves cash and positions intact and a replay only bo
   const db = migrated(sqlite);
   db.insert(schema.portfolioState).values({ id: 1, cash: 1000000, startingCash: 1000000 }).run();
   const trade = Actions.recordPortfolioTrade;
-  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as Parameters<typeof trade.handler>[0];
+  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as unknown as Parameters<typeof trade.handler>[0];
   const args = trade.request.parse({ symbol: "0050", date: "2026-12-14", side: "buy", price: 50, shares: 1000, mantra: "" });
   sqlite.exec("CREATE TRIGGER reject_paper_trade BEFORE INSERT ON portfolio_trades BEGIN SELECT RAISE(ABORT,'test'); END");
   await expect(trade.handler(ctx, args)).rejects.toThrow();
@@ -231,7 +231,7 @@ test("thesis ranges deduplicate and a rejected replacement retains the old thesi
   const sqlite = testDatabase();
   const db = migrated(sqlite);
   const action = Actions.saveThesis;
-  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as Parameters<typeof action.handler>[0];
+  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as unknown as Parameters<typeof action.handler>[0];
   const args = { symbol: "0050", statement: "Fixture thesis", invalidation: "Fixture condition" };
   const write = (statement: string, ranges: { metricKey: string; rangeText: string }[]) =>
     action.handler(ctx, action.request.parse({ ...args, statement, ranges }));
@@ -260,7 +260,7 @@ test("failed simulation buys and sells preserve the comparison account", async (
   }).run();
   sqlite.exec("CREATE TRIGGER reject_sim_trade BEFORE INSERT ON sim_trades BEGIN SELECT RAISE(ABORT,'test'); END");
   const action = Actions.recordSimTrade;
-  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as Parameters<typeof action.handler>[0];
+  const ctx = { db: () => db, personal: personalSync(sqlite), invalidateQueries: () => {} } as unknown as Parameters<typeof action.handler>[0];
   for (const side of ["buy", "sell"] as const) {
     const args = action.request.parse({ accountKey: "dca", symbol: "0050", side, price: 50, shares: 20, date: "2026-12-14" });
     await expect(action.handler(ctx, args)).rejects.toThrow("test");

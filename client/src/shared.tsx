@@ -1964,29 +1964,6 @@ export function PredictionSnapshot({
   );
 }
 
-/** Placeholder body for pages whose feature list has not landed yet. */
-export function PendingPage({
-  title,
-  children,
-}: {
-  title: string;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="wrap">
-      <section className="card">
-        <h2>{title}</h2>
-        <p className="sub">頁面結構已建立，功能清單陸續補上</p>
-        {children ?? (
-          <p style={{ fontSize: 14 }}>
-            本頁的完整功能清單尚待補充，目前先保留頁面與導覽切換，不放任何未經確認的內容或數字。
-          </p>
-        )}
-      </section>
-    </div>
-  );
-}
-
 function quoteAgeLabel(iso: string | null, nowMs: number): string {
   if (!iso) return "尚無更新紀錄";
   const t = new Date(iso).getTime();

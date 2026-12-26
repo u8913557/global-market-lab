@@ -2020,8 +2020,6 @@ export function App() {
         `最後選取紀錄儲存失敗，重載後可能無法恢復深入區：${err instanceof Error ? err.message : String(err)}`,
       );
     },
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: ["focus-state"] }),
   });
 
   // Merged 觀察名單 page (2026-12-12): the 深入區 selection. Null =

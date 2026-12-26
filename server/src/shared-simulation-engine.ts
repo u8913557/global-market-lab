@@ -17,6 +17,8 @@ import {
   eq,
 } from "drizzle-orm";
 import {
+  atrColumn,
+  channelVoteTarget,
   realCommission,
   realTax,
 } from "./engine";
@@ -846,28 +848,21 @@ export type ChannelSignal = {
 export function computeChannelSignal(
   rows: Array<{ date: string; high: number; low: number; close: number }>,
 ): ChannelSignal | null {
-  const logTr: number[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (!r) continue;
-    if (i === 0) {
-      logTr.push(Math.log(r.high / r.low));
-    } else {
-      const pc = rows[i - 1]?.close ?? r.close;
-      logTr.push(
-        Math.max(
-          Math.log(r.high / r.low),
-          Math.abs(Math.log(r.high / pc)),
-          Math.abs(Math.log(r.low / pc)),
-        ),
-      );
-    }
-  }
+  // 轉折通道 ATR14: simple 14-day mean of LOG true ranges (ratio),
+  // first bar included — the single engine ATR under its
+  // "sma-log-incl-first" semantics, numerically identical to the
+  // historical inline loop (判讀數值不變；與 Wilder 價格單位的
+  // ATR14 是不同量，見 engine.ts atrColumn 說明）.
+  const atrCol = atrColumn(
+    Float64Array.from(rows, (r) => r.high),
+    Float64Array.from(rows, (r) => r.low),
+    Float64Array.from(rows, (r) => r.close),
+    CHANNEL_ATR_DAYS,
+    "sma-log-incl-first",
+  );
   const atrOf = (i: number): number | null => {
-    if (i < CHANNEL_ATR_DAYS - 1) return null;
-    let sum = 0;
-    for (let j = i - CHANNEL_ATR_DAYS + 1; j <= i; j++) sum += logTr[j] ?? 0;
-    return sum / CHANNEL_ATR_DAYS;
+    const v = atrCol[i] ?? NaN;
+    return Number.isFinite(v) ? v : null;
   };
 
   type Machine = {
@@ -973,16 +968,14 @@ export function computeChannelSignal(
           ]
         : [],
     );
-    const votes = voters.filter((v) => v.target >= 1).length;
     // Until all five machines have a channel (warmup), the vote
     // is not formed and falls back to the k=3 target; by the vote
-    // era all five are long since ready.
-    const voteTarget =
-      voters.length === CHANNEL_KS.length
-        ? votes >= 3
-          ? 1.5
-          : 0.5
-        : ref.target;
+    // era all five are long since ready. (engine.channelVoteTarget)
+    const { votes, voteTarget } = channelVoteTarget(
+      voters.map((v) => v.target),
+      ref.target,
+      CHANNEL_KS.length,
+    );
     const rule: ChannelDayState["rule"] =
       r.date >= CHANNEL_VOTE_START ? "vote5" : "k3";
     const target = rule === "vote5" ? voteTarget : ref.target;

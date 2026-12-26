@@ -91,6 +91,7 @@ export const routesSignals = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: us-signal-lights-update，美股收盤後約 05:45）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   updateSignalLights: defineAction({
     description:
       "Daily post-close writer for the 燈號 history (scheduled ~05:45 Asia/Taipei, after the US close): fetches Yahoo Finance 1-year daily bars for the 14 US watchlist tickers, computes each ticker's signal light from completed sessions only (intraday bars dropped; stale feeds skipped, never stored), and inserts one signal_lights row per ticker for its latest completed session when that (date, market, symbol) row does not exist yet, stamped with the rule version in force for that session (v1, or the adopted v2 candidate on/after its effective date) — a session's light, once stored, is never rewritten and v1/v2 rows never mix. Returns how many rows were written, the basis date and the rule state.",
@@ -253,6 +254,7 @@ export const routesSignals = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: tw-signal-lights-update，台股收盤後 14:05）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   updateTwSignalLights: defineAction({
     description:
       "Daily post-close writer for the Taiwan 燈號 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the daily quote refresh): fetches daily bars for the watchlist stocks through the Taiwan data-source routing layer (TWSE STOCK_DAY official bars for listed names, Yahoo Finance .TWO for TPEx names), computes each stock's signal light from completed Taiwan sessions only (the intraday bar is dropped before the 13:30 close; stale or missing feeds are skipped, never stored), and inserts one signal_lights row per stock with market TW for its latest completed session when that (date, market, symbol) row does not exist yet, stamped with the rule version in force for that session (v1, or the adopted v2 candidate on/after its effective date) — a session's light, once stored, is never rewritten, TW rows never mix with the US rows, and v1/v2 rows never mix. Returns how many rows were written, the basis date (the Taiwan trading day) and the rule state.",
@@ -353,6 +355,7 @@ export const routesSignals = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: pattern-scan-update，14:05）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   updatePatternScan: defineAction({
     description:
       "Daily post-close writer for the 型態與背離掃描 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the Taiwan signal-light update): recomputes scanPatterns for the watchlist stocks from TWSE-first routed daily bars (STOCK_DAY listed, Yahoo TPEx) (completed Taiwan sessions only; stale or missing feeds are skipped, never stored) and inserts one pattern_signals row per detected hit keyed by (basis_date, symbol, kind, signal_date) when that row does not exist yet — a stored scan result for a basis date is never rewritten. Returns the basis date, how many hits the fresh scan found, how many rows were newly written, and how many rows the history table holds for that basis date in total.",
@@ -435,6 +438,7 @@ export const routesSignals = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: sr-vol-scan-update，14:05）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   updateSrVolScan: defineAction({
     description:
       "Daily post-close writer for the 支撐壓力與波動提醒 history (scheduled 14:05 Asia/Taipei, after the Taiwan close, on the same run as the pattern scan): recomputes scanSrVol for the watchlist stocks from TWSE-first routed daily bars (STOCK_DAY listed, Yahoo TPEx) (completed Taiwan sessions only; stale or missing feeds are skipped, never stored) and inserts one sr_vol_signals row per detected fact keyed by (basis_date, symbol, kind, signal_date) when that row does not exist yet — a stored scan result for a basis date is never rewritten. Returns the basis date, how many facts the fresh scan found, how many rows were newly written, and how many rows the history table holds for that basis date in total.",
@@ -573,6 +577,7 @@ export const routesSignals = {
     },
   }),
 
+  // 觸發方式：代理手動補資料（補缺漏燈號日期）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   backfillSignalLightDate: defineAction({
     description:
       "Fills the missing signal_lights rows for one or more past session dates in one market (US/TW) by recomputing each missing pool stock's 燈號 from the real daily bars ending that day (prefix computation, no look-ahead; TWSE-first routed bars for TW, Yahoo Finance for US — the same sources and computeSignalLight engine as the live lights, thresholds unchanged). Only missing rows are inserted, stamped with the rule version in force for that date (pre-adoption gaps stay v1); existing rows are never rewritten. A stock whose bars do not cover the date or lack 60 bars of history stays missing and is reported with its reason — nothing is fabricated. Idempotent: a complete date writes nothing. Used to repair the 2026-12-08 Taiwan gap (only 13 of the pool were stored that day) and the missing 7805 row on 2026-12-09.",
@@ -623,6 +628,7 @@ export const routesSignals = {
     },
   }),
 
+  // 觸發方式：one-shot（燈號 v2 採用評估，冪等）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   evaluateSignalLightV2Adoption: defineAction({
     description:
       "One-shot v2 structure-candidate adoption evaluation for the 燈號 rules (run once post-submit, idempotent): reruns all four replays fresh and archived — US and Taiwan, 1-year and 3-year windows — each scoring the v1 baseline plus the three pre-declared v2 candidates （避開加跌勢延續確認：近 5 日仍跌／跌破前 20 日低點／動能＋趨勢雙確認；抄底反彈判定放寬：窗口 15 日／容忍破 −7.5%／雙放寬；SIGNAL_LIGHT_THRESHOLDS %b/RSI values never change) with direction + expectancy dual-track scoring. Per market, the candidate selected on the 1-year in-sample segment (highest overall expectancy) is adopted as that market's v2 only when it beats v1 out-of-sample in BOTH windows (expectancy strictly higher, combined buy+avoid 20-session hit rate not lower, each leg >= 10 scored); adopted v2 takes effect for daily signal_lights writes from the session after the decision, with rule_version/candidate_key stamped per row and v1 history never rewritten or mixed. Otherwise the decision records 維持 v1. Once both markets are decided, rerunning returns the recorded decision without recomputing. Phase 2 / 選股帳戶 four gate thresholds are unchanged and no account is opened either way. Returns each market's decision plus direction + expectancy summaries of all four reruns and every candidate's out-of-sample comparison against v1.",
@@ -633,6 +639,7 @@ export const routesSignals = {
     },
   }),
 
+  // 觸發方式：one-shot（補 2026-12-08/09 台股燈號，冪等）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   completeSignalLights: defineAction({
     description:
       "One-shot completion of the 燈號 feature (run once post-submit, idempotent): backfills the missing Taiwan signal_lights rows for 2026-12-08 and 2026-12-09 from the real daily bars (insert-missing only, existing rows untouched, unrecoverable stocks reported), then archives a first US (Phase 1b) and Taiwan (Phase 3) replay conclusion to signal_replay_runs for any market that has none stored yet, so the 成績 page shows the latest gate verdict and execution time immediately. Markets with an archived run are skipped — re-running never duplicates conclusions or rewrites history. Thresholds unchanged; a stored pass opens no sim account (Phase 2 remains not entered).",
@@ -673,6 +680,7 @@ export const routesSignals = {
     },
   }),
 
+  // 觸發方式：one-shot（3 年燈號回放診斷補跑，冪等）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   completeSignalReplayDiagnostic3y: defineAction({
     description:
       "One-shot diagnostic long-window rerun of the 燈號回放 (run once post-submit, idempotent): for each market (US Phase 1b pool, TW Phase 3 pool) with no archived 3-year diagnostic run yet, runs the identical replay — same computeSignalLight engine, read-only SIGNAL_LIGHT_THRESHOLDS, research-report §3.4 scoring and 60/40 walk-forward — over the last 3 calendar years of signal days (US: Yahoo Finance daily bars; TW: TWSE STOCK_DAY official monthly reports for listed names, Yahoo .TWO for TPEx names; bars fetched with indicator warmup before the window, warmup days never counted as signal days, causal full-series indicators with no look-ahead) and archives it to signal_replay_runs with window_years=3, separately from the 1-year gate conclusion, which it never overwrites or replaces. Markets that already have a diagnostic run are skipped and their stored conclusion is reported. Even a 3-year pass on all four criteria opens no sim account, does not enter Phase 2 / 選股帳戶 and changes no threshold — the verdict remains the 1-year run's. Returns each market's diagnostic gate title, execution time, signal-day window and the four criteria with their actual numbers.",

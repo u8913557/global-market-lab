@@ -149,6 +149,7 @@ export const routesMarket = {
     },
   }),
 
+  // 觸發方式：代理診斷（唯讀，查報價新鮮度閘門）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   diagnoseQuoteRefresh: defineAction({
     description:
       "Read-only diagnostic for the quote freshness gate; never writes quote rows or refresh state and never trades. mode=replay judges a supplied quote (tradeDate/tradeTime/source) at a supplied Taipei moment (atTaipei, e.g. 2026-12-22T09:05) and reports source, trade date/time, stale verdict + reason, session state, and whether judgment/simulated trading would be allowed — for replaying recorded stale-quote incidents. mode=simulate runs the real refresh pipeline dry (no writes) with optional simulated outages: simulateTwseFailure forces the Yahoo Finance fallback leg, simulateYahooFailure additionally forces the fallback to fail, so both the fallback adoption and the both-sources-down missing-data verdict can be verified without touching stored data.",
@@ -273,6 +274,7 @@ export const routesMarket = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: tai-gu-market-warm，背景預熱）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   warmMarketData: defineAction({
     description:
       "Background warmup （背景預熱）: sequentially refreshes the durable snapshots (TWSE MIS quotes, the whole-market snapshot, the calendar) and then pre-computes the heavy read paths into their server caches — the 66-session full-market history and stock boards, institutional/margin data, the index prediction trial, the method 3/4 trials, sector rotation and the international indices — so pages opened afterwards read warm data instead of computing on open. Run by the weekday 14:10 artifact-action cron; each step is isolated and reported with its own ok/message/duration, and no prediction lock, grading or ledger logic runs here.",
@@ -285,6 +287,7 @@ export const routesMarket = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: data-batch-quotes/closing/boards/intl，分批背景刷新）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   refreshDataBatch: defineAction({
     description:
       "Runs one classified batch of the scheduled background refresh (user request 2026-12-11: downloaded data is stored in the database and refreshed in the background in batches). batch=quotes: TWSE MIS quotes for the watchlist + TAIEX (local reuse makes off-hours runs no-ops). batch=closing: the whole-market closing snapshot + the calendar (both skip when the stored copy already is the latest completed session), then the TAIEX + Taiwan-stock weekly-expectation snapshots pre-computed from the day's closes, and the 轉折通道 paper account's daily-close signal computation + adjustment at the session close toward the previous session's target multiple (rebalance legs carry a fixed 5 bps slippage vs the close, recorded separately from commission) plus locking that session's signal (direction, target multiple, rule version and five-k vote count, k=3 reference bounds/S, trigger prices) into sim_channel_signal_locks — same-day only from 2026-12-14 go-live, never backfilled; the 2026-12-21 lock written under k=3 before the five-k vote decision stays frozen, vote locks start 2026-12-22. batch=boards: the durable history store increment (only sessions not yet stored are downloaded; stored sessions are final and never refetched) plus the board snapshots （模型榜／法人榜／一年新高低／新手名單／板塊輪動）, the listed/OTC market tables, the listed+OTC ETF card snapshot (category tags, year return, weekly KD, trailing-12-month distribution yield), the 三大法人資金雷達 session store increment (T86 + TPEx 3insti constituent rows, missing sessions only), and a second-chance weekly-expectation snapshot step — every step serves/skips when its stored copy is already current, so post-close data that cannot change is never re-downloaded or overwritten. batch=intl: the international indices plus the US weekly-expectation snapshot. Run by the data-batch-* artifact-action crons; each step is isolated and reported with its own ok/message/duration.",
@@ -391,6 +394,7 @@ export const routesMarket = {
     },
   }),
 
+  // 觸發方式：代理/模組讀取（唯讀，共用市場快照；UI 經各頁 action 間接讀）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   getSharedMarketSnapshot: defineAction({
     description:
       "Returns the one shared market snapshot every module reads （加權指數最新收盤、台指期/台積電期貨日夜盤與對照結算、三大法人/融資/P-C籌碼、國際指數最新收盤、美元兌台幣，含快照時間、夜盤節次/過期判定與可用門檻）: 日報、作戰室、方法1、開盤前預估、AI研判與國際指數卡 all derive from this same stored copy (60-second window), so their figures cannot disagree. Pass force:true to rebuild it now (forced intl tail + live night legs). Read-only apart from the snapshot store.",

@@ -1034,19 +1034,11 @@ function TemplateAccountDetail({
       </div>
       {account.staleSymbols.length > 0 && (
         <p className="kv" style={{ margin: "4px 0" }}>
-          {account.key === "mantra" ? (
-            <>
-              部分報價過期：{account.staleSymbols.join("、")}
-              無最新報價（無報價者以平均成本、舊價者以最後報價計入市值與總值，未實現損益可能失真）；已取得最新報價{" "}
-              {account.quotedCount} 檔。
-            </>
-          ) : (
-            <>
-              部分缺報價：{account.staleSymbols.join("、")}
-              無可用報價（無報價或報價日期舊於最新交易日），未計入市值與總值，不以成本計價；已計價{" "}
-              {account.quotedCount} 檔。
-            </>
-          )}
+          <>
+            部分缺報價：{account.staleSymbols.join("、")}
+            無可用報價（無報價或報價日期舊於最新交易日），市值與總值不可得，不以成本代替；已計價{" "}
+            {account.quotedCount} 檔。
+          </>
         </p>
       )}
       <p className="kv" style={{ margin: "4px 0" }}>

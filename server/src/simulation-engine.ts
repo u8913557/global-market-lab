@@ -55,6 +55,7 @@ import {
 } from "drizzle-orm";
 import {
   realCommission,
+  valuePositions,
 } from "./engine";
 
 // ---------------------------------------------------------------------------
@@ -495,54 +496,23 @@ export async function closePriceOn(
 
 /** Shared valuation for every sim-account money path (read,
  *  archive settlement, DMAC equity, checkpoint snapshot, manual-
- *  trade snapshot). A position with no usable quote gets a null
- *  market value / unrealized P&L — never its cost dressed up as a
- *  market value with a zero P&L — and is named in staleSymbols;
- *  positionsValue / totalAssets are then null (partial: only the
- *  quoted positions are summed into quotedValue), so no caller can
- *  present a cost-based total as a real one. Callers that must
- *  persist a number (snapshots, archives) store quotedValue and
- *  flag the row stale with staleSymbols. */
+ *  trade snapshot). Unified missing-quote semantics live in
+ *  engine.valuePositions: an unquoted position's market value /
+ *  unrealized P&L is null (never cost-as-value), totals are null
+ *  while any position is unquoted, and callers that must persist
+ *  a number store quotedValue flagged stale with staleSymbols
+ *  (= the unquoted symbols). */
 export function valueSimPositions<
   T extends { symbol: string; shares: number; avgCost: number },
 >(positions: T[], priceOf: (symbol: string) => number | null) {
-  const valued = positions
-    .filter((p) => p.shares > 0)
-    .map((p) => {
-      const latestPrice = priceOf(p.symbol);
-      const marketValue =
-        latestPrice != null ? round2(latestPrice * p.shares) : null;
-      const unrealizedPnl =
-        marketValue != null
-          ? round2(marketValue - p.avgCost * p.shares)
-          : null;
-      return {
-        ...p,
-        latestPrice,
-        marketValue,
-        unrealizedPnl,
-        unrealizedPct:
-          unrealizedPnl != null && p.avgCost > 0
-            ? Math.round((unrealizedPnl / (p.avgCost * p.shares)) * 10000) /
-              100
-            : null,
-      };
-    });
-  const staleSymbols = valued
-    .filter((p) => p.marketValue == null)
-    .map((p) => p.symbol);
-  const quotedValue = round2(
-    valued.reduce((sum, p) => sum + (p.marketValue ?? 0), 0),
-  );
-  const positionsValue = staleSymbols.length === 0 ? quotedValue : null;
+  const v = valuePositions(positions, priceOf);
   return {
-    valued,
-    quotedValue,
-    positionsValue,
-    staleSymbols,
-    quotedCount: valued.length - staleSymbols.length,
-    totalAssets: (cash: number): number | null =>
-      positionsValue != null ? round2(cash + positionsValue) : null,
+    valued: v.valued,
+    quotedValue: v.quotedValue,
+    positionsValue: v.positionsValue,
+    staleSymbols: v.missingSymbols,
+    quotedCount: v.quotedCount,
+    totalAssets: v.totalAssets,
   };
 }
 
@@ -880,10 +850,14 @@ export async function restartMantraAccount(
         startingCash: pf.startingCash,
         openingTotal: pf.openingTotal,
         finalCash: pf.cash,
-        finalPositionsValue: pf.positionsValue,
-        finalTotalAssets: pf.totalAssets,
+        // Archive columns are numeric (no migration in P1): when a
+        // position is unquoted at restart the stored finals are
+        // the quoted partial sum, disclosed in the note — never
+        // cost-as-value.
+        finalPositionsValue: pf.quotedPositionsValue,
+        finalTotalAssets: pf.totalAssets ?? pf.cash + pf.quotedPositionsValue,
         positionsJson: JSON.stringify(archivePositions),
-        note: `使用者於 ${today} 在模擬交易頁手動重新開局：本列為 era ${closedEra} 的封存結算（以重新開局當下即時行情結算），交易紀錄保留於 portfolio_trades（era ${closedEra}）、總值曲線保留於 sim_snapshots（${startDate} 至 ${endDate}）。${rebuiltNote}`,
+        note: `使用者於 ${today} 在模擬交易頁手動重新開局：本列為 era ${closedEra} 的封存結算（以重新開局當下即時行情結算），交易紀錄保留於 portfolio_trades（era ${closedEra}）、總值曲線保留於 sim_snapshots（${startDate} 至 ${endDate}）。${pf.staleSymbols.length > 0 ? `封存時 ${pf.staleSymbols.join("、")} 無可用報價，封存市值/總值只計已報價部位（部分總值，不以成本計價）。` : ""}${rebuiltNote}`,
       })
       .onConflictDoNothing();
   }
@@ -927,7 +901,7 @@ export async function restartMantraAccount(
   await db.delete(schema.positions);
   return {
     ok: true,
-    message: `口訣策略已重新開局：舊帳本（era ${closedEra}，${startDate} 開局）已封存，封存總值 NT$${Math.round(pf.totalAssets).toLocaleString("en-US")}；新帳本自 ${today} 以現金 NT$1,000,000、零持股開始，規則不變，其他帳戶不受影響。`,
+    message: `口訣策略已重新開局：舊帳本（era ${closedEra}，${startDate} 開局）已封存，封存總值 ${pf.totalAssets != null ? `NT$${Math.round(pf.totalAssets).toLocaleString("en-US")}` : `不可得（${pf.staleSymbols.join("、")} 無可用報價，封存只計已報價部位 NT$${Math.round(pf.cash + pf.quotedPositionsValue).toLocaleString("en-US")}，不以成本計價）`}；新帳本自 ${today} 以現金 NT$1,000,000、零持股開始，規則不變，其他帳戶不受影響。`,
   };
 }
 

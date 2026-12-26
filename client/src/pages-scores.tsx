@@ -1534,7 +1534,7 @@ export function MantraLedgerDetail({
             <div className="sim-grid">
               <div className="pf-box">
                 <div className="lab">組合總值</div>
-                <div className="val num">{fmtInt(pf.totalAssets)}</div>
+                <div className="val num">{pf.totalAssets != null ? fmtInt(pf.totalAssets) : "不可得"}</div>
               </div>
               <div className="pf-box">
                 <div className="lab">現金</div>
@@ -1542,12 +1542,14 @@ export function MantraLedgerDetail({
               </div>
               <div className="pf-box">
                 <div className="lab">持股市值</div>
-                <div className="val num">{fmtInt(pf.positionsValue)}</div>
+                <div className="val num">{pf.positionsValue != null ? fmtInt(pf.positionsValue) : "不可得"}</div>
               </div>
               <div className="pf-box">
                 <div className="lab">未實現損益</div>
                 <div className={`val num ${chgCls(pf.unrealizedPnl)}`}>
-                  {fmtSigned(pf.unrealizedPnl)}
+                  {pf.unrealizedPnl != null
+                    ? fmtSigned(pf.unrealizedPnl)
+                    : "不可得"}
                 </div>
               </div>
               <div className="pf-box">
@@ -1561,8 +1563,9 @@ export function MantraLedgerDetail({
             </div>
             {pf.staleSymbols.length > 0 && (
               <p className="kv" style={{ margin: "4px 0" }}>
-                部分報價過期：{pf.staleSymbols.join("、")}
-                無最新報價（無報價者以平均成本、舊價者以最後報價計入市值與總值，未實現損益可能失真）；已取得最新報價{" "}
+                部分缺報價：{pf.staleSymbols.join("、")}
+                無可用報價（無報價或報價日期舊於最新交易日），市值與未實現損益不可得，不以成本代替（已報價部分市值 NT$
+                {fmtInt(pf.quotedPositionsValue)} 僅供對照）；已計價{" "}
                 {pf.quotedCount} 檔。
               </p>
             )}
@@ -2941,7 +2944,7 @@ function CompareSummary({
           ? `命中率最高 ${mantraBest.mantra} 號 ${mantraBest.hitRate}%・最低 ${mantraWorst.mantra} 號 ${mantraWorst.hitRate}%（${fmtInt(mantraSnap.sessions)} 個交易日）`
           : "回測待更新（見方法2）",
       status: ledger?.portfolio
-        ? `口訣策略帳本總值 ${fmtInt(ledger.portfolio.totalAssets)}（${ledger.portfolio.openDate} 開局 ${fmtInt(ledger.portfolio.openingTotal)}，帳本在模擬交易頁）`
+        ? `口訣策略帳本總值 ${ledger.portfolio.totalAssets != null ? fmtInt(ledger.portfolio.totalAssets) : "不可得（部分缺報價）"}（${ledger.portfolio.openDate} 開局 ${fmtInt(ledger.portfolio.openingTotal)}，帳本在模擬交易頁）`
         : "口訣策略帳本載入中",
     },
     {

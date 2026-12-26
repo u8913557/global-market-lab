@@ -23,6 +23,7 @@ import {
   type SharedChips,
 } from "./shared-prediction-engine";
 import {
+  crossCheckTxNightBase,
   fetchTxNightLiveDetailed,
   makeTxNightSession,
   txNightFromReportRow,
@@ -255,11 +256,21 @@ function buildFuturesLeg(
       }
     : null;
   if (contract === "TX") {
-    const night = resolveTxNight(
+    const resolved = resolveTxNight(
       reportNight,
       liveResult.session,
       liveResult.failures,
     );
+    // 昨收交叉校驗： live night base vs the official day-session
+    // settlement of its start date (this report's front-month
+    // day row when the report date is that date).
+    const night = resolved
+      ? crossCheckTxNightBase(resolved, {
+          date: reportDate ?? "",
+          settle: day?.settle ?? null,
+          month,
+        })
+      : null;
     return finalizeFuturesLeg({
       contract,
       month,
@@ -339,6 +350,8 @@ function refreshSnapshotJudgement(
             last: n.last,
             volume: n.volume,
             base: n.base,
+            baseSource: n.baseSource ?? null,
+            baseCheckNote: n.baseCheckNote ?? null,
             change: n.change,
             changePct: n.changePct,
             source: n.source,

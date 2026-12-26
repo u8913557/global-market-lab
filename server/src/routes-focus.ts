@@ -71,35 +71,6 @@ import {
 
 export const routesFocus = {
 
-  getFocus: defineAction({
-    description:
-      "Returns the merged 觀察名單 page's saved 深入區 selection state: the last-selected stock (one of the watchlist symbols — 16 real holdings + 5 picks + the watch-only names; defaults to 0050 before anything is saved) and its user-set target price, if any.",
-    request: z.object({}),
-    response: focusStateResponse,
-    async handler(ctx): Promise<z.infer<typeof focusStateResponse>> {
-      const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.focusState)
-        .where(eq(schema.focusState.id, 1))
-        .limit(1);
-      const saved = rows[0]?.symbol;
-      const symbol =
-        saved && NAME_BY_SYMBOL.has(saved) ? saved : "0050";
-      const t = await db
-        .select()
-        .from(schema.focusTargets)
-        .where(eq(schema.focusTargets.symbol, symbol))
-        .limit(1);
-      return {
-        ok: true,
-        message: "深入區選取設定已載入",
-        symbol,
-        targetPrice: t[0]?.targetPrice ?? null,
-      };
-    },
-  }),
-
   setFocusSymbol: defineAction({
     description:
       "Saves which of the watchlist stocks is selected for the 深入區 on the merged 觀察名單 page, so the last selection is recorded (the page itself always opens summary-only and does not auto-expand the 深入區). Rejects symbols outside the watchlist.",
@@ -327,6 +298,7 @@ export const routesFocus = {
     },
   }),
 
+  // 觸發方式：排程（managedCronJobs: order-book-snapshot，收盤後存五檔快照）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   snapshotOrderBooks: defineAction({
     description:
       "Stores today's closing five-level order-book snapshot for every watchlist Taiwan stock (one TWSE MIS request for the whole watchlist) into order_book_snapshots, building the 歷史五檔 history that TWSE does not publish. Run by the weekday 13:40 Asia/Taipei cron after the close; safe to run any time — books that are not final yet are skipped and already-stored sessions are never rewritten. Returns how many snapshots were newly saved.",

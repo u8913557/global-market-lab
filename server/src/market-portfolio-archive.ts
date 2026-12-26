@@ -11,6 +11,7 @@ import {
   toPortfolioTradeOut,
 } from "./shared-market-runtime";
 import * as schema from "./schema";
+import { valuePositions } from "./engine";
 import { and, asc, desc, eq } from "drizzle-orm";
 import {
   maxDrawdownPctOf,
@@ -125,67 +126,53 @@ export async function loadPortfolio(
   // portfolio marks can never disagree within one response.
   const quotes = quotesBySymbol ?? (await latestQuoteBySymbol(ctx));
 
-  let positionsValue = 0;
-  let unrealizedPnl = 0;
-  const positions: z.infer<typeof positionOut>[] = positionRows
-    .filter((p) => p.shares > 0)
-    .map((p) => {
-      const latest = quotes.get(p.symbol)?.latest ?? null;
-      const markPrice = latest ?? p.avgCost;
-      const marketValue = round2(markPrice * p.shares);
-      const pnl = round2((markPrice - p.avgCost) * p.shares);
-      positionsValue += marketValue;
-      unrealizedPnl += pnl;
-      return {
-        symbol: p.symbol,
-        name: p.name,
-        shares: p.shares,
-        avgCost: p.avgCost,
-        latestPrice: latest,
-        marketValue,
-        unrealizedPnl: pnl,
-        unrealizedPct:
-          p.avgCost > 0
-            ? Math.round(((markPrice - p.avgCost) / p.avgCost) * 10000) / 100
-            : null,
-      };
-    });
+  // Freshest tradeDate across ALL quotes (indices included, as in
+  // stockWeeklyData's latestIso): a quote older than that is not
+  // a latest price (halted/missing in the newest session), so —
+  // exactly as the sim accounts — it does not value the position.
+  // A uniform weekend/holiday snapshot shares one date and flags
+  // nothing.
+  let freshestTradeDate = "";
+  for (const q of quotes.values()) {
+    if (q.tradeDate && q.tradeDate > freshestTradeDate)
+      freshestTradeDate = q.tradeDate;
+  }
+  const valuation = valuePositions(
+    positionRows.filter((p) => p.shares > 0),
+    (symbol) => {
+      const q = quotes.get(symbol);
+      return q && q.tradeDate === freshestTradeDate ? q.latest : null;
+    },
+  );
+  const positions: z.infer<typeof positionOut>[] = valuation.valued.map(
+    (p) => ({
+      symbol: p.symbol,
+      name: p.name,
+      shares: p.shares,
+      avgCost: p.avgCost,
+      latestPrice: p.latestPrice,
+      marketValue: p.marketValue,
+      unrealizedPnl: p.unrealizedPnl,
+      unrealizedPct: p.unrealizedPct,
+    }),
+  );
 
   const realizedPnl = tradeRows.reduce(
     (sum, t) => sum + (t.realizedPnl ?? 0),
     0,
   );
 
-  // Stale disclosure only — derived from the same quote snapshot,
-  // no numeric field above changes. Freshest tradeDate is the
-  // newest across ALL quotes (indices included, as in
-  // stockWeeklyData's latestIso) so a suspended holding's old
-  // quote is flagged even when it is the only position, while a
-  // uniform weekend/holiday snapshot flags nothing.
-  let freshestTradeDate = "";
-  for (const q of quotes.values()) {
-    if (q.tradeDate && q.tradeDate > freshestTradeDate)
-      freshestTradeDate = q.tradeDate;
-  }
-  const staleSymbols = positions
-    .filter((p) => {
-      const q = quotes.get(p.symbol);
-      return (
-        !q || q.latest == null || !q.tradeDate || q.tradeDate !== freshestTradeDate
-      );
-    })
-    .map((p) => p.symbol);
-
   return {
     startingCash: state.startingCash,
     cash: state.cash,
-    positionsValue: round2(positionsValue),
-    totalAssets: round2(state.cash + positionsValue),
-    unrealizedPnl: round2(unrealizedPnl),
+    positionsValue: valuation.positionsValue,
+    quotedPositionsValue: valuation.quotedValue,
+    totalAssets: valuation.totalAssets(state.cash),
+    unrealizedPnl: valuation.unrealizedPnl,
     realizedPnl: round2(realizedPnl),
     positions,
-    staleSymbols,
-    quotedCount: positions.length - staleSymbols.length,
+    staleSymbols: valuation.missingSymbols,
+    quotedCount: valuation.quotedCount,
     trades: tradeRows.map(toPortfolioTradeOut),
     era: state.era,
     // Every era opens cash-only, so the opening total is always

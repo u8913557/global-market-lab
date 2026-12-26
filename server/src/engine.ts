@@ -2049,28 +2049,99 @@ function nearestLevels(
   return { support: pick(below, true), resistance: pick(above, false) };
 }
 
-/** Wilder ATR column over true ranges; NaN until the first full
- *  window. Needs genuine OHLC — the caller gates on hasOhlc. */
-function atrSeries(bars: Bars, period: number): Float64Array {
-  const n = bars.close.length;
+// ---------------------------------------------------------------------------
+// ATR — ONE implementation, three explicitly named semantics (P1
+// 收斂， 2026-12-26). Historically three same-named ATRs coexisted
+// and could disagree on the same bars:
+//   1. scanSrVol （支撐壓力/波動掃描）: Wilder smoothing, price units,
+//      true range INCLUDES the first bar (high-low) in the seed.
+//   2. atr14Of （因子篩選， services/us-sectors-factors): Wilder
+//      smoothing, price units, true ranges start at the SECOND bar
+//      (needs a previous close), so its seed window is shifted one
+//      bar later than (1) and the values differ slightly.
+//   3. 轉折通道 (services/sim-trading computeChannelSignal): simple
+//      14-day MEAN of LOG true ranges (a ratio, e.g. 0.0344 =
+//      3.44%/day), first bar log(high/low) included. This is the
+//      live 判讀 input — its numeric semantics must not change.
+// atrColumn below is the single implementation; each caller picks
+// its historical semantics by name so no displayed/judged value
+// changes, and the difference is stated at the call site instead
+// of hiding in three copies of the loop.
+// ---------------------------------------------------------------------------
+
+export type AtrSemantics =
+  /** Wilder, price units, first bar's high-low counts as a true range. */
+  | "wilder-price-incl-first"
+  /** Wilder, price units, true ranges need a previous close (bar 2+). */
+  | "wilder-price"
+  /** Simple mean of log true ranges (ratio), first bar included. */
+  | "sma-log-incl-first";
+
+/** ATR column over OHLC columns; NaN until the first full window
+ *  (and at bars whose true range is not finite). Needs genuine
+ *  OHLC — callers gate on data capability. Non-finite high/low (or
+ *  a non-finite previous close) skips that bar's true range: the
+ *  Wilder seed is the first `period` finite true ranges, so
+ *  leading gaps delay warmup instead of aborting the column. */
+export function atrColumn(
+  high: ArrayLike<number>,
+  low: ArrayLike<number>,
+  close: ArrayLike<number>,
+  period: number,
+  semantics: AtrSemantics,
+): Float64Array {
+  const n = close.length;
   const out = new Float64Array(n).fill(NaN);
-  if (n <= period) return out;
+  if (period <= 0 || n === 0) return out;
+  // Legacy scanSrVol warmup: exactly `period` bars never produced
+  // a value (the seed needs a bar after the window to be read).
+  if (semantics === "wilder-price-incl-first" && n <= period) return out;
+  const logScale = semantics === "sma-log-incl-first";
+  const includeFirst = semantics !== "wilder-price";
   const tr = new Float64Array(n).fill(NaN);
   for (let i = 0; i < n; i++) {
-    const h = bars.high[i] ?? NaN;
-    const l = bars.low[i] ?? NaN;
+    const h = high[i] ?? NaN;
+    const l = low[i] ?? NaN;
     if (!Number.isFinite(h) || !Number.isFinite(l)) continue;
+    if (logScale && (h <= 0 || l <= 0)) continue;
     if (i === 0) {
-      tr[i] = h - l;
+      if (includeFirst) tr[i] = logScale ? Math.log(h / l) : h - l;
       continue;
     }
-    const pc = bars.close[i - 1] ?? NaN;
-    if (!Number.isFinite(pc)) continue;
-    tr[i] = Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+    const pc = close[i - 1] ?? NaN;
+    if (!Number.isFinite(pc) || (logScale && pc <= 0)) continue;
+    tr[i] = logScale
+      ? Math.max(
+          Math.log(h / l),
+          Math.abs(Math.log(h / pc)),
+          Math.abs(Math.log(l / pc)),
+        )
+      : Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
   }
-  // Seed from the first `period` finite true ranges: leading bars
-  // with no finite OHLC yet (kept NaN, never backfilled) delay the
-  // warmup instead of aborting the whole column.
+  if (logScale) {
+    // Simple trailing mean; a window containing a non-finite true
+    // range stays NaN (never averaged over fewer bars silently).
+    let sum = 0;
+    let finite = 0;
+    for (let i = 0; i < n; i++) {
+      const v = tr[i] ?? NaN;
+      if (Number.isFinite(v)) {
+        sum += v;
+        finite += 1;
+      }
+      if (i >= period) {
+        const old = tr[i - period] ?? NaN;
+        if (Number.isFinite(old)) {
+          sum -= old;
+          finite -= 1;
+        }
+      }
+      if (i >= period - 1 && finite === period) out[i] = sum / period;
+    }
+    return out;
+  }
+  // Wilder: seed = mean of the first `period` finite true ranges,
+  // then atr = (atr*(period-1) + tr) / period per finite true range.
   let sum = 0;
   let count = 0;
   let seedIdx = -1;
@@ -2091,6 +2162,28 @@ function atrSeries(bars: Bars, period: number): Float64Array {
     out[i] = atr;
   }
   return out;
+}
+
+/** Last finite ATR value of a column, or null when the column
+ *  never warmed up. */
+export function atrLast(column: ArrayLike<number>): number | null {
+  for (let i = column.length - 1; i >= 0; i--) {
+    const v = column[i] ?? NaN;
+    if (Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
+/** scanSrVol's historical ATR: Wilder, price units, first bar
+ *  included (semantics 1 above). */
+function atrSeries(bars: Bars, period: number): Float64Array {
+  return atrColumn(
+    bars.high,
+    bars.low,
+    bars.close,
+    period,
+    "wilder-price-incl-first",
+  );
 }
 
 export function scanSrVol(bars: Bars, referencePrice?: number): SrVolResult {
@@ -6034,6 +6127,141 @@ export type StrategyParams = {
    *  level, %. Mirrors 方法1's 偏跌 call threshold. */
   gpExit: number;
 };
+
+// ---------------------------------------------------------------------------
+// 統一估值語意 (P1 口徑收斂， 2026-12-26): a position with NO
+// quote has NO market value and NO unrealized P&L — null, stated
+// as 不可得 — never its cost dressed up as market value with a
+// zero P&L （口訣帳舊口徑）, and never a partial sum of the quoted
+// subset presented as the account total （真實持股舊口徑）.
+// Totals are null while any held position is unquoted; the quoted
+// subset's sum travels separately as quotedValue so callers can
+// disclose "已報價部分 NT$X（n/m 檔）" without calling it the
+// total. Persisted snapshots that must store a number store
+// quotedValue and flag the row stale with missingSymbols.
+// ---------------------------------------------------------------------------
+
+export type ValuedPosition<T> = T & {
+  latestPrice: number | null;
+  marketValue: number | null;
+  unrealizedPnl: number | null;
+  unrealizedPct: number | null;
+};
+
+export function valuePositions<
+  T extends { symbol: string; shares: number; avgCost: number },
+>(
+  positions: T[],
+  priceOf: (symbol: string) => number | null,
+): {
+  valued: Array<ValuedPosition<T>>;
+  /** Sum over quoted positions only — a partial sum, never a total. */
+  quotedValue: number;
+  /** Account positions value; null while any position is unquoted. */
+  positionsValue: number | null;
+  /** Account unrealized P&L; null while any position is unquoted. */
+  unrealizedPnl: number | null;
+  missingSymbols: string[];
+  quotedCount: number;
+  totalAssets: (cash: number) => number | null;
+} {
+  const round2 = (v: number) => Math.round(v * 100) / 100;
+  const valued = positions
+    .filter((p) => p.shares > 0)
+    .map((p) => {
+      const latestPrice = priceOf(p.symbol);
+      const marketValue =
+        latestPrice != null ? round2(latestPrice * p.shares) : null;
+      const unrealizedPnl =
+        marketValue != null
+          ? round2(marketValue - p.avgCost * p.shares)
+          : null;
+      return {
+        ...p,
+        latestPrice,
+        marketValue,
+        unrealizedPnl,
+        unrealizedPct:
+          unrealizedPnl != null && p.avgCost > 0
+            ? Math.round((unrealizedPnl / (p.avgCost * p.shares)) * 10000) /
+              100
+            : null,
+      };
+    });
+  const missingSymbols = valued
+    .filter((p) => p.marketValue == null)
+    .map((p) => p.symbol);
+  const quotedValue = round2(
+    valued.reduce((sum, p) => sum + (p.marketValue ?? 0), 0),
+  );
+  const complete = missingSymbols.length === 0;
+  const positionsValue = complete ? quotedValue : null;
+  const unrealizedPnl = complete
+    ? round2(valued.reduce((sum, p) => sum + (p.unrealizedPnl ?? 0), 0))
+    : null;
+  return {
+    valued,
+    quotedValue,
+    positionsValue,
+    unrealizedPnl,
+    missingSymbols,
+    quotedCount: valued.length - missingSymbols.length,
+    totalAssets: (cash: number): number | null =>
+      positionsValue != null ? round2(cash + positionsValue) : null,
+  };
+}
+
+/** 轉折通道 five-k vote: >=3 of 5 machines bullish (target >= 1)
+ *  => 1.5x, else 0.5x. Until all five machines have a channel
+ *  (warmup) the vote is not formed and the k=3 reference target
+ *  stands. Pure; computeChannelSignal delegates here. */
+export function channelVoteTarget(
+  voterTargets: number[],
+  referenceTarget: number,
+  voterCount = 5,
+): { votes: number; voteTarget: number } {
+  const votes = voterTargets.filter((t) => t >= 1).length;
+  const voteTarget =
+    voterTargets.length === voterCount
+      ? votes >= 3
+        ? 1.5
+        : 0.5
+      : referenceTarget;
+  return { votes, voteTarget };
+}
+
+/** 昨收/結算基準交叉校驗 (P1, 比照 ^TWII previousClose 校驗）:
+ *  a candidate base price from a non-official source (Yahoo
+ *  previousClose) is checked against the official previous
+ *  session close/settlement when that official value exists.
+ *  "unavailable" = no official value to check against yet (the
+ *  candidate stands, disclosed as uncross-checked); "mismatch" =
+ *  the two disagree beyond tolerance and the change must not be
+ *  judged （不判讀） until they agree. */
+export function crossCheckBasePrice(
+  candidate: number | null,
+  official: number | null,
+  tolerance = 0.5,
+): {
+  status: "match" | "mismatch" | "unavailable" | "no-candidate";
+  candidate: number | null;
+  official: number | null;
+  diff: number | null;
+} {
+  if (candidate == null || !(candidate > 0)) {
+    return { status: "no-candidate", candidate, official, diff: null };
+  }
+  if (official == null || !(official > 0)) {
+    return { status: "unavailable", candidate, official, diff: null };
+  }
+  const diff = candidate - official;
+  return {
+    status: Math.abs(diff) <= tolerance ? "match" : "mismatch",
+    candidate,
+    official,
+    diff,
+  };
+}
 
 export const DEFAULT_STRATEGY_PARAMS: StrategyParams = {
   fastPeriod: 10,

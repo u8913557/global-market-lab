@@ -1,7 +1,6 @@
-// Static editorial content + the embedded 2026-11-27 close snapshot.
-// The snapshot is the fallback shown (and labeled) whenever live
-// quotes have not been fetched yet; live values from getLedger
-// quotes replace it per stock / per index field.
+// Static editorial content + the embedded 2026-11-27 holdings
+// snapshot rows (SNAPSHOT_HOLDINGS: watchlist membership/order;
+// live values from getLedger quotes replace prices per stock).
 
 export type SnapHolding = {
   code: string;
@@ -9,18 +8,6 @@ export type SnapHolding = {
   close: number;
   chg: number; // percent
   cat: string;
-};
-
-export const SNAPSHOT_DATE = "2026-11-27";
-
-export const SNAPSHOT_INDEX = {
-  close: 39308.08,
-  change: 156.27,
-  changePct: 0.4,
-  open: 39168.57,
-  high: 39495.41,
-  low: 38890.53,
-  prevClose: 39151.81,
 };
 
 export const SNAPSHOT_HOLDINGS: SnapHolding[] = [

@@ -15,12 +15,9 @@ import {
   beginnerResponse,
   calendarResponse,
   ensureKnownCalendarEvents,
-  fetchEtfBasics,
   instBoardsResponse,
   instRadarUpdateResponse,
-  loadBoardSnapshot,
   loadCalendar,
-  saveBoardSnapshot,
   stockBoardsResponse,
   type BeginnerLists,
   type StockBoards,
@@ -206,59 +203,6 @@ export const routesBoards = {
     response: beginnerResponse,
     async handler(ctx): Promise<BeginnerLists> {
       return beginnerListsData(ctx);
-    },
-  }),
-
-  getEtfData: defineAction({
-    description:
-      "Returns listed-ETF basics from TWSE OpenAPI t187ap47_L （上市 ETF 基本資料）: units outstanding per fund, for the ETF page to estimate scale as units × latest close. Fetched live from the TWSE OpenAPI and cached server-side for 6 hours. (TWSE's BWIBBU yield table covers individual stocks only, so no official ETF yield aggregate exists to merge.)",
-    request: z.object({}),
-    response: z.object({
-      ok: z.boolean(),
-      tradeDate: z.string(),
-      rows: z.array(
-        z.object({
-          code: z.string(),
-          units: z.number(),
-        }),
-      ),
-    }),
-    async handler(ctx): Promise<{
-      ok: boolean;
-      tradeDate: string;
-      rows: Array<{ code: string; units: number }>;
-    }> {
-      // Durable copy first (board_snapshots "etf_basics", 6-hour
-      // reuse window matching the in-memory fetch cache): the
-      // t187ap47_L file changes at most daily, so a stored copy
-      // inside the window is served without a download.
-      const snap = await loadBoardSnapshot<{
-        ok: boolean;
-        tradeDate: string;
-        rows: Array<{ code: string; units: number }>;
-      }>(ctx, "etf_basics");
-      if (
-        snap &&
-        snap.payload.ok &&
-        snap.payload.rows.length > 0 &&
-        Date.now() - snap.computedAt < 6 * 60 * 60 * 1000
-      ) {
-        return snap.payload;
-      }
-      try {
-        const { tradeDate, map } = await fetchEtfBasics();
-        const result = {
-          ok: true,
-          tradeDate,
-          rows: [...map.entries()].map(([code, units]) => ({ code, units })),
-        };
-        if (result.rows.length > 0) {
-          await saveBoardSnapshot(ctx, "etf_basics", tradeDate, result);
-        }
-        return result;
-      } catch {
-        return { ok: false, tradeDate: "", rows: [] };
-      }
     },
   }),
 

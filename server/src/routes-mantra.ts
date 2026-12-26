@@ -38,6 +38,7 @@ import {
 
 export const routesMantra = {
 
+  // 觸發方式：代理寫入（口訣模擬交易由代理依判定記錄，UI 無表單）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   recordPortfolioTrade: defineAction({
     description:
       "Executes one paper trade against the cash portfolio (any watchlist stock). Buys are paid from cash, whole lots only — no odd-lot buys: shares default to 1,000 (1 lot); a whole-lot count is rounded down to whole lots and to what the cash affords; if cash cannot afford 1 lot the buy is 0 shares (ok=false); a non-lot count is rejected (ok=false). Zero fees; long-only. No day trading: shares bought on the trade date cannot be sold that same day (server-enforced). Sells: for the 16 core holdings only shares above the 1-lot minimum are sold — the minimum applies once a position exists (a position established by buying); for the picks (the non-core watchlist names — the current watchlist minus the 16 core holdings, derived dynamically so the pool follows watchlist additions/removals, ETFs included) a sell liquidates the pick's sellable holding and frees its slot when nothing remains. At most 10 pick stocks at once (pool and slots widened 2026-12-10 by user decision). Freshness gate (2026-12-23): a trade dated today is refused with ok=false and the stale/missing-quote reason when the anchor quote is stale (intraday trade date before today or lagging over 5 minutes), the symbol has no quote dated today, or the session has not opened — refreshQuote first and only judge/trade on its fresh verdict; historical records dated before today are never blocked. Returns ok=false with a message when the trade cannot execute.",
@@ -73,6 +74,7 @@ export const routesMantra = {
     },
   }),
 
+  // 觸發方式：代理寫入（開局持股授予，UI 無表單）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   recordOpeningHoldings: defineAction({
     description:
       "Grants the portfolio's opening holdings for one date: each listed stock becomes a position at the given cost price WITHOUT deducting cash (starting holdings), and a matching history row is recorded with the cash balance unchanged. Runs only when the portfolio has no positions and no trades yet; otherwise returns ok=false and changes nothing.",
@@ -213,6 +215,7 @@ export const routesMantra = {
     },
   }),
 
+  // 觸發方式：代理寫入（改良口訣記錄，UI 無表單）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   recordImprovedMantra: defineAction({
     description:
       "Records one improved mantra induced from the simulation data (per-mantra hit rates and per-signal paper P/L), with an optional note on the data basis. Intended to stay unused until a few weeks of data have accumulated.",
@@ -237,6 +240,7 @@ export const routesMantra = {
     },
   }),
 
+  // 觸發方式：代理寫入・破壞性（刪除全部口訣部位與交易、現金回復 NT$1,000,000；每日紀錄不動。執行前須使用者明確指示）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   resetPortfolio: defineAction({
     description:
       "Resets the cash paper portfolio: deletes all positions and portfolio trades and restores the cash balance to the NT$1,000,000 starting amount. Daily records are not touched.",
@@ -256,6 +260,7 @@ export const routesMantra = {
     },
   }),
 
+  // 觸發方式：代理寫入（每日口訣判定紀錄，UI 無表單）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   recordDay: defineAction({
     description:
       "Records (or replaces) one daily record for a trading day: the date, the day's TAIEX open/high/low/close with change points and percent, the matched mantra scenario text (the day's judgment + hypothetical operations), and the closing verdict text. Optionally also records that day's structured per-mantra outcomes (mantraOutcomes) for the win-rate section, replacing any previously stored outcomes for the date. The day's trades are NOT recorded here — they come from recordPortfolioTrade and attach to the day automatically by date.",
@@ -420,6 +425,7 @@ export const routesMantra = {
     },
   }),
 
+  // 觸發方式：代理寫入・破壞性（刪除指定日紀錄與該日口訣結果列。執行前須使用者明確指示）。UI 未呼叫（P1 盤點，見 docs/action-triggers.md）。
   deleteDay: defineAction({
     description:
       "Deletes one daily record by day id, together with that date's per-mantra outcome rows. The cash portfolio and its trade history are not affected.",

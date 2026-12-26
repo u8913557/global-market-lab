@@ -7,5 +7,5 @@
     "rootDir": ".",
     "tsBuildInfoFile": "./.tsbuildinfo.server"
   },
-  "include": ["src/**/*", "codex-bridge.ts"]
+  "include": ["src/**/*", "test/**/*", "codex-bridge.ts"]
 }

@@ -362,7 +362,6 @@ export function FocusDetail({
       }
       setTargetError("");
       queryClient.invalidateQueries({ queryKey: ["focus-detail", symbol] });
-      queryClient.invalidateQueries({ queryKey: ["focus-state"] });
     },
   });
 

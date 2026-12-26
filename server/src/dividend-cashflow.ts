@@ -1119,9 +1119,16 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
           singleMedian: divMedian(singles),
         };
       });
-    const totalMarketValue = rawHoldings.some((h) => h.marketValue != null)
-      ? round2(rawHoldings.reduce((sumAcc, h) => sumAcc + (h.marketValue ?? 0), 0))
-      : null;
+    // Unified missing-quote semantics (P1): total null （不可得）
+    // while any holding is unquoted — mvSharePct then null too,
+    // never a share of a partial sum presented as the whole.
+    const totalMarketValue =
+      rawHoldings.length > 0 &&
+      rawHoldings.every((h) => h.marketValue != null)
+        ? round2(
+            rawHoldings.reduce((sumAcc, h) => sumAcc + (h.marketValue ?? 0), 0),
+          )
+        : null;
     const totalAmount12m = round2(
       rawHoldings.reduce((sumAcc, h) => sumAcc + h.amount12m, 0),
     );
@@ -1136,7 +1143,7 @@ export async function loadDividendCashflow(ctx: Ctx): Promise<DivCashflowOut> {
     const missingPrice = rawHoldings.filter((h) => h.price == null);
     if (missingPrice.length > 0) {
       notes.push(
-        `${missingPrice.map((h) => h.symbol).join("、")} 共用市場快照尚無報價，市值與配息率缺漏，市值占比以有報價持股為分母。`,
+        `${missingPrice.map((h) => h.symbol).join("、")} 共用市場快照尚無報價，市值與配息率缺漏，總市值與市值占比不可得（不以有報價持股部分加總為分母）。`,
       );
     }
 
