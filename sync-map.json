@@ -2503,6 +2503,12 @@
       "selfHosted": "server/src/backups.ts",
       "category": "selfhost-only",
       "note": "自架平台功能，不回同步"
+    },
+    {
+      "space": "client/src/App/dashboard.tsx",
+      "selfHosted": "client/src/App/dashboard.tsx",
+      "category": "shared",
+      "note": "共用邏輯，兩端同步時逐檔比對"
     }
   ]
 }

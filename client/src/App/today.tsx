@@ -1,3 +1,4 @@
+import {Dashboard} from "./dashboard";
 // App/today — P3 自 App.tsx 拆出（原檔改為 barrel，
 // import 路徑不變）；本檔內容為原檔逐字搬移，行為不變。
 import { ACCOUNT_1_LABEL, ACCOUNT_1_SHORT, ACCOUNT_2_LABEL, ACCOUNT_2_SHORT } from "../account-labels";
@@ -547,7 +548,7 @@ export function TodayPage({
       />
 
       {group === "market" && (
-        <>
+<Dashboard key={group} names={["大盤總覽","大盤走勢"]} stamp={"大盤報價 "+(index.tradeDate || "尚無資料")+" "+index.tradeTime}>
           {/* ======= Market summary ======= */}
           <section
             className="card"
@@ -819,19 +820,12 @@ export function TodayPage({
               </p>
             )}
           </section>)}
-        </>
+</Dashboard>
       )}
 
       {group === "forecast" && (
-        <div
-          className="cols"
-          aria-busy={refreshing}
-          style={
-            refreshing
-              ? { opacity: 0.72, transition: "opacity .2s" }
-              : { transition: "opacity .2s" }
-          }
-        >
+<Dashboard key={group} names={["大盤預測","國際指數"]} stamp={"大盤報價 "+(index.tradeDate || "尚無資料")+" "+index.tradeTime}>
+
           <div>
             {/* 大盤預測 — Prediction Hub headline only: the selected
                 method's newest call (direction + probability + ProbBar)
@@ -968,19 +962,12 @@ export function TodayPage({
                 reference; also feeds the prediction model. */}
             <IntlIndicesCard onGoScores={onGoScores} preview={preview} />
           </div>
-        </div>
+</Dashboard>
       )}
 
       {group === "rank" && (
-        <div
-          className="cols"
-          aria-busy={refreshing}
-          style={
-            refreshing
-              ? { opacity: 0.72, transition: "opacity .2s" }
-              : { transition: "opacity .2s" }
-          }
-        >
+<Dashboard key={group} names={["類股強弱","全市場排行"]} stamp={"大盤報價 "+(index.tradeDate || "尚無資料")+" "+index.tradeTime}>
+
           <div>
             {/* Sector strength — summary only: strongest / weakest 3
                 from the SAME getSectorRotation payload the 板塊 page
@@ -1103,22 +1090,14 @@ export function TodayPage({
               )}
             </section>
           </div>
-        </div>
+</Dashboard>
       )}
 
       {group === "events" && (
-        <>
+<Dashboard key={group} names={["重要數據","近期大事","持股相關公告"]} stamp={"大盤報價 "+(index.tradeDate || "尚無資料")+" "+index.tradeTime}>
         {/* 美國 PCE／GDP 公布對照：前值先放、實際值 12/23 21:30 公布後填 */}
         <MacroReleaseCard />
-        <div
-          className="cols"
-          aria-busy={refreshing}
-          style={
-            refreshing
-              ? { opacity: 0.72, transition: "opacity .2s" }
-              : { transition: "opacity .2s" }
-          }
-        >
+
           <div>
             {/* Events — driven by the live calendar (getCalendar) */}
             <section className="card" aria-label="近期大事">
@@ -1232,8 +1211,8 @@ export function TodayPage({
               )}
             </section>
           </div>
-        </div>
-        </>
+
+</Dashboard>
       )}
 
       {group === "dow" && !publicDemo && <DowSection />}
