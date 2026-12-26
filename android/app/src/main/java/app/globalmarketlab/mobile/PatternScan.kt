@@ -680,7 +680,7 @@ object PatternScan {
     }
 
     /** 用本機已存的日線（signal_bars）掃一整個台股池，不碰網路。 */
-    fun computeFromStoredBars(store: MarketStore): List<PatternStockScan> {
+    private fun computeFromStoredBars(store: MarketStore): List<PatternStockScan> {
         return SignalLights.pool(store, SignalLights.MARKET_TW).map { (symbol, name) ->
             val bars = store.signalBars(symbol)
             val (usable, stale) = SignalLights.completedBars(bars, SignalLights.MARKET_TW)

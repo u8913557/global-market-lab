@@ -51,11 +51,11 @@ object MarketSync {
             .build()) == JobScheduler.RESULT_SUCCESS
     }
 
-    @Synchronized
     /** 最近一次刷新清理的過期超過 7 天事件筆數（a67，見 refresh()）。 */
     internal var lastCalendarPruneCount = 0
         private set
 
+    @Synchronized
     fun refresh(context: Context): List<String> {
         val store = MarketStore.get(context)
         val today = taipeiToday()

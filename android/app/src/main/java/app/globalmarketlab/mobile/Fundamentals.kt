@@ -161,10 +161,10 @@ object Fundamentals {
                 val code = r.optString("公司代號").trim()
                 val ymRaw = r.optString("資料年月").trim()
                 if (code.isEmpty() || ymRaw.length != 5) continue
-                val rocYear = ymRaw.slice(0, 3).toIntOrNull() ?: continue
+                val rocYear = ymRaw.substring(0, 3).toIntOrNull() ?: continue
                 add(
                     FundRevenueRow(
-                        yearMonth = "${rocYear + 1911}-${ymRaw.slice(3, 5)}",
+                        yearMonth = "${rocYear + 1911}-${ymRaw.substring(3, 5)}",
                         code = code,
                         market = marketKey,
                         name = r.optString("公司名稱").trim(),

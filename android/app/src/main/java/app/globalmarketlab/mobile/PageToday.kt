@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -21,6 +21,60 @@ import androidx.compose.ui.unit.sp
 import java.time.DayOfWeek
 import java.time.YearMonth
 import java.time.temporal.TemporalAdjusters
+
+@Composable
+private fun TodayCards(activity: MainActivity) {
+    val defaults = when (activity.todayGroup) {
+        0 -> listOf("大盤總覽", "技術圖")
+        1 -> listOf("大盤預測", "國際指數", "日報")
+        2 -> listOf("類股輪動")
+        3 -> listOf("行事曆", "公告")
+        else -> listOf("資料來源")
+    }
+    val prefs = remember { activity.getSharedPreferences("todayCards", 0) }
+    val id = "group-" + activity.todayGroup
+    var order by remember { mutableStateOf(
+        (prefs.getString(id, "").orEmpty().split("|").filter { it in defaults } + defaults).distinct()
+    ) }
+    var hidden by remember { mutableStateOf(prefs.getStringSet(id + "-hidden", emptySet()).orEmpty().toSet()) }
+    var editing by remember { mutableStateOf(false) }
+    fun save() {
+        prefs.edit().putString(id, order.joinToString("|")).putStringSet(id + "-hidden", hidden).apply()
+    }
+    androidx.compose.material3.TextButton(onClick = { editing = !editing }) {
+        Text(if (editing) "完成" else "自訂卡片")
+    }
+    if (editing) {
+        order.forEachIndexed { index, title ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Checkbox(title !in hidden, onCheckedChange = {
+                    hidden = if (it) hidden - title else hidden + title
+                    save()
+                })
+                Text(title, Modifier.weight(1f))
+                if (index > 0) OutlineButton("上移", onClick = {
+                    order = order.toMutableList().apply { add(index - 1, removeAt(index)) }
+                    save()
+                })
+            }
+        }
+        OutlineButton("恢復預設", onClick = { order = defaults; hidden = emptySet(); save() })
+    }
+    for (title in order) if (title !in hidden) key(title) {
+        when (title) {
+            "大盤總覽" -> TodayMarketOverview(activity)
+            "技術圖" -> IndexTechChartCard(activity)
+            "大盤預測" -> TodayForecast(activity)
+            "國際指數" -> TodayInternational(activity)
+            "日報" -> TodayDailyReport(activity)
+            "類股輪動" -> TodaySectors(activity)
+            "行事曆" -> TodayCalendar(activity)
+            "公告" -> TodayAnnouncements(activity)
+            else -> TodaySourcesCard()
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+}
 
 /**
  * 「今日」頁（Compose 重寫，對照 MainActivity.today()／todayForecast()／
@@ -66,31 +120,7 @@ fun TodayPage(activity: MainActivity) {
                 .verticalScroll(activity.appState.scrollState)
                 .padding(0.dp, 0.dp, 0.dp, 8.dp),
         ) {
-            when (activity.todayGroup) {
-                0 -> {
-                    TodayMarketOverview(activity)
-                    Spacer(Modifier.height(10.dp))
-                    IndexTechChartCard(activity)
-                }
-                1 -> {
-                    TodayForecast(activity)
-                    Spacer(Modifier.height(10.dp))
-                    TodayInternational(activity)
-                    Spacer(Modifier.height(10.dp))
-                    TodayDailyReport(activity)
-                }
-                2 -> {
-                    TodaySectors(activity)
-                }
-                3 -> {
-                    TodayCalendar(activity)
-                    Spacer(Modifier.height(10.dp))
-                    TodayAnnouncements(activity)
-                }
-                else -> {
-                    TodaySourcesCard()
-                }
-            }
+            key(activity.todayGroup) { TodayCards(activity) }
         }
     }
 }

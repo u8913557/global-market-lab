@@ -442,8 +442,8 @@ private fun FundamentalsSection(activity: MainActivity, symbol: WatchSymbol) {
             if (revValues.size >= 2) {
                 TrendChart(
                     series = listOf(ChartSeries("營收（億元）", revValues, Color(0xFF1565C0))),
-                    xStartLabel = points.firstOrNull()?.let { "${it.year}-${it.month.toString().padStart(2, "0")}" },
-                    xEndLabel = points.lastOrNull()?.let { "${it.year}-${it.month.toString().padStart(2, "0")}" },
+                    xStartLabel = points.firstOrNull()?.let { "${it.year}-${it.month.toString().padStart(2, '0')}" },
+                    xEndLabel = points.lastOrNull()?.let { "${it.year}-${it.month.toString().padStart(2, '0')}" },
                 )
             }
             if (compareMonth != null) {

@@ -150,7 +150,7 @@ private fun AppHeader(activity: MainActivity, state: AppState) {
         // 頂欄更新按鈕（a63／a66）：行事曆頁改名「更新資料」，按下去同時
         // 刷新行情與行事曆（MarketSync.refresh 本就包含除權息預告刷新）；
         // 其他頁仍是「更新行情」。
-        if (page == Page.CALENDAR) {
+        if (activity.page == Page.CALENDAR) {
             OutlineButton(
                 "更新資料",
                 onClick = { if (!busy) activity.refreshData() },
@@ -186,22 +186,22 @@ private fun AppHeader(activity: MainActivity, state: AppState) {
 
 @Composable
 private fun TabBar(activity: MainActivity, state: AppState) {
-    val page = activity.page
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(HeaderBackground)
-            .horizontalScroll(rememberScrollState())
-            .padding(10.dp, 3.dp, 10.dp, 4.dp),
-    ) {
-        for (section in pageSections) {
-            val selected = page == section || (page == Page.DIVIDENDS && section == Page.HOLDINGS)
-            if (selected) {
-                PrimaryButton(section.title, onClick = { state.open(section) })
-            } else {
-                OutlineButton(section.title, onClick = { state.open(section) })
+    val page = when (activity.page) {
+        Page.DIVIDENDS -> Page.HOLDINGS
+        Page.FOCUS -> Page.WATCH
+        else -> activity.page
+    }
+    val active = navigationGroups.values.firstOrNull { page in it }
+    Row(Modifier.fillMaxWidth().background(HeaderBackground).padding(horizontal = 4.dp)) {
+        navigationGroups.forEach { (label, pages) ->
+            TextButton(onClick = { state.open(pages.first()) }, modifier = Modifier.weight(1f)) {
+                Text(label, color = if (active == pages) androidx.compose.ui.graphics.Color(0xFFFFCC66)
+                    else androidx.compose.ui.graphics.Color.White, maxLines = 1)
             }
-            Spacer(Modifier.width(3.dp))
         }
+    }
+    if (active != null && active.size > 1) {
+        GroupBar(labels = active.map { it.title }, selected = active.indexOf(page),
+            onSelect = { state.open(active[it]) }, modifier = Modifier.padding(horizontal = 12.dp))
     }
 }

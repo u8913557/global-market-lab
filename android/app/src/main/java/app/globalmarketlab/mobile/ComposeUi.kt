@@ -535,7 +535,7 @@ fun TrendChart(
                 } else {
                     val t = kotlin.math.abs(prev) / (kotlin.math.abs(prev) + kotlin.math.abs(v))
                     val cross = Offset(
-                        points[i - 1].x + t * (points[i].x - points[i - 1].x),
+                        points[i - 1].x + t.toFloat() * (points[i].x - points[i - 1].x),
                         y(0.0),
                     )
                     cur.add(cross)

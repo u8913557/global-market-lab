@@ -52,7 +52,7 @@ fun SectorsPage(activity: MainActivity) {
             when (activity.sectorsGroup) {
                 1 -> "資金流向・大盤成交值變化"
                 2 -> "美股板塊輪動・11 檔 GICS 板塊 ETF"
-                else -> sectors.firstOrNull()?.let { "${it.date} · 證交所類股收盤" },
+                else -> sectors.firstOrNull()?.let { "${it.date} · 證交所類股收盤" }
             },
         )
         GroupBar(

@@ -475,7 +475,7 @@ fun ScoresPage(activity: MainActivity) {
 private fun MethodParamPanel(
     activity: MainActivity,
     panelMethod: MethodParams.MethodKey,
-    panelDefs: List<MethodParams.ParamDef>,
+    panelDefs: List<MethodParams.MethodParamDef>,
     panelCurrent: Map<String, Double>,
     paramTexts: Map<String, String>,
     onParamTextsChange: (Map<String, String>) -> Unit,

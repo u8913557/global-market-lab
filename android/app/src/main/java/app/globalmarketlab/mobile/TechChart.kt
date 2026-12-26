@@ -380,10 +380,10 @@ private fun TechChartCanvas(
         for ((key, _, color) in MaDefs) {
             if (hiddenMas.contains(key)) continue
             val pick: (TechBar) -> Double? = when (key) {
-                "ma5" -> { it.ma5 }
-                "ma10" -> { it.ma10 }
-                "ma20" -> { it.ma20 }
-                else -> { it.ma60 }
+                "ma5" -> ({ it.ma5 })
+                "ma10" -> ({ it.ma10 })
+                "ma20" -> ({ it.ma20 })
+                else -> ({ it.ma60 })
             }
             drawPath(
                 linePath(pick, ::yPrice),
