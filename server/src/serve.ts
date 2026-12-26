@@ -78,7 +78,7 @@ const server = Bun.serve({
       if (!update.success) return error("Invalid personal records", 400);
       try {
         const result = sync.write.immediate(update.data);
-        if (!result) return error("Holding changed since last sync", 409);
+        if (!result) return error("Holding or dividend changed since last sync; refresh before retrying", 409);
         return Response.json(result, { headers: { "Cache-Control": "no-store" } });
       } catch (err) {
         if (err instanceof DividendSyncConflict) {

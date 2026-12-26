@@ -24,7 +24,10 @@ const updates = z.strictObject({
   holdings: z.array(change).max(5000),
   dividends: z.array(draft).max(5000),
   deletedDividends: z.array(id).max(5000),
-});
+  deleteVersions: z.record(z.string(), z.number().int()).optional(),
+}).refine(b => new Set(b.holdings.map(h => h.account + "/" + h.code)).size === b.holdings.length &&
+  new Set(b.dividends.map(d => d.key)).size === b.dividends.length &&
+  new Set(b.deletedDividends).size === b.deletedDividends.length, "Duplicate sync keys");
 
 type Holding = z.infer<typeof holding>;
 type Trade = { id: number; account: string; symbol: string; name: string; side: string; shares: number; price: number; feeCents: number };
@@ -68,6 +71,8 @@ export function personalSync(db: Database) {
   const findDividends = db.query<{ units: number; perUnit: number; grossAmount: number; netAmount: number }, [string, string, string, string, string]>(
     "SELECT units, per_unit AS perUnit, gross_amount AS grossAmount, net_amount AS netAmount FROM dividend_records WHERE symbol=? AND ex_date=? AND pay_date=? AND account IN (?, ?)",
   );
+  db.exec("CREATE TABLE IF NOT EXISTS personal_sync_log (at_ms INTEGER, holdings INTEGER, additions INTEGER, removals INTEGER)");
+  const version = db.query<{v:number},[number]>("SELECT updated_at AS v FROM dividend_records WHERE id=?");
   const deleteDividend = db.query("DELETE FROM dividend_records WHERE id = ?");
   const normalize = (value: string) =>
     value === "主要帳戶" ? "帳號一" : value === "第二帳戶" ? "帳號二" : value;
@@ -139,7 +144,7 @@ export function personalSync(db: Database) {
   }).immediate();
 
   const dividendRows = db.query(`
-    SELECT id, symbol, account, name, ex_date AS exDate, pay_date AS payDate,
+    SELECT id, updated_at AS version, symbol, account, name, ex_date AS exDate, pay_date AS payDate,
       units, per_unit AS perUnit, gross_amount AS grossAmount, net_amount AS netAmount
     FROM dividend_records ORDER BY pay_date DESC, id DESC
   `);
@@ -161,6 +166,8 @@ export function personalSync(db: Database) {
       through: row.through, buyFeeCents: row.buyFeeCents,
     }));
   const write = db.transaction((body: z.infer<typeof updates>) => {
+    // Legacy Android clients only send IDs. New clients may opt into version checks.
+    if (body.deleteVersions && body.deletedDividends.some(id => version.get(id)?.v !== body.deleteVersions?.[id])) return null;
     const tradeRows = trades.all();
     const current = holdings(tradeRows);
     const indexed = new Map(current.values.map(row => [key(row.account, row.code), row]));
@@ -200,6 +207,10 @@ export function personalSync(db: Database) {
         row.perUnit, row.grossAmount, row.netAmount, now, now);
     }
     for (const rowId of body.deletedDividends) deleteDividend.run(rowId);
+    if (incoming.length || body.dividends.length || body.deletedDividends.length) {
+      db.query("INSERT INTO personal_sync_log VALUES (?,?,?,?)").run(Date.now(), incoming.length, body.dividends.length, body.deletedDividends.length);
+      db.exec("DELETE FROM personal_sync_log WHERE rowid <= (SELECT MAX(rowid) - 500 FROM personal_sync_log)");
+    }
     return { holdingFees: true, holdings: holdings(tradeRows).values, dividends: dividendRows.all() };
   });
 

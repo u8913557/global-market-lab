@@ -45,3 +45,15 @@ test("chart bases include trade watermark and remaining fee", async () => {
   expect(a.response.parse(await a.handler(ctx,{})).bases[0]).toMatchObject({through:0,buyFeeCents:123});
   sqlite.close();
 });
+
+test("duplicate holding keys and stale receipt revisions cannot change positions", () => {
+  const {personal,sqlite}=fixture();
+  expect(personal.updates.safeParse({...batch,holdings:[holding,{...holding,shares:2}]}).success).toBe(false);
+  const draft={key:crypto.randomUUID(),account:holding.account,symbol:"1234",name:"Fixture",exDate:"2025-01-01",payDate:"2025-01-03",units:10,perUnit:1,grossAmount:10,netAmount:10};
+  const data=personal.write.immediate(personal.updates.parse({...batch,holdings:[],dividends:[draft]}))!;
+  const id=(data.dividends[0] as any).id;
+  expect(personal.write.immediate(personal.updates.parse({...batch,deletedDividends:[id],deleteVersions:{[id]:0}}))).toBeNull();
+  expect(personal.snapshot().dividends).toHaveLength(1);
+  expect(personal.positionSnapshot()).toHaveLength(0);
+  sqlite.close();
+});
