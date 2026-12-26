@@ -225,7 +225,7 @@ export function personalSync(db: Database) {
     for (const row of incoming) {
       if (skipImported.has(key(row.account, row.code))) continue;
       const previous = indexed.get(key(row.account, row.code));
-      if (previous?.checkpoint && revision(row) === previous.revision) continue;
+      if (previous && revision(row) === previous.revision) continue;
       saveHolding.run(row.account, row.code, row.name, row.shares, row.averageCost, current.lastTrade, row.buyFeeCents);
       db.query("DELETE FROM holdings_fee_import_revision WHERE account=? AND code=?").run(row.account, row.code);
     }

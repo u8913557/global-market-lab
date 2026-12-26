@@ -205,3 +205,12 @@ test("replacing a dividend in the same sync batch survives retries", () => {
   expect(put(key, [old.id])!.dividends).toHaveLength(1);
   sqlite.close();
 });
+
+test("unchanged Android echo keeps local trades editable",async()=>{
+ const {ctx,personal,sqlite}=fixture();
+ const a=Actions.addRealTrade;
+ await a.handler(ctx,a.request.parse({account:holding.account,symbol:holding.code,name:"Fixture",date:"2025-01-02",price:10,shares:100,note:null,side:"buy"}));
+ personal.write.immediate(personal.updates.parse({...batch,holdings:personal.snapshot().holdings}));
+ expect(sqlite.query("SELECT COUNT(*) AS n FROM synced_holdings").get()).toEqual({n:0});
+ sqlite.close();
+});
