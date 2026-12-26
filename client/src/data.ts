@@ -42,11 +42,15 @@ export const SNAPSHOT_HOLDINGS: SnapHolding[] = [
   { code: "2884", name: "玉山金", close: 40.5, chg: 1.25, cat: "個股・金融" },
 ];
 
-// Published defaults omit user records.
-export const REAL_HOLDINGS_1: Record<
+// Published defaults omit user records. Names match the Space
+// original (REAL_HOLDINGS / REAL_TOTAL_COST for the first account,
+// _2 for the second); the _1 spellings stay as aliases.
+export const REAL_HOLDINGS: Record<
   string,
   { shares: number; avgCost: number }
 > = {};
+
+export const REAL_HOLDINGS_1 = REAL_HOLDINGS;
 
 // Published defaults omit user records.
 export const REAL_HOLDINGS_2: Record<
@@ -59,10 +63,12 @@ export { BROKER_ACCOUNTS } from "./account-labels";
 export { applyTrade } from "./real-holdings-logic";
 
 // Published defaults omit user records.
-export const REAL_TOTAL_COST_2 = 0;
+export const REAL_TOTAL_COST = 0;
+
+export const REAL_TOTAL_COST_1 = REAL_TOTAL_COST;
 
 // Published defaults omit user records.
-export const REAL_TOTAL_COST_1 = 0;
+export const REAL_TOTAL_COST_2 = 0;
 
 export const MANTRAS = [
   { no: "01", txt: "早上大跌就要買，早上大漲就要賣" },
@@ -179,4 +185,3 @@ export const PAGES = [
 ] as const;
 
 export type PageKey = (typeof PAGES)[number]["key"];
-export const REAL_HOLDINGS = REAL_HOLDINGS_1;

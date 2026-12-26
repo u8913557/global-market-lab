@@ -4351,8 +4351,10 @@ export type DividendResult = SimResult & {
 /**
  * Buy-and-hold with dividend reinvestment: the initial purchase
  * follows simulateBuyHold's rules; each dividend record inside the
- * window credits shares-held × amount-per-share in cash on the
- * ex-date session and reinvests that cash at the NEXT session's open
+ * window credits eligible-shares × amount-per-share in cash on the
+ * ex-date session (eligible = held at the previous session's close,
+ * so shares bought at the ex-date's open earn nothing that day) and
+ * reinvests that cash at the NEXT session's open
  * in whole odd-lot shares (as with DCA; fractional only for the
  * index). Only records the caller supplies are used — the caller
  * owns the coverage disclosure.

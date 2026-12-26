@@ -175,32 +175,32 @@ const PRED_METHODS = [
   {
     key: "gp",
     label: methodNames.gp,
-    note: "方法1・gp 式大盤預測模型（公開訊號加權）",
+    note: "方法 1・gp 式大盤預測模型（公開訊號加權）",
   },
   {
     key: "tech",
     label: methodNames.tech,
-    note: "方法3・技術指標投票（KD／RSI／MACD／均線／布林帶五票＋美股／日經／韓股三票，多數決）",
+    note: "方法 3・技術指標投票（KD／RSI／MACD／均線／布林帶五票＋美股／日經／韓股三票，多數決）",
   },
   {
     key: "arima",
     label: methodNames.arima,
-    note: "方法4・ARIMAX 統計基準（指數序列自我迴歸，美股與日韓漲跌為外生變數）",
+    note: "方法 4・ARIMAX 統計基準（指數序列自我迴歸，美股與日韓漲跌為外生變數）",
   },
   {
     key: "lstm",
     label: methodNames.lstm,
-    note: "方法5・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
+    note: "方法 5・LSTM 深度學習（AI 序列預測，於每日鎖定時產生，無即時試算）",
   },
   {
     key: "hht",
     label: methodNames.hht,
-    note: "方法7・HHT 週期預測（EMD 經驗模態分解＋希爾伯特轉換，依主導週期相位推估方向）",
+    note: "方法 7・HHT 週期預測（EMD 經驗模態分解＋希爾伯特轉換，依主導週期相位推估方向）",
   },
   {
     key: "bbands",
     label: methodNames.bbands,
-    note: "方法8・布林帶均值回歸（與模擬交易布林帶帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
+    note: "方法 8・布林帶均值回歸（與模擬交易布林帶帳戶同規則：指數收盤下穿下軌偏漲、上穿上軌偏跌，未穿越持平）",
   },
 ] as const;
 type PredMethodKey = (typeof PRED_METHODS)[number]["key"];

@@ -1,22 +1,25 @@
-// Manual-trade adjustment logic: shared code, identical in spirit
-// to the Space original's real-holdings logic section. Kept apart
-// from real-holdings.ts (data only: empty published defaults here,
-// private positions in the Space original) so syncing logic never
-// touches holdings data and vice versa. The client carries the same
-// applyTrade rule in client/src/real-holdings-logic.ts.
+// Real-holdings adjustment logic — shared verbatim by the client
+// and the server. Split out of real-holdings.ts (data only: empty
+// published defaults here, private positions in the Space
+// original) so this logic can sync between trees unchanged
+// without touching holdings data.
 // ---------------------------------------------------------------------------
 // Manual-trade adjustment — the ONE implementation shared by the
-// server （問一問持股事實、持股總覽 totals in actions.ts) and the
-// client （持股頁 buildPositionTimelines replay in
-// pages-personal.tsx). The rule: trades apply on top of the
-// broker-screenshot base position in date order (ties by trade
-// id); a buy adds shares and re-weights the average cost; a sell
-// removes shares at the RUNNING average cost (cost/shares at that
-// moment, not the original base average), and an oversell flattens
-// the position to shares 0 / cost 0. The arithmetic order below is
-// load-bearing — every consumer's shares/avgCost figures are
-// bit-identical only while buys add cost before shares and sells
-// deduct sold × running-average before reducing shares.
+// server （問一問持股事實、持股總覽 totals) and the client （持股頁
+// buildPositionTimelines replay in holdings.tsx). The rule:
+// trades apply on top of the broker-screenshot base position in
+// date order (ties by trade id); a buy adds shares and re-weights
+// the average cost, folding its buy fee (feeCents) into the cost
+// once — the average cost is fee-inclusive and no separate fee
+// amount is ever added on top; a sell removes shares at the
+// RUNNING average cost (cost/shares at that moment, not the
+// original base average; the sell fee does not touch the
+// remaining cost — it is deducted from proceeds in the sell's
+// realized P/L only), and an oversell flattens the position to
+// shares 0 / cost 0. The arithmetic order below is load-bearing —
+// every consumer's shares/avgCost figures are bit-identical only
+// while buys add cost before shares and sells deduct sold ×
+// running-average before reducing shares.
 // ---------------------------------------------------------------------------
 
 /** The trade fields the adjustment reads. Both sides' trade rows
@@ -29,9 +32,10 @@ export type HoldingTrade = {
   side: "buy" | "sell";
   shares: number;
   price: number;
-  /** Buy fee in cents, folded into cost once; absent = 0. The
-   *  average cost is fee-inclusive (broker 持有成本 basis), so no
-   *  separate fee amount is added on top anywhere. */
+  /** Trade fee in cents. A buy fee folds into the cost once (the
+   *  average cost is fee-inclusive); a sell fee is deducted from
+   *  proceeds in realized P/L and never touches remaining cost.
+   *  Absent = 0 (rows recorded before fees were modelled). */
   feeCents?: number;
 };
 
